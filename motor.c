@@ -754,6 +754,7 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // ---- publication angle FOC/SVM ----
     ui16_angle_no_ref_no_lead_q8_8 = pll_get_angle_q8_8();
     ui16_angle_no_lead_q8_8 = ui16_angle_no_ref_no_lead_q8_8 + ((uint16_t)hall_reference_angle<<8);
+    ui16_angle_for_id_prev_q8_8 = ui16_angle_no_lead_q8_8;
     // add lead angle
 //    uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(ui8_g_foc_angle<<8);
     // here ui16_g_foc_angle_q8_8 is just based on hall velocity and a multiplicator (see systick).
