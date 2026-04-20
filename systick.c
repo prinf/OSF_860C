@@ -160,7 +160,7 @@ void SysTick_Handler(void) {
         ui32_last_cadence_ms = ui32_ms_counter;
     }
 
-    // cadence TIMEOUTS --------- 
+    // cadence TIMEOUTS ---------
     if ((ui32_ms_counter - ui32_last_cadence_ms) > (ui16_cadence_ticks_count_min_speed_adj)) { // adj =4270 at 4km/h ... 341 at 40 km/h
         ui16_cadence_sensor_ticks = 0; // reset cadence
         i8_prev_cadence_index = -1;
@@ -171,6 +171,7 @@ void SysTick_Handler(void) {
      
     // --------- 2) Wheel ---------
     static uint32_t ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
+    static uint16_t ui16_last_real_wheel_ticks = 0;
 
     uint32_t ui32_wheel_pwm_tick = ui32_wheel_last_pwm_ticks; // aligned 32-bit read is atomic on Cortex-M0
     if (ui32_wheel_pwm_tick != ui32_prev_wheel_pwm_tick) {
@@ -182,8 +183,11 @@ void SysTick_Handler(void) {
         }
         ui32_prev_wheel_pwm_tick = ui32_wheel_pwm_tick;
         ui32_last_wheel_ms = ui32_ms_counter;
-        if (ui32_wheel_delta_ticks > WHEEL_SPEED_MIN_DELTA_TICKS) {
+        if (ui32_wheel_delta_ticks > WHEEL_SPEED_MIN_DELTA_TICKS
+            && (ui16_last_real_wheel_ticks == 0
+                || ui32_wheel_delta_ticks * 5 >= (uint32_t)ui16_last_real_wheel_ticks * 2)) {
             ui16_wheel_speed_sensor_ticks = (ui32_wheel_delta_ticks > 65535U) ? 65535U : (uint16_t)ui32_wheel_delta_ticks;
+            ui16_last_real_wheel_ticks = ui16_wheel_speed_sensor_ticks;
             ++ui32_wheel_speed_sensor_ticks_total;
             ui32_wheel_timeout_ms = calc_wheel_timeout_ms(ui32_wheel_delta_ticks);
         }
@@ -193,10 +197,12 @@ void SysTick_Handler(void) {
     if ((ui32_ms_counter - ui32_last_wheel_ms) > ui32_wheel_timeout_ms) {
         if (ui16_wheel_speed_sensor_ticks == 0) {
             ui32_prev_wheel_pwm_tick = 0;
+            ui16_last_real_wheel_ticks = 0;
         } else {
             uint32_t doubled = (uint32_t)ui16_wheel_speed_sensor_ticks * 2;
             if (doubled > WHEEL_SPEED_DECAY_TICK_THRESHOLD) {
                 ui16_wheel_speed_sensor_ticks = 0;
+                ui16_last_real_wheel_ticks = 0;
                 ui32_prev_wheel_pwm_tick = 0;
                 ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
             } else {

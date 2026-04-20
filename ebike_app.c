@@ -165,13 +165,11 @@ static uint8_t ui8_cruise_legal = 0;
 static uint8_t ui8_walk_assist_speed_target_x10 = 0;
 static uint8_t ui8_walk_assist_duty_cycle_counter = 0;
 static uint8_t ui8_walk_assist_duty_cycle_target = WALK_ASSIST_DUTY_CYCLE_MIN;
-static uint8_t ui8_walk_assist_duty_cycle_max = WALK_ASSIST_DUTY_CYCLE_MIN;
-static uint8_t ui8_walk_assist_adj_delay = WALK_ASSIST_ADJ_DELAY_MIN;
-static uint16_t ui16_walk_assist_wheel_speed_counter = 0;
 static uint16_t ui16_walk_assist_erps_target = 0;
 static uint16_t ui16_walk_assist_erps_min = 0;
 static uint16_t ui16_walk_assist_erps_max = 0;
-static uint8_t ui8_walk_assist_speed_flag = 0;
+static uint16_t ui16_walk_assist_erps_speed_ratio_x256 = WALK_ASSIST_ERPS_SPEED_RATIO_DEFAULT;
+static uint32_t ui32_walk_assist_last_wheel_ticks = 0;
 
 // startup boost
 static uint8_t ui8_startup_boost_enabled = 0;
@@ -1067,91 +1065,68 @@ static void apply_walk_assist(void)
 		ui8_walk_assist_duty_cycle_target = ui8_walk_assist_parameter + 20;
 	}
 	else {
-		// get walk assist speed target x10
 		ui8_walk_assist_speed_target_x10 = ui8_walk_assist_parameter;
-		
-		// set walk assist duty cycle target
-		if ((!ui8_walk_assist_speed_flag)&&(ui16_motor_speed_erps == 0U)) {
+
+		if (ui16_motor_speed_erps == 0U) {
+			// motor not spinning yet — apply startup duty to get it moving
 			ui8_walk_assist_duty_cycle_target = WALK_ASSIST_DUTY_CYCLE_STARTUP;
-			ui8_walk_assist_duty_cycle_max = WALK_ASSIST_DUTY_CYCLE_STARTUP;
-			ui16_walk_assist_wheel_speed_counter = 0;
-			ui16_walk_assist_erps_target = 0;
-		}
-		else if (ui8_walk_assist_speed_flag) {
-			if (ui16_motor_speed_erps < ui16_walk_assist_erps_min) {
-				ui8_walk_assist_adj_delay = WALK_ASSIST_ADJ_DELAY_MIN;
-				
-				if (ui8_walk_assist_duty_cycle_counter++ > ui8_walk_assist_adj_delay) {
-					if (ui8_walk_assist_duty_cycle_target < ui8_walk_assist_duty_cycle_max) {
-						ui8_walk_assist_duty_cycle_target++;
-					}
-					else {
-						ui8_walk_assist_duty_cycle_max++;
-					}
-					ui8_walk_assist_duty_cycle_counter = 0;
-				}
-			}
-			else if (ui16_motor_speed_erps < ui16_walk_assist_erps_target) {
-				ui8_walk_assist_adj_delay = (ui16_motor_speed_erps - ui16_walk_assist_erps_min) * WALK_ASSIST_ADJ_DELAY_MIN;
-				
-				if (ui8_walk_assist_duty_cycle_counter++ > ui8_walk_assist_adj_delay) {
-					if (ui8_walk_assist_duty_cycle_target < ui8_walk_assist_duty_cycle_max) {
-						ui8_walk_assist_duty_cycle_target++;
-					}
-					
-					ui8_walk_assist_duty_cycle_counter = 0;
-				}
-			}
-			else if (ui16_motor_speed_erps < ui16_walk_assist_erps_max) {
-				ui8_walk_assist_adj_delay = (ui16_walk_assist_erps_max - ui16_motor_speed_erps) * WALK_ASSIST_ADJ_DELAY_MIN;
-			
-				if (ui8_walk_assist_duty_cycle_counter++ > ui8_walk_assist_adj_delay) {
-					if (ui8_walk_assist_duty_cycle_target > WALK_ASSIST_DUTY_CYCLE_MIN) {
-						ui8_walk_assist_duty_cycle_target--; 
-					}
-					ui8_walk_assist_duty_cycle_counter = 0;
-				}
-			}
-			else if (ui16_motor_speed_erps >= ui16_walk_assist_erps_max) {
-				ui8_walk_assist_adj_delay = WALK_ASSIST_ADJ_DELAY_MIN;
-			
-				if (ui8_walk_assist_duty_cycle_counter++ > ui8_walk_assist_adj_delay) {
-					if (ui8_walk_assist_duty_cycle_target > WALK_ASSIST_DUTY_CYCLE_MIN) {
-						ui8_walk_assist_duty_cycle_target--;
-						ui8_walk_assist_duty_cycle_max--;
-					}
-					ui8_walk_assist_duty_cycle_counter = 0;
-				}
-			}
+			ui8_walk_assist_duty_cycle_counter = 0;
 		}
 		else {
-			ui8_walk_assist_adj_delay = WALK_ASSIST_ADJ_DELAY_STARTUP;
-			
-			if (ui8_walk_assist_duty_cycle_counter++ > ui8_walk_assist_adj_delay) {
-				if (ui16_wheel_speed_x10 > 0U) {
-					if (ui16_wheel_speed_x10 > WALK_ASSIST_WHEEL_SPEED_MIN_DETECT_X10) {
-						ui8_walk_assist_duty_cycle_target--;
-					}
-					
-					if (ui16_walk_assist_wheel_speed_counter++ >= 10) {
-						ui8_walk_assist_duty_cycle_max += 10;
-					
-						// set walk assist erps target
-						ui16_walk_assist_erps_target = ((ui16_motor_speed_erps * ui8_walk_assist_speed_target_x10) / ui16_wheel_speed_x10);
-						ui16_walk_assist_erps_min = ui16_walk_assist_erps_target - WALK_ASSIST_ERPS_THRESHOLD;
-						ui16_walk_assist_erps_max = ui16_walk_assist_erps_target + WALK_ASSIST_ERPS_THRESHOLD;
-					
-						// set walk assist speed flag
-						ui8_walk_assist_speed_flag = 1;
-					}
-				}
-				else {
-					if ((ui8_walk_assist_duty_cycle_max + 10) < WALK_ASSIST_DUTY_CYCLE_MAX) {
-						ui8_walk_assist_duty_cycle_target++;
-						ui8_walk_assist_duty_cycle_max++;
-					}
-				}
+			// guard against corruption — ratio must never be zero (would fault on division)
+			if (ui16_walk_assist_erps_speed_ratio_x256 < WALK_ASSIST_ERPS_SPEED_RATIO_MIN)
+				ui16_walk_assist_erps_speed_ratio_x256 = WALK_ASSIST_ERPS_SPEED_RATIO_MIN;
+
+			ui16_walk_assist_erps_target = (uint16_t)(
+				((uint32_t)ui8_walk_assist_speed_target_x10 << 8) / ui16_walk_assist_erps_speed_ratio_x256);
+
+			// proportional deadband: 25% of target, minimum 3 ERPS
+			uint16_t ui16_erps_deadband = ui16_walk_assist_erps_target >> 2;
+			if (ui16_erps_deadband < WALK_ASSIST_ERPS_DEADBAND_MIN) ui16_erps_deadband = WALK_ASSIST_ERPS_DEADBAND_MIN;
+			ui16_walk_assist_erps_min = (ui16_walk_assist_erps_target > ui16_erps_deadband)
+				? (ui16_walk_assist_erps_target - ui16_erps_deadband) : 0;
+			ui16_walk_assist_erps_max = ui16_walk_assist_erps_target + ui16_erps_deadband;
+
+			// regulate: ±1 duty every 5 ticks (125 ms)
+			if (++ui8_walk_assist_duty_cycle_counter >= 5) {
 				ui8_walk_assist_duty_cycle_counter = 0;
+				if (ui16_motor_speed_erps < ui16_walk_assist_erps_min) {
+					if (ui8_walk_assist_duty_cycle_target < WALK_ASSIST_DUTY_CYCLE_MAX)
+						ui8_walk_assist_duty_cycle_target++;
+				}
+				else if (ui16_motor_speed_erps > ui16_walk_assist_erps_max) {
+					if (ui8_walk_assist_duty_cycle_target > WALK_ASSIST_DUTY_CYCLE_MIN)
+						ui8_walk_assist_duty_cycle_target--;
+				}
+			}
+
+			// calibrate ratio on each new wheel pulse
+			uint32_t ui32_ticks_now = ui32_wheel_speed_sensor_ticks_total;
+			if (ui32_ticks_now != ui32_walk_assist_last_wheel_ticks) {
+				ui32_walk_assist_last_wheel_ticks = ui32_ticks_now;
+
+				if ((ui16_motor_speed_erps > WALK_ASSIST_ERPS_CALIBRATION_MIN)
+					&& (ui16_wheel_speed_x10 >= WALK_ASSIST_SPEED_CALIBRATION_MIN_X10)) {
+
+					uint32_t ui32_ideal = ((uint32_t)ui16_wheel_speed_x10 << 8) / ui16_motor_speed_erps;
+					if (ui32_ideal < WALK_ASSIST_ERPS_SPEED_RATIO_MIN)
+						ui32_ideal = WALK_ASSIST_ERPS_SPEED_RATIO_MIN;
+					if (ui32_ideal > WALK_ASSIST_ERPS_SPEED_RATIO_MAX)
+						ui32_ideal = WALK_ASSIST_ERPS_SPEED_RATIO_MAX;
+					uint16_t ui16_ideal = (uint16_t)ui32_ideal;
+
+					// move ratio ~10% toward ideal, minimum step of 1
+					if (ui16_ideal > ui16_walk_assist_erps_speed_ratio_x256) {
+						uint16_t step = (ui16_ideal - ui16_walk_assist_erps_speed_ratio_x256) / 10;
+						if (step == 0) step = 1;
+						ui16_walk_assist_erps_speed_ratio_x256 += step;
+					}
+					else if (ui16_ideal < ui16_walk_assist_erps_speed_ratio_x256) {
+						uint16_t step = (ui16_walk_assist_erps_speed_ratio_x256 - ui16_ideal) / 10;
+						if (step == 0) step = 1;
+						ui16_walk_assist_erps_speed_ratio_x256 -= step;
+					}
+				}
 			}
 		}
 	}
@@ -1442,6 +1417,7 @@ static void calc_wheel_speed(void)
             if (elapsed_ms < 25) elapsed_ms = 25;
             if (elapsed_ms > 3000) elapsed_ms = 3000;
             uint16_t max_increase = (uint16_t)(elapsed_ms >> 1);
+            if (max_increase > WHEEL_SPEED_MAX_JUMP_X10) max_increase = WHEEL_SPEED_MAX_JUMP_X10;
             if ((ui16_raw_speed_x10 - ui16_wheel_speed_x10) > max_increase) {
                 ui16_raw_speed_x10 = ui16_wheel_speed_x10 + max_increase;
             }
@@ -2544,8 +2520,8 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			ui8_riding_mode = ui8_rx_buffer[8];
 		}
 		if (!ui8_walk_assist) {
-			// reset walk assist speed flag
-			ui8_walk_assist_speed_flag = 0;
+			// sync wheel tick snapshot so re-entry doesn't see a stale "new pulse"
+			ui32_walk_assist_last_wheel_ticks = ui32_wheel_speed_sensor_ticks_total;
 		}
 		// wheel max speed
 		ui8_wheel_speed_max = ui8_rx_buffer[9];

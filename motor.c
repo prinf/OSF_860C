@@ -394,11 +394,16 @@ static inline __attribute__((always_inline))  void collect_wheel_cadence_data(){
     static uint8_t ui8_prev_cadence_state = 0;   // 2 bits combinés prev A/B
     static uint8_t ui8_prev_wheel_state = 0;
         
-    ui32_pwm_ticks++; // incrément soft timer 32 bits
-    // --- wheel sensor ---
+    static uint16_t ui16_wheel_blanking = 0;
+
+    ui32_pwm_ticks++;
+    // --- wheel sensor (with debounce blanking) ---
     uint8_t ui8_wheel_state = (uint8_t) XMC_GPIO_GetInput(IN_SPEED_PORT, IN_SPEED_PIN);
-    if (!ui8_prev_wheel_state && ui8_wheel_state) {
-        ui32_wheel_last_pwm_ticks = ui32_pwm_ticks; // rising edge
+    if (ui16_wheel_blanking > 0) {
+        ui16_wheel_blanking--;
+    } else if (!ui8_prev_wheel_state && ui8_wheel_state) {
+        ui32_wheel_last_pwm_ticks = ui32_pwm_ticks;
+        ui16_wheel_blanking = WHEEL_SPEED_BLANKING_TICKS;
     }
     ui8_prev_wheel_state = ui8_wheel_state;
 

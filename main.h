@@ -162,7 +162,9 @@
 #define WHEEL_SPEED_SENSOR_TICKS_COUNTER_MIN			(uint16_t)((uint32_t)PWM_CYCLES_SECOND*1000U/477U) // 32767@15625KHz could be a bigger number but will make for a slow detection of stopped wheel speed
 
 // Wheel speed filtering and timeout
+#define WHEEL_SPEED_BLANKING_TICKS              950     // 50ms at 19kHz — debounce after rising edge
 #define WHEEL_SPEED_MIN_DELTA_TICKS             600     // below this (~228 km/h) treat as noise
+#define WHEEL_SPEED_MAX_JUMP_X10                80      // 8 km/h max speed increase per sensor tick
 #define WHEEL_SPEED_TIMEOUT_INITIAL_MS          (WHEEL_SPEED_SENSOR_TICKS_COUNTER_MIN / 19)
 #define WHEEL_SPEED_TIMEOUT_MIN_MS              500
 #define WHEEL_SPEED_TIMEOUT_MAX_MS              3000
@@ -372,14 +374,16 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 // walk assist
 //#define WALK_ASSIST_THRESHOLD_SPEED		        (uint8_t)(WALK_ASSIST_THRESHOLD_SPEED_X10 / 10)
-#define WALK_ASSIST_WHEEL_SPEED_MIN_DETECT_X10	42
-#define WALK_ASSIST_ERPS_THRESHOLD			    20
-#define WALK_ASSIST_ADJ_DELAY_MIN			     4
-#define WALK_ASSIST_ADJ_DELAY_STARTUP			10
+#define WALK_ASSIST_ERPS_DEADBAND_MIN		    3
+#define WALK_ASSIST_SPEED_CALIBRATION_MIN_X10   20    // ignore decayed/stale speed below 2 km/h
 #define WALK_ASSIST_DUTY_CYCLE_MIN              40
 #define WALK_ASSIST_DUTY_CYCLE_STARTUP			50
 #define WALK_ASSIST_DUTY_CYCLE_MAX              130
 #define WALK_ASSIST_ADC_BATTERY_CURRENT_MAX      40
+#define WALK_ASSIST_ERPS_SPEED_RATIO_DEFAULT   146   // (8/14)*256, ~34T rear/42T front/26" wheel
+#define WALK_ASSIST_ERPS_SPEED_RATIO_MIN        80   // 51T rear, 42T front, 26" wheel ≈ 96
+#define WALK_ASSIST_ERPS_SPEED_RATIO_MAX       550   // 11T rear, 42T front, 29" wheel ≈ 501
+#define WALK_ASSIST_ERPS_CALIBRATION_MIN        10   // min ERPS to trust for calibration
 
 
 
