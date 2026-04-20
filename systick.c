@@ -79,9 +79,13 @@ volatile uint32_t debug_rpm = 0;
 volatile uint32_t debug_erps = 0;
 
 
-// this function is called in systick ISR (at 1kHz) 
-// it calculates wheel and cadence ticks using the data collected at 19 kHz; so ticks are at PWM frequency
-// conversion to rpm is done is ebike.app
+static inline uint32_t calc_wheel_timeout_ms(uint32_t ticks) {
+    uint32_t ms = WHEEL_TICKS_TO_TIMEOUT_MS(ticks);
+    if (ms < WHEEL_SPEED_TIMEOUT_MIN_MS) ms = WHEEL_SPEED_TIMEOUT_MIN_MS;
+    if (ms > WHEEL_SPEED_TIMEOUT_MAX_MS) ms = WHEEL_SPEED_TIMEOUT_MAX_MS;
+    return ms;
+}
+
 void SysTick_Handler(void) {
     
     // --- Wheel --- 
@@ -166,7 +170,9 @@ void SysTick_Handler(void) {
     }
      
     // --------- 2) Wheel ---------
-    uint32_t ui32_wheel_pwm_tick = ui32_wheel_last_pwm_ticks; // single aligned 32-bit read is atomic on Cortex-M4
+    static uint32_t ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
+
+    uint32_t ui32_wheel_pwm_tick = ui32_wheel_last_pwm_ticks; // aligned 32-bit read is atomic on Cortex-M0
     if (ui32_wheel_pwm_tick != ui32_prev_wheel_pwm_tick) {
         uint32_t ui32_wheel_delta_ticks;
         if (ui32_prev_wheel_pwm_tick == 0) {
@@ -174,23 +180,31 @@ void SysTick_Handler(void) {
         } else {
             ui32_wheel_delta_ticks = (ui32_wheel_pwm_tick - ui32_prev_wheel_pwm_tick);
         }
-        ui32_prev_wheel_pwm_tick = ui32_wheel_pwm_tick; // save for next comparison
-        ui32_last_wheel_ms = ui32_ms_counter;           // used to detect when wheel stopped (time out)
-        if (ui32_wheel_delta_ticks > 0) {
-            if (ui32_wheel_delta_ticks > 600) { // 600 at 19Khz => 2000mm/1000000(km) * 19000kHz/600 * 3600sec = 228 km/h
-                // set the value used in ebike_app.c to wheel speed when speed is not to high
-                ui16_wheel_speed_sensor_ticks = ui32_wheel_delta_ticks ; // ticks are based on PWM frequency
-                ++ui32_wheel_speed_sensor_ticks_total; // used only in 860C version to calculate the distance in 860c
-            } else {
-                // nothing :  discard the value and keep previous speed
-            }    
+        ui32_prev_wheel_pwm_tick = ui32_wheel_pwm_tick;
+        ui32_last_wheel_ms = ui32_ms_counter;
+        if (ui32_wheel_delta_ticks > WHEEL_SPEED_MIN_DELTA_TICKS) {
+            ui16_wheel_speed_sensor_ticks = (ui32_wheel_delta_ticks > 65535U) ? 65535U : (uint16_t)ui32_wheel_delta_ticks;
+            ++ui32_wheel_speed_sensor_ticks_total;
+            ui32_wheel_timeout_ms = calc_wheel_timeout_ms(ui32_wheel_delta_ticks);
         }
     }
 
-    // wheel TIMEOUTS --------- 
-    if ((ui32_ms_counter - ui32_last_wheel_ms) > (WHEEL_SPEED_SENSOR_TICKS_COUNTER_MIN/19)) {
-        ui16_wheel_speed_sensor_ticks = 0; // reset wheel speed
-        ui32_prev_wheel_pwm_tick = 0;
+    // Wheel timeout: gradual decay (halve speed each timeout) instead of hard zero
+    if ((ui32_ms_counter - ui32_last_wheel_ms) > ui32_wheel_timeout_ms) {
+        if (ui16_wheel_speed_sensor_ticks == 0) {
+            ui32_prev_wheel_pwm_tick = 0;
+        } else {
+            uint32_t doubled = (uint32_t)ui16_wheel_speed_sensor_ticks * 2;
+            if (doubled > WHEEL_SPEED_DECAY_TICK_THRESHOLD) {
+                ui16_wheel_speed_sensor_ticks = 0;
+                ui32_prev_wheel_pwm_tick = 0;
+                ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
+            } else {
+                ui16_wheel_speed_sensor_ticks = (uint16_t)doubled;
+                ui32_wheel_timeout_ms = calc_wheel_timeout_ms(doubled);
+                ui32_last_wheel_ms = ui32_ms_counter;
+            }
+        }
     }
 
     //      3)  get raw adc torque sensor (in 10 bits) and filter

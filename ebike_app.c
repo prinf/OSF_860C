@@ -1414,28 +1414,53 @@ static void apply_speed_limit(void)
 
 static void calc_wheel_speed(void)
 {
-    // calc wheel speed (km/h x10)
-	uint16_t ui16_tmp = ui16_wheel_speed_sensor_ticks; // copy the value from isr    
-    if (ui16_tmp) {
-		// rps = PWM_CYCLES_SECOND / ui16_wheel_speed_sensor_ticks (rev/sec)
-        // km/h*10 = rps * ui16_wheel_perimeter * ((3600 / (1000 * 1000)) * 10)
-        // !!!warning if PWM_CYCLES_SECOND is not a multiple of 1000
-        ui16_wheel_speed_x10 = (uint16_t)(((uint32_t) ui16_wheel_perimeter * ((PWM_CYCLES_SECOND/1000)*36U)) / ui16_tmp);
+    static uint16_t ui16_prev_speed_ticks = 0;
+    static uint32_t ui32_speed_change_ms = 0;
+    static uint16_t ui16_raw_speed_x10 = 0;
+
+    uint16_t ui16_tmp = ui16_wheel_speed_sensor_ticks;
+
+    if (ui16_tmp != ui16_prev_speed_ticks) {
+        ui16_prev_speed_ticks = ui16_tmp;
+
+        if (ui16_tmp) {
+            ui16_raw_speed_x10 = (uint16_t)(((uint32_t) ui16_wheel_perimeter * ((PWM_CYCLES_SECOND/1000)*36U)) / ui16_tmp);
+        } else {
+            #if WHEEL_SPEED_SENSOR_SIMULATION
+            if(ui16_motor_speed_erps > 2) {
+                ui16_raw_speed_x10 = (ui16_motor_speed_erps * 8) / 14;
+            } else {
+                ui16_raw_speed_x10 = 0;
+            }
+            #else
+            ui16_raw_speed_x10 = 0;
+            #endif
+        }
+
+        if (ui16_raw_speed_x10 > ui16_wheel_speed_x10) {
+            uint32_t elapsed_ms = ui32_ms_counter - ui32_speed_change_ms;
+            if (elapsed_ms < 25) elapsed_ms = 25;
+            if (elapsed_ms > 3000) elapsed_ms = 3000;
+            uint16_t max_increase = (uint16_t)(elapsed_ms >> 1);
+            if ((ui16_raw_speed_x10 - ui16_wheel_speed_x10) > max_increase) {
+                ui16_raw_speed_x10 = ui16_wheel_speed_x10 + max_increase;
+            }
+        }
+        ui32_speed_change_ms = ui32_ms_counter;
+
+        uint16_t ui16_speed_filtered = (ui16_wheel_speed_x10 + ui16_raw_speed_x10) >> 1;
+        if (ui16_speed_filtered == ui16_wheel_speed_x10 && ui16_speed_filtered != ui16_raw_speed_x10) {
+            if (ui16_raw_speed_x10 > ui16_speed_filtered) ui16_speed_filtered++;
+            else ui16_speed_filtered--;
+        }
+        ui16_wheel_speed_x10 = ui16_speed_filtered;
+    } else if (ui16_wheel_speed_x10 > 0 && ui16_raw_speed_x10 == 0) {
+        ui16_wheel_speed_x10--;
     }
-	else {
-		#if WHEEL_SPEED_SENSOR_SIMULATION
-		if(ui16_motor_speed_erps > 2) {
-			ui16_wheel_speed_x10 = (ui16_motor_speed_erps * 8) / 14;
-		} else {
-			ui16_wheel_speed_x10 = 0;
-		}
-		#else
-		ui16_wheel_speed_x10 = 0;
-		#endif
-	}
-	if (ui8_wheel_speed_simulate > 0){ 
-		ui16_wheel_speed_x10 = ui8_wheel_speed_simulate * 10;
-	}
+
+    if (ui8_wheel_speed_simulate > 0) {
+        ui16_wheel_speed_x10 = ui8_wheel_speed_simulate * 10;
+    }
 }
 
 static void calc_cadence(void)

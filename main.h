@@ -161,6 +161,15 @@
 #define WHEEL_SPEED_SENSOR_TICKS_COUNTER_MAX			(uint16_t)((uint32_t)PWM_CYCLES_SECOND*10U/1157U)   // 164 at 19 khz (135 at 15,625KHz) something like 200 m/h with a 6'' wheel
 #define WHEEL_SPEED_SENSOR_TICKS_COUNTER_MIN			(uint16_t)((uint32_t)PWM_CYCLES_SECOND*1000U/477U) // 32767@15625KHz could be a bigger number but will make for a slow detection of stopped wheel speed
 
+// Wheel speed filtering and timeout
+#define WHEEL_SPEED_MIN_DELTA_TICKS             600     // below this (~228 km/h) treat as noise
+#define WHEEL_SPEED_TIMEOUT_INITIAL_MS          (WHEEL_SPEED_SENSOR_TICKS_COUNTER_MIN / 19)
+#define WHEEL_SPEED_TIMEOUT_MIN_MS              500
+#define WHEEL_SPEED_TIMEOUT_MAX_MS              3000
+#define WHEEL_SPEED_DECAY_TICK_THRESHOLD        60000
+// 1.5x interval: (ticks*3)/(19*2). Reciprocal: 3/38 ≈ 5175/65536. Safe for ticks up to 830K.
+#define WHEEL_TICKS_TO_TIMEOUT_MS(ticks)        (((uint32_t)(ticks) * 5175U) >> 16)
+
 #define WHEEL_SPEED_SENSOR_SIMULATION	0 // 1 allows to avoid the error after 12 sec if motor runs but not the wheel sensor
                                             // 0 do not simulate
 
