@@ -284,9 +284,36 @@ void SysTick_Handler(void) {
             ui16_g_foc_angle_q8_8 = 0;             
         }
     */
+#if !USE_REAL_FOC
     update_lead_angle();
+#endif
     systick_security_checks(); // this must be before update_duty_cycle() because it can change the way duty cycle is calculated
-    update_duty_cycle();    // apply ramp up/down on duty cycle   
+    update_duty_cycle();    // apply ramp up/down on duty cycle
+#if USE_REAL_FOC
+    // Auto-sweep runs whenever motor is enabled (walk assist, throttle, or pedal active).
+    // No-op unless FOC_AUTO_SWEEP is compiled in.
+    foc_auto_sweep_tick(ui8_motor_enabled);
+    i16_iq_ref = (int16_t)(ui16_g_duty_cycle >> 3);
+    if (i16_iq_ref > FOC_IQ_REF_MAX) {
+        i16_iq_ref = FOC_IQ_REF_MAX;
+    }
+    // Removed: speed-dependent low-ERPS cap (was linear 300→2000 from ERPS 0→50).
+    // That cap was the previous bring-up's workaround for ±30° hall uncertainty at startup.
+    // With Stage 4 PRE_POSITION the rotor is aligned to a known angle before CLOSED_LOOP,
+    // so the cap is obsolete. In practice it created a positive-feedback loop with ERPS:
+    // low ERPS → low cap → weak torque → ERPS drops further → jerks at ~2 Hz under sustained
+    // throttle / walk-assist / pedal demand (observed 2026-04-21 bench session).
+    if (ui8_id_iq_counter == 0) {
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        debug_id = i32_id_sum >> 6;
+        debug_iq = i32_iq_sum >> 6;
+        i32_id_sum = 0;
+        i32_iq_sum = 0;
+        ui8_id_iq_counter = ID_IQ_COUNTER;
+        __set_PRIMASK(primask);
+    }
+#endif
     debug_rpm = pll_get_rpm();
     debug_erps = pll_get_erps();
          
@@ -506,9 +533,6 @@ void update_lead_angle(void)
     }
     
     ui16_lead_corr_q8_8 = (uint16_t) lead_corr_q8_8;
-    
-    // Calcul total
-    ui16_lead_total_q8_8 = (uint16_t)ui16_lead_base_total_q8_8 + (uint16_t)lead_corr_q8_8;
 
     // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
     // Controlled by display FW toggle (ui8_field_weakening_enabled includes speed check)
@@ -524,11 +548,14 @@ void update_lead_angle(void)
         fw_lead_offset_q8_8 = 0;
     }
 
-    // Add FW offset to total, with absolute cap
-    ui16_lead_total_q8_8 += (uint16_t)fw_lead_offset_q8_8;
-    if (ui16_lead_total_q8_8 > LEAD_TOTAL_MAX_Q8_8)
-        ui16_lead_total_q8_8 = LEAD_TOTAL_MAX_Q8_8;
-
+    // Compose total lead angle with signed arithmetic: lead_corr can be negative (down to ~-7°),
+    // and base_total may be smaller than |lead_corr| during decel, so an unsigned add would
+    // produce a huge positive value that then clamps to LEAD_TOTAL_MAX (~+45°) — the opposite
+    // of the intended small correction.
+    int32_t total_signed = (int32_t)ui16_lead_base_total_q8_8
+                         + lead_corr_q8_8
+                         + fw_lead_offset_q8_8;
+    ui16_lead_total_q8_8 = (uint16_t)clamp32(total_signed, 0, (int32_t)LEAD_TOTAL_MAX_Q8_8);
 }
 
 
