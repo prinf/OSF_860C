@@ -171,7 +171,8 @@ void SysTick_Handler(void) {
      
     // --------- 2) Wheel ---------
     static uint32_t ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
-    static uint16_t ui16_last_real_wheel_ticks = 0;
+    static uint32_t ui32_last_real_wheel_ticks = 0;
+    static uint8_t  ui8_wheel_reject_count = 0;
 
     uint32_t ui32_wheel_pwm_tick = ui32_wheel_last_pwm_ticks; // aligned 32-bit read is atomic on Cortex-M0
     if (ui32_wheel_pwm_tick != ui32_prev_wheel_pwm_tick) {
@@ -183,13 +184,21 @@ void SysTick_Handler(void) {
         }
         ui32_prev_wheel_pwm_tick = ui32_wheel_pwm_tick;
         ui32_last_wheel_ms = ui32_ms_counter;
-        if (ui32_wheel_delta_ticks > WHEEL_SPEED_MIN_DELTA_TICKS
-            && (ui16_last_real_wheel_ticks == 0
-                || ui32_wheel_delta_ticks * 5 >= (uint32_t)ui16_last_real_wheel_ticks * 2)) {
-            ui16_wheel_speed_sensor_ticks = (ui32_wheel_delta_ticks > 65535U) ? 65535U : (uint16_t)ui32_wheel_delta_ticks;
-            ui16_last_real_wheel_ticks = ui16_wheel_speed_sensor_ticks;
-            ++ui32_wheel_speed_sensor_ticks_total;
-            ui32_wheel_timeout_ms = calc_wheel_timeout_ms(ui32_wheel_delta_ticks);
+        if (ui32_wheel_delta_ticks > WHEEL_SPEED_MIN_DELTA_TICKS) {
+            // plausibility: reject jumps >10x in speed (spike from noise that slipped past ISR blanking);
+            // compare against unclamped delta so the baseline isn't falsified by the uint16_t clamp.
+            if (ui32_last_real_wheel_ticks == 0
+                || ui32_wheel_delta_ticks * 10 >= ui32_last_real_wheel_ticks) {
+                ui16_wheel_speed_sensor_ticks = (ui32_wheel_delta_ticks > 65535U) ? 65535U : (uint16_t)ui32_wheel_delta_ticks;
+                ui32_last_real_wheel_ticks = ui32_wheel_delta_ticks;
+                ui8_wheel_reject_count = 0;
+                ++ui32_wheel_speed_sensor_ticks_total;
+                ui32_wheel_timeout_ms = calc_wheel_timeout_ms(ui32_wheel_delta_ticks);
+            } else if (++ui8_wheel_reject_count >= 3) {
+                // consecutive rejections: assume baseline is stale, re-sync on next pulse
+                ui32_last_real_wheel_ticks = 0;
+                ui8_wheel_reject_count = 0;
+            }
         }
     }
 
@@ -197,12 +206,12 @@ void SysTick_Handler(void) {
     if ((ui32_ms_counter - ui32_last_wheel_ms) > ui32_wheel_timeout_ms) {
         if (ui16_wheel_speed_sensor_ticks == 0) {
             ui32_prev_wheel_pwm_tick = 0;
-            ui16_last_real_wheel_ticks = 0;
+            ui32_last_real_wheel_ticks = 0;
         } else {
             uint32_t doubled = (uint32_t)ui16_wheel_speed_sensor_ticks * 2;
             if (doubled > WHEEL_SPEED_DECAY_TICK_THRESHOLD) {
                 ui16_wheel_speed_sensor_ticks = 0;
-                ui16_last_real_wheel_ticks = 0;
+                ui32_last_real_wheel_ticks = 0;
                 ui32_prev_wheel_pwm_tick = 0;
                 ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
             } else {
