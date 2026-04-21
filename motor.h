@@ -177,6 +177,8 @@ void foc_pi_init(void);
 // Auto-sweep hooks. Only wired when FOC_AUTO_SWEEP=1 in motor.c; otherwise no-op.
 extern volatile uint8_t foc_sweep_step_num;
 void foc_auto_sweep_tick(uint8_t active);
+// Stage 6 Kp/Ki sweep (FOC_KP_SWEEP in motor.c). No-op when flag is 0.
+void foc_kp_sweep_tick(uint8_t active);
 #endif // USE_REAL_FOC
 
 extern int32_t debug_raw_id;
