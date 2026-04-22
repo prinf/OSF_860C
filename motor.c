@@ -606,6 +606,8 @@ static void foc_pi_reset(FOC_PI_t *pi) {
     // Uk at 840 when motor hit back-EMF speed cap, making the whole loop maxed-out and vulnerable
     // to overcurrent on any disturbance. Halving Ik_limit forces Kp·err to contribute the top 50%
     // of Uk when it's needed, preserving peak torque while bounding steady-state wind-up.
+    // 2026-04-22 Stage 6.5 attempt to un-halve (with BREAK Ik-drain) correlated with E01 on flash;
+    // reverted to keep motor working. Top-speed recovery deferred to a dedicated session.
     pi->Ik_limit_max =  (int32_t)FOC_PI_UK_LIMIT << (FOC_PI_SCALE - 1);
     pi->Ik_limit_min = -pi->Ik_limit_max;
     pi->Uk_limit_min = -(int32_t)FOC_PI_UK_LIMIT;
