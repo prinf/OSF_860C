@@ -30,11 +30,11 @@ Build with `build.sh` (Release, -Os). Flash via J-Link.
 
 | File | What |
 |------|------|
-| `main.h` | `USE_REAL_FOC`, `USE_FULL_FOC_OUTPUT` compile switches |
-| `motor.h` | `ui8_adc_battery_current_target` extern (rider-intent signal for BREAK), `irq1_max` extern. FOC-internal types (`FOC_PI_t`, motor-state enum, sweep hooks) now live entirely in `motor.c`. |
-| `motor.c` | PI infrastructure, inverse Park, SVPWM, FOC ISR path, motor state machine (IDLE/PRE_POSITION/CLOSED_LOOP/BREAK), PRE_POSITION alignment, Stage 5 BREAK handler, soft current clamp, R/Kp sweep diagnostic infrastructure behind compile flags |
-| `systick.c` | Skip `update_lead_angle()` under FOC, convert duty_cycle to iq_ref, dispatch to sweep ticks |
-| `ebike_app.c` | Display debug modes 10–21 via `foc_debug_value()` |
+| `main.h` | `USE_REAL_FOC` compile switch |
+| `motor.h` | `FOC_PI_t` struct, externs for PI_iq/PI_id/i16_iq_ref/i16_id_ref, `irq1_max` extern |
+| `motor.c` | PI infrastructure, inverse Park, SVPWM, FOC ISR path, PI init/reset, soft current clamp |
+| `systick.c` | Skip `update_lead_angle()`, convert duty_cycle to iq_ref, low-RPM iq_ref cap |
+| `ebike_app.c` | Display debug modes 10-14 repurposed for FOC variables |
 
 ## Control Loop Architecture
 
@@ -54,37 +54,21 @@ Existing code (runs regardless of FOC mode):
 6. Park transform: (Ialpha, Ibeta, θ) → (Id, Iq)
 
 FOC additions (after step 6):
-7. Stage 5 BREAK entry check + handler (before flush / PI) — see "Motor state machine" below
-8. Flush integrators when `iq_ref == 0 && id_ref == 0` (drains Ik smoothly; BREAK ramp arrives here at near-zero iq_ref)
-9. PI controller on Id: `foc_pi_anti_windup(id_ref=0, id_measured, &PI_id)` → Vd
-10. PI controller on Iq: `foc_pi_anti_windup(iq_ref, iq_measured, &PI_iq)` → Vq
-11. Soft current clamp: if Id²+Iq² > FOC_IQ_SOFT_LIMIT² (~20 A), zero output and reset integrators
-12. Stage 4 PRE_POSITION override: if `motor_state == PRE_POSITION`, replace Vd/Vq with aligned-axis Vd ramp
-13. Inverse Park: (Vd, Vq, θ + pll_step_feedforward) → (Valpha, Vbeta)
-14. SVPWM center-clamp: (Valpha, Vbeta) → 3 PWM compare values
-15. Write PHASE_U/V/W_TIMER_HW->CR1S
-16. Trigger shadow transfer (GCSS)
-17. Accumulate Id/Iq for display debug
+7. PI controller on Id: `foc_pi_anti_windup(id_ref=0, id_measured, &PI_id)` → Vd
+8. PI controller on Iq: `foc_pi_anti_windup(iq_ref, iq_measured, &PI_iq)` → Vq
+9. Soft current clamp: if Id²+Iq² > FOC_IQ_SOFT_LIMIT² (≈20A), zero Vd/Vq and reset both integrators
+10. Inverse Park: (Vd, Vq, θ₁) → (Valpha, Vbeta). θ₁ = θ₀ + pll_step is the angle that will be active when the new CR1S values take effect (~1 PWM cycle later); θ₀ is the angle used for Park. At 6000 ERPM the gap is ~7°.
+11. SVPWM center-clamp: (Valpha, Vbeta) → 3 PWM compare values
+12. Write PHASE_U/V/W_TIMER_HW->CR1S
+13. Trigger shadow transfer (GCSS)
+14. Accumulate Id/Iq for display debug
 
 ### Systick (1kHz)
 - `update_lead_angle()` skipped under FOC
 - `systick_security_checks()` runs (unchanged)
 - `update_duty_cycle()` runs (maintains duty_cycle for display, safety, ebike_app)
-- **FOC conversion:** `i16_iq_ref = ui16_g_duty_cycle >> 3` (capped at `FOC_IQ_REF_MAX`)
-- Dispatches `foc_auto_sweep_tick()` and `foc_kp_sweep_tick()` (no-ops unless respective compile flag is set)
-
-## Motor state machine
-
-Defined as `motor_state_t` enum in `motor.c`. Transitions happen in the CCU8 ISR.
-
-```
-IDLE ──motor_enable_pwm()──► PRE_POSITION ──alignment done──► CLOSED_LOOP ──release──► BREAK ──ramp done──► CLOSED_LOOP ──...──► (IDLE via motor_disable_pwm)
-                                                                                  ▲────rider re-engaged────┘
-```
-
-- **PRE_POSITION** (~150 ms): holds rotor on d-axis with ramped Vd = 0 → `FOC_ALIGN_VREF_MAX = 100`. At end, preloads `PI_id.Ik = foc_align_vref << Scale` so the first CLOSED_LOOP Uk_d matches the alignment voltage (smooth handoff). Soft-current clamp active during alignment.
-- **CLOSED_LOOP**: normal PI operation on Id and Iq. BREAK entry watched for rider release.
-- **BREAK**: entered when `ui8_adc_battery_current_target == 0` in CLOSED_LOOP with `iq_ref > 8`. Snapshots `iq_ref` at entry; linearly ramps `iq_ref → 0` over `FOC_BREAK_CYCLES` (3800 cycles ≈ 200 ms). PI keeps tracking the ramped setpoint. If rider re-engages mid-ramp, returns to CLOSED_LOOP with Ik retained. At ramp end, `iq_ref = 0` flush fires; back to CLOSED_LOOP for eventual IDLE via the assist logic's disable path.
+- **FOC conversion:** `i16_iq_ref = ui16_g_duty_cycle >> 3`, then clamped to `FOC_IQ_REF_MAX`
+- **Low-RPM cap:** below `FOC_LOW_ERPS_THRESHOLD` = 50 ERPS, iq_ref capped at `FOC_LOW_ERPS_IQ_MAX` = 600 (~3A), safe for standstill startup
 
 ## PI Controller
 
@@ -99,15 +83,12 @@ typedef struct {
 } FOC_PI_t;
 ```
 
-Shipping gains (empirical, Stage 6-validated, 2026-04-22):
-- `Kp = 500`, `Ki = 5`, `Scale_KpKi = 17`
-- Measured plant: R = 68 mΩ, L = 150 µH (estimate), Ts = 1/19000 s
-- Corresponds to effective ωc ≈ 25 rad/s (plant's real limit — dead-time + angle quantization + PWM delay)
-- Formula Kp would be ~30000 at ωc = 1500, but that thrashes the soft clamp on startup (verified by bench sweep)
-- Output limits: ±840 (MIDDLE_SVM_TABLE)
-- Integrator limits: ±840 << 16 = ±55 M (**halved** from formula — `Ik_limit_max = Uk_limit << (Scale-1)`). Prevents Ik-alone saturating Uk at 840 and causing regen E7 on release.
+Current gains in code (`motor.c` FOC defines block):
+- Kp = 2000, Ki = 10, Scale = 14 (rough bandwidth estimate ≈ 1 kHz — verify on bench before trusting)
+- Output limits: ±MIDDLE_SVM_TABLE (half of PWM_COUNTER_MAX)
+- Integrator limits: ±MIDDLE_SVM_TABLE << 14
 
-Anti-windup: **plain Ik-clamping** — Ik accumulates every cycle, clamped to `Ik_limit_*`. Simpler than conditional integration; avoids the stranded-Ik failure mode of conditional integration when the loop recovers from saturation.
+Anti-windup: conditional integration — integrator freezes when PI output is saturated.
 
 ## SVPWM Center-Clamp
 
@@ -129,8 +110,8 @@ At zero reference: all three phases = 840 (50% duty, zero differential voltage).
 | VADC hardware ISR | Immediate | ~1000 ADC | Hard PWM disable |
 | Phase peak (ISR1) | 19kHz | 2.8x nominal | Hard PWM disable |
 | IDC fast trip (ISR1) | 19kHz | 39A DC | Hard PWM disable |
-| ISR soft clamp (ISR1) | 19kHz | 30A dq-vector | Zero output + reset integrators |
-| Low-RPM iq_ref cap (systick) | 1kHz | 7.5A below 50 ERPS | Limits reference |
+| ISR soft clamp (ISR1) | 19kHz | Id²+Iq² > FOC_IQ_SOFT_LIMIT² (≈20A) | Zero Vd/Vq + reset both PI integrators |
+| Low-RPM iq_ref cap (systick) | 1kHz | < FOC_LOW_ERPS_THRESHOLD (50 ERPS) → FOC_LOW_ERPS_IQ_MAX ≈ 3A | Limits reference |
 | Phase RMS soft limit (systick) | 1kHz | 1.8x nominal | Ramps duty down → reduces iq_ref |
 | Battery current feedback (systick) | 1kHz | Configurable | Ramps duty down → reduces iq_ref |
 | Voltage cutoff (systick) | 1kHz | ~30V | Ramps duty to 0 |
@@ -141,49 +122,48 @@ All existing safety mechanisms remain active. FOC code runs AFTER all ISR1 safet
 
 ## Display Debug Modes
 
-Set via 860C display menu (byte 81 of config frame). Modes 10–21 defined in `foc_debug_value()` in `ebike_app.c`.
+Set via 860C display menu (byte 81 of config frame). Under FOC, the "FOC angle" field shows:
 
-**Display encoding quirk:** the 860C subtracts 128 from the raw byte and renders a negative signed result as a huge unsigned number (e.g. 4294967xxx). For modes 10/11/12/13/16/17/20, "display = 64" means decoded +64, not raw 64. See `reference_860c_display_encoding.md` in auto-memory for the full decode table.
+| Mode | Value | Meaning |
+|------|-------|---------|
+| 10 (default) | Iq | Torque current. Centered at 128 = zero. |
+| 11 | Id | Field current. Should stay near 128. |
+| 12 | Vq | PI_q output (voltage effort). Near 255 = saturated. |
+| 13 | Vd | PI_d output. Deviates from 128 during field weakening. |
+| 14 | ISR1 time | Execution time in 125ns ticks. Must stay below ~168 (=21us). |
 
-| Mode | Meaning | Encoding |
-|------|---------|----------|
-| 10 (default) | Iq measured | `(debug_iq >> 7) + 128` |
-| 11 | Id measured | `(debug_id >> 7) + 128` |
-| 12 | Vq (PI_iq.Uk) | Uk × 9953/65536 + 128 |
-| 13 | Vd (PI_id.Uk, or PRE_POSITION Vref) | same encoding |
-| 14 | ISR1 max time, µs (rolling) | raw — expect ~22–28 (budget 52) |
-| 15 | Motor state enum | raw (0=IDLE … 6=STOP) |
-| 16 | PI_iq.Ik (integrator) | Ik >> Scale × 9953/65536 + 128 |
-| 17 | PI_id.Ik | same encoding |
-| 18 | PRE_POSITION progress 0..255 | raw |
-| 19 | Rotor angle (high byte) | raw |
-| 20 | iq_ref | `(i16_iq_ref >> 5) + 128` |
-| 21 | PI saturation flags | bit0=Uq sat, bit1=Ud sat |
+The display applies a x1.4 ratio and labels it "degrees" — ignore the unit, read the raw number.
 
 ## Tuning
 
-Shipping gains in `motor.c`:
+Initial PI gains are conservative. To tune:
+
+1. **Bench test (wheel free):** Monitor Id/Iq via ucProbe or display modes 10/11
+2. **Increase Kp** if current response is sluggish (Id doesn't converge to zero quickly)
+3. **Increase Ki** if there's steady-state error (Id drifts from zero under load)
+4. **Watch mode 14** (ISR timing) — if it exceeds 168, the gains or code are too heavy
+5. **Watch for oscillation** — audible whine or display values oscillating = Kp too high
+
+Gains are defined in `motor.c` (FOC defines block):
 ```c
-#define FOC_PI_KP       500   // proportional
-#define FOC_PI_KI       5     // integral (5× faster than strict pole-zero @ ωc=25, compromise)
-#define FOC_PI_SCALE    17    // output = (Kp*error + Ik) >> Scale
+#define FOC_PI_KP       2000  // proportional
+#define FOC_PI_KI       10    // integral
+#define FOC_PI_SCALE    14    // output = (Kp*error + Ik) >> Scale
 ```
-
-Before changing these, read:
-- `docs/real_foc_status.md` "Measured plant constants" — the formula gains do *not* apply here.
-- `motor.c` comment block above `FOC_PI_KP` — explains the 60× gap vs AP32370 formula.
-
-For diagnostic re-tuning, two compile flags are in place:
-- `FOC_R_SWEEP` — Vd sweep during held PRE_POSITION for in-situ R measurement (reads Mode 11 Id at each Vd step). Step number on km/h field.
-- `FOC_KP_SWEEP` — cycles PI gains through a (Kp, Ki) table at 1 kHz while CLOSED_LOOP runs. Step number on km/h field. Used to find plant's tolerable bandwidth.
-
-Both OFF in production. Enable in `motor.c`, rebuild, run bench procedure (see `real_foc_status.md`), read debug modes, disable, rebuild.
 
 ## What's NOT Implemented Yet
 
-- **Field weakening (Stage 7):** Negative `id_ref` scheduled on ERPS to partially cancel rotor flux and extend top speed. Primary path to close the pre-FOC top-speed gap. Currently `id_ref = 0` always.
-- **Active Ik drain in BREAK:** Would eliminate the small jerk at release end (Ik-snap). Attempted and reverted after E01 correlation; mechanism never confirmed. Retry with int32 math (avoid libgcc int64 linkage) is viable.
-- **L measurement in-situ:** Replace the 150 µH forum estimate with a step-response measurement.
-- **Dead-time compensation:** ~2 V feed-forward on phase voltages. Would linearize the low-duty region and allow higher Kp without soft-clamp thrash.
-- **Per-axis PI tuning:** Both PI_id and PI_iq share gains. Iq could run hotter.
-- **dq cross-decoupling** (AP32370 §2.3.5 / v1.6 Figure 14): feed-forward of ωL·Id into Vq and ωL·Iq into Vd. Matters at high speed under load.
+- **Field weakening (Phase 5):** Negative Id injection when PI_q saturates. Currently Id_ref is always 0.
+- **Per-axis PI tuning:** Both PI_id and PI_iq use the same gains. Iq could benefit from higher bandwidth.
+- **Direct Iq reference:** Currently Iq_ref is derived from duty_cycle (which comes from ebike_app's battery current target). A direct current-mode reference would be cleaner.
+
+## Bench verification after changes
+
+After modifying any FOC code path, re-verify on the bench:
+
+1. Flash with `USE_REAL_FOC=1` and `USE_FULL_FOC_OUTPUT=1` (both in `main.h`).
+2. **Display mode 14** (ISR1 execution time): must stay ≤ 168 (≈ 21 µs). That's the hard ISR1 budget.
+3. **Display modes 10/11** (Iq/Id): with pedal load, Iq should respond; Id should stay near 128 (zero) across the full speed range. A persistent Id offset usually means the θ₀/θ₁ or `FOC_ANGLE_OFFSET` is wrong.
+4. **Free-spinning, no load, over full RPM range:** with the Park/inverse-Park angle split in place, `irq1_max` (mode 14 peak) must not grow vs. baseline, and Id should stay *closer* to 0 at high RPM than before the change.
+5. Scope the phase currents (see `Oscilloscope_Record` CSVs in the repo for reference) — waveforms should remain sinusoidal and center-clamp should be unchanged.
+6. Road test: at the top of the RPM range, confirm no audible whine / no oscillation on modes 10/11, and `irq1_max` stays well below 168.
