@@ -1,6 +1,6 @@
 # TSDZ8 OSF - Technical Notes from Endless Sphere Thread
 ## Source: https://endless-sphere.com/sphere/threads/tsdz8-osf-open-source-firmware.126904/
-## Scraped: 2026-04-19 (54 pages, ~1334 posts)
+## Scraped: 2026-03-16 (52 pages, ~1300 posts)
 
 ---
 
@@ -33,23 +33,16 @@
   - **ebikestuff.eu**: measured 160 (no load) to 450 (max load)
   - **alioi11**: measured 197-202 (no load rotating), up to ~410 at 80kg
   - **Bubbels**: exceeded 500, reaching ~511-512 under hard pedaling
-  - **bingo5**: idle ~430, full load ~463 — very narrow range, sensor likely degraded; disabling "Calibrated" setting made motor work again — **bingo5**
 - Torque sensor responds nearly instantly on TSDZ8 (vs slower on TSDZ2) — **katana1234**
 - Original Tongsheng firmware appears to apply heavy filtering (3-5 seconds to return to zero) — **katana1234**
-- Torque sensor susceptible to corrosion on contacts from water ingress during idle storage; condensation on magnetic hall sensor contacts. Recommend annual motor disassembly for cleaning/regreasing, or dry storage — **charakaSamawry**
 
 ### Current / Power Limits
 - Default firmware: 23A — **prozyc**, **mstrens**
 - EKD01 power display reads 25-30% higher than actual (ammeter verified) — **prozyc**
 - At 48V: 54V × 23A = 1242W peak — **mstrens**
 - 860C display originally limited to 22A / 1000W; mbrusa updated to allow 1500W / 24A — **ebikestuff.eu**
-- 860C display firmware v13: 1500W / 24A (up from 22A/1000W). mstrens GitHub 860C version older, still limited to 22A/1000W — **bingo5**
 - BMS readings showed up to 24A — **ebikestuff.eu**
 - Battery current measurement was reading 6.25% higher than actual — **HazzaHodgson** (recalibrated ADC)
-- v0.2.x firmware limits: 23A battery current, ~31A overcurrent threshold, 30A phase limit — **prinf**
-- **prozyc** running higher amperage firmware for 1400W on 860C + TSDZ8; motor temp measured via BME280/ESP32 sensor, max ~40°C (Norway climate) — **prozyc**
-- 860C v13 graphic bug: displays 1360W as "60" (digits above 1300W overflow) — **prozyc**
-- Idea: cadence-dependent current scaling (23A base → 24A at 40+ cadence → 30A at 100 cadence) to protect nylon gear at low cadence while allowing higher performance — **prinf**
 
 ---
 
@@ -74,8 +67,6 @@
   - Sum = "base lead angle", calculated at high frequency
   - Correction based on minimizing Id (unproductive current): -5 to +5 degrees (or -10 to +10), adapted slowly — **mstrens**
 - FOC multiplier no longer used in v0.2.x — **mstrens**
-- **prinf** lead angle optimization (merged v0.2.3+): adjusted base lead angle table to fitted arctan curve extended to 5500 RPM with reduced step size to prevent oscillation and tighter deadband. Coast Brake ADC values 10-14, targeting Id correction near zero. Result: more PWM headroom at high cadence (previously hit 100% around cadence 90) — **prinf**
-- "FOC multiplier" is a misnomer — it calculates lead angle from DC current and phase current. Main branch uses only DC current. test6_with_pll version uses RPM lookup table plus current ratio, with Id regulation running below PWM frequency for FOC-like behavior — **mstrens**
 
 ### Field Weakening
 - Original logic: FW only when duty cycle = 100%
@@ -83,7 +74,6 @@
   - FW offset ramps up if duty >= ~92%
   - FW offset ramps down slowly if duty <= ~88%
   - Removed guard that disabled FW under throttle
-- **prinf** FW rework (merged v0.2.3+): replaced hall counter offset approach with simpler method — when display-enabled, targets PWM ~98% by gradually extending lead angle. Wheel-in-air testing adds ~10% top speed. Safety cap at 45° lead angle with slow ramps — **prinf**
 
 ### Current Measurement & Regulation
 - Current fluctuates at 6x the electrical rotation frequency — **mstrens** (confirmed with oscilloscope on battery-motor shunt)
@@ -120,7 +110,6 @@
 ### Compatible Displays
 - **VLCD5**: original protocol, most tested
 - **860C**: requires mbrusa firmware (v20.1C.5-1), Bafang UART version only — **Bubbels**
-- **850C**: New 850C displays no longer recommended — hardware changes often cause OSF loading failure and brick the display. Older units may still work — **ebikestuff.eu**
 - **SW102**: works with 860C firmware branch — **ebikestuff.eu** confirmed working
 - **EKD01**: supported in v0.1.20+, some display inaccuracies (power reads 25-30% high, voltage averaging lag) — **E-HP**
 - **XH18**: tested by prozyc, works
@@ -168,10 +157,9 @@
 | E06 | Overtemperature |
 | E07 | Battery overcurrent |
 | E08 | Speed sensor error |
-| E09 | EEPROM write error / Motor check (shared). Can trigger from ADC offset misconfiguration when pedaling lightly — **prashant**, **mstrens** suggests increasing ADC offset |
+| E09 | EEPROM write error / Motor check (shared) |
 
 - **mstrens**: Error codes differ from VLCD5 manual meanings
-- v0.2.3+: E03 cadence sensor error now auto-clears when fault condition resolves (no manual display reboot required) — **prinf**
 - XH18 display maps differently (E06 blinking = E01, E03 blinking = E05, etc.)
 - v0.2.x added per-phase overcurrent checks (3 shunt currents) generating E07 — **mstrens**
 - Overcurrent delay parameter: value × 25ms tolerance window; 0 = disabled — **mstrens**
@@ -204,10 +192,6 @@
 - Requires USB-to-UART + buck converter (30V+ needed to power display) — **HazzaHodgson**
 - J-Link V9 UART mode possible but unreliable — **HazzaHodgson**
 - Pin connections: RX-TX, TX-RX, GND-GND, 5V-5V (through buck converter from 30V+)
-- 860C USB port only powers external devices, does NOT power display itself — **bingo5**
-- DIY USB-TTL adapter works; stable power supply is critical — **bingo5**
-- **ebikestuff.eu** sells USB programming kit as EU option — **dameri**
-- Pre-made bootloaders available from Eco Cycles (relaunched) — **dameri**
 
 ---
 
@@ -251,9 +235,6 @@
 | **phobos** | Motor control knowledge, FOC parameter advice |
 | **alioi11** | Torque sensor curve measurements/calibration data |
 | **Bubbels** | Tester, confirmed chip erase fix for jerking |
-| **prinf** | Developer, lead angle arctan table, field weakening rework, E03 auto-clear, standstill assist fix, cadence-dependent current scaling idea. Software dev using AI assistance. Fork: prinf/OSF_860C |
-| **whatever2** | Tester, v0.2.x field reports (throttle speed, standstill assist) |
-| **bingo5** | Tester, torque sensor degradation case study, 860C flashing experience |
 
 ---
 
@@ -267,7 +248,6 @@
 - Assist modes: Cadence, Torque, Power, Hybrid (max of power and torque)
 - Walk assist and throttle require explicit enable in config
 - Current firmware (test6_with_pll branch): automatic lead angle, PLL rotor position, per-phase overcurrent protection
-- **prinf** fork integrated into mstrens main via pull requests (v0.2.3–v0.2.4) — **mstrens**, **prinf**
 
 ---
 
@@ -277,24 +257,3 @@
 - Original Tongsheng firmware: noticeably more powerful, higher efficiency — **ebikestuff.eu**
 - Gap believed to be primarily in lead angle optimization — **mstrens**
 - v0.2.x (test6_with_pll) aims to close this gap with automatic lead angle — **mstrens**
-- **whatever2** first ride report upgrading from v1.35: throttle now reaches 72 km/h (was 65 km/h). Clicking/crackling noise above 750W. No temperature sensor or thermal limiting in OSF — **prinf** confirmed no temp sensor, no thermal limiting
-
----
-
-## 11. Version History (860C branch, test6_with_pll)
-
-| Version | Date | Key Changes |
-|---------|------|-------------|
-| v0.2.1 | ~Feb 2026 | E09 error reports from ADC offset issues — **prashant** |
-| v0.2.3 | ~Apr 2026 | Merged prinf changes: lead angle arctan table, field weakening rework, E03 auto-clear — **mstrens** |
-| v0.2.4 | Apr 17, 2026 | Standstill assist fix from prinf, removed redundant 1200W safety limit. Hex: `OSF_TSDZ8_860C_SPIDER_3_V00_02.04.hex` — **mstrens**, **prinf** |
-
----
-
-## 12. FOC Implementation Details (from stancecoke/larsb/mstrens discussion, Apr 2026)
-
-- OSF uses Clarke and Park transformations to maintain Id=zero, achieving FOC-equivalent results — **stancecoke**
-- Implementation uses lookup tables instead of classical inverse Park/SVM calculations — **stancecoke**
-- History: approach originates from Kunteng firmware, constrained by single-phase current sensor on STM8 processor — **stancecoke**
-- Shane Colton's paper referenced for theoretical advance angle calculation from current/speed/motor parameters — **stancecoke**
-- Hall angle adjustments (0-30°) affect efficiency/torque, diminishing returns beyond — **larsb**

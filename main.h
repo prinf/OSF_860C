@@ -78,15 +78,8 @@
 // Normal positionning means that extrapolation is based on each pattern change and on speed on last 360°
 
 #define DYNAMIC_LEAD_ANGLE      (0)   // (0) no dynamic
-                                      // (1) dynamic based on Id and a PID + optimiser
-                                      // (2) dynamic based on Idc and a optimiser (= esc)
-
-#define USE_REAL_FOC            (1)   // (0) existing lead-angle system
-                                      // (1) real FOC: PI controllers on Id/Iq at 19kHz, inverse Park + SVPWM
-
-#define USE_FULL_FOC_OUTPUT     (1)   // (requires USE_REAL_FOC=1)
-                                      // (0) minimal FOC: PI controls amplitude, old SVM LUT for direction
-                                      // (1) full FOC: inverse Park + inverse Clarke SVPWM, 3 independent PWM duties
+                                      // (1) dynamic based on Id and a PID + optimiser 
+                                      // (2) dynamic based on Idc and a optimiser (= esc) 
 
 #define USE_INT_LUT (1)      // (0) use unsigned LUT for sinus
                             // (1) use signed

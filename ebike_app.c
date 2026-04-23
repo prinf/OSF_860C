@@ -2429,75 +2429,6 @@ static void communications_controller(void)
 }
 
 
-#if USE_REAL_FOC
-// 128/840 ≈ 9953/65536 — avoids a software divide on Cortex-M0 when packing Uk-scale values into ±128.
-#define FOC_SCALE_UK_Q16  9953
-
-// Pack a FOC debug value for TX[18]. Modes 10–21 mirror motor_debug_mode_t on the display side.
-// Signed modes (10,11,12,13,16,17,20) → (clamped signed) + 128; unsigned modes → raw 0..255.
-// Modes 15 and 18 are stubbed until Stage 2 (state enum) and Stage 4 (PRE_POSITION) of the FOC plan.
-static uint8_t foc_debug_value(uint8_t mode) {
-	int32_t val;
-	switch (mode) {
-		case 11: // Id measured
-			val = (debug_id >> 7) + 128;
-			break;
-		case 12: // Vq (PI_iq output)
-			val = ((PI_iq.Uk * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
-			break;
-		case 13: { // Vd: PI_id.Uk in CLOSED_LOOP, or the applied ramp Vd during PRE_POSITION
-			int32_t vd;
-			if (motor_state == MOTOR_STATE_PRE_POSITION) {
-				extern volatile int16_t foc_align_vref;
-				vd = (int32_t)foc_align_vref;
-			} else {
-				vd = PI_id.Uk;
-			}
-			val = ((vd * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
-			break;
-		}
-		case 14: { // ISR1 max time in us (rolling max, resets each display frame)
-			uint16_t t = irq1_max;
-			irq1_max = 0;
-			val = t;
-			break;
-		}
-		case 15: // Motor state enum (motor.h: motor_state_t)
-			val = (uint8_t)motor_state;
-			break;
-		case 16: { // PI_iq.Ik — same V-scale as Uk after >> Scale_KpKi
-			int32_t uk_eq = PI_iq.Ik >> PI_iq.Scale_KpKi;
-			val = ((uk_eq * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
-			break;
-		}
-		case 17: { // PI_id.Ik
-			int32_t uk_eq = PI_id.Ik >> PI_id.Scale_KpKi;
-			val = ((uk_eq * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
-			break;
-		}
-		case 18: // Alignment progress 0..255 during PRE_POSITION (motor.c: foc_align_progress)
-			val = foc_align_progress;
-			break;
-		case 19: // Rotor electrical angle Q8.8 → 0..255 over one electrical rev
-			val = (uint32_t)debug_angle >> 8;
-			break;
-		case 20: // iq_ref; range ±FOC_IQ_REF_MAX (~3500) → >>5 fits ±109
-			val = (i16_iq_ref >> 5) + 128;
-			break;
-		case 21: // PWM saturation: bit0=Uq sat, bit1=Ud sat
-			val = (PI_iq.Uk_limit_status ? 1 : 0) | (PI_id.Uk_limit_status ? 2 : 0);
-			break;
-		default: // mode 10: Iq measured
-			val = (debug_iq >> 7) + 128;
-			break;
-	}
-	if (val < 0)   val = 0;
-	if (val > 255) val = 255;
-	return (uint8_t)val;
-}
-#endif // USE_REAL_FOC
-
-
 static void communications_process_packages(uint8_t ui8_frame_type)
 {
 	uint8_t ui8_temp;
@@ -2611,15 +2542,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// send battery_current_x5
 		ui8_tx_buffer[5] = ui8_battery_current_filtered_x5;
 
-		// wheel speed (overridden by FOC auto-sweep step number when sweep is active)
-		{
-			uint16_t ui16_tx_speed_x10 = ui16_wheel_speed_x10;
-			if (foc_sweep_step_num != 0) {
-				ui16_tx_speed_x10 = (uint16_t)foc_sweep_step_num * 10;  // step 11 → 11.0 on display
-			}
-			ui8_tx_buffer[6] = (uint8_t) (ui16_tx_speed_x10 & 0xff);
-			ui8_tx_buffer[7] = ((uint8_t) (ui16_tx_speed_x10 >> 8)) & 0x07;
-		}
+		// wheel speed
+		ui8_tx_buffer[6] = (uint8_t) (ui16_wheel_speed_x10 & 0xff);
+		ui8_tx_buffer[7] = ((uint8_t) (ui16_wheel_speed_x10 >> 8)) & 0x07;
 
 		// brake state
 		ui8_tx_buffer[8] = (ui8_brake_state & 1);
@@ -2664,19 +2589,15 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_tx_buffer[16] = (uint8_t) (ui16_motor_speed_erps & 0xff);
 		ui8_tx_buffer[17] = (uint8_t) (ui16_motor_speed_erps >> 8);
 		
-		// FOC angle / debug display
-#if USE_REAL_FOC
-		// Modes 10–21; see foc_debug_value() above.
-		ui8_tx_buffer[18] = foc_debug_value(ui8_lead_angle_to_display);
-#else
+		// FOC angle
 		//ui8_tx_buffer[18] = (uint8_t)(ui16_lead_total_q8_8 >> 8);
 		// modified by mstrens to allow to select the lead angle to display
 		//ui8_lead_angle_to_display = 0; // select the lead angle to transmit to the display
-                                       // 10 = total lead angle,
+                                       // 10 = total lead angle, 
 									   // 11 =  part of base lead angle depending on rpm
 									   // 12 =  part of base lead angle depending on current
 									   // 13 = base lead angle (sum of 2 parts)
-									   // 14 = correction based on Id
+									   // 14 = correction based on Id 
 			uint8_t ui8_lead_angle_temp;
 			switch (ui8_lead_angle_to_display) {
 			case 11:
@@ -2693,17 +2614,16 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 				break;
 			default :
 				ui8_lead_angle_temp = (uint8_t)(ui16_lead_total_q8_8 >> 8);
-				break;
+				break;		
 		}
-		if (ui8_lead_angle_temp < 128) {
+		if (ui8_lead_angle_temp < 128) { 
 			ui8_tx_buffer[18] = ui8_lead_angle_temp;  // use when positive displayed values will be 0, 1, 2, 4, 5, 7
 		} else {
 			// Display apply a ratio *14/10; it can't display more than 255 (uint8) ,nor negative figures.
 			// here we want that e.g. 255 (=-1,4°) becomes 201, 254 (-2,8°) becomes 203 ; 253=>204, ...; so the 2 of 2xx replaces the sign
 			// so negative values will becomes 201, 203, 204, 205, 207
-			ui8_tx_buffer[18] = (2000U/14 + 1 + 256U) - ui8_lead_angle_temp;
+			ui8_tx_buffer[18] = (2000U/14 + 1 + 256U) - ui8_lead_angle_temp; 
 		}
-#endif
 
 		// system state
 		ui8_tx_buffer[19] = ui8_m_system_state;
