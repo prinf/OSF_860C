@@ -182,6 +182,19 @@ extern volatile int16_t i16_id_ref;
 // Rising-edge kick clears cogging dead-zone on throttle onset.
 #define FOC_IQ_REF_STARTUP_KICK   200
 
+// V2: fast battery-current envelope (EBiCS pattern). Integrating limiter in systick @1 kHz
+// that scales the iq_ref target back while filtered battery current (64-PWM MA, ~3.4 ms)
+// exceeds ui8_adc_battery_current_max. Down 35/ms → full-scale cut in ~100 ms; recovery
+// 7/ms matches the normal up-ramp. The 25 ms ebike_app loop and hard trips stay as backstops.
+#define FOC_IQ_BATT_ENV_DOWN_STEP 35
+#define FOC_IQ_BATT_ENV_UP_STEP   7
+
+// V2: 65536 / ui16_adc_voltage, recomputed once per ms in systick (M0 has no divider).
+// Used by the ISR feed-forward terms (BEMF, dq decoupling) to convert volts → Uk counts.
+extern volatile uint16_t ui16_foc_inv_adc_q16;
+// V2 telemetry: count of over-current soft-envelope events (iq_ref killed in ISR).
+extern volatile uint16_t foc_soft_clamp_cnt;
+
 void foc_pi_init(void);
 
 // Auto-sweep hooks. Only wired when FOC_AUTO_SWEEP=1 in motor.c; otherwise no-op.

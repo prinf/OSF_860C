@@ -60,6 +60,9 @@ volatile uint8_t ui8_controller_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYC
 // Declared at file scope (computed by update_duty_cycle, also read by SysTick_Handler's iq_ref ramp).
 uint16_t ui16_controller_duty_cycle_ramp_up_step = 0;
 uint16_t ui16_controller_duty_cycle_ramp_down_step = 0;
+// V2: 65536/ui16_adc_voltage for ISR feed-forward scaling; refreshed @1 kHz below.
+// Init for ~48 V (adc≈555) so the first ms after boot has a sane value.
+volatile uint16_t ui16_foc_inv_adc_q16 = 118;
 
 // voltage check
 volatile uint16_t ui16_adc_voltage_cut_off = 300*100/BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000; // 30Volt default value =  300*100/87 in TSDZ2
@@ -297,11 +300,31 @@ void SysTick_Handler(void) {
     // No-op unless FOC_AUTO_SWEEP is compiled in.
     foc_auto_sweep_tick(ui8_motor_enabled);
     foc_kp_sweep_tick(ui8_motor_enabled);
+    // V2: refresh 1/Vdc for the ISR feed-forward scaling (one software divide per ms here
+    // instead of three per 19 kHz ISR — Cortex-M0 has no hardware divider).
+    {
+        uint16_t adc_v = ui16_adc_voltage;
+        if (adc_v < 300) adc_v = 300; // guard: don't inflate feed-forward below ~26 V / at init
+        ui16_foc_inv_adc_q16 = (uint16_t)(65536u / adc_v);
+    }
     // Rider-intent iq_ref. Prior duty>>3 path railed to FOC_IQ_REF_MAX on bench no-load
     // because update_duty_cycle()'s battery-current gate can't close on a freewheeling rotor.
     int16_t i16_iq_ref_target = (int16_t)(((int32_t)ui8_adc_battery_current_target * FOC_IQ_REF_MAX)
                                           / ui8_adc_battery_current_max);
     if (i16_iq_ref_target > FOC_IQ_REF_MAX) i16_iq_ref_target = FOC_IQ_REF_MAX;
+    // V2: fast battery-current envelope (EBiCS pattern) — integrating limiter that pulls
+    // the torque request down while measured battery current exceeds the configured max.
+    // This is the fast (1 kHz, ~3.4 ms measurement) enforcement the FOC path lacked; the
+    // 25 ms ebike_app target and the hard trips remain as backstops.
+    static int16_t i16_iq_batt_envelope = FOC_IQ_REF_MAX;
+    if (ui8_adc_battery_current_filtered > ui8_adc_battery_current_max) {
+        i16_iq_batt_envelope -= FOC_IQ_BATT_ENV_DOWN_STEP;
+        if (i16_iq_batt_envelope < 0) i16_iq_batt_envelope = 0;
+    } else if (i16_iq_batt_envelope < FOC_IQ_REF_MAX) {
+        i16_iq_batt_envelope += FOC_IQ_BATT_ENV_UP_STEP;
+        if (i16_iq_batt_envelope > FOC_IQ_REF_MAX) i16_iq_batt_envelope = FOC_IQ_REF_MAX;
+    }
+    if (i16_iq_ref_target > i16_iq_batt_envelope) i16_iq_ref_target = i16_iq_batt_envelope;
     static uint8_t prev_battery_current_target = 0;
     if (prev_battery_current_target == 0 && ui8_adc_battery_current_target > 0
         && i16_iq_ref < FOC_IQ_REF_STARTUP_KICK) {

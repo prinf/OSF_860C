@@ -2487,6 +2487,9 @@ static uint8_t foc_debug_value(uint8_t mode) {
 		case 21: // PWM saturation: bit0=Uq sat, bit1=Ud sat
 			val = (PI_iq.Uk_limit_status ? 1 : 0) | (PI_id.Uk_limit_status ? 2 : 0);
 			break;
+		case 22: // V2: over-current soft-envelope events (iq_ref killed in ISR), low byte
+			val = (int32_t)(foc_soft_clamp_cnt & 0xFF);
+			break;
 		default: // mode 10: Iq measured
 			val = (debug_iq >> 7) + 128;
 			break;
