@@ -150,29 +150,6 @@ static const int16_t i16_LUT_SINUS[256] = {
     795,793,791,789,786,784,782,780,778,776,775,773,772,771,770,770
 };
 
-/*
-// table generated with sin(x) scaled to -800/+800 to avoid being to close of the limits (-840/+840 for 19 kHz)
-// first value in the table is for x = 90° (to be similar to TSDZ2)
-static const int16_t i16_LUT_SINUS[256] = {
-    800,800,799,798,796,794,791,788,785,781,776,771,766,760,753,746,
-    739,731,723,715,706,696,686,676,665,654,643,631,618,606,593,579,
-    566,552,537,523,508,492,477,461,444,428,411,394,377,360,342,324,
-    306,288,270,251,232,213,194,175,156,137,117,98,78,59,39,20,
-    0,-20,-39,-59,-78,-98,-117,-137,-156,-175,-194,-213,-232,-251,-270,-288,
-    -306,-324,-342,-360,-377,-394,-411,-428,-444,-461,-477,-492,-508,-523,-537,-552,
-    -566,-579,-593,-606,-618,-631,-643,-654,-665,-676,-686,-696,-706,-715,-723,-731,
-    -739,-746,-753,-760,-766,-771,-776,-781,-785,-788,-791,-794,-796,-798,-799,-800,
-    -800,-800,-799,-798,-796,-794,-791,-788,-785,-781,-776,-771,-766,-760,-753,-746,
-    -739,-731,-723,-715,-706,-696,-686,-676,-665,-654,-643,-631,-618,-606,-593,-579,
-    -566,-552,-537,-523,-508,-492,-477,-461,-444,-428,-411,-394,-377,-360,-342,-324,
-    -306,-288,-270,-251,-232,-213,-194,-175,-156,-137,-117,-98,-78,-59,-39,-20,
-    0,20,39,59,78,98,117,137,156,175,194,213,232,251,270,288,
-    306,324,342,360,377,394,411,428,444,461,477,492,508,523,537,552,
-    566,579,593,606,618,631,643,654,665,676,686,696,706,715,723,731,
-    739,746,753,760,766,771,776,781,785,788,791,794,796,798,799,800
-};
-*/
-
 // this table says which phases are best read by ADC to have a larger window at mid point
 // 1 = phase U and V ; 2 = phase U and W ; 3 = phase V and W
 // this table is specific for lut sinus with sin(x) + 1/6 sin(3x)
@@ -294,6 +271,8 @@ volatile uint32_t ui32_Imotor_rms_2_filt = 0;
 volatile bool fault_phase_current_peak = false;
 volatile bool fault_idc_fast = false;
 
+volatile motor_state_t motor_state = MOTOR_STATE_IDLE;
+
 // check which permutation are valid
 uint8_t debug_permutation = 0; // this field was used to test (with ucProbe) different permutation of I1,I2,I3 with IU, Iv,IW
                             // using this requires to uncomment some lines in ISR1
@@ -337,6 +316,193 @@ int32_t debug_raw_id = 0;
 int32_t debug_raw_iq = 0;
 int32_t debug_i32_Iu1 = 0;
 int32_t debug_i32_Iv1 = 0;
+
+#if USE_REAL_FOC
+// FOC_PI_t defined in motor.h
+
+FOC_PI_t PI_iq;
+FOC_PI_t PI_id;
+
+volatile int16_t i16_iq_ref = 0;
+volatile int16_t i16_id_ref = 0;
+
+// Second empirical halving 2026-04-22: OFFSET sweep confirmed FOC_ANGLE_OFFSET=120 is near-optimal
+// (Id across 116..128 all within noise of zero), so the 2 Hz limit cycle at Kp=1000/Ki=10 must be
+// PI gain too high for the actual plant, not angle miscalibration. Kp and Ki both halved again.
+// If jerks disappear at this setting, we know PI tuning was the issue; can tune back up carefully.
+// If they persist, tuning isn't the cause — next look at hall calibration / current noise.
+// Original: Kp=2000, Ki=10 (hex 2329). After first halving: Kp=1000, Ki=10 (2026-04-21).
+#define FOC_PI_KP       500
+#define FOC_PI_KI       5
+// Scale raised 14 → 16 (÷4) then → 17 (÷8) — "good sound" when PI backs off during coast suggests
+// loop was still over-commanding. Slower PI = less torque ripple at cost of slower response.
+#define FOC_PI_SCALE    17
+#define FOC_PI_UK_LIMIT MIDDLE_SVM_TABLE
+
+// d-q axis alignment offset in Q8.8 upper-byte units (32 = 45°, 64 = 90°, 128 = 180°).
+// 2026-04-21 sweep {96,112,120,128,136,144,160} with Vq=200 open-loop:
+//   step 11 (OFFSET 96)  → Id negative
+//   step 13 (OFFSET 120) → Id ≈ 0, noise flips sign occasionally → zero-crossing region
+//   step 14 (OFFSET 128) → Id small positive (~0–10 display units)
+//   step 17 (OFFSET 160) → Id clearly positive
+// Tried OFFSET=128 in closed loop → got dramatically jerkier than at 120.
+// True optimum is between 120 and 128, sweep step (8) was too coarse. Reverted to 120
+// as the known less-bad baseline. To fine-tune, try 124 next.
+#define FOC_ANGLE_OFFSET 120
+// soft current magnitude clamp (squared, compile-time derived from FOC_IQ_SOFT_LIMIT in motor.h)
+#define FOC_IQ_SOFT_LIMIT_SQ  ((int32_t)FOC_IQ_SOFT_LIMIT * FOC_IQ_SOFT_LIMIT)
+
+// ---- Pre-position (Stage 4) ----
+// On motor_enable_pwm the state machine enters MOTOR_STATE_PRE_POSITION. For ~150 ms we
+// apply Vd = ramped foc_align_vref, Vq = 0 through the existing inverse-Park path (so the
+// stator voltage vector aligns with the d-axis direction the PLL/halls currently report).
+// The rotor physically swings to that direction. At handoff we preload PI_id.Ik so the
+// closed-loop PI's first Uk_d equals the Vd we were applying → no Vd/Vq step on transition.
+// This addresses the ±30° hall uncertainty that caused startup jerks.
+// Bring-up diagnostic (Stage 4.5): extend PRE_POSITION alignment to ~3 s and block the
+// CLOSED_LOOP handoff so the user can read steady-state Id/Iq on the display to verify
+// d-axis calibration. Revert to 0 after diagnostic.
+#define FOC_DIAG_HOLD_ALIGN 0
+
+#if FOC_DIAG_HOLD_ALIGN
+#define FOC_ALIGN_CYCLES_TOTAL  60000u  // ~3.2 s @ 19 kHz, fits u16
+#else
+#define FOC_ALIGN_CYCLES_TOTAL  2850    // ~150 ms @ 19 kHz PWM
+#endif
+#define FOC_ALIGN_RAMP_DIV      10     // Vref reaches FOC_ALIGN_VREF_MAX at cycle RAMP_DIV*VREF_MAX
+#define FOC_ALIGN_VREF_MAX      100    // ≈ 12% of FOC_PI_UK_LIMIT → ~10% Vdc
+
+static volatile uint16_t foc_align_cycle_cnt = 0;
+volatile int16_t         foc_align_vref = 0;  // non-static so ebike_app.c mode-13 path can extern it
+volatile uint8_t         foc_align_progress = 0;  // 0..255, exported for mode 18 telemetry
+
+// ---- Stage 5: BREAK state ----
+// Linear ramp of iq_ref from its value at release down to 0, over FOC_BREAK_CYCLES
+// PWM ticks. PI stays in full control — no setpoint step, no wind-up, no E7 on release.
+// Pattern from docs/foc_research/09_ap32370_v16_delta.md §3 (Infineon v1.6 FOC_CLOSED_LOOP_BREAK).
+#define FOC_BREAK_CYCLES  3800u   // ~200 ms @ 19 kHz, fits u16
+#define FOC_BREAK_ENTRY_IQ_MIN  8 // skip BREAK if iq_ref already below this (nothing to unwind)
+static volatile uint16_t foc_break_cycle    = 0;
+static volatile int16_t  foc_break_iq_start = 0;
+
+// Bench-test override: bypass PI, drive a fixed Vq to prove the output stage independently of the
+// current loop. Set to 1 only for bench validation; must be 0 on the road.
+#define FOC_OPEN_LOOP_TEST 0
+// Open-loop test Vq in PI-Uk units. ±MIDDLE_SVM_TABLE (840) is max.
+// Only used when FOC_AUTO_SWEEP=0; otherwise overridden by sweep table entries.
+#define FOC_TEST_VQ        200
+
+// Bring-up override: disable PI_d (force Vd=0), run Iq-only closed loop.
+// Diagnosis: Mode-13 readings show PI_d saturated at +803 → V vector points into +d instead of +q.
+// With this set, PI_id is not called and Vd is forced 0; only PI_iq drives Vq.
+// Re-enabled now that FOC_PI_SCALE is 16 (PI_d integrator winds 4× slower, should avoid saturation).
+#define FOC_DISABLE_PI_D   0
+
+// Auto-sweep: walks a table of (Vq, OFFSET) configurations while motor is enabled.
+// Requires FOC_OPEN_LOOP_TEST=1. The current step number is exposed via foc_sweep_step_num
+// and surfaced on the 860C display as "speed" (step 11 → 11.0 km/h).
+#define FOC_AUTO_SWEEP     0
+#define FOC_SWEEP_ON_MS    2000
+#define FOC_SWEEP_GAP_MS   700
+
+#if FOC_AUTO_SWEEP && !FOC_OPEN_LOOP_TEST
+#error "FOC_AUTO_SWEEP requires FOC_OPEN_LOOP_TEST=1"
+#endif
+
+#if FOC_AUTO_SWEEP
+typedef struct {
+    int16_t  test_vq;
+    uint8_t  angle_offset;  // Q8.8 upper byte (32=45°, 64=90°, 128=180°)
+} foc_sweep_step_t;
+
+static const foc_sweep_step_t foc_sweep_table[] = {
+    // Fine sweep 2026-04-21: previous coarse sweep narrowed optimum to 120..128 range.
+    // 2-count resolution, Vq=100 (halved from 200) to keep motor speed low → less back-EMF
+    // disturbance → cleaner Id reading per step. Find OFFSET where Id ≈ 0 (display = 72
+    // with the shifted +200 packing in ebike_app.c mode 11).
+    { (int16_t) 100, (uint8_t)116 },
+    { (int16_t) 100, (uint8_t)118 },
+    { (int16_t) 100, (uint8_t)120 },
+    { (int16_t) 100, (uint8_t)122 },
+    { (int16_t) 100, (uint8_t)124 },
+    { (int16_t) 100, (uint8_t)126 },
+    { (int16_t) 100, (uint8_t)128 },
+    { (int16_t)   0, (uint8_t)128 },  // cooldown
+};
+#define FOC_SWEEP_COUNT (sizeof(foc_sweep_table) / sizeof(foc_sweep_table[0]))
+
+volatile int16_t  foc_sweep_vq_active = 0;
+volatile uint8_t  foc_sweep_offset_active = 128;
+volatile uint8_t  foc_sweep_step_num = 0;   // 0 = idle; 11..(10+COUNT) while sweeping
+static uint8_t    foc_sweep_idx = 0;
+static uint16_t   foc_sweep_elapsed_ms = 0;
+static uint8_t    foc_sweep_in_gap = 0;
+
+// Called from systick @ 1kHz. `active` gates the sweep — when false, resets state.
+void foc_auto_sweep_tick(uint8_t active)
+{
+    if (!active) {
+        foc_sweep_idx = 0;
+        foc_sweep_elapsed_ms = 0;
+        foc_sweep_in_gap = 0;
+        foc_sweep_vq_active = 0;
+        foc_sweep_step_num = 0;
+        return;
+    }
+    if (foc_sweep_idx >= FOC_SWEEP_COUNT) {
+        foc_sweep_vq_active = 0;  // sweep finished — stay quiet
+        return;
+    }
+    foc_sweep_elapsed_ms++;
+    if (!foc_sweep_in_gap) {
+        foc_sweep_step_num      = foc_sweep_table[foc_sweep_idx].angle_offset;
+        foc_sweep_vq_active     = foc_sweep_table[foc_sweep_idx].test_vq;
+        foc_sweep_offset_active = foc_sweep_table[foc_sweep_idx].angle_offset;
+        if (foc_sweep_elapsed_ms >= FOC_SWEEP_ON_MS) {
+            foc_sweep_elapsed_ms = 0;
+            foc_sweep_in_gap = 1;
+            foc_sweep_vq_active = 0;  // gap: no power
+        }
+    } else {
+        if (foc_sweep_elapsed_ms >= FOC_SWEEP_GAP_MS) {
+            foc_sweep_elapsed_ms = 0;
+            foc_sweep_in_gap = 0;
+            foc_sweep_idx++;
+        }
+    }
+}
+#else  // !FOC_AUTO_SWEEP — keep symbols defined so systick/ebike_app can call unconditionally
+volatile uint8_t foc_sweep_step_num = 0;
+void foc_auto_sweep_tick(uint8_t active) { (void)active; }
+#endif // FOC_AUTO_SWEEP
+
+__RAM_FUNC static __attribute__((always_inline)) inline void foc_pi_soft_reset(FOC_PI_t *pi) {
+    pi->Ik = 0;
+    pi->Uk = 0;
+    pi->error = 0;
+    pi->Uk_limit_status = 0;
+}
+
+static void foc_pi_reset(FOC_PI_t *pi) {
+    pi->Kp = FOC_PI_KP;
+    pi->Ki = FOC_PI_KI;
+    pi->Scale_KpKi = FOC_PI_SCALE;
+    // Ik bounded to half of Uk_limit (2026-04-22): previous `<< Scale` let Ik alone saturate
+    // Uk at 840 when motor hit back-EMF speed cap, making the whole loop maxed-out and vulnerable
+    // to overcurrent on any disturbance. Halving Ik_limit forces Kp·err to contribute the top 50%
+    // of Uk when it's needed, preserving peak torque while bounding steady-state wind-up.
+    pi->Ik_limit_max =  (int32_t)FOC_PI_UK_LIMIT << (FOC_PI_SCALE - 1);
+    pi->Ik_limit_min = -pi->Ik_limit_max;
+    pi->Uk_limit_min = -(int32_t)FOC_PI_UK_LIMIT;
+    pi->Uk_limit_max =  (int32_t)FOC_PI_UK_LIMIT;
+    foc_pi_soft_reset(pi);
+}
+
+__RAM_FUNC void foc_pi_init(void) {
+    foc_pi_reset(&PI_iq);
+    foc_pi_reset(&PI_id);
+}
+#endif // USE_REAL_FOC
 int32_t debug_i32_Iw1 = 0;
 int32_t debug_i_avg = 0;
 
@@ -454,6 +620,7 @@ inline __attribute__((always_inline)) uint32_t filtering_function(uint32_t ui32_
 void VADC0_G0_0_IRQHandler() {  // VADC is configured to compare the total current (12bits) with "1000" and generate an irq
     ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT; // set the error to avoid that motor starts again
     // disable the motor
+    motor_state = MOTOR_STATE_FAULT;
     ui8_motor_enabled = 0;
     motor_disable_pwm();
 }
@@ -522,18 +689,21 @@ void hall_calibrate(){
             return;
         }    
         // --- Calcul des angles Q16 (0..65536 = 360°) ---
-        int32_t offset =  24<<8;
-        int16_t accum_angle = offset; // 24 to match current tabel 
+        // accum_angle must be int32_t: sector_angle values sum to ~65536 and starting offset is
+        // 6144, so the running total exceeds INT16_MAX. int16_t would overflow (UB) and also make
+        // the rounding-correction branch below a no-op.
+        int32_t offset = 24 << 8;
+        int32_t accum_angle = offset; // 24 to match current table
         for (int i = 0; i < 6; i++) {
             // sector_angle[i] proportionnel à avg_duration[i] / total_duration
             sector_angle[i] = (uint16_t)((avg_duration[i] * 65536u) / total_duration);
-            base_angle[i] = (uint16_t)accum_angle;
-            accum_angle += sector_angle[i];
+            base_angle[i] = (uint16_t)accum_angle; // low 16 bits = angle mod 360°
+            accum_angle += (int32_t)sector_angle[i];
         }
         // --- Corriger le dernier secteur pour compenser arrondi ---
-        if (accum_angle != (65536u + offset))  {
-            int32_t diff = 65536u + offset - accum_angle;
-            sector_angle[5] = (uint16_t)((int32_t) sector_angle[5] + diff);
+        int32_t diff = (int32_t)(65536 + offset) - accum_angle;
+        if (diff != 0) {
+            sector_angle[5] = (uint16_t)((int32_t)sector_angle[5] + diff);
         }
         // fast copy in table used by iSR
         for (int i = 0; i < 6; i++) {
@@ -603,6 +773,12 @@ void capture_3_phase_current_offset(){  // called by main
         uint32_t Iw = I3 << ADC_BIAS_SHIFT;
         ui32_ADC_Bias_Iw = (uint32_t) ((ui32_ADC_Bias_Iw * (((uint32_t) 1 << SHIFT_BIAS_CURRENT_LPF) - 1U)) + Iw) >> SHIFT_BIAS_CURRENT_LPF;
         ADC_Bias_Iw = (uint16_t) (ui32_ADC_Bias_Iw >> ADC_BIAS_SHIFT) ;
+#if USE_REAL_FOC
+        foc_pi_soft_reset(&PI_id);
+        foc_pi_soft_reset(&PI_iq);
+        i16_iq_ref = 0;
+        i16_id_ref = 0;
+#endif
     }
 }
 
@@ -655,10 +831,105 @@ __RAM_FUNC static __attribute__((always_inline)) inline void park_transform_q15(
     *Iq = Iq_tmp;
 }
 
+#if USE_REAL_FOC
+__RAM_FUNC static __attribute__((always_inline)) inline int32_t foc_clamp(int32_t val, int32_t lo, int32_t hi)
+{
+    if (val > hi) return hi;
+    if (val < lo) return lo;
+    return val;
+}
+
+__RAM_FUNC static __attribute__((always_inline)) inline void foc_pi_anti_windup(
+    int32_t reference, int32_t feedback, FOC_PI_t *pi)
+{
+    pi->error = reference - feedback;
+    // Plain Ik-clamping (per AP32370 §7.4 for current loops): always integrate,
+    // rely on Ik limits to bound wind-up. Conditional-integration is reserved for
+    // outer speed-loop PIs; on current loops it strands Ik wound up through
+    // saturation events and breaks graceful stop-on-release (prior E7 cause).
+    int32_t ik_new = ((int32_t)pi->Ki * pi->error) + pi->Ik;
+    pi->Ik = foc_clamp(ik_new, pi->Ik_limit_min, pi->Ik_limit_max);
+    int32_t uk_raw = (((int32_t)pi->Kp * pi->error) + pi->Ik) >> pi->Scale_KpKi;
+    pi->Uk = foc_clamp(uk_raw, pi->Uk_limit_min, pi->Uk_limit_max);
+    pi->Uk_limit_status = (pi->Uk != uk_raw) ? 1 : 0;  // informational only — mode 21 telemetry
+}
+
+__RAM_FUNC static __attribute__((always_inline)) inline void inverse_park_q15(
+    int16_t Vd, int16_t Vq, uint16_t angle_q8_8,
+    int16_t *Valpha, int16_t *Vbeta)
+{
+    uint16_t index = (angle_q8_8 >> ANGLE_TO_INDEX_SHIFT) & (SIN_TABLE_SIZE - 1);
+    uint16_t cos_index = (index + (SIN_TABLE_SIZE / 4)) & (SIN_TABLE_SIZE - 1);
+    int16_t sin_t = sin_table[index];
+    int16_t cos_t = sin_table[cos_index];
+    *Valpha = mult_q15(Vd, cos_t) - mult_q15(Vq, sin_t);
+    *Vbeta  = mult_q15(Vd, sin_t) + mult_q15(Vq, cos_t);
+}
+
+#define SQRT3_OVER_2_Q15  28378  // sqrt(3)/2 * 32768 = 28377.7
+
+__RAM_FUNC static __attribute__((always_inline)) inline void svpwm_center_clamp(
+    int16_t Valpha, int16_t Vbeta,
+    uint32_t *pwm_u, uint32_t *pwm_v, uint32_t *pwm_w)
+{
+    int32_t Va = (int32_t)Valpha;
+    int32_t sqrt3_half_vbeta = ((int32_t)Vbeta * SQRT3_OVER_2_Q15 + 16384) >> 15;
+    int32_t Vb = -(Va >> 1) + sqrt3_half_vbeta;
+    int32_t Vc = -(Va >> 1) - sqrt3_half_vbeta;
+
+    int32_t vmin = Va;
+    if (Vb < vmin) vmin = Vb;
+    if (Vc < vmin) vmin = Vc;
+    int32_t vmax = Va;
+    if (Vb > vmax) vmax = Vb;
+    if (Vc > vmax) vmax = Vc;
+    int32_t offset = MIDDLE_SVM_TABLE - ((vmax + vmin) >> 1);
+
+    int32_t u = Va + offset;
+    int32_t v = Vb + offset;
+    int32_t w = Vc + offset;
+    if (u < 0) u = 0; else if (u > PWM_COUNTER_MAX) u = PWM_COUNTER_MAX;
+    if (v < 0) v = 0; else if (v > PWM_COUNTER_MAX) v = PWM_COUNTER_MAX;
+    if (w < 0) w = 0; else if (w > PWM_COUNTER_MAX) w = PWM_COUNTER_MAX;
+    *pwm_u = (uint32_t)u;
+    *pwm_v = (uint32_t)v;
+    *pwm_w = (uint32_t)w;
+}
+#endif // USE_REAL_FOC
+
 volatile uint32_t debug_us_2_fronts = 0;
 volatile uint32_t debug_angle_2_fronts = 0;
+
+// ---------------- PLL types/state (kept visible to ISR1 so it can read pll.ui32_pll_step_q8_24) ----------------
+typedef enum { PLL_STATE_FREE=0, PLL_STATE_SMOOTHING, PLL_STATE_FREEZE } pll_state_e;
+
+typedef struct {
+    uint32_t ui32_phase_acc_q8_24;
+    uint32_t ui32_phase_acc_max_q8_24;
+    uint32_t ui32_pll_step_q8_24; // step to add at each PWM (include pll correction or not depending on the case); there is a test to avoid negative value
+    uint32_t ui32_hall_step_q8_24; // step to add at each PWM based only on the speed on previous sector
+    int32_t  i32_integrator_q8_19;
+    uint32_t pwm_counter;          // compteur global PWM only for pll purpose (timeout of hall)
+    uint32_t ui32_last_hall_pwm_count;  // compteur capturé au dernier front hall
+
+    uint16_t ui16_last_hall_phase_q8_8;
+
+    // smoothing variables
+    pll_state_e pll_state;
+    uint32_t ui32_smoothing_step_q8_24;
+    uint32_t ui32_smoothing_remaining_q8_24;
+    uint32_t ui32_catchup_remaining_q8_24;
+
+    uint8_t  hall_transition_count; // to detect we got at lest 2 transitions to calculate the speed
+} pll_state_t;
+
+// used variable (only in the 3 pll functions, and read-only from ISR1 for the inverse Park feedforward)
+pll_state_t pll;
+/* ---------------- Volatile / ISR shared ---------------- */
+uint16_t g_pll_phase_q8_8 = 0; // is best position
+
 // ************************************** begin of IRQ *************************
-// *************** irq 0 of ccu8   
+// *************** irq 0 of ccu8
 //   it takes between 5 and 18 usec (so less than 26 usec)
 __RAM_FUNC void CCU80_0_IRQHandler(void)
 {
@@ -700,6 +971,9 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
         ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
         pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
+#if USE_REAL_FOC
+        foc_pi_init();
+#endif
     }
 
     if (hall_event_pending_local) { //set on true in hall ISR when a new hall pattern occured
@@ -760,59 +1034,31 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     ui16_angle_no_ref_no_lead_q8_8 = pll_get_angle_q8_8();
     ui16_angle_no_lead_q8_8 = ui16_angle_no_ref_no_lead_q8_8 + ((uint16_t)hall_reference_angle<<8);
     ui16_angle_for_id_prev_q8_8 = ui16_angle_no_lead_q8_8;
+#if !USE_REAL_FOC
     // add lead angle
 //    uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(ui8_g_foc_angle<<8);
     // here ui16_g_foc_angle_q8_8 is just based on hall velocity and a multiplicator (see systick).
     //ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (ui16_g_foc_angle_q8_8);
-    // here we use the lead angle based on a table on velocity and a correction to set Id around 0 
+    // here we use the lead angle based on a table on velocity and a correction to set Id around 0
     uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + ui16_lead_total_q8_8;
     uint8_t ui8_lut_index = (uint8_t)(ui16_SVM_table_index_q8_8 >> 8);
 
-    /*
-    if (ui8_motor_enabled) {
-        ui8_measured_phases = ui8_LUT_SECTOR_CASE[ui8_lut_index];
-    } else {
-        // take care that this must be the same sequence as used to calibrate the ADC offset (done when motor is not enabled)
-        ui8_measured_phases = 3; // use default config for bias when motor is off
-    }
-    */
-    
-    /*
-    // in case 1, use phase u and v, 2 = phase u and w ,  3 = phase v and w
-    switch (ui8_measured_phases){
-        case 1:
-            //ADC sequences - Iu -> Iv -> Iw 
-            VADC_G1->ALIAS = (((uint32_t)VADC_IW_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IU_G1_CHANNEL);
-            VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
-        break;
-        case 2:
-            //ADC sequences - Iw -> Iu -> Iv 
-            VADC_G1->ALIAS = (((uint32_t)VADC_IV_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
-            VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IU_G0_CHANNEL);
-        break;
-        default:
-            //ADC sequences - Iw -> Iv -> Iu
-            VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
-            VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL); 
-        break;
-    }
-    */
-    
-    // fill the PWM parameters; 
+    // fill the PWM parameters;
     uint16_t temp_duty_cycle = (ui16_g_duty_cycle + 0x80) >> 8; // rounding
     uint8_t ui8_lut_index_A = (ui8_lut_index + 171) & 0xFF; // -120° = 256*2/3 ≈ 171
     int16_t svm_A = i16_LUT_SINUS[ui8_lut_index_A];
     PHASE_U_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_A * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256;
-    
+
     uint8_t ui8_lut_index_B = ui8_lut_index ;
-    int16_t svm_B = i16_LUT_SINUS[ui8_lut_index_B];    
+    int16_t svm_B = i16_LUT_SINUS[ui8_lut_index_B];
     PHASE_V_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_B * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256
-    
+
     uint8_t ui8_lut_index_C = (ui8_lut_index + 85) & 0xFF; // + 120°
     int16_t svm_C = i16_LUT_SINUS[ui8_lut_index_C];
-    PHASE_W_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256  
+    PHASE_W_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256
 
     // updload of the shadow registers of PWM timers is done in ISR1 after the mid point
+#endif // !USE_REAL_FOC
     
 
     #define DEBUG_IRQO_TIME (1) // 1 = calculate the time spent in irq0
@@ -860,10 +1106,12 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
 //    ui32_adc_conversion_gr1 = ((VADC_G1->VFR) & 0xFF) ;
 //    ui32_adc_conversion_gr0 = ((VADC_G0->VFR) & 0xFF) ;
 
-// Enable shadow transfer for slice 0,1,2 for CCU80 Kernel
+#if !USE_REAL_FOC
+// Enable shadow transfer for slice 0,1,2 for CCU80 Kernel (applies values ISR0 wrote to CR1S)
     ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 |
                                                 (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
-                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );   
+                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );
+#endif
 // get phases currents (when ADC conversion is done)
         // it measures actual currents but angle must be one one that was apply for PWM and so it is the angle from isr 0 before update.
     // read the 3 ADC and substact the ADC bias and avg
@@ -886,60 +1134,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     int32_t i32_raw_Iu; int32_t i32_raw_Iv; int32_t i32_raw_Iw;
     // Here we use permutation 0 (see below) so Iu = I1, Iv=I2 , Iw = I3(with cordic offset = 128)
     i32_raw_Iu = (int32_t)I1; i32_raw_Iv = (int32_t)I2; i32_raw_Iw = (int32_t)I3; // here ADC in 12 bits
-    
-    // Whe have also to take care that there are 6 permutations of I1, I2, I3 with Iu, Iv, IW
-    // It seems that 3 could be used but each of them requires a different cordic offset to get valid Id, Iq (at park transform)
-    /*
-    // This code allows to test all 6 permutations changing debug_permutation and cordic_offset within ucProbe
-    // take care that a function updates bias when motor is disabled and must use a fix setting for alias!!
-    switch (debug_permutation) {
-        case 0:
-            i32_raw_Iu = (int32_t)I1; i32_raw_Iv = (int32_t)I2; i32_raw_Iw = (int32_t)I3; break; //cordic offset 128
-        case 1:
-            i32_raw_Iu = I1; i32_raw_Iv = I3; i32_raw_Iw = I2; break;
-        case 2:
-            i32_raw_Iu = I2; i32_raw_Iv = I1; i32_raw_Iw = I3; break;
-        case 3:
-            i32_raw_Iu = I2; i32_raw_Iv = I3; i32_raw_Iw = I1; break; // cordic offset 42
-        case 4:
-            i32_raw_Iu = I3; i32_raw_Iv = I1; i32_raw_Iw = I2; break; // cordic offset 213
-        default:
-            i32_raw_Iu = I3; i32_raw_Iv = I2; i32_raw_Iw = I1; break;
-    }
-    */
-       
-    /* 
-    // here some code that was prepared to use different settings for alias in order to sample the 2 most signicant currents depending on rotor position
-    // take care that this code has not been updated to use the good permutation between I12,3 and Iu,v,w.
-    // the code from infineon did not use a good permutation and so can't be used as model
-    switch (ui8_measured_phases){ // in case 1, use phase u and v, 2 = phase u and w ,  3 = phase v and w
-        case 1:
-            //ADC sequences - Iu -> Iv -> Iw 
-            //VADC_G1->ALIAS = (((uint32_t)VADC_IW_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IU_G1_CHANNEL);
-            //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
-            i16_raw_Iu = I1;
-            i16_raw_Iv = I2;
-            i16_raw_Iw = I3;
-        break;
-        case 2:
-            //ADC sequences - Iw -> Iu -> Iv 
-            //VADC_G1->ALIAS = (((uint32_t)VADC_IV_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
-            //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IU_G0_CHANNEL);
-            i16_raw_Iu = I2;
-            i16_raw_Iv = I3;
-            i16_raw_Iw = I1;
-        break;
-        default:
-            //ADC sequences - Iw -> Iv -> Iu
-            //VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
-            //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
-            i16_raw_Iu = I3;
-            i16_raw_Iv = I2;
-            i16_raw_Iw = I1;
-        break;
-    }
-    */
-    
+
     int32_t i32_Iu = (i32_raw_Iu -(int32_t)ADC_Bias_Iu ) << 3; // change from 12 bits to 15 bits to use Q15 in cordic
     int32_t i32_Iv = (i32_raw_Iv - (int32_t)ADC_Bias_Iv ) << 3;
     int32_t i32_Iw = (i32_raw_Iw - (int32_t)ADC_Bias_Iw ) << 3;
@@ -988,6 +1183,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // Phase current Peak protection
     if(i32_Iu2 > PHASE_PEAK_TRIP2 || i32_Iv2 > PHASE_PEAK_TRIP2 || i32_Iw2 > PHASE_PEAK_TRIP2) {
         fault_phase_current_peak = true;
+        motor_state = MOTOR_STATE_FAULT;
         motor_disable_pwm();
         ui8_motor_enabled = 0;
     }
@@ -1007,6 +1203,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // Idc fast
     if(ui32_adc_battery_current_15b > IDC_FAST_TRIP) {
         fault_idc_fast = true;
+        motor_state = MOTOR_STATE_FAULT;
         motor_disable_pwm();
         ui8_motor_enabled = 0;
     }
@@ -1015,46 +1212,197 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     int32_t I_Alpha_1Q31;
     int32_t I_Beta_1Q31;
     // when we use the 3 phase currents; I32_Ix is in 15 bits
-    I_Alpha_1Q31 = (((i32_Iu << 1) - (i32_Iv + i32_Iw)) * (int32_t) DIV_3) >> SCALE_DIV_3 ; // !! here in 15 bits even if less accurate
-    I_Beta_1Q31 = ((i32_Iv - i32_Iw) * (int32_t) DIV_SQRT3_Q14) >> SCALE_DIV_3;
+    // V/W swapped in the output side (see PHASE_V/W CR1S assignment below) to match
+    // the legacy SVM-LUT sequence. Iα is symmetric in (v,w); Iβ flips sign.
+    I_Alpha_1Q31 = (((i32_Iu << 1) - (i32_Iw + i32_Iv)) * (int32_t) DIV_3) >> SCALE_DIV_3;
+    I_Beta_1Q31 = ((i32_Iw - i32_Iv) * (int32_t) DIV_SQRT3_Q14) >> SCALE_DIV_3;
     //debug_Ialpha = I_Alpha_1Q31  ; // to get same units as Iu,Iv,Iw
     //debug_Ibeta = I_Beta_1Q31 ;
 
-    /* // if we want to use only 2 phases depending on rotor position; this was with cordic and so with 14 more bits!!!!!
-    switch (ui8_measured_phases){
-        case 1:
-            //ADC sequences - Iu -> Iv -> Iw
-            I_Alpha_1Q31 = i32_Iu << CORDIC_SHIFT;
-            I_Beta_1Q31 = (i32_Iu + (i32_Iv << 1)) * (DIV_SQRT3_Q14 <<(CORDIC_SHIFT-14));
-            break;
-        case 2:
-            //ADC sequences - Iw -> Iu -> Iv 
-            I_Alpha_1Q31 =  i32_Iu << CORDIC_SHIFT;
-            I_Beta_1Q31 =  (i32_Iu + (i32_Iw << 1)) * (-(DIV_SQRT3_Q14 <<(CORDIC_SHIFT-14)));
-            break;
-        default:
-            //ADC sequences - Iw -> Iv -> Iu
-            I_Alpha_1Q31 = (-(i32_Iv + i32_Iw)) << CORDIC_SHIFT;
-            I_Beta_1Q31 = (i32_Iv - i32_Iw) * (DIV_SQRT3_Q14 << (CORDIC_SHIFT-14));
-            break;
-    }
-    */                    
 // apply park transform
     // 1) using table sinus
     // here we keep phases currents in 15 bits (it could be different for Cordic)
-    // take care to use cordic_offset according to the used permutation (here 128 to be *256 for Q8_8) 
+    // take care to use cordic_offset according to the used permutation (here 128 to be *256 for Q8_8)
+#if USE_REAL_FOC
+#if FOC_AUTO_SWEEP
+    uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + ((uint16_t)foc_sweep_offset_active << 8);
+#else
+    uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + ((uint16_t)FOC_ANGLE_OFFSET << 8);
+#endif
+    // Feedforward for the ~1-PWM-cycle lag between ADC sample (θ₀, used for Park) and CR1S
+    // application (θ₁ ≈ θ₀ + ω·T_pwm, used for inverse Park / SVM). pll.ui32_pll_step_q8_24
+    // is the per-PWM-tick increment in Q8.24; shift by SPEED_FRAC_BITS (16) to Q8.8. At low
+    // speed the step is ~0, so the correction self-disables.
+    uint16_t ui16_pll_step_q8_8 = (uint16_t)(pll.ui32_pll_step_q8_24 >> SPEED_FRAC_BITS);
+    uint16_t ui16_angle_cmd = ui16_angle + ui16_pll_step_q8_8;
+#else
     uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + (((uint16_t)cordic_offset) <<8);
+#endif
     int16_t i16_id;
     int16_t i16_iq;
     // get Id, Iq with table
     park_transform_q15((int16_t) I_Alpha_1Q31, (int16_t) I_Beta_1Q31, ui16_angle, &i16_id, &i16_iq);
+#if USE_REAL_FOC
+
+#if USE_FULL_FOC_OUTPUT
+#if FOC_OPEN_LOOP_TEST
+    // Bench-test path: bypass PI and soft clamp so we isolate the output stage.
+    int16_t Vd = 0;
+#if FOC_AUTO_SWEEP
+    int16_t Vq = foc_sweep_vq_active;
+#else
+    int16_t Vq = FOC_TEST_VQ;
+#endif
+#else
+    // ---- Stage 5: BREAK state transition + handler ----
+    // Rider released while we were driving: enter BREAK, snapshot current iq_ref.
+    // Uses ui8_adc_battery_current_target (rider-intent signal, set by assist/throttle
+    // logic at ebike_app.c:387,439,1353 — goes to 0 immediately on release, independent
+    // of duty ramp). Entry skipped if iq_ref is already near zero (nothing to unwind).
+    if (motor_state == MOTOR_STATE_CLOSED_LOOP
+        && ui8_adc_battery_current_target == 0
+        && i16_iq_ref > FOC_BREAK_ENTRY_IQ_MIN) {
+        foc_break_iq_start = i16_iq_ref;
+        foc_break_cycle    = 0;
+        motor_state        = MOTOR_STATE_BREAK;
+    }
+    // BREAK handler: linearly ramp iq_ref from snapshot to 0 over FOC_BREAK_CYCLES.
+    // PI runs normally below with this ramped value — no setpoint step, no wind-up.
+    if (motor_state == MOTOR_STATE_BREAK) {
+        int32_t remaining = (int32_t)(FOC_BREAK_CYCLES - foc_break_cycle);
+        if (remaining < 0) remaining = 0;
+        i16_iq_ref = (int16_t)(((int32_t)foc_break_iq_start * remaining) / FOC_BREAK_CYCLES);
+        foc_break_cycle++;
+        if (ui8_adc_battery_current_target > 0) {
+            // Rider re-engaged mid-ramp — back to normal CLOSED_LOOP; Ik keeps its value.
+            motor_state = MOTOR_STATE_CLOSED_LOOP;
+        } else if (foc_break_cycle >= FOC_BREAK_CYCLES) {
+            // Ramp complete; iq_ref = 0. Fall through to the flush block below and then
+            // back to CLOSED_LOOP. ebike_app.c:591 disable path handles the IDLE transition.
+            i16_iq_ref  = 0;
+            motor_state = MOTOR_STATE_CLOSED_LOOP;
+        }
+    }
+    // When user releases demand (iq_ref=0 and id_ref=0), flush the integrators so wound-up
+    // Ik can't hold Vq high long after release. Avoid snapping Vq to 0 directly — that
+    // causes a large di/dt on a spinning rotor (back-EMF into free-wheeling diodes) and
+    // trips the battery-overcurrent fault. Letting PI run proportional-only gives a small
+    // Vq that decays smoothly as the motor coasts down.
+    if (i16_iq_ref == 0 && i16_id_ref == 0) {
+        PI_id.Ik = 0;
+        PI_iq.Ik = 0;
+        PI_id.Uk_limit_status = 0;
+        PI_iq.Uk_limit_status = 0;
+    }
+#if FOC_DISABLE_PI_D
+    // Bring-up: PI_d disabled — force Vd=0, let inverse-Park produce pure q-axis voltage.
+    foc_pi_anti_windup((int32_t)i16_iq_ref, (int32_t)i16_iq, &PI_iq);
+    int16_t Vd = 0;
+    int16_t Vq = (int16_t)PI_iq.Uk;
+
+    int32_t isq = (int32_t)i16_id * i16_id + (int32_t)i16_iq * i16_iq;
+    if (isq > FOC_IQ_SOFT_LIMIT_SQ) {
+        Vd = 0; Vq = 0;
+        foc_pi_soft_reset(&PI_iq);
+    }
+#else
+    foc_pi_anti_windup((int32_t)i16_id_ref,  (int32_t)i16_id, &PI_id);
+    foc_pi_anti_windup((int32_t)i16_iq_ref, (int32_t)i16_iq, &PI_iq);
+
+    int16_t Vd = (int16_t)PI_id.Uk;
+    int16_t Vq = (int16_t)PI_iq.Uk;
+
+    int32_t isq = (int32_t)i16_id * i16_id + (int32_t)i16_iq * i16_iq;
+    if (isq > FOC_IQ_SOFT_LIMIT_SQ) {
+        Vd = 0; Vq = 0;
+        foc_pi_soft_reset(&PI_id);
+        foc_pi_soft_reset(&PI_iq);
+    }
+#endif // FOC_DISABLE_PI_D
+#endif // FOC_OPEN_LOOP_TEST
+
+    // ---- Stage 4: pre-position override ----
+    // PI ran above (cheap — Uk is discarded here), but its Ik state will be preloaded
+    // at the CLOSED_LOOP handoff, so any drift during alignment doesn't matter.
+    if (motor_state == MOTOR_STATE_PRE_POSITION) {
+        if (foc_align_cycle_cnt < (uint16_t)(FOC_ALIGN_VREF_MAX * FOC_ALIGN_RAMP_DIV)) {
+            foc_align_vref = (int16_t)(foc_align_cycle_cnt / FOC_ALIGN_RAMP_DIV);
+        } else {
+            foc_align_vref = FOC_ALIGN_VREF_MAX;
+        }
+        Vd = foc_align_vref;
+        Vq = 0;
+        // Respect the soft-current clamp during alignment too: if a mis-aligned rotor
+        // draws too much, back off. PI was reset by the same check above if it tripped.
+        int32_t isq_pp = (int32_t)i16_id * i16_id + (int32_t)i16_iq * i16_iq;
+        if (isq_pp > FOC_IQ_SOFT_LIMIT_SQ) { Vd = 0; Vq = 0; }
+
+        foc_align_progress = (uint8_t)(((uint32_t)foc_align_cycle_cnt * 255u) / FOC_ALIGN_CYCLES_TOTAL);
+        foc_align_cycle_cnt++;
+
+        if (foc_align_cycle_cnt >= FOC_ALIGN_CYCLES_TOTAL) {
+#if FOC_DIAG_HOLD_ALIGN
+            // Diagnostic: stay in PRE_POSITION. Clamp counter so u16 doesn't wrap
+            // and alignment progress pins at 255 on the display.
+            foc_align_cycle_cnt = FOC_ALIGN_CYCLES_TOTAL;
+            foc_align_progress  = 255;
+#else
+            // Handoff: preload Ik so Uk at first CLOSED_LOOP cycle equals what we're applying.
+            PI_id.Ik = ((int32_t)foc_align_vref) << PI_id.Scale_KpKi;
+            PI_iq.Ik = 0;
+            PI_id.Uk_limit_status = 0;
+            PI_iq.Uk_limit_status = 0;
+            motor_state = MOTOR_STATE_CLOSED_LOOP;
+            foc_align_progress = 255;
+#endif
+        }
+    }
+
+    int16_t Valpha, Vbeta;
+    inverse_park_q15(Vd, Vq, ui16_angle_cmd, &Valpha, &Vbeta);
+
+    uint32_t pwm_a, pwm_b, pwm_c;
+    svpwm_center_clamp(Valpha, Vbeta, &pwm_a, &pwm_b, &pwm_c);
+
+    PHASE_U_TIMER_HW->CR1S = pwm_a;
+    PHASE_V_TIMER_HW->CR1S = pwm_c;   // V/W swapped to match legacy SVM-LUT phase sequence
+    PHASE_W_TIMER_HW->CR1S = pwm_b;
+#else
+    foc_pi_anti_windup((int32_t)i16_iq_ref, (int32_t)i16_iq, &PI_iq);
+
+    int16_t vq = (int16_t)PI_iq.Uk;
+    uint16_t foc_duty = (vq < 0) ? -vq : vq;
+    uint16_t temp_duty = (foc_duty * 5 + 8) >> 4;
+    uint16_t old_duty = (ui16_g_duty_cycle + 0x80) >> 8;
+    if (temp_duty > old_duty) temp_duty = old_duty;
+
+    // ui16_lead_total_q8_8 is 0 under FOC, so ui16_pll_step_q8_8 is the full feedforward here.
+    uint16_t svm_index = ui16_angle_for_id_prev_q8_8 + ui16_lead_total_q8_8 + ui16_pll_step_q8_8;
+    uint8_t lut_idx = (uint8_t)(svm_index >> 8);
+
+    PHASE_U_TIMER_HW->CR1S = (uint32_t)(MIDDLE_SVM_TABLE + ((i16_LUT_SINUS[(lut_idx + 171) & 0xFF] * temp_duty) >> 8));
+    PHASE_V_TIMER_HW->CR1S = (uint32_t)(MIDDLE_SVM_TABLE + ((i16_LUT_SINUS[lut_idx] * temp_duty) >> 8));
+    PHASE_W_TIMER_HW->CR1S = (uint32_t)(MIDDLE_SVM_TABLE + ((i16_LUT_SINUS[(lut_idx + 85) & 0xFF] * temp_duty) >> 8));
+#endif // USE_FULL_FOC_OUTPUT
+
+    ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 |
+                        (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
+                        (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );
+
+    if (ui8_id_iq_counter) {
+        i32_id_sum += i16_id;
+        i32_iq_sum += i16_iq;
+        ui8_id_iq_counter--;
+    }
+#else
     if (ui8_id_iq_counter){ //used to filter id & iq ; pwm at 19kHz and systick at 200Hz => 19000/200 = 95 measurements; here we take 64 measurements
         i32_id_sum += i16_id;
         i32_iq_sum += i16_iq;
         ui8_id_iq_counter--;
-    } 
+    }
+#endif
 
-    //debug_I1 = I1; debug_I2 = I2; debug_I3 = I3; // 12 bits  
+    //debug_I1 = I1; debug_I2 = I2; debug_I3 = I3; // 12 bits
     //debug_Iu = i32_Iu; debug_Iv = i32_Iv; debug_Iw = i32_Iw;// 15 bits
     //debug_Iuvw =  debug_Iu + debug_Iv +debug_Iw;  // so in 15 bits
     //debug_va = ui16_a; debug_vb = ui16_b; debug_vc = ui16_c; // to debug
@@ -1064,45 +1412,6 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     //debug_iq += ((i16_iq - debug_iq) + ((i16_iq - debug_iq > 0) ? 1 : (i16_iq - debug_iq < 0 ? -1 : 0))) >> 4;
     debug_angle = (int32_t) ui16_angle_for_id_prev_q8_8 ;
     debug_raw_id = i16_id; debug_raw_iq = i16_iq; // in 15 bits
-
-    /*
-    // With cordic ; !!!!!!!!!! code has to be checked ; there are some schanges required
-    // calculate I alpha and I beta
-    // I_Alpha = (2 * I_U - (I_V + I_W))/3   // ou Ialpha = (2/3) * (Ia - 0.5*Ib - 0.5*Ic)
-    //HandlePtr->I_Alpha_1Q31 = ((CurrentPhaseU << 1) - (CurrentPhaseV + CurrentPhaseW)) * (DIV_3 << (CORDIC_SHIFT-14));
-    // DIV3 = 5461 ; 1/3 = 5461 / (1<<14).; we avoid dividing by 1<<14 in order to get the value from 12 bit to 12+14 = 28 bit
-    //    I_Alpha_1Q31 = ((i32_Iu << 1) - (i32_Iv + i32_Iw)) * DIV_3 ;
-
-    //  I_Beta = (I_V - I_W)/√3 in 1Q31
-    //HandlePtr->I_Beta_1Q31 = (CurrentPhaseV - CurrentPhaseW) * (DIV_SQRT3_Q14 << (CORDIC_SHIFT-14));
-    // here also we avoid >>14 in order to get the adc 12 bits +14 bits for better accuracy
-    //    I_Beta_1Q31 = (i32_Iv - i32_Iw) * DIV_SQRT3_Q14 ;
-    // prepare parktransform with cordic
-    // General control of CORDIC Control Register 
-    MATH->CON = CORDIC_ROTATION_MODE;
-    uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + (((uint16_t)cordic_offset) <<8);
-    MATH->CORDZ = (( int32_t) ui16_angle) << 16; // we convert angle in 0/65536 to Q31 
-    // Y = I_Alpha 
-    MATH->CORDY = I_Alpha_1Q31;
-    // X = I_Beta. Input CORDX data, and auto start of CORDIC calculation (~62 kernel clock cycles) 
-    MATH->CORDX = I_Beta_1Q31;
-    // Wait if CORDIC is still running calculation 
-    while (MATH->STATC & 0x01)
-    {
-        continue;
-    }
-    // Read CORDIC results Iq and Id - 32-bit. CORDIC Result Register [7:0] are 0x00 
-    int32_t i32_iq = MATH->CORRX;
-    i32_iq >>= CORDIC_SHIFT; // shift 14
-    i32_iq = (i32_iq * 311) >> 8;   // x MPS/K.;
-    //Idem for Id
-    int32_t i32_id = MATH->CORRY;
-    i32_id >>= CORDIC_SHIFT;
-    i32_id = (i32_id * 311) >> 8;   // x MPS/K.;    
-    // here id and iq are equivalent to 15 bits
-    debug_id = i32_id;
-    debug_iq = i32_iq;
-    */
 
     // to debug
     //uint16_t temp1e  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
@@ -1120,42 +1429,13 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
 }  // end of CCU8_1_IRQ
 
 
-/*  !!!!!!!!!! perhaps better to do it like infineon
-// still to disable, perhaps better to set all pins used by PWM to LOW level instead of tristate (same level as when PWM is disabled)
-// to check what happens in debug mode when cpu is halted (what happens with PWM pins???)
-
-void pmsm_foc_disable_inverter(void){
-    // added by MStrens to discard INVERTER_EN_PIN for TSDZ8
-    #ifdef INVERTER_EN_PIN
-    XMC_GPIO_SetOutputLevel(INVERTER_EN_PIN, DISABLE_LEVEL); // Disable gate driver. 
-    #endif
-    XMC_GPIO_SetMode(PHASE_U_HS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_U_LS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_V_HS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_V_LS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_W_HS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    XMC_GPIO_SetMode(PHASE_W_LS_PIN, XMC_GPIO_MODE_INPUT_TRISTATE);
-    Motor.Inverter_status = 0;
-  
-  }
-  void pmsm_foc_enable_inverter(void){
-    // added by MStrens to discard INVERTER_EN_PIN for TSDZ8
-    #ifdef INVERTER_EN_PIN
-    XMC_GPIO_SetOutputLevel(INVERTER_EN_PIN, ENABLE_LEVEL); // Enable gate driver.
-    #endif
-    XMC_GPIO_SetMode(PHASE_U_HS_PIN, PHASE_U_HS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_U_LS_PIN, PHASE_U_LS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_V_HS_PIN, PHASE_V_HS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_V_LS_PIN, PHASE_V_LS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_W_HS_PIN, PHASE_W_HS_ALT_SELECT);
-    XMC_GPIO_SetMode(PHASE_W_LS_PIN, PHASE_W_LS_ALT_SELECT);
-    Motor.Inverter_status = 1;
-  
-  }
-*/  
-
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
-    motor_just_starting = true;   
+    // Start with pre-position alignment; ISR1 transitions to CLOSED_LOOP after FOC_ALIGN_CYCLES_TOTAL.
+    motor_state = MOTOR_STATE_PRE_POSITION;  // also clears any prior FAULT
+    foc_align_cycle_cnt = 0;
+    foc_align_vref = 0;
+    foc_align_progress = 0;
+    motor_just_starting = true;
     // one solution to activate is to generate an event that starts all timers in a synchronized way
     // Enable Global Start Control CCU80  in a synchronized way
     XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
@@ -1170,6 +1450,8 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
 
 
 void motor_disable_pwm(void) {
+    // Preserve FAULT if a fault path set it just before calling us; otherwise go IDLE.
+    if (motor_state != MOTOR_STATE_FAULT) motor_state = MOTOR_STATE_IDLE;
     // we stop and clear the 3 timers that control motor PWM
     XMC_CCU8_SLICE_StopClearTimer(PHASE_U_TIMER_HW);
     XMC_CCU8_SLICE_StopClearTimer(PHASE_V_TIMER_HW);
@@ -1186,36 +1468,6 @@ void get_curr_hall_pattern(){  // use to initialise at power on and in motor_ena
 
 
 // ----------- here code used to manage pll ----------------
-// ---------------- PLL states ----------------
-typedef enum { PLL_STATE_FREE=0, PLL_STATE_SMOOTHING, PLL_STATE_FREEZE } pll_state_e;
-
-
-typedef struct {
-    uint32_t ui32_phase_acc_q8_24;
-    uint32_t ui32_phase_acc_max_q8_24;
-    uint32_t ui32_pll_step_q8_24; // step to add at each PWM (include pll correction or not depending on the case); there is a test to avoid negative value
-    uint32_t ui32_hall_step_q8_24; // step to add at each PWM based only on the speed on previous sector
-    int32_t  i32_integrator_q8_19;
-    uint32_t pwm_counter;          // compteur global PWM only for pll purpose (timeout of hall)
-    uint32_t ui32_last_hall_pwm_count;  // compteur capturé au dernier front hall
-
-    uint16_t ui16_last_hall_phase_q8_8;
-    
-    // smoothing variables
-    pll_state_e pll_state;
-    uint32_t ui32_smoothing_step_q8_24;
-    uint32_t ui32_smoothing_remaining_q8_24;
-    uint32_t ui32_catchup_remaining_q8_24;
-
-    uint8_t  hall_transition_count; // to detect we got at lest 2 transitions to calculate the speed
-} pll_state_t;
-
-// used variable (only in the 3 pll functions)
-pll_state_t pll;
-/* ---------------- Volatile / ISR shared ---------------- */
-uint16_t g_pll_phase_q8_8 = 0; // is best position
-
-
 
 // ++++++++++ for debug ++++++++++++++++++++
 uint32_t debug_phase_hall_acc_q8_24;

@@ -35,6 +35,9 @@ extern volatile uint16_t ui16_adc_torque;
 
 // added by mstrens because defined in ebike_app.c and used in motor.c
 extern uint8_t ui8_adc_battery_overcurrent;
+// Rider-intent signal: 0 when rider released demand, >0 while engaged. Used by Stage 5
+// BREAK state entry check (motor.c CCU8 ISR). Defined in ebike_app.c:91.
+extern uint8_t ui8_adc_battery_current_target;
 
 // added by mstrens to debug
 
@@ -50,6 +53,24 @@ void POSIF0_1_IRQHandler(); // called when posif generate a SR 1 ( used currentl
 uint32_t getHallPosition(void);
 void posif_init_position();
 void update_shadow_pattern(uint8_t current_pattern);
+
+// Motor state machine. Enum values line up with display mode-15 codes.
+// PRE_POSITION / BREAK / HOLD / STOP are reserved for later FOC stages — added now
+// so mode 15 decoding stays stable as the state machine grows.
+typedef enum {
+    MOTOR_STATE_IDLE         = 0,
+    MOTOR_STATE_PRE_POSITION = 1,
+    MOTOR_STATE_CLOSED_LOOP  = 2,
+    MOTOR_STATE_BREAK        = 3,
+    MOTOR_STATE_FAULT        = 4,
+    MOTOR_STATE_HOLD         = 5,
+    MOTOR_STATE_STOP         = 6,
+} motor_state_t;
+
+extern volatile motor_state_t motor_state;
+
+// Pre-position alignment progress 0..255 (Stage 4). Exported for mode-18 telemetry.
+extern volatile uint8_t foc_align_progress;
 
 void motor_enable_pwm(void) ;
 void motor_disable_pwm(void) ;
@@ -109,6 +130,8 @@ extern volatile bool fault_idc_fast;
 extern volatile int32_t debug_id ;
 extern volatile int32_t debug_iq ;
 
+extern uint16_t irq1_max;
+
 extern volatile int32_t debug_Iu;
 extern volatile int32_t debug_Iv;
 extern volatile int32_t debug_Iw;
@@ -121,7 +144,40 @@ extern volatile int32_t debug_Ialpha;
 extern volatile int32_t debug_Ibeta;
 extern volatile int32_t debug_angle;
 
-extern volatile int32_t debug_foc; 
+extern volatile int32_t debug_foc;
+
+#if USE_REAL_FOC
+typedef struct {
+    int32_t  error;
+    int32_t  Uk;
+    int32_t  Ik;
+    int32_t  Ik_limit_min;
+    int32_t  Ik_limit_max;
+    int32_t  Uk_limit_min;
+    int32_t  Uk_limit_max;
+    uint16_t Kp;
+    uint16_t Ki;
+    int16_t  Scale_KpKi;
+    uint8_t  Uk_limit_status;
+    uint8_t  _pad;
+} FOC_PI_t;
+
+extern FOC_PI_t PI_iq;
+extern FOC_PI_t PI_id;
+extern volatile int16_t i16_iq_ref;
+extern volatile int16_t i16_id_ref;
+
+// dq-vector soft clamp; ~20A at 15-bit current scale (4000 counts ≈ 20A)
+#define FOC_IQ_SOFT_LIMIT       4000
+// iq reference cap kept below soft limit so the dq soft clamp never fires in normal operation
+#define FOC_IQ_REF_MAX          (FOC_IQ_SOFT_LIMIT - 500)
+
+void foc_pi_init(void);
+
+// Auto-sweep hooks. Only wired when FOC_AUTO_SWEEP=1 in motor.c; otherwise no-op.
+extern volatile uint8_t foc_sweep_step_num;
+void foc_auto_sweep_tick(uint8_t active);
+#endif // USE_REAL_FOC
 
 extern int32_t debug_raw_id;
 extern int32_t debug_raw_iq;
