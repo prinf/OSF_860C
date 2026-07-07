@@ -15,10 +15,15 @@
 | `FOC_DEADTIME_COMP_ENABLE=1` | ±60 SVM units per phase by current sign (was written, disabled) | ~2 V inverter dead-zone |
 | `FOC_LOWSPEED_INTERP` | 50–300 rpm regime: extrapolate angle from hall edge (was: frozen at hall-center, ±30° sawtooth) | #1 root cause — angle unusable at ride start |
 | `FOC_HALL_STARTUP_TRANSITIONS=3` | Forced hall-centered window after enable/timeout: 3 transitions (was 10 = 1.7 elec revs) | #1, start transient |
-| `FOC_ALIGN_SKIP_ENABLE` | Skip PRE_POSITION when re-enabling while rotor spins (hall edge <5 ms old AND >20 erps) | Undiscovered ride-killer: 150 ms DC alignment pulse at every re-engagement up to 160 erps |
-| Soft clamp → setpoint kill | Over-current envelope zeroes `iq_ref` instead of snapping Vd/Vq to 0 | hex-2347 E7 mechanism (di/dt into bus) |
-| Battery envelope (systick) | 1 kHz integrating limiter: iq_ref target ≤ envelope, −35/ms while battery current > max | No fast battery limit inside FOC |
-| Mode 22 (new) | Debug: over-current envelope event count (low byte) | telemetry |
+| `FOC_ALIGN_ABORT_ON_SPIN` | PRE_POSITION aborts to CLOSED_LOOP once the re-initialized PLL reports >20 erps (~4 ms at speed) | Ride-killer: 150 ms DC alignment pulse at every re-engagement up to 160 erps |
+| Soft clamp → latched setpoint kill | Over-current envelope latches 50 ms of forced `iq_ref = 0` (ISR regulates to zero reference; systick enforces + decrements — no ISR↔systick race, no voltage snap) | hex-2347 E7 mechanism (di/dt into bus) |
+| Battery envelope (systick) | 1 kHz integrating limiter, authoritative (−35/ms directly on `i16_iq_ref`, not ramp-limited) while battery current > max | No fast battery limit inside FOC |
+| `prev_seq_ok` trust gate | Low-speed extrapolation only after two consecutive in-sequence hall edges; rocking starts fall back to frozen hall-center | Rocking across a hall boundary fabricated forward speed |
+| Timeout clears `hall_step` | 50 ms hall timeout now zeroes reported speed | Restores E04 blocked-motor detection (regression caught in review) |
+| Dynamic Ik window | PI_iq integrator limits tied to min(voltage window, half-cap) each cycle | Ik windup past a collapsed Vq window → torque dump when it reopens |
+| Mode 22 (new) | Debug: over-current envelope **episode** count (edge-triggered, low byte) | telemetry |
+
+**Review note (2026-07-08):** an 18-agent adversarial review of the first V2 commit found 10 defects (3 of them dangerous: stale-speed align-skip, E04 defeat, Ik windup-dump); all are fixed in the follow-up commit. The original align-skip-at-enable design was scrapped — `motor_just_starting` forces `pll_init()` on the first ISR0 after enable, so any enable-time PLL speed check reads stale data. The abort now lives inside PRE_POSITION where the data is fresh.
 
 **Gains unchanged:** Kp=500, Ki=6, Scale=17, OFFSET=120, Ik cap still halved. Retuning comes only after V2 validates (step 8).
 
@@ -37,7 +42,7 @@
 4. **Top speed, free-wheel.** Should exceed the April build's ceiling (~150-160 erps) despite the still-halved Ik cap, because feed-forward bypasses the cap. If it's dramatically wrong (runaway or much slower), set `FOC_BEMF_FF_NUM` sanity: halve it, reflash, compare — a factor error in my Ψ_PM/ADC scaling would show as proportional over/under-voltage.
 5. **Release from speed.** Clean stop via BREAK, **no E7**. Mode 22 must stay 0. Repeat 5×. Also check: no end-of-stop jerk (feed-forward keeps carrying BEMF while iq_ref ramps out).
 6. **Load test** (brake the wheel by hand/brake gently while throttling). Battery current on display must respect the configured max (envelope active). No E7. **5 Hz tick check:** if periodic ticks appear, compare Mode 20 (iq_ref) vs Mode 10 (Iq): steps visible in Mode 20 → setpoint-side disturbance (quantization/ebike_app); steps only in Mode 10 → plant/angle side. Note which.
-7. **Re-enable at speed.** Spin up, release fully (motor disables after BREAK + timeout), re-throttle while the wheel still spins fast. Expect immediate smooth pickup, **no brake pulse** (align-skip working). Mode 15 should go straight to 2, Mode 18 already 255.
+7. **Re-enable at speed.** Spin up, release fully (motor disables after BREAK + timeout), re-throttle while the wheel still spins fast. Expect near-immediate smooth pickup, **no brake pulse**: PRE_POSITION runs only ~4 ms (a handful of hall edges) before the abort-on-spin hands off to CLOSED_LOOP. Mode 15: 1 flashes by → 2; Mode 18 jumps to 255. Also try a **rocking start** (rock the pedals back and forth at standstill with assist on): expect the old gentle hall-centered behavior, no violent jerks.
 8. **Only after 1–7 pass:** gains. `FOC_KP_SWEEP=1` walks {500/6, 900/11, 1336/17, 2000/25, 3000/38}. With dead-time comp + decoupling + good angle now in place, the derived 1336/17 has a real chance. Best-sounding step wins; record Mode 16/12 per step.
 
 ## A/B isolation if something is off
@@ -45,7 +50,7 @@
 - Rougher under load at speed → suspect decoupling sign (our V/W-swapped frame): `FOC_DECOUPLING_ENABLE 0`, compare. If 0 is smoother, the cross-term signs need flipping — report, don't guess-flip both.
 - Chatter/buzz at very low current → dead-time hysteresis: raise `FOC_DEADTIME_I_THRESHOLD` 1500 → 2500.
 - Startup worse than April → `FOC_HALL_STARTUP_TRANSITIONS` back to 10 and/or `FOC_LOWSPEED_INTERP 0` (isolates the angle change).
-- Any weirdness at re-engagement → `FOC_ALIGN_SKIP_ENABLE 0`.
+- Any weirdness at re-engagement → `FOC_ALIGN_ABORT_ON_SPIN 0`.
 
 ## Known-unverified items (by design, need this bench data)
 

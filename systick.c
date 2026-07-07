@@ -326,6 +326,14 @@ void SysTick_Handler(void) {
     }
     if (i16_iq_ref_target > i16_iq_batt_envelope) i16_iq_ref_target = i16_iq_batt_envelope;
     static uint8_t prev_battery_current_target = 0;
+    if (foc_overcurrent_hold != 0) {
+        // V2: over-current hold latched by the ISR — enforce zero request until it expires,
+        // then ramp back up from 0. The ISR regulates to a zero reference on its own while
+        // the hold is set, so there is no ISR↔systick write race on i16_iq_ref.
+        foc_overcurrent_hold--;
+        i16_iq_ref = 0;
+        prev_battery_current_target = ui8_adc_battery_current_target;
+    } else {
     if (prev_battery_current_target == 0 && ui8_adc_battery_current_target > 0
         && i16_iq_ref < FOC_IQ_REF_STARTUP_KICK) {
         int16_t kick = (i16_iq_ref_target < FOC_IQ_REF_STARTUP_KICK)
@@ -345,6 +353,11 @@ void SysTick_Handler(void) {
         if (next < i16_iq_ref_target) next = i16_iq_ref_target;
         i16_iq_ref = (int16_t)next;
     }
+    // V2: the battery envelope is authoritative, not ramp-limited — the ramp-down step
+    // (17/ms) is slower than the envelope's designed 35/ms rollback (review finding 6),
+    // so clamp the reference to the envelope directly.
+    if (i16_iq_ref > i16_iq_batt_envelope) i16_iq_ref = i16_iq_batt_envelope;
+    } // end !foc_overcurrent_hold
     // Removed: speed-dependent low-ERPS cap (was linear 300→2000 from ERPS 0→50).
     // That cap was the previous bring-up's workaround for ±30° hall uncertainty at startup.
     // With Stage 4 PRE_POSITION the rotor is aligned to a known angle before CLOSED_LOOP,

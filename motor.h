@@ -192,8 +192,11 @@ extern volatile int16_t i16_id_ref;
 // V2: 65536 / ui16_adc_voltage, recomputed once per ms in systick (M0 has no divider).
 // Used by the ISR feed-forward terms (BEMF, dq decoupling) to convert volts → Uk counts.
 extern volatile uint16_t ui16_foc_inv_adc_q16;
-// V2 telemetry: count of over-current soft-envelope events (iq_ref killed in ISR).
+// V2 telemetry: count of over-current soft-envelope EPISODES (edge-counted in ISR).
 extern volatile uint16_t foc_soft_clamp_cnt;
+// V2: ms of forced iq_ref=0 remaining after an over-current episode (ISR sets to
+// FOC_OC_HOLD_MS, systick decrements and enforces i16_iq_ref = 0 while nonzero).
+extern volatile uint16_t foc_overcurrent_hold;
 
 void foc_pi_init(void);
 
