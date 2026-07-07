@@ -38,6 +38,7 @@ extern uint8_t ui8_adc_battery_overcurrent;
 // Rider-intent signal: 0 when rider released demand, >0 while engaged. Used by Stage 5
 // BREAK state entry check (motor.c CCU8 ISR). Defined in ebike_app.c:91.
 extern uint8_t ui8_adc_battery_current_target;
+extern uint8_t ui8_adc_battery_current_max;
 
 // added by mstrens to debug
 
@@ -171,6 +172,15 @@ extern volatile int16_t i16_id_ref;
 #define FOC_IQ_SOFT_LIMIT       4000
 // iq reference cap kept below soft limit so the dq soft clamp never fires in normal operation
 #define FOC_IQ_REF_MAX          (FOC_IQ_SOFT_LIMIT - 500)
+
+// iq_ref ramp: match old duty>>3 feel (~500ms full, faster down so mid-ride throttle
+// reduction feels snappy; BREAK state still owns full release to zero).
+#define FOC_IQ_REF_RAMP_UP_MS     500
+#define FOC_IQ_REF_RAMP_DOWN_MS   200
+#define FOC_IQ_REF_RAMP_UP_STEP   (FOC_IQ_REF_MAX / FOC_IQ_REF_RAMP_UP_MS)    // 7/ms
+#define FOC_IQ_REF_RAMP_DOWN_STEP (FOC_IQ_REF_MAX / FOC_IQ_REF_RAMP_DOWN_MS)  // 17/ms
+// Rising-edge kick clears cogging dead-zone on throttle onset.
+#define FOC_IQ_REF_STARTUP_KICK   200
 
 void foc_pi_init(void);
 

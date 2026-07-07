@@ -57,6 +57,9 @@ volatile uint8_t ui8_pas_new_transition = 0; // use also in ebike_app.c and main
 
 volatile uint8_t ui8_controller_duty_cycle_ramp_up_inverse_step = PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT; // 194
 volatile uint8_t ui8_controller_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT; // 73
+// Declared at file scope (computed by update_duty_cycle, also read by SysTick_Handler's iq_ref ramp).
+uint16_t ui16_controller_duty_cycle_ramp_up_step = 0;
+uint16_t ui16_controller_duty_cycle_ramp_down_step = 0;
 
 // voltage check
 volatile uint16_t ui16_adc_voltage_cut_off = 300*100/BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000; // 30Volt default value =  300*100/87 in TSDZ2
@@ -294,9 +297,30 @@ void SysTick_Handler(void) {
     // No-op unless FOC_AUTO_SWEEP is compiled in.
     foc_auto_sweep_tick(ui8_motor_enabled);
     foc_kp_sweep_tick(ui8_motor_enabled);
-    i16_iq_ref = (int16_t)(ui16_g_duty_cycle >> 3);
-    if (i16_iq_ref > FOC_IQ_REF_MAX) {
-        i16_iq_ref = FOC_IQ_REF_MAX;
+    // Rider-intent iq_ref. Prior duty>>3 path railed to FOC_IQ_REF_MAX on bench no-load
+    // because update_duty_cycle()'s battery-current gate can't close on a freewheeling rotor.
+    int16_t i16_iq_ref_target = (int16_t)(((int32_t)ui8_adc_battery_current_target * FOC_IQ_REF_MAX)
+                                          / ui8_adc_battery_current_max);
+    if (i16_iq_ref_target > FOC_IQ_REF_MAX) i16_iq_ref_target = FOC_IQ_REF_MAX;
+    static uint8_t prev_battery_current_target = 0;
+    if (prev_battery_current_target == 0 && ui8_adc_battery_current_target > 0
+        && i16_iq_ref < FOC_IQ_REF_STARTUP_KICK) {
+        int16_t kick = (i16_iq_ref_target < FOC_IQ_REF_STARTUP_KICK)
+                       ? i16_iq_ref_target : FOC_IQ_REF_STARTUP_KICK;
+        i16_iq_ref = kick;
+    }
+    prev_battery_current_target = ui8_adc_battery_current_target;
+    // Snapshot volatile once — BREAK state owns iq_ref @ 19 kHz during release and can
+    // clobber our 1 kHz write within 52 µs; snapshot keeps the ramp math consistent.
+    int16_t current_iq_ref = i16_iq_ref;
+    if (current_iq_ref < i16_iq_ref_target) {
+        int32_t next = (int32_t)current_iq_ref + FOC_IQ_REF_RAMP_UP_STEP;
+        if (next > i16_iq_ref_target) next = i16_iq_ref_target;
+        i16_iq_ref = (int16_t)next;
+    } else if (current_iq_ref > i16_iq_ref_target) {
+        int32_t next = (int32_t)current_iq_ref - FOC_IQ_REF_RAMP_DOWN_STEP;
+        if (next < i16_iq_ref_target) next = i16_iq_ref_target;
+        i16_iq_ref = (int16_t)next;
     }
     // Removed: speed-dependent low-ERPS cap (was linear 300→2000 from ERPS 0→50).
     // That cap was the previous bring-up's workaround for ±30° hall uncertainty at startup.
@@ -651,8 +675,6 @@ void systick_security_checks(void){
 
 uint8_t ui8_controller_duty_cycle_ramp_down_inverse_step_prev= 0;
 uint8_t ui8_controller_duty_cycle_ramp_up_inverse_step_prev= 0;
-uint16_t ui16_controller_duty_cycle_ramp_up_step= 0;
-uint16_t ui16_controller_duty_cycle_ramp_down_step= 0;
 uint16_t ui16_fw_hall_counter_offset = 0;
 
 uint32_t debug_duty_limit_active_cnt = 0;

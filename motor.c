@@ -326,23 +326,28 @@ FOC_PI_t PI_id;
 volatile int16_t i16_iq_ref = 0;
 volatile int16_t i16_id_ref = 0;
 
-// Stage 6 final (2026-04-22): empirical Kp=500 / Ki=5 restored after pole-zero-match
-// experiment. Real plant tolerates only ωc ≈ 25 rad/s (not the formula's 1500); at
-// that ωc the true pole-zero Ki = ωc·R·Ts·2^Scale ≈ 1. Empirical Ki=5 is already
-// 5× faster than strict pole-zero, and Ki=12 (briefly tried) was 12× faster and
-// caused startup jerks. Sticking with the 5× compromise — faster steady-state
-// error correction than strict pole-zero, no observable startup issues.
-//   R = 0.068 Ω  (measured 2026-04-22 via FOC_R_SWEEP)
-//   L = 150 µH   (forum estimate; could be smaller in practice)
-//   Ts = 1/19000 s
-// Why not the formula Kp=30000? First attempt whined — dead-time dead-zone + hall
-// angle quantization + PWM delay cap the achievable loop bandwidth at ωc ≈ 25 rad/s.
-// The 60× gap from formula is a plant reality, not a tuning error. The bench
-// FOC_KP_SWEEP (upward and downward from 500) confirmed plant-limited operation —
-// Ik locks at +Ik_limit regardless of Kp, Kp only changes acceleration ramp.
-// History: 2000/10 (original, 2026-04-20), 1000/10, 500/5 (known-good), 500/12 (too hot).
+// Derived from measured R=51.4 mΩ (VESC), L=210 µH (VESC), ωc=500 rad/s, pole-zero
+// cancellation: Kp_SI = ωc·L = 0.105 V/A, Ki_SI = ωc·R = 25.7 V/(A·s). Converted to
+// fixed-point via k=200 ADC_counts/A, m≈0.0515 V/Uk_count at Vdc=50V, Scale=17:
+//   Kp_fixed = Kp_SI × 2^Scale / (m × k) = 1336
+//   Ki_fixed = Ki_SI × Ts × 2^Scale / (m × k) = 17
+// Ki/Kp = 0.01272 ≈ Ts × R/L → cancels plant pole at 245 rad/s.
+//
+// Pre-Stage-C.1 note: the historical comments below cite plant-limited ωc ≈ 25 rad/s and
+// formula-derived Kp=30000 causing whine. Those observations were with the uncompensated
+// ~2 V inverter dead-zone, which was the dominant bandwidth limiter. Stage C.1 dead-time
+// feed-forward removes that limiter, so ωc=500 rad/s target is realistic post-C.1.
+// Validate via FOC_KP_SWEEP; roll back to 500/5 if the plant still can't sustain it.
+//
+// Known failure modes (pre-C.1 bench, kept so future tuners don't repeat them):
+//   Kp=30000 (ωc=1500 rad/s formula, pre-C.1) → audible whine, Ik locked at limit.
+//   Ki=12 (at Kp=500) → startup jerks.
+// 2026-04-24: FOC_KP_SWEEP at Kp 500-3000 showed load-dependent ~5 Hz ticks at constant
+// rate with magnitude scaling linearly with Kp — signature of a periodic plant disturbance
+// amplified by Kp, not a PI oscillation. Reverted to Kp=500 (least amplification) pending
+// diagnosis of the disturbance source. Ki=6 is pole-zero match for new R/L (was 5 for old).
 #define FOC_PI_KP       500
-#define FOC_PI_KI       5
+#define FOC_PI_KI       6
 // Scale raised 14 → 16 (÷4) then → 17 (÷8) — "good sound" when PI backs off during coast suggests
 // loop was still over-commanding. Slower PI = less torque ripple at cost of slower response.
 #define FOC_PI_SCALE    17
@@ -380,14 +385,25 @@ volatile int16_t i16_id_ref = 0;
 // 2026-04-22 result: R = 0.068 Ω, inverter dead-time ≈ 2 V. See FOC_PI_KP.
 // Auto-enables FOC_DIAG_HOLD_ALIGN. Must be 0 in production builds.
 #define FOC_R_SWEEP 0
+// Dead-time sweep diagnostic — bench-only, must be 0 in production. Finer low-Vd table
+// than FOC_R_SWEEP to bracket the inverter conduction threshold (= dead-time in SVM units).
+// Run on bench and watch Mode 11 (Id measured) step through; record the first step with Id
+// above noise. Mutual-exclusion with FOC_R_SWEEP is enforced by #error below.
+#define FOC_DEADTIME_SWEEP 0
 
-#if FOC_R_SWEEP
+#if FOC_R_SWEEP && FOC_DEADTIME_SWEEP
+#error "FOC_R_SWEEP and FOC_DEADTIME_SWEEP are mutually exclusive — both drive the Vd table"
+#endif
+
+#if FOC_R_SWEEP || FOC_DEADTIME_SWEEP
 #undef FOC_DIAG_HOLD_ALIGN
 #define FOC_DIAG_HOLD_ALIGN 1
 #endif
 
 #if FOC_R_SWEEP
 #define FOC_ALIGN_CYCLES_TOTAL  190000u // 5 steps × 2 s @ 19 kHz (needs u32 counter)
+#elif FOC_DEADTIME_SWEEP
+#define FOC_ALIGN_CYCLES_TOTAL  381000u // 10 steps × 2 s @ 19 kHz + ramp
 #elif FOC_DIAG_HOLD_ALIGN
 #define FOC_ALIGN_CYCLES_TOTAL  60000u  // ~3.2 s @ 19 kHz, fits u16
 #else
@@ -405,6 +421,26 @@ static const int16_t foc_r_vd_table[] = { 20, 40, 60, 80, 100 };
 #define FOC_R_NUM_STEPS    ((uint8_t)(sizeof(foc_r_vd_table)/sizeof(foc_r_vd_table[0])))
 #define FOC_R_STEP_CYCLES  38000u       // 2 s per step @ 19 kHz
 #endif
+
+#if FOC_DEADTIME_SWEEP
+// Vd steps focused on the dead-time transition region. At Vdc=52V: Vd_volts ≈ Vd × 52/1680.
+// {0.31, 0.62, 0.93, 1.24, 1.55, 1.86, 2.17, 2.48, 2.79, 3.09} V — brackets the informally
+// observed ~2 V threshold. Record the first step where Mode 11 (Id) exceeds noise.
+static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
+#define FOC_DEADTIME_NUM_STEPS    ((uint8_t)(sizeof(foc_deadtime_vd_table)/sizeof(foc_deadtime_vd_table[0])))
+#define FOC_DEADTIME_STEP_CYCLES  38000u       // 2 s per step @ 19 kHz (matches R sweep cadence)
+#endif
+
+// Dead-time feed-forward. SVM_UNITS is the bench-measured conduction threshold (≈60 PWM
+// units ≈ 2 V at Vdc ≈ 48-52 V). I_THRESHOLD hysteresis is wide enough to silence audible
+// sign-flip chatter that was present at low iq with threshold=200 (i32_I* is 15-bit = ADC<<3).
+#define FOC_DEADTIME_COMP_ENABLE   0
+#define FOC_DEADTIME_SVM_UNITS     60
+#define FOC_DEADTIME_I_THRESHOLD   1500
+// Ik envelope toggle. Halved (0) caps Vq at ±420 → phase-current safety ceiling that
+// prevents startup E7 when rotor is hall-stuck. Full (1) unlocks top speed but requires
+// a low-ERPS iq_ref limit before it's safe in production. Dead-time comp runs in both modes.
+#define FOC_UNHALVE_IK_ENABLE      0
 
 // Counter widened to u32 so FOC_R_SWEEP's ~190000-cycle total doesn't wrap.
 // Production builds (FOC_R_SWEEP=0, FOC_DIAG_HOLD_ALIGN=0) use only ~2850 counts
@@ -529,19 +565,22 @@ void foc_auto_sweep_tick(uint8_t active) { (void)active; }
 #if FOC_KP_SWEEP && FOC_R_SWEEP
 #error "FOC_KP_SWEEP and FOC_R_SWEEP both use foc_sweep_step_num — pick one"
 #endif
+#if FOC_KP_SWEEP && FOC_DEADTIME_SWEEP
+#error "FOC_KP_SWEEP and FOC_DEADTIME_SWEEP both use foc_sweep_step_num — pick one"
+#endif
 
 #if FOC_KP_SWEEP
 #define FOC_KP_SWEEP_STEP_MS 4000u  // 4 s per step → 20 s total for 5 steps
 typedef struct { uint16_t kp; uint16_t ki; } foc_kp_sweep_step_t;
 static const foc_kp_sweep_step_t foc_kp_sweep_table[] = {
-    // Descending sweep — 2026-04-22 first sweep showed jerks growing with Kp
-    // above step 1 (Kp=500). Going lower to find whether the sweet spot is
-    // below our empirical baseline. Ki = round(Kp × 0.024) = pole-zero match.
-    { 500, 12 },  // known-good baseline (not jerky in prior sweep)
-    { 300,  7 },  // 0.6×
-    { 150,  4 },  // 0.3×
-    {  75,  2 },  // 0.15×
-    {  30,  1 },  // 0.06× — near proportional-only
+    // Span around the Stage C.2 derived default (1336/17). Ki/Kp maintains pole-zero
+    // cancellation at R/L = 245 rad/s → Ki ≈ Kp × 0.01272. Best-sounding step identifies
+    // where the plant actually lives post-dead-time-comp.
+    {  500,  6 },  // 0.37× derived — pre-C.1 empirical floor
+    {  900, 11 },  // 0.67× derived
+    { 1336, 17 },  // 1.00× derived (new default)
+    { 2000, 25 },  // 1.50× derived — probes higher bandwidth
+    { 3000, 38 },  // 2.25× derived — probes where the plant breaks
 };
 #define FOC_KP_SWEEP_COUNT ((uint8_t)(sizeof(foc_kp_sweep_table)/sizeof(foc_kp_sweep_table[0])))
 
@@ -602,13 +641,15 @@ static void foc_pi_reset(FOC_PI_t *pi) {
     pi->Kp = FOC_PI_KP;
     pi->Ki = FOC_PI_KI;
     pi->Scale_KpKi = FOC_PI_SCALE;
-    // Ik bounded to half of Uk_limit (2026-04-22): previous `<< Scale` let Ik alone saturate
-    // Uk at 840 when motor hit back-EMF speed cap, making the whole loop maxed-out and vulnerable
-    // to overcurrent on any disturbance. Halving Ik_limit forces Kp·err to contribute the top 50%
-    // of Uk when it's needed, preserving peak torque while bounding steady-state wind-up.
-    // 2026-04-22 Stage 6.5 attempt to un-halve (with BREAK Ik-drain) correlated with E01 on flash;
-    // reverted to keep motor working. Top-speed recovery deferred to a dedicated session.
+    // Halved Ik cap is a startup-E7 safety ceiling — full Uk lets Ik alone saturate Vq at
+    // ±840 when rotor is hall-stuck, driving phase current past the peak trip before the
+    // PI's error term ever rises to the mismatch. Full envelope gated behind a low-ERPS
+    // iq_ref limit; see FOC_UNHALVE_IK_ENABLE above.
+#if FOC_UNHALVE_IK_ENABLE
+    pi->Ik_limit_max =  (int32_t)FOC_PI_UK_LIMIT << FOC_PI_SCALE;
+#else
     pi->Ik_limit_max =  (int32_t)FOC_PI_UK_LIMIT << (FOC_PI_SCALE - 1);
+#endif
     pi->Ik_limit_min = -pi->Ik_limit_max;
     pi->Uk_limit_min = -(int32_t)FOC_PI_UK_LIMIT;
     pi->Uk_limit_max =  (int32_t)FOC_PI_UK_LIMIT;
@@ -1456,6 +1497,14 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
             foc_align_vref     = foc_r_vd_table[idx];
             foc_sweep_step_num = (uint8_t)(idx + 1);
         }
+#elif FOC_DEADTIME_SWEEP
+        else {
+            uint32_t held = foc_align_cycle_cnt - (uint32_t)(FOC_ALIGN_VREF_MAX * FOC_ALIGN_RAMP_DIV);
+            uint32_t idx  = held / FOC_DEADTIME_STEP_CYCLES;
+            if (idx >= FOC_DEADTIME_NUM_STEPS) idx = FOC_DEADTIME_NUM_STEPS - 1;
+            foc_align_vref     = foc_deadtime_vd_table[idx];
+            foc_sweep_step_num = (uint8_t)(idx + 1);
+        }
 #else
         else {
             foc_align_vref = FOC_ALIGN_VREF_MAX;
@@ -1494,6 +1543,21 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
 
     uint32_t pwm_a, pwm_b, pwm_c;
     svpwm_center_clamp(Valpha, Vbeta, &pwm_a, &pwm_b, &pwm_c);
+
+#if FOC_DEADTIME_COMP_ENABLE
+    // Corrects V_cmd by ±deadtime based on phase-current sign (V_actual = V_cmd - sign(I) × V_dt).
+    // Hysteresis around zero avoids sign-flip chatter at current crossings.
+    // pwm_a→U, pwm_c→V, pwm_b→W (V/W swap matches CR1S assignments below).
+    int32_t dt_u = (i32_Iu > FOC_DEADTIME_I_THRESHOLD) ?  FOC_DEADTIME_SVM_UNITS
+                 : (i32_Iu < -FOC_DEADTIME_I_THRESHOLD) ? -FOC_DEADTIME_SVM_UNITS : 0;
+    int32_t dt_v = (i32_Iv > FOC_DEADTIME_I_THRESHOLD) ?  FOC_DEADTIME_SVM_UNITS
+                 : (i32_Iv < -FOC_DEADTIME_I_THRESHOLD) ? -FOC_DEADTIME_SVM_UNITS : 0;
+    int32_t dt_w = (i32_Iw > FOC_DEADTIME_I_THRESHOLD) ?  FOC_DEADTIME_SVM_UNITS
+                 : (i32_Iw < -FOC_DEADTIME_I_THRESHOLD) ? -FOC_DEADTIME_SVM_UNITS : 0;
+    pwm_a = (uint32_t)foc_clamp((int32_t)pwm_a + dt_u, 0, PWM_COUNTER_MAX);
+    pwm_c = (uint32_t)foc_clamp((int32_t)pwm_c + dt_v, 0, PWM_COUNTER_MAX);
+    pwm_b = (uint32_t)foc_clamp((int32_t)pwm_b + dt_w, 0, PWM_COUNTER_MAX);
+#endif
 
     PHASE_U_TIMER_HW->CR1S = pwm_a;
     PHASE_V_TIMER_HW->CR1S = pwm_c;   // V/W swapped to match legacy SVM-LUT phase sequence
