@@ -326,12 +326,21 @@ FOC_PI_t PI_id;
 volatile int16_t i16_iq_ref = 0;
 volatile int16_t i16_id_ref = 0;
 
-// Second empirical halving 2026-04-22: OFFSET sweep confirmed FOC_ANGLE_OFFSET=120 is near-optimal
-// (Id across 116..128 all within noise of zero), so the 2 Hz limit cycle at Kp=1000/Ki=10 must be
-// PI gain too high for the actual plant, not angle miscalibration. Kp and Ki both halved again.
-// If jerks disappear at this setting, we know PI tuning was the issue; can tune back up carefully.
-// If they persist, tuning isn't the cause — next look at hall calibration / current noise.
-// Original: Kp=2000, Ki=10 (hex 2329). After first halving: Kp=1000, Ki=10 (2026-04-21).
+// Stage 6 final (2026-04-22): empirical Kp=500 / Ki=5 restored after pole-zero-match
+// experiment. Real plant tolerates only ωc ≈ 25 rad/s (not the formula's 1500); at
+// that ωc the true pole-zero Ki = ωc·R·Ts·2^Scale ≈ 1. Empirical Ki=5 is already
+// 5× faster than strict pole-zero, and Ki=12 (briefly tried) was 12× faster and
+// caused startup jerks. Sticking with the 5× compromise — faster steady-state
+// error correction than strict pole-zero, no observable startup issues.
+//   R = 0.068 Ω  (measured 2026-04-22 via FOC_R_SWEEP)
+//   L = 150 µH   (forum estimate; could be smaller in practice)
+//   Ts = 1/19000 s
+// Why not the formula Kp=30000? First attempt whined — dead-time dead-zone + hall
+// angle quantization + PWM delay cap the achievable loop bandwidth at ωc ≈ 25 rad/s.
+// The 60× gap from formula is a plant reality, not a tuning error. The bench
+// FOC_KP_SWEEP (upward and downward from 500) confirmed plant-limited operation —
+// Ik locks at +Ik_limit regardless of Kp, Kp only changes acceleration ramp.
+// History: 2000/10 (original, 2026-04-20), 1000/10, 500/5 (known-good), 500/12 (too hot).
 #define FOC_PI_KP       500
 #define FOC_PI_KI       5
 // Scale raised 14 → 16 (÷4) then → 17 (÷8) — "good sound" when PI backs off during coast suggests
@@ -364,7 +373,22 @@ volatile int16_t i16_id_ref = 0;
 // d-axis calibration. Revert to 0 after diagnostic.
 #define FOC_DIAG_HOLD_ALIGN 0
 
-#if FOC_DIAG_HOLD_ALIGN
+// Stage 6 prep — phase R measurement via Vd sweep during held PRE_POSITION.
+// Hold rotor on d-axis, step Vd through a table, user reads Mode 11 (Id)
+// at each step and computes R = Vd_volts / Id_amps. See docs/foc_research/
+// 07_next_steps.md "P1-alt" for the in-situ characterization procedure.
+// 2026-04-22 result: R = 0.068 Ω, inverter dead-time ≈ 2 V. See FOC_PI_KP.
+// Auto-enables FOC_DIAG_HOLD_ALIGN. Must be 0 in production builds.
+#define FOC_R_SWEEP 0
+
+#if FOC_R_SWEEP
+#undef FOC_DIAG_HOLD_ALIGN
+#define FOC_DIAG_HOLD_ALIGN 1
+#endif
+
+#if FOC_R_SWEEP
+#define FOC_ALIGN_CYCLES_TOTAL  190000u // 5 steps × 2 s @ 19 kHz (needs u32 counter)
+#elif FOC_DIAG_HOLD_ALIGN
 #define FOC_ALIGN_CYCLES_TOTAL  60000u  // ~3.2 s @ 19 kHz, fits u16
 #else
 #define FOC_ALIGN_CYCLES_TOTAL  2850    // ~150 ms @ 19 kHz PWM
@@ -372,7 +396,20 @@ volatile int16_t i16_id_ref = 0;
 #define FOC_ALIGN_RAMP_DIV      10     // Vref reaches FOC_ALIGN_VREF_MAX at cycle RAMP_DIV*VREF_MAX
 #define FOC_ALIGN_VREF_MAX      100    // ≈ 12% of FOC_PI_UK_LIMIT → ~10% Vdc
 
-static volatile uint16_t foc_align_cycle_cnt = 0;
+#if FOC_R_SWEEP
+// Vd steps (PI-Uk units). Per research: Vd_volts ≈ Vd × Vdc / 1680.
+// For Vdc=36V: {0.43, 0.86, 1.29, 1.71, 2.14} V. Last step may hit the 20A
+// soft clamp if phase R is near 100 mΩ (Id = 2.14/0.1 = 21.4 A) → motor.c:1299
+// collapses Vd→0 that ISR. That itself is a data point: R is at the low end.
+static const int16_t foc_r_vd_table[] = { 20, 40, 60, 80, 100 };
+#define FOC_R_NUM_STEPS    ((uint8_t)(sizeof(foc_r_vd_table)/sizeof(foc_r_vd_table[0])))
+#define FOC_R_STEP_CYCLES  38000u       // 2 s per step @ 19 kHz
+#endif
+
+// Counter widened to u32 so FOC_R_SWEEP's ~190000-cycle total doesn't wrap.
+// Production builds (FOC_R_SWEEP=0, FOC_DIAG_HOLD_ALIGN=0) use only ~2850 counts
+// so cost is academic.
+static volatile uint32_t foc_align_cycle_cnt = 0;
 volatile int16_t         foc_align_vref = 0;  // non-static so ebike_app.c mode-13 path can extern it
 volatile uint8_t         foc_align_progress = 0;  // 0..255, exported for mode 18 telemetry
 
@@ -475,6 +512,84 @@ void foc_auto_sweep_tick(uint8_t active)
 volatile uint8_t foc_sweep_step_num = 0;
 void foc_auto_sweep_tick(uint8_t active) { (void)active; }
 #endif // FOC_AUTO_SWEEP
+
+// Stage 6 diagnostic: step Kp/Ki through a table while motor runs, to find the
+// largest gain the plant tolerates without soft-clamp thrash. Ki is pole-zero
+// matched to each Kp via Ki = Kp × R·Ts/L (= Kp × 0.024 for R=68mΩ, L=150µH,
+// Ts=1/19kHz). Step number on km/h field via foc_sweep_step_num. User reads
+// Mode 16 (Ik) and Mode 12 (Vq) and motor behavior at each step.
+// 2026-04-22 result: Kp=500 is near-optimal. Up-sweep showed growing jerks,
+// down-sweep showed only slower accel with same steady state. Infrastructure
+// retained off for future re-tuning (e.g., after dead-time comp lands).
+#define FOC_KP_SWEEP 0
+
+#if FOC_KP_SWEEP && FOC_AUTO_SWEEP
+#error "FOC_KP_SWEEP and FOC_AUTO_SWEEP both write foc_sweep_step_num — pick one"
+#endif
+#if FOC_KP_SWEEP && FOC_R_SWEEP
+#error "FOC_KP_SWEEP and FOC_R_SWEEP both use foc_sweep_step_num — pick one"
+#endif
+
+#if FOC_KP_SWEEP
+#define FOC_KP_SWEEP_STEP_MS 4000u  // 4 s per step → 20 s total for 5 steps
+typedef struct { uint16_t kp; uint16_t ki; } foc_kp_sweep_step_t;
+static const foc_kp_sweep_step_t foc_kp_sweep_table[] = {
+    // Descending sweep — 2026-04-22 first sweep showed jerks growing with Kp
+    // above step 1 (Kp=500). Going lower to find whether the sweet spot is
+    // below our empirical baseline. Ki = round(Kp × 0.024) = pole-zero match.
+    { 500, 12 },  // known-good baseline (not jerky in prior sweep)
+    { 300,  7 },  // 0.6×
+    { 150,  4 },  // 0.3×
+    {  75,  2 },  // 0.15×
+    {  30,  1 },  // 0.06× — near proportional-only
+};
+#define FOC_KP_SWEEP_COUNT ((uint8_t)(sizeof(foc_kp_sweep_table)/sizeof(foc_kp_sweep_table[0])))
+
+static uint8_t  foc_kp_sweep_idx      = 0xFF;   // sentinel: "not yet applied"
+static uint16_t foc_kp_sweep_elapsed  = 0;
+
+// Called from systick @ 1 kHz. Inactive (!active) → reset to step 0 on next activation.
+void foc_kp_sweep_tick(uint8_t active) {
+    if (!active) {
+        foc_kp_sweep_idx     = 0xFF;
+        foc_kp_sweep_elapsed = 0;
+        foc_sweep_step_num   = 0;
+        return;
+    }
+    uint8_t want_idx;
+    if (foc_kp_sweep_idx == 0xFF) {
+        // First tick of this engagement — start at step 0.
+        want_idx = 0;
+    } else {
+        foc_kp_sweep_elapsed++;
+        if (foc_kp_sweep_elapsed >= FOC_KP_SWEEP_STEP_MS
+            && foc_kp_sweep_idx < FOC_KP_SWEEP_COUNT - 1) {
+            foc_kp_sweep_elapsed = 0;
+            want_idx = foc_kp_sweep_idx + 1;
+        } else {
+            want_idx = foc_kp_sweep_idx;
+        }
+    }
+    if (want_idx != foc_kp_sweep_idx) {
+        // Apply the new gains atomically; clear Ik (old integrator state was
+        // accumulated against old Ki — applying new Ki to it would give a step
+        // in Uk on the next cycle).
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        PI_iq.Kp = foc_kp_sweep_table[want_idx].kp;
+        PI_iq.Ki = foc_kp_sweep_table[want_idx].ki;
+        PI_id.Kp = foc_kp_sweep_table[want_idx].kp;
+        PI_id.Ki = foc_kp_sweep_table[want_idx].ki;
+        PI_iq.Ik = 0;
+        PI_id.Ik = 0;
+        __set_PRIMASK(primask);
+        foc_kp_sweep_idx   = want_idx;
+        foc_sweep_step_num = (uint8_t)(want_idx + 1);  // 1..N for display
+    }
+}
+#else
+void foc_kp_sweep_tick(uint8_t active) { (void)active; }
+#endif // FOC_KP_SWEEP
 
 __RAM_FUNC static __attribute__((always_inline)) inline void foc_pi_soft_reset(FOC_PI_t *pi) {
     pi->Ik = 0;
@@ -1325,11 +1440,25 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // PI ran above (cheap — Uk is discarded here), but its Ik state will be preloaded
     // at the CLOSED_LOOP handoff, so any drift during alignment doesn't matter.
     if (motor_state == MOTOR_STATE_PRE_POSITION) {
-        if (foc_align_cycle_cnt < (uint16_t)(FOC_ALIGN_VREF_MAX * FOC_ALIGN_RAMP_DIV)) {
+        if (foc_align_cycle_cnt < (uint32_t)(FOC_ALIGN_VREF_MAX * FOC_ALIGN_RAMP_DIV)) {
             foc_align_vref = (int16_t)(foc_align_cycle_cnt / FOC_ALIGN_RAMP_DIV);
-        } else {
+        }
+#if FOC_R_SWEEP
+        else {
+            // Post-ramp: step Vd through foc_r_vd_table. Each step holds for
+            // FOC_R_STEP_CYCLES ticks. Step number surfaced via foc_sweep_step_num
+            // so the km/h field (if wired to it) reflects the current step.
+            uint32_t held = foc_align_cycle_cnt - (uint32_t)(FOC_ALIGN_VREF_MAX * FOC_ALIGN_RAMP_DIV);
+            uint32_t idx  = held / FOC_R_STEP_CYCLES;
+            if (idx >= FOC_R_NUM_STEPS) idx = FOC_R_NUM_STEPS - 1;
+            foc_align_vref     = foc_r_vd_table[idx];
+            foc_sweep_step_num = (uint8_t)(idx + 1);
+        }
+#else
+        else {
             foc_align_vref = FOC_ALIGN_VREF_MAX;
         }
+#endif
         Vd = foc_align_vref;
         Vq = 0;
         // Respect the soft-current clamp during alignment too: if a mis-aligned rotor

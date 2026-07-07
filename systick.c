@@ -293,6 +293,7 @@ void SysTick_Handler(void) {
     // Auto-sweep runs whenever motor is enabled (walk assist, throttle, or pedal active).
     // No-op unless FOC_AUTO_SWEEP is compiled in.
     foc_auto_sweep_tick(ui8_motor_enabled);
+    foc_kp_sweep_tick(ui8_motor_enabled);
     i16_iq_ref = (int16_t)(ui16_g_duty_cycle >> 3);
     if (i16_iq_ref > FOC_IQ_REF_MAX) {
         i16_iq_ref = FOC_IQ_REF_MAX;
