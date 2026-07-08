@@ -2484,10 +2484,18 @@ static uint8_t foc_debug_value(uint8_t mode) {
 		case 20: // iq_ref; range ±FOC_IQ_REF_MAX (~3500) → >>5 fits ±109
 			val = (i16_iq_ref >> 5) + 128;
 			break;
-		case 21: // PWM saturation: bit0=Uq sat, bit1=Ud sat
-			val = (PI_iq.Uk_limit_status ? 1 : 0) | (PI_id.Uk_limit_status ? 2 : 0);
+		case 21: // PWM saturation (bit0=Uq sat, bit1=Ud sat) + over-current episodes in bits 2-7.
+			// The episode count rides on mode 21 because the 860C's mode selector/decode is
+			// only guaranteed for modes 10-21 (V2 round-2 review finding 8). Read episodes
+			// as displayed_value / 4 (saturating at 63); saturation flags = value % 4.
+			{
+				uint16_t episodes = foc_soft_clamp_cnt;
+				if (episodes > 63) episodes = 63;
+				val = (PI_iq.Uk_limit_status ? 1 : 0) | (PI_id.Uk_limit_status ? 2 : 0)
+				    | ((int32_t)episodes << 2);
+			}
 			break;
-		case 22: // V2: over-current soft-envelope events (iq_ref killed in ISR), low byte
+		case 22: // V2: over-current soft-envelope EPISODES, low byte (if the display can select it)
 			val = (int32_t)(foc_soft_clamp_cnt & 0xFF);
 			break;
 		default: // mode 10: Iq measured
@@ -2617,9 +2625,11 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// wheel speed (overridden by FOC auto-sweep step number when sweep is active)
 		{
 			uint16_t ui16_tx_speed_x10 = ui16_wheel_speed_x10;
+#if USE_REAL_FOC
 			if (foc_sweep_step_num != 0) {
 				ui16_tx_speed_x10 = (uint16_t)foc_sweep_step_num * 10;  // step 11 → 11.0 on display
 			}
+#endif
 			ui8_tx_buffer[6] = (uint8_t) (ui16_tx_speed_x10 & 0xff);
 			ui8_tx_buffer[7] = ((uint8_t) (ui16_tx_speed_x10 >> 8)) & 0x07;
 		}

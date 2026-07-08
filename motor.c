@@ -327,6 +327,7 @@ volatile int16_t i16_iq_ref = 0;
 volatile int16_t i16_id_ref = 0;
 volatile uint16_t foc_soft_clamp_cnt = 0;   // V2 telemetry: over-current envelope EPISODES (edge-counted)
 volatile uint16_t foc_overcurrent_hold = 0; // V2: ms of forced iq_ref=0 remaining (ISR sets, systick decrements)
+volatile uint16_t foc_align_abort_cnt = 0;  // V2 telemetry: PRE_POSITION aborts (rotor already spinning)
 
 // Derived from measured R=51.4 mΩ (VESC), L=210 µH (VESC), ωc=500 rad/s, pole-zero
 // cancellation: Kp_SI = ωc·L = 0.105 V/A, Ki_SI = ωc·R = 25.7 V/(A·s). Converted to
@@ -485,8 +486,9 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // u16-wrap-prone — 2026-07-08 review findings 1 & 3). At 160 erps the PLL needs
 // PLL_STARTUP_TRANSITIONS+1 edges ≈ 4 ms; alignment Vd is still < 1 V at that point.
 // 226051 = 2^32/19000 = PLL q8.24 step per erps (see conversion table at pll_get_erps).
+// FOC_STEP_20_ERPS_Q8_24 is shared by the abort threshold and the low-speed trust gate.
 #define FOC_ALIGN_ABORT_ON_SPIN     1
-#define FOC_ALIGN_ABORT_STEP_Q8_24  ((uint32_t)(226051u * 20u))  // 20 erps
+#define FOC_STEP_20_ERPS_Q8_24      ((uint32_t)(226051u * 20u))  // 20 erps
 // Over-current envelope hold: on isq > FOC_IQ_SOFT_LIMIT_SQ the ISR latches this many
 // milliseconds of forced iq_ref = 0 (decremented + enforced by systick @1 kHz; the ISR
 // itself uses a zero reference while the latch is set, so no ISR↔systick write race on
@@ -501,7 +503,14 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // from 10 transitions (1.7 elec revs of six-step at every start) to 3.
 #define FOC_LOWSPEED_INTERP          1
 #define FOC_HALL_STARTUP_TRANSITIONS 3
+// Gated on the same flag so FOC_LOWSPEED_INTERP=0 restores the EXACT pre-V2 PLL,
+// including the 10-transition startup window — keeps the A/B fallback truly independent
+// (round-2 review finding 7).
+#if FOC_LOWSPEED_INTERP
 #define PLL_STARTUP_TRANSITIONS      FOC_HALL_STARTUP_TRANSITIONS
+#else
+#define PLL_STARTUP_TRANSITIONS      10
+#endif
 
 // Counter widened to u32 so FOC_R_SWEEP's ~190000-cycle total doesn't wrap.
 // Production builds (FOC_R_SWEEP=0, FOC_DIAG_HOLD_ALIGN=0) use only ~2850 counts
@@ -1552,52 +1561,73 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     foc_pi_anti_windup((int32_t)i16_id_ref,  (int32_t)i16_id, &PI_id);
     int32_t Vd32 = PI_id.Uk;
 
-    // ---- V2: feed-forward + priority anti-windup (see defines block ~line 460) ----
+    // ---- V2: over-current envelope + feed-forward + priority anti-windup ----
+    // Order matters: the over-current latch is decided FIRST so the feed-forward terms can
+    // be zeroed under it (round-2 review finding 2: an iq_ref=0 hold cannot cancel an
+    // un-gated vq_ff — the PI's cancel authority is bounded at −840 while a bogus PLL step
+    // can push vq_ff past that). With ff zeroed the PI window is the full ±840 and
+    // regulating measured iq to a zero reference removes the drive within loop bandwidth —
+    // no voltage snap (the old Vd=Vq=0 snap was the hex-2347 E7 mechanism).
+    // PRE_POSITION is exempt from latching (round-2 finding 1): alignment bang-bangs at
+    // the soft current limit BY DESIGN (its own isq back-off below), and latching there
+    // killed the first 50 ms of every standstill start and polluted the episode counter.
+    // A latch during BREAK also zeroes the BREAK ramp snapshot (round-2 finding 4), so the
+    // reference cannot step back up to the remaining ramp when the hold expires.
+    int32_t isq = (int32_t)i16_id * i16_id + (int32_t)i16_iq * i16_iq;
+    if (isq > FOC_IQ_SOFT_LIMIT_SQ && motor_state != MOTOR_STATE_PRE_POSITION) {
+        if (foc_overcurrent_hold == 0) foc_soft_clamp_cnt++;   // edge-counted episodes
+        foc_overcurrent_hold = FOC_OC_HOLD_MS;
+        if (motor_state == MOTOR_STATE_BREAK) foc_break_iq_start = 0;
+    }
+    int32_t oc_hold_active = (foc_overcurrent_hold != 0);
+
     int32_t s_q8_8 = (int32_t)ui16_pll_step_q8_8;        // elec speed, ≥0 (forward-only PLL)
     int32_t inv_adc_q16 = (int32_t)ui16_foc_inv_adc_q16; // 65536/Vdc_adc, refreshed @1 kHz
     int32_t vq_ff = 0;
 #if FOC_BEMF_FF_ENABLE
     // ωe·Ψ_PM: max intermediate s×512 ≤ 707k, ×inv(≤218) after >>8 stays < 2^31.
-    vq_ff = (((s_q8_8 * FOC_BEMF_FF_NUM) >> 8) * inv_adc_q16) >> 8;
+    if (!oc_hold_active) {
+        vq_ff = (((s_q8_8 * FOC_BEMF_FF_NUM) >> 8) * inv_adc_q16) >> 8;
+    }
 #endif
 #if FOC_DECOUPLING_ENABLE
     // −ωe·Lq·iq on d axis; +ωe·Ld·id on q axis. (s·i) ≤ 5.6M, >>10 then ×49 ×218 < 2^31.
-    int32_t dec_vd = -(((((s_q8_8 * (int32_t)i16_iq) >> 10) * FOC_DEC_LQ_NUM) * inv_adc_q16) >> 16);
-    Vd32 = foc_clamp(Vd32 + dec_vd, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
-    vq_ff += ((((s_q8_8 * (int32_t)i16_id) >> 10) * FOC_DEC_LD_NUM) * inv_adc_q16) >> 16;
+    if (!oc_hold_active) {
+        int32_t dec_vd = -(((((s_q8_8 * (int32_t)i16_iq) >> 10) * FOC_DEC_LQ_NUM) * inv_adc_q16) >> 16);
+        Vd32 = foc_clamp(Vd32 + dec_vd, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
+        vq_ff += ((((s_q8_8 * (int32_t)i16_id) >> 10) * FOC_DEC_LD_NUM) * inv_adc_q16) >> 16;
+    }
 #endif
-#if FOC_PRIORITY_AW_ENABLE
-    // Vd priority: PI_iq's window is [−avail−ff, +avail−ff] so Uk+ff stays inside the
-    // radius; when BEMF ff exceeds avail (over-speed), max goes negative and the PI is
-    // forced to pull back — correct field-limited behavior.
-    int32_t vq_avail = (int32_t)foc_isqrt((uint32_t)(FOC_UK_RADIUS_SQ - Vd32 * Vd32));
-    PI_iq.Uk_limit_max = foc_clamp(vq_avail - vq_ff, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
-    PI_iq.Uk_limit_min = foc_clamp(-vq_avail - vq_ff, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
-    // Tie the integrator to the same window (2026-07-08 review finding 5): with only the
-    // static half-cap, Ik winds to ±420-equivalent while the window is collapsed at high
-    // speed, then dumps a several-hundred-count Vq step the cycle the window reopens.
-    // Ik ≤ min(window, half-cap); foc_pi_anti_windup re-clamps Ik every cycle so an
-    // already-wound integrator is pulled into the window within one PWM period.
+    // PI_iq window. Always computed and always ff-aware (round-2 finding 6: with priority
+    // AW off but ff on, a final clamp the PI cannot see re-creates hidden windup and makes
+    // mode 21 lie). With all V2 flags off this reduces to the static ±840 / half-cap of
+    // the April build. Vd priority under FOC_PRIORITY_AW_ENABLE: Vq gets the remaining
+    // voltage radius; when ff exceeds it (over-speed) the window goes negative and the PI
+    // is forced to pull back — correct field-limited behavior.
     {
+#if FOC_PRIORITY_AW_ENABLE
+        int32_t vq_avail = (int32_t)foc_isqrt((uint32_t)(FOC_UK_RADIUS_SQ - Vd32 * Vd32));
+#else
+        int32_t vq_avail = (int32_t)FOC_PI_UK_LIMIT;
+#endif
+        PI_iq.Uk_limit_max = foc_clamp(vq_avail - vq_ff, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
+        PI_iq.Uk_limit_min = foc_clamp(-vq_avail - vq_ff, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
+        // Tie the integrator to the same window (round-1 finding 5): Ik ≤ min(window,
+        // half-cap); foc_pi_anti_windup re-clamps Ik every cycle so an already-wound
+        // integrator is pulled into the window within one PWM period. Degenerate-window
+        // guard: when ff pushes both bounds below −half-cap the min must follow the max.
         const int32_t ik_half_cap = (int32_t)FOC_PI_UK_LIMIT << (FOC_PI_SCALE - 1);
         int32_t ik_hi = PI_iq.Uk_limit_max << FOC_PI_SCALE;
         int32_t ik_lo = PI_iq.Uk_limit_min << FOC_PI_SCALE;
-        PI_iq.Ik_limit_max = (ik_hi > ik_half_cap) ? ik_half_cap : ik_hi;
-        PI_iq.Ik_limit_min = (ik_lo < -ik_half_cap) ? -ik_half_cap : ik_lo;
+        if (ik_hi > ik_half_cap)  ik_hi = ik_half_cap;
+        if (ik_lo < -ik_half_cap) ik_lo = -ik_half_cap;
+        if (ik_lo > ik_hi)        ik_lo = ik_hi;
+        PI_iq.Ik_limit_max = ik_hi;
+        PI_iq.Ik_limit_min = ik_lo;
     }
-#endif
-    // V2 over-current envelope (review findings 7/8: latch instead of racing systick's
-    // read-modify-write ramp on i16_iq_ref): while the hold is set, the ISR regulates to
-    // a zero reference every cycle — current is actively forced down at loop bandwidth,
-    // with no voltage snap (the old Vd=Vq=0 snap was the hex-2347 E7 mechanism).
-    // Systick decrements the hold, keeps i16_iq_ref at 0, and ramps back up from 0
-    // afterwards. Episode counter is edge-triggered so mode 22 stays meaningful.
-    int32_t isq = (int32_t)i16_id * i16_id + (int32_t)i16_iq * i16_iq;
-    if (isq > FOC_IQ_SOFT_LIMIT_SQ) {
-        if (foc_overcurrent_hold == 0) foc_soft_clamp_cnt++;
-        foc_overcurrent_hold = FOC_OC_HOLD_MS;
-    }
-    int32_t iq_ref_now = (foc_overcurrent_hold != 0) ? 0 : (int32_t)i16_iq_ref;
+    // While the hold is set, regulate to a zero reference (latched by ISR, decremented and
+    // mirrored into i16_iq_ref by systick — no ISR↔systick RMW race, round-1 findings 7/8).
+    int32_t iq_ref_now = oc_hold_active ? 0 : (int32_t)i16_iq_ref;
     foc_pi_anti_windup(iq_ref_now, (int32_t)i16_iq, &PI_iq);
 
     int16_t Vd = (int16_t)Vd32;
@@ -1616,11 +1646,20 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
         // here is fresh data (needs PLL_STARTUP_TRANSITIONS+1 trusted edges ≈ 4 ms at
         // 160 erps; alignment Vd is still <1 V then). BEMF feed-forward picks up from
         // the same step value, so CLOSED_LOOP with soft-reset PIs is safe.
-        if (pll.ui32_pll_step_q8_24 > FOC_ALIGN_ABORT_STEP_Q8_24) {
+        // Telemetry (round-2 finding 9): progress reads 254 (vs 255 for a completed
+        // alignment) on Mode 18, plus an abort counter for the debugger.
+        if (pll.ui32_pll_step_q8_24 > FOC_STEP_20_ERPS_Q8_24) {
             foc_pi_soft_reset(&PI_id);
             foc_pi_soft_reset(&PI_iq);
-            foc_align_progress = 255;
+            foc_overcurrent_hold = 0;
+            foc_align_abort_cnt++;
+            foc_align_progress = 254;
             motor_state = MOTOR_STATE_CLOSED_LOOP;
+            // This cycle's Vd/Vq locals still hold the alignment-period wound-up PI
+            // output (round-2 finding 3) — apply a null vector for this one cycle;
+            // next cycle computes fresh PI + feed-forward.
+            Vd = 0;
+            Vq = 0;
         } else {
 #endif
         if (foc_align_cycle_cnt < (uint32_t)(FOC_ALIGN_VREF_MAX * FOC_ALIGN_RAMP_DIV)) {
@@ -1672,6 +1711,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
             PI_iq.Ik = 0;
             PI_id.Uk_limit_status = 0;
             PI_iq.Uk_limit_status = 0;
+            foc_overcurrent_hold = 0; // stale hold from a previous episode must not eat the start
             motor_state = MOTOR_STATE_CLOSED_LOOP;
             foc_align_progress = 255;
 #endif
@@ -1768,6 +1808,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
 
 
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
+#if USE_REAL_FOC
     // Start with pre-position alignment; ISR1 transitions to CLOSED_LOOP after
     // FOC_ALIGN_CYCLES_TOTAL, or aborts early via FOC_ALIGN_ABORT_ON_SPIN once the
     // re-initialized PLL reports real speed (re-engagement while rolling). Deciding here
@@ -1776,6 +1817,7 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     foc_align_cycle_cnt = 0;
     foc_align_vref = 0;
     foc_align_progress = 0;
+#endif
     motor_just_starting = true;
     // one solution to activate is to generate an event that starts all timers in a synchronized way
     // Enable Global Start Control CCU80  in a synchronized way
@@ -1884,9 +1926,15 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
         pll.ui32_phase_acc_q8_24 = ((uint32_t)hall_center_q8_8) << SPEED_FRAC_BITS;
         pll.ui32_phase_acc_max_q8_24 = pll.ui32_phase_acc_q8_24 + MAX_ANGLE_BETWEEN_HALL_Q8_24;
         pll.ui32_pll_step_q8_24 = 0;
-        pll.ui32_hall_step_q8_24 = 0; // V2: speed unknown on stall — also keeps pll_get_erps()
-                                      // honest so ERROR_MOTOR_BLOCKED (E04) can trip (review finding 2)
-        pll.prev_seq_ok = false;      // V2: next sector dt spans the stall — don't trust it
+#if USE_REAL_FOC && FOC_LOWSPEED_INTERP
+        // V2 (guarded so the legacy USE_REAL_FOC=0 build stays behaviorally identical —
+        // round-2 review finding 5): speed unknown on stall. In FOC builds the low-speed
+        // regime keeps hall_step nonzero, so without this E04 blocked-motor detection
+        // would never see erps drop; the legacy build zeroes hall_step in its own frozen
+        // branch as before.
+        pll.ui32_hall_step_q8_24 = 0;
+        pll.prev_seq_ok = false;      // next sector dt spans the stall — don't trust it
+#endif
         pll.i32_integrator_q8_19 = 0; // Q19 because ki is in Q11 (so it is q8 /q11)
         pll.hall_transition_count = 0;  // reset count
         // IMPORTANT: remettre la référence pour éviter rebouclage immédiat
@@ -2026,7 +2074,27 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
         #endif
         return;
     }
- 
+
+#if USE_REAL_FOC && FOC_LOWSPEED_INTERP
+    // V2 global trust gate (round-2 review finding 0): an untrusted dt must never become a
+    // speed while the machine has no recent trusted speed — a rocking start can fabricate
+    // a SHORT dt (backward edge updated the prev-edge timestamp), which would bypass a gate
+    // placed only in the slow-dt branch and feed a bogus fast speed into the BEMF
+    // feed-forward and the alignment abort. With recent trusted speed (> 20 erps) an
+    // untrusted edge falls through to the pre-V2 machinery, whose ±20° smoothing/freeze
+    // clamps handle a one-off glitched dt better than freezing the angle at speed would.
+    if (!dt_trusted && pll.ui32_hall_step_q8_24 < FOC_STEP_20_ERPS_Q8_24) {
+        uint16_t hall_center_q8_8 = hall_phase_q8_8 + HALL_OFFSET_Q8_8;
+        pll.ui32_phase_acc_q8_24 = ((uint32_t)hall_center_q8_8) << SPEED_FRAC_BITS;
+        pll.ui32_phase_acc_max_q8_24 = pll.ui32_phase_acc_q8_24 + MAX_ANGLE_BETWEEN_HALL_Q8_24;
+        pll.ui32_pll_step_q8_24 = 0;
+        pll.ui32_hall_step_q8_24 = 0;
+        pll.i32_integrator_q8_19 = 0;
+        pll.pll_state = PLL_STATE_FREE;
+        return;
+    }
+#endif
+
     // here we perform some calculation waiting for the result of the math.div
     // at low speed, we do not have to wait for division result
     if (dt_us > DT_US_LOW_SPEED) { // very low speed
