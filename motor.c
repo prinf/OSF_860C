@@ -487,14 +487,19 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // Cortex-M0 has no hardware divide; three software divides per 19 kHz ISR cost more).
 // Sanity anchor: at 100 erps (s≈345) and 48 V (adc≈555): Vq_ff = 345×512/555 ≈ 318 Uk
 // ≈ 9.1 V = 2π×100×0.01457 ✓.
-// 2026-07-11 bench A/B result: with BOTH injections off the motor starts (a few strong
-// jerks) and then spins cleanly — loop itself healthy, poison is in ff and/or decoupling.
-// Isolation step 2: ff back ON alone. If the 2-3 Hz jerk cycle returns → Ψ/512 scaling
-// is wrong. If it starts like the baseline and tops out faster → decoupling sign is the
-// poison (keep it off until the cross-term signs are re-derived for the V/W-swapped frame).
+// 2026-07-11 bench A/B: BOTH off → starts (a few strong jerks) then spins cleanly, Ik
+// pinned at half-cap = voltage ceiling as modeled. ff alone back on (NUM=512) → the 2-3 Hz
+// jerk/trip limit cycle returns, no steady spin. Verdict: vq_ff overshoots real BEMF —
+// an ff constant even 10-15% high turns the feed-forward into positive feedback through
+// the mechanical loop (speed → surplus volts → torque → speed), growing with speed until
+// the 20 A trip. Immune to the slew limiter (2-3 Hz passes it) and to PI gains (the loop
+// closes outside the current controller). Undershoot is benign: the integrator covers the
+// deficit. So V2.2 runs ff at 75% (384) and calibrates in-situ: at steady full-throttle
+// free-wheel, NUM_true = 384 × (1 + Ik_residual/vq_ff), with Ik from mode 16, erps from
+// mode 17 (live, ×2), Vq from mode 12. Decoupling stays OFF until ff is calibrated.
 #define FOC_BEMF_FF_ENABLE     1
 #define FOC_DECOUPLING_ENABLE  0
-#define FOC_BEMF_FF_NUM        512
+#define FOC_BEMF_FF_NUM        384
 #define FOC_DEC_LQ_NUM         49
 #define FOC_DEC_LD_NUM         27
 // V2.1: vq_ff slew limit in Q4 Uk per PWM tick (0 = unlimited). Real BEMF changes only as

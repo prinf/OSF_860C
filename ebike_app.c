@@ -2462,9 +2462,11 @@ static uint8_t foc_debug_value(uint8_t mode) {
 			val = ((uk_eq * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
 			break;
 		}
-		case 17: // V2.1 diag (display label still "Id_I"): electrical speed at the last
-			// OC trip. Display auto-subtracts 128, so reading = erps directly (0..127).
-			val = (foc_trip_erps > 127) ? 255 : ((int32_t)foc_trip_erps + 128);
+		case 17: // V2.2 diag (display label still "Id_I"): LIVE electrical speed / 2.
+			// Display auto-subtracts 128, so reading = erps/2 (multiply by 2; covers
+			// 0..254 erps). Used with modes 12/16 to calibrate the BEMF ff constant
+			// in-situ at steady speed. (Trip-cycle erps was here in the 1906 build.)
+			val = (int32_t)((ui16_motor_speed_erps > 254 ? 254 : ui16_motor_speed_erps) >> 1) + 128;
 			break;
 		case 18: // Alignment progress 0..255 during PRE_POSITION (motor.c: foc_align_progress)
 			val = foc_align_progress;
