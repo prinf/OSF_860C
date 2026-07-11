@@ -66,6 +66,35 @@ What the patterns would mean:
 Modes 10, 11, 12, 15, 16, 18, 20, 21 are unchanged. Restore the original 13/14/17/19
 mappings once this is diagnosed.
 
+### Trip-snapshot verdict (2026-07-11 evening) and the V2.1 fix
+
+Readings: Mode 17 = 16–60 (every trip DURING spin-up, never at standstill), Mode 14 =
+130–160 (iq at trip always positive, +1 to +20 A — no sign inversion), Mode 19 = 100–157
+(id at trip swings ±18 A — angle off during the transient, differently each time — not a
+fixed offset), Mode 13 spread over the circle (no poisoned rotor position).
+
+**Mechanism (fits every number): BEMF double-count during speed-estimate lag.** The rotor
+accelerates faster than the hall/PLL estimate tracks; while it lags, vq_ff is too small
+and the integrator winds up covering the missing BEMF volts (Mode 16 → ~20 ≈ 4 V). A hall
+edge then steps the estimate up, vq_ff jumps to full BEMF ON TOP of the wound integrator
+→ ~2× BEMF applied → >20 A within ~1 ms → latch → 50 ms hold → ramp rebuild → 2 Hz limit
+cycle. With Kp=500/Ki=6 the loop needs ~30 ms to unwind a BEMF-sized error — it never had
+a chance. Keeping the April band-aid gains while adding feed-forward was internally
+inconsistent: a feed-forward requires a loop fast enough to absorb its errors.
+
+**V2.1 changes (commit after 33c7bdb):**
+1. `FOC_GAINS_FORMULA 1` → Kp=1336, Ki=17 (measured R/L, pole-zero cancellation,
+   ωc≈500 rad/s — the pair already derived in motor.c comments). Set to 0 → April 500/6.
+2. `FOC_BEMF_FF_SLEW_Q4 4` → vq_ff rate-limited to ≈4.75 Uk/ms (≈0.15 V/ms). Real BEMF
+   slews ≲0.1 Uk/ms even in a violent jerk, so tracking is unaffected; estimate JUMPS are
+   spread over ~tens of ms of PI authority instead of dumping instantly. ff state is
+   zeroed during PRE_POSITION and the OC hold, so it always re-approaches BEMF from 0.
+   Set to 0 → unlimited (old behavior).
+
+Known risk to watch: the April Kp sweep saw load-dependent ~5 Hz ticks scaling with Kp
+(observed WITHOUT dead-time comp, which is now on). If ticks reappear under load, run the
+step-6 Mode 20 vs Mode 10 discrimination before touching gains.
+
 ## Bench sequence (in order, stop on any failure)
 
 1. **Power-on, wheel free.** No error codes. Mode 15 = 0 (IDLE).

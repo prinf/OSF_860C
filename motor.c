@@ -356,8 +356,21 @@ volatile uint8_t foc_trip_erps = 0;   // electrical speed at the trip cycle, erp
 // rate with magnitude scaling linearly with Kp — signature of a periodic plant disturbance
 // amplified by Kp, not a PI oscillation. Reverted to Kp=500 (least amplification) pending
 // diagnosis of the disturbance source. Ki=6 is pole-zero match for new R/L (was 5 for old).
+// V2.1 (2026-07-11): formula gains pulled forward from bench step 8. Trip-snapshot data
+// showed every over-current fires at 16-60 erps during spin-up with iq large positive and
+// id swinging both signs: the integrator winds up covering BEMF while the speed estimate
+// lags, then vq_ff steps in on a hall edge and the sum dumps >20 A. With Kp=500/Ki=6 the
+// loop needs ~30 ms to unwind a BEMF-sized error; the trip fires in ~1 ms. A feed-forward
+// requires a loop fast enough to absorb its errors — the band-aid gains and V2's vq_ff
+// were internally inconsistent. Set to 0 to restore the April pair (500/6) for A/B.
+#define FOC_GAINS_FORMULA 1
+#if FOC_GAINS_FORMULA
+#define FOC_PI_KP       1336
+#define FOC_PI_KI       17
+#else
 #define FOC_PI_KP       500
 #define FOC_PI_KI       6
+#endif
 // Scale raised 14 → 16 (÷4) then → 17 (÷8) — "good sound" when PI backs off during coast suggests
 // loop was still over-commanding. Slower PI = less torque ripple at cost of slower response.
 #define FOC_PI_SCALE    17
@@ -479,6 +492,14 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 #define FOC_BEMF_FF_NUM        512
 #define FOC_DEC_LQ_NUM         49
 #define FOC_DEC_LD_NUM         27
+// V2.1: vq_ff slew limit in Q4 Uk per PWM tick (0 = unlimited). Real BEMF changes only as
+// fast as the rotor mechanically accelerates (≲0.1 Uk/ms even in a violent jerk); the
+// speed ESTIMATE jumps instantaneously at sparse hall edges. Rate-limiting the ff lets it
+// track real speed while the PI bridges estimate lag — this removes the BEMF double-count
+// dump seen on the 2026-07-11 bench (integrator holds the lag volts, ff steps in on top,
+// sum ≈ 2× BEMF → >20 A in ~1 ms → trip). 4/16 Uk per tick ≈ 4.75 Uk/ms ≈ 0.15 V/ms:
+// ~30× real-BEMF slew, but a 170 Uk estimate step now spreads over ~36 ms of PI authority.
+#define FOC_BEMF_FF_SLEW_Q4    4
 // Priority anti-windup (AP32370 §7.4 / VESC): Vd has priority, Vq gets the remaining
 // voltage radius √(840²−Vd²); PI_iq's Uk limits are set per cycle so PI output plus
 // feed-forward stays inside the radius and the integrator can never wind past it.
@@ -524,6 +545,12 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // so cost is academic.
 static volatile uint32_t foc_align_cycle_cnt = 0;
 volatile int16_t         foc_align_vref = 0;  // non-static so ebike_app.c mode-13 path can extern it
+#if FOC_BEMF_FF_ENABLE && FOC_BEMF_FF_SLEW_Q4
+// V2.1: slewed vq_ff state in Q4 Uk. ISR-only. Zeroed during PRE_POSITION (every
+// engagement passes through it, including the abort-on-spin path) and under the
+// over-current hold, so ff always re-approaches BEMF from 0 through the slew.
+static int32_t foc_vq_ff_q4 = 0;
+#endif
 volatile uint8_t         foc_align_progress = 0;  // 0..255, exported for mode 18 telemetry
 
 // ---- Stage 5: BREAK state ----
@@ -1603,9 +1630,25 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     int32_t vq_ff = 0;
 #if FOC_BEMF_FF_ENABLE
     // ωe·Ψ_PM: max intermediate s×512 ≤ 707k, ×inv(≤218) after >>8 stays < 2^31.
-    if (!oc_hold_active) {
-        vq_ff = (((s_q8_8 * FOC_BEMF_FF_NUM) >> 8) * inv_adc_q16) >> 8;
+    if (!oc_hold_active && motor_state != MOTOR_STATE_PRE_POSITION) {
+        int32_t ff_target = (((s_q8_8 * FOC_BEMF_FF_NUM) >> 8) * inv_adc_q16) >> 8;
+#if FOC_BEMF_FF_SLEW_Q4
+        // V2.1: rate-limit toward the target so speed-estimate steps can't dump on top
+        // of a wound integrator (see FOC_BEMF_FF_SLEW_Q4 comment at the define).
+        int32_t d = (ff_target << 4) - foc_vq_ff_q4;
+        if (d >  FOC_BEMF_FF_SLEW_Q4) d =  FOC_BEMF_FF_SLEW_Q4;
+        if (d < -FOC_BEMF_FF_SLEW_Q4) d = -FOC_BEMF_FF_SLEW_Q4;
+        foc_vq_ff_q4 += d;
+        vq_ff = foc_vq_ff_q4 >> 4;
+#else
+        vq_ff = ff_target;
+#endif
     }
+#if FOC_BEMF_FF_SLEW_Q4
+    else {
+        foc_vq_ff_q4 = 0;   // hold / alignment: ff re-approaches BEMF from 0 via the slew
+    }
+#endif
 #endif
 #if FOC_DECOUPLING_ENABLE
     // −ωe·Lq·iq on d axis; +ωe·Ld·id on q axis. (s·i) ≤ 5.6M, >>10 then ×49 ×218 < 2^31.
