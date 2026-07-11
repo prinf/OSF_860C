@@ -559,7 +559,7 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // than this threshold (q8.8; 2048 = 11.25°) so the stator voltage vector is continuous
 // through hall-center jumps / interp corrections / handoffs. Smaller wander is left to
 // the PI. Bench trip fingerprint proved 60° steps at ~20 A were the start/stop jerks.
-#define FOC_ANGLE_STEP_ROTATE     1
+#define FOC_ANGLE_STEP_ROTATE     0
 #define FOC_ANGLE_STEP_MIN_Q8_8   2048
 // V2.4 (2026-07-11): start CLOSED_LOOP directly from the hall-center angle — the legacy
 // sine-commutation path proves on this motor that a ±30° start is smooth (it never

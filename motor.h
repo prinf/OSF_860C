@@ -175,7 +175,7 @@ extern volatile int16_t i16_id_ref;
 // V2.4: start CLOSED_LOOP directly from the hall-center angle — no PRE_POSITION
 // alignment (see the rationale block in motor.c). Lives in this header because
 // ebike_app.c's debug-mode packing (modes 13/18) switches on it too.
-#define FOC_ALIGN_SKIP          1
+#define FOC_ALIGN_SKIP          0
 
 // dq-vector soft clamp; ~20A at 15-bit current scale (4000 counts ≈ 20A)
 #define FOC_IQ_SOFT_LIMIT       4000
