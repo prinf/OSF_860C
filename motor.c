@@ -487,8 +487,11 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // Cortex-M0 has no hardware divide; three software divides per 19 kHz ISR cost more).
 // Sanity anchor: at 100 erps (s≈345) and 48 V (adc≈555): Vq_ff = 345×512/555 ≈ 318 Uk
 // ≈ 9.1 V = 2π×100×0.01457 ✓.
-#define FOC_BEMF_FF_ENABLE     1
-#define FOC_DECOUPLING_ENABLE  1
+// 2026-07-11 bench A/B: jerks persisted with gains+slew fix → the remaining suspects are
+// the two unverified constants, BOTH OFF for this flash (baseline = PI-only, EBiCS-like).
+// If smooth: re-enable ONE at a time. If still jerking: angle path is the culprit.
+#define FOC_BEMF_FF_ENABLE     0
+#define FOC_DECOUPLING_ENABLE  0
 #define FOC_BEMF_FF_NUM        512
 #define FOC_DEC_LQ_NUM         49
 #define FOC_DEC_LD_NUM         27
