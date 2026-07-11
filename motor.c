@@ -559,6 +559,19 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // the PI. Bench trip fingerprint proved 60° steps at ~20 A were the start/stop jerks.
 #define FOC_ANGLE_STEP_ROTATE     1
 #define FOC_ANGLE_STEP_MIN_Q8_8   2048
+// V2.4 (2026-07-11): start CLOSED_LOOP directly from the hall-center angle — the legacy
+// sine-commutation path proves on this motor that a ±30° start is smooth (it never
+// aligns; its drive amplitude just ramps from 0, which our iq_ref ramp reproduces).
+// PRE_POSITION's 150 ms 20 A bang-bang yank + handoff seam was the largest remaining
+// start transient. The current loop is frame-consistent at standstill (applied and
+// measured in the same estimated frame), the angle error costs ≤13% torque (cos 30°),
+// and FOC_ANGLE_STEP_ROTATE keeps the first hall-center steps transient-free.
+// Mode 18 reads 253 for a direct-from-hall start (255 aligned, 254 abort-on-spin).
+// Set to 0 to restore alignment (required by the R/deadtime sweeps below).
+#define FOC_ALIGN_SKIP            1
+#if FOC_ALIGN_SKIP && (FOC_R_SWEEP || FOC_DEADTIME_SWEEP || FOC_DIAG_HOLD_ALIGN)
+#error "R/deadtime sweeps and DIAG_HOLD_ALIGN run inside PRE_POSITION: set FOC_ALIGN_SKIP 0"
+#endif
 // Gated on the same flag so FOC_LOWSPEED_INTERP=0 restores the EXACT pre-V2 PLL,
 // including the 10-transition startup window — keeps the A/B fallback truly independent
 // (round-2 review finding 7).
@@ -1920,6 +1933,19 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
 
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
 #if USE_REAL_FOC
+#if FOC_ALIGN_SKIP
+    // V2.4: no alignment — closed loop from the first cycle, angle = hall-center from
+    // the pll_init forced by motor_just_starting. iq_ref is still 0 here (systick ramps
+    // it), and the release flush has zeroed the PI integrators, so voltage builds from
+    // ~0 exactly like the legacy duty ramp. See FOC_ALIGN_SKIP comment at the define.
+    foc_pi_soft_reset(&PI_id);               // don't rely on the release flush: a
+    foc_pi_soft_reset(&PI_iq);               // FAULT-path disable can leave Ik wound
+    motor_state = MOTOR_STATE_CLOSED_LOOP;   // also clears any prior FAULT
+    foc_align_cycle_cnt = 0;
+    foc_align_vref = 0;
+    foc_align_progress = 253;                // mode-18 code: direct-from-hall start
+    foc_overcurrent_hold = 0;                // stale hold must not eat the start
+#else
     // Start with pre-position alignment; ISR1 transitions to CLOSED_LOOP after
     // FOC_ALIGN_CYCLES_TOTAL, or aborts early via FOC_ALIGN_ABORT_ON_SPIN once the
     // re-initialized PLL reports real speed (re-engagement while rolling). Deciding here
@@ -1928,6 +1954,7 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     foc_align_cycle_cnt = 0;
     foc_align_vref = 0;
     foc_align_progress = 0;
+#endif
 #endif
     motor_just_starting = true;
     // one solution to activate is to generate an event that starts all timers in a synchronized way
