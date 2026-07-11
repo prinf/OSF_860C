@@ -39,6 +39,10 @@ extern uint8_t ui8_adc_battery_overcurrent;
 // BREAK state entry check (motor.c CCU8 ISR). Defined in ebike_app.c:91.
 extern uint8_t ui8_adc_battery_current_target;
 extern uint8_t ui8_adc_battery_current_max;
+// App-level motor speed (ebike_app.c:99, refreshed from pll_get_erps every 25 ms; the
+// PLL keeps tracking while PWM is off and the 50 ms hall timeout zeroes it at standstill).
+// Used by motor_enable_pwm's BEMF seed — deliberately NOT raw hall_step (stale/wrap-prone).
+extern uint16_t ui16_motor_speed_erps;
 
 // added by mstrens to debug
 
@@ -168,6 +172,11 @@ extern FOC_PI_t PI_id;
 extern volatile int16_t i16_iq_ref;
 extern volatile int16_t i16_id_ref;
 
+// V2.4: start CLOSED_LOOP directly from the hall-center angle — no PRE_POSITION
+// alignment (see the rationale block in motor.c). Lives in this header because
+// ebike_app.c's debug-mode packing (modes 13/18) switches on it too.
+#define FOC_ALIGN_SKIP          1
+
 // dq-vector soft clamp; ~20A at 15-bit current scale (4000 counts ≈ 20A)
 #define FOC_IQ_SOFT_LIMIT       4000
 // iq reference cap kept below soft limit so the dq soft clamp never fires in normal operation
@@ -198,11 +207,10 @@ extern volatile uint16_t foc_soft_clamp_cnt;
 // FOC_OC_HOLD_MS, systick decrements and enforces i16_iq_ref = 0 while nonzero).
 extern volatile uint16_t foc_overcurrent_hold;
 // V2.1 diagnostics: operating point frozen at the ISR cycle each over-current
-// episode latched (surfaced on display debug modes 13/14/17/19).
+// episode latched (surfaced on display debug modes 13/14/19).
 extern volatile int16_t foc_trip_id;
 extern volatile int16_t foc_trip_iq;
 extern volatile uint8_t foc_trip_angle;
-extern volatile uint8_t foc_trip_erps;
 
 void foc_pi_init(void);
 

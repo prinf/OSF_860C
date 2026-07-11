@@ -334,7 +334,6 @@ volatile uint16_t foc_align_abort_cnt = 0;  // V2 telemetry: PRE_POSITION aborts
 volatile int16_t foc_trip_id = 0;     // id at the trip cycle (ADC counts, ≈200/A)
 volatile int16_t foc_trip_iq = 0;     // iq at the trip cycle
 volatile uint8_t foc_trip_angle = 0;  // angle_cmd high byte at the trip cycle (256 = 1 elec rev)
-volatile uint8_t foc_trip_erps = 0;   // electrical speed at the trip cycle, erps
 
 // Derived from measured R=51.4 mΩ (VESC), L=210 µH (VESC), ωc=500 rad/s, pole-zero
 // cancellation: Kp_SI = ωc·L = 0.105 V/A, Ki_SI = ωc·R = 25.7 V/(A·s). Converted to
@@ -511,7 +510,10 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // real constant as a slope, R·iq as the intercept, and mode 10 exposes no-load iq.
 #define FOC_BEMF_FF_ENABLE     0
 #define FOC_DECOUPLING_ENABLE  0
-#define FOC_BEMF_FF_NUM        384
+// In-situ calibrated 2026-07-11: 455 Uk total Vq at 140 erps @ 51.1 V, no-load iq ≈ 0
+// → NUM = 455×65536/(s×inv_adc) = 553 (Ψ ≈ 15.6 mWb). Used by the enable-time BEMF seed
+// below even while the continuous ff stays disabled.
+#define FOC_BEMF_FF_NUM        553
 #define FOC_DEC_LQ_NUM         49
 #define FOC_DEC_LD_NUM         27
 // V2.1: vq_ff slew limit in Q4 Uk per PWM tick (0 = unlimited). Real BEMF changes only as
@@ -566,9 +568,9 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // start transient. The current loop is frame-consistent at standstill (applied and
 // measured in the same estimated frame), the angle error costs ≤13% torque (cos 30°),
 // and FOC_ANGLE_STEP_ROTATE keeps the first hall-center steps transient-free.
-// Mode 18 reads 253 for a direct-from-hall start (255 aligned, 254 abort-on-spin).
+// foc_align_progress reads 253 for a direct-from-hall start (255 aligned, 254 abort).
 // Set to 0 to restore alignment (required by the R/deadtime sweeps below).
-#define FOC_ALIGN_SKIP            1
+// The define itself lives in motor.h — ebike_app.c's debug modes switch on it too.
 #if FOC_ALIGN_SKIP && (FOC_R_SWEEP || FOC_DEADTIME_SWEEP || FOC_DIAG_HOLD_ALIGN)
 #error "R/deadtime sweeps and DIAG_HOLD_ALIGN run inside PRE_POSITION: set FOC_ALIGN_SKIP 0"
 #endif
@@ -587,9 +589,12 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 static volatile uint32_t foc_align_cycle_cnt = 0;
 volatile int16_t         foc_align_vref = 0;  // non-static so ebike_app.c mode-13 path can extern it
 #if FOC_BEMF_FF_ENABLE && FOC_BEMF_FF_SLEW_Q4
-// V2.1: slewed vq_ff state in Q4 Uk. ISR-only. Zeroed during PRE_POSITION (every
-// engagement passes through it, including the abort-on-spin path) and under the
-// over-current hold, so ff always re-approaches BEMF from 0 through the slew.
+// V2.1: slewed vq_ff state in Q4 Uk. ISR-only. Continuously maintained: ISR1 keeps
+// firing while PWM is disabled, so the state keeps slewing toward the live speed
+// target (decays to 0 at standstill via the hall timeout) — it cannot go stale
+// across a disable/enable. Explicitly zeroed under the over-current hold and during
+// PRE_POSITION cycles (when alignment is compiled in; FOC_ALIGN_SKIP builds rely on
+// the continuous tracking above).
 static int32_t foc_vq_ff_q4 = 0;
 #endif
 volatile uint8_t         foc_align_progress = 0;  // 0..255, exported for mode 18 telemetry
@@ -1562,7 +1567,7 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // speed the step is ~0, so the correction self-disables.
     uint16_t ui16_pll_step_q8_8 = (uint16_t)(pll.ui32_pll_step_q8_24 >> SPEED_FRAC_BITS);
     uint16_t ui16_angle_cmd = ui16_angle + ui16_pll_step_q8_8;
-#if FOC_ANGLE_STEP_ROTATE
+#if FOC_ANGLE_STEP_ROTATE && USE_FULL_FOC_OUTPUT && !FOC_DISABLE_PI_D
     // V2.3: on an angle-estimate STEP (hall-center jumps, interp corrections at edges,
     // alignment handoff), rotate both PI integrators into the new frame so the applied
     // STATOR voltage vector stays continuous. Without this, unchanged (Vd,Vq) numbers at
@@ -1570,18 +1575,26 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // current within a cycle — the trip fingerprint measured on the 2026-07-11 bench:
     // start trips (id,iq) ≈ (−0.87,+0.5)·22 A, stop trips mirrored. park_transform_q15
     // rotates a vector by −θ, which is exactly old-frame → new-frame for a +Δ step.
+    // Compiled out under FOC_DISABLE_PI_D / duty-output fallbacks: there PI_id.Ik is a
+    // dead variable and rotating into it would bleed the q integrator (review finding).
     {
         static uint16_t ui16_prev_park_angle_q8_8 = 0;
         int16_t i16_ang_step = (int16_t)(ui16_angle - ui16_prev_park_angle_q8_8);
         ui16_prev_park_angle_q8_8 = ui16_angle;
-        int16_t i16_step_mag = (i16_ang_step < 0) ? (int16_t)-i16_ang_step : i16_ang_step;
-        if (i16_step_mag > FOC_ANGLE_STEP_MIN_Q8_8) {
-            int16_t vd_i = (int16_t)(PI_id.Ik >> PI_id.Scale_KpKi);
-            int16_t vq_i = (int16_t)(PI_iq.Ik >> PI_iq.Scale_KpKi);
+        // Magnitude in int32: -(int16)INT16_MIN wraps, and a 180° step (reachable via a
+        // hall glitch / PLL re-seed) is exactly the case that must NOT skip the rotation.
+        int32_t i32_step_mag = (i16_ang_step < 0) ? -(int32_t)i16_ang_step
+                                                  : (int32_t)i16_ang_step;
+        if (i32_step_mag > (int32_t)FOC_ANGLE_STEP_MIN_Q8_8) {
+            // Rotate at Ik>>12 (= Uk×32, ≤ 26880, fits the q15 mult) instead of full
+            // >>Scale: 32× less truncation per event — hall-center steps fire every
+            // edge at low speed, so per-event floor bias accumulates audibly.
+            int16_t vd_i = (int16_t)(PI_id.Ik >> 12);
+            int16_t vq_i = (int16_t)(PI_iq.Ik >> 12);
             int16_t vd_r, vq_r;
             park_transform_q15(vd_i, vq_i, (uint16_t)i16_ang_step, &vd_r, &vq_r);
-            PI_id.Ik = (int32_t)vd_r << PI_id.Scale_KpKi;
-            PI_iq.Ik = (int32_t)vq_r << PI_iq.Scale_KpKi;
+            PI_id.Ik = (int32_t)vd_r << 12;
+            PI_iq.Ik = (int32_t)vq_r << 12;
         }
     }
 #endif
@@ -1681,8 +1694,6 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
             foc_trip_id    = i16_id;
             foc_trip_iq    = i16_iq;
             foc_trip_angle = (uint8_t)(ui16_angle_cmd >> 8);
-            uint32_t trip_erps = ((uint32_t)ui16_pll_step_q8_8 * 19000u) >> 16;
-            foc_trip_erps  = (trip_erps > 255u) ? 255u : (uint8_t)trip_erps;
         }
         foc_overcurrent_hold = FOC_OC_HOLD_MS;
         if (motor_state == MOTOR_STATE_BREAK) foc_break_iq_start = 0;
@@ -1737,15 +1748,22 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
         PI_iq.Uk_limit_max = foc_clamp(vq_avail - vq_ff, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
         PI_iq.Uk_limit_min = foc_clamp(-vq_avail - vq_ff, -(int32_t)FOC_PI_UK_LIMIT, (int32_t)FOC_PI_UK_LIMIT);
         // Tie the integrator to the same window (round-1 finding 5): Ik ≤ min(window,
-        // half-cap); foc_pi_anti_windup re-clamps Ik every cycle so an already-wound
+        // static cap); foc_pi_anti_windup re-clamps Ik every cycle so an already-wound
         // integrator is pulled into the window within one PWM period. Degenerate-window
-        // guard: when ff pushes both bounds below −half-cap the min must follow the max.
-        const int32_t ik_half_cap = (int32_t)FOC_PI_UK_LIMIT << (FOC_PI_SCALE - 1);
+        // guard: when ff pushes both bounds below −cap the min must follow the max.
+        // Static cap follows FOC_UNHALVE_IK_ENABLE (review 2026-07-11: a hardcoded
+        // half-cap here silently defeated the flag — the q integrator, which carries
+        // BEMF, stayed pinned at 420 Uk and the top-speed ceiling never moved).
+#if FOC_UNHALVE_IK_ENABLE
+        const int32_t ik_static_cap = (int32_t)FOC_PI_UK_LIMIT << FOC_PI_SCALE;
+#else
+        const int32_t ik_static_cap = (int32_t)FOC_PI_UK_LIMIT << (FOC_PI_SCALE - 1);
+#endif
         int32_t ik_hi = PI_iq.Uk_limit_max << FOC_PI_SCALE;
         int32_t ik_lo = PI_iq.Uk_limit_min << FOC_PI_SCALE;
-        if (ik_hi > ik_half_cap)  ik_hi = ik_half_cap;
-        if (ik_lo < -ik_half_cap) ik_lo = -ik_half_cap;
-        if (ik_lo > ik_hi)        ik_lo = ik_hi;
+        if (ik_hi > ik_static_cap)  ik_hi = ik_static_cap;
+        if (ik_lo < -ik_static_cap) ik_lo = -ik_static_cap;
+        if (ik_lo > ik_hi)          ik_lo = ik_hi;
         PI_iq.Ik_limit_max = ik_hi;
         PI_iq.Ik_limit_min = ik_lo;
     }
@@ -1940,6 +1958,20 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     // ~0 exactly like the legacy duty ramp. See FOC_ALIGN_SKIP comment at the define.
     foc_pi_soft_reset(&PI_id);               // don't rely on the release flush: a
     foc_pi_soft_reset(&PI_iq);               // FAULT-path disable can leave Ik wound
+    // Rolling re-engagement (review 2026-07-11 finding 1): entering CLOSED_LOOP with
+    // Ik=0 against live BEMF (~9 V at 100 erps) would brake hard through R+Ldi/dt until
+    // Ki winds up. Seed the q integrator with the calibrated BEMF estimate; at standstill
+    // (erps ≤ 10, hall timeout zeroes speed) the seed is skipped and Ik starts at 0.
+    if (ui16_motor_speed_erps > 10) {
+        int32_t s_seed = ((int32_t)ui16_motor_speed_erps * 226051) >> 16;  // erps → q8.8 step
+        int32_t uk_seed = (((s_seed * FOC_BEMF_FF_NUM) >> 8) * (int32_t)ui16_foc_inv_adc_q16) >> 8;
+        uk_seed = foc_clamp(uk_seed, 0, (int32_t)FOC_PI_UK_LIMIT);
+        PI_iq.Ik = uk_seed << FOC_PI_SCALE;
+        // The release flush (iq_ref==0 && id_ref==0 → Ik=0) would wipe the seed on the
+        // first ISR cycle, up to 1 ms before systick applies the startup kick — arm the
+        // reference here so the flush condition is false from cycle one.
+        i16_iq_ref = FOC_IQ_REF_STARTUP_KICK;
+    }
     motor_state = MOTOR_STATE_CLOSED_LOOP;   // also clears any prior FAULT
     foc_align_cycle_cnt = 0;
     foc_align_vref = 0;

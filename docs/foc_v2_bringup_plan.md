@@ -48,9 +48,10 @@ ISR cycle each episode latches** (refreshed on the next episode):
 
 | Mode | Old meaning | Now (label unchanged on display) | How to read |
 |---|---|---|---|
-| 13 | Vd | **angle_cmd at trip** | reading × 2 = angle byte (256 = 1 elec rev; ×1.4 = degrees) |
+| 13 | Vd | **angle_cmd at trip** (Vd again when FOC_ALIGN_SKIP=0 for sweeps) | reading × 2 = angle byte (256 = 1 elec rev; ×1.4 = degrees) |
 | 14 | ISR time | **iq at trip** | subtract 128; each unit ≈ 0.64 A (128 counts) |
-| 17 | Id_I | **erps at trip** | read directly (0–127) |
+| 17 | Id_I | **LIVE erps ÷ 2** (since build 2027; trip-erps removed) | reading × 2 = erps |
+| 18 | align progress | **ISR1 max µs** in FOC_ALIGN_SKIP builds (align progress otherwise) | read directly; budget ≈ 52 |
 | 19 | angle | **id at trip** | subtract 128; each unit ≈ 0.64 A |
 
 What the patterns would mean:
@@ -60,8 +61,7 @@ What the patterns would mean:
   integrator-only) is too slow for the current slew; gains, not angle.
 - **iq large NEGATIVE** → current driven against the reference → sign/direction inversion
   in that angle regime (positive feedback through the loop).
-- **erps at trip**: 0 → trip happens in the frozen/hall-center regime; >0 → during
-  extrapolation (points at the interp handoff).
+- ~~erps at trip~~ (removed in build 2027 — mode 17 is live erps now).
 
 Modes 10, 11, 12, 15, 16, 18, 20, 21 are unchanged. Restore the original 13/14/17/19
 mappings once this is diagnosed.
@@ -110,8 +110,14 @@ step-6 Mode 20 vs Mode 10 discrimination before touching gains.
   - **V2.4 `FOC_ALIGN_SKIP`**: no PRE_POSITION alignment; closed loop directly from the
     hall-center angle (the legacy path proves ±30° starts are smooth on this motor —
     it never aligns and just ramps amplitude, which our iq_ref ramp reproduces).
-    **Mode 18 now reads 253** for a direct-from-hall start (255 aligned / 254 abort).
-    R/deadtime sweeps require `FOC_ALIGN_SKIP 0` (they run inside PRE_POSITION).
+    In FOC_ALIGN_SKIP builds **mode 18 carries ISR1 max µs instead** (align progress is
+    a constant 253 there); with ALIGN_SKIP=0, mode 18 = align progress (255 done /
+    254 abort) and mode 13 = live Vd again. R/deadtime sweeps require `FOC_ALIGN_SKIP 0`.
+  - **Post-review additions (same session):** unhalve fix (per-cycle Ik window no longer
+    re-clamps to the hardcoded half cap — flash 2125's unchanged ceiling is explained:
+    the flag was silently defeated); rolling re-engagement seeds PI_iq.Ik with the
+    calibrated BEMF estimate (`FOC_BEMF_FF_NUM 553`, in-situ) so re-throttle while
+    rolling doesn't brake-jolt; 180° angle-step wrap fixed; rotation precision ×32.
 - Live config: gains 1336/17, ff OFF, decoupling OFF, unhalved Ik, interp ON, step-rotate
   ON, align-skip ON. Mode 17 = live erps/2; modes 13/14/19 = trip snapshots.
 

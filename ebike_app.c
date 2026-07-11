@@ -2445,11 +2445,27 @@ static uint8_t foc_debug_value(uint8_t mode) {
 		case 12: // Vq (PI_iq output)
 			val = ((PI_iq.Uk * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
 			break;
+#if FOC_ALIGN_SKIP
 		case 13: // V2.1 diag (display label still "Vd"): angle_cmd at the last OC trip.
 			// Display auto-subtracts 128 on this mode, so encode angle/2 + 128:
 			// reading = trip angle / 2 (0..127); ×2 = angle byte (256 = 1 elec rev).
 			val = (int32_t)(foc_trip_angle >> 1) + 128;
 			break;
+#else
+		case 13: { // Vd: PI_id.Uk in CLOSED_LOOP, or the applied ramp Vd during
+			// PRE_POSITION — the R/deadtime sweeps (which force FOC_ALIGN_SKIP=0)
+			// need the applied-voltage half of R = Vd/Id observable on the bench.
+			int32_t vd;
+			if (motor_state == MOTOR_STATE_PRE_POSITION) {
+				extern volatile int16_t foc_align_vref;
+				vd = (int32_t)foc_align_vref;
+			} else {
+				vd = PI_id.Uk;
+			}
+			val = ((vd * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
+			break;
+		}
+#endif
 		case 14: // V2.1 diag (display label still "Time"): iq at the last OC trip.
 			// Raw-rendered mode: subtract 128 manually; each unit = 128 counts ≈ 0.64 A.
 			val = ((int32_t)foc_trip_iq >> 7) + 128;
@@ -2468,9 +2484,21 @@ static uint8_t foc_debug_value(uint8_t mode) {
 			// in-situ at steady speed. (Trip-cycle erps was here in the 1906 build.)
 			val = (int32_t)((ui16_motor_speed_erps > 254 ? 254 : ui16_motor_speed_erps) >> 1) + 128;
 			break;
-		case 18: // Alignment progress 0..255 during PRE_POSITION (motor.c: foc_align_progress)
+#if FOC_ALIGN_SKIP
+		case 18: { // Alignment never runs (foc_align_progress pinned at 253), so this
+			// slot carries ISR1 max time in µs (rolling max, resets each display frame)
+			// — WCET observability for the 19 kHz loop, which V2.3 made heavier.
+			uint16_t t = irq1_max;
+			irq1_max = 0;
+			val = t;
+			break;
+		}
+#else
+		case 18: // Alignment progress 0..255 during PRE_POSITION; 255 = completed,
+			// 254 = aborted because the rotor was already spinning (abort-on-spin).
 			val = foc_align_progress;
 			break;
+#endif
 		case 19: // V2.1 diag (display label still "Angle"): id at the last OC trip.
 			// Raw-rendered mode: subtract 128 manually; each unit = 128 counts ≈ 0.64 A.
 			val = ((int32_t)foc_trip_id >> 7) + 128;
