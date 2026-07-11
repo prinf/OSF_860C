@@ -471,7 +471,7 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // three bench flashes 512/512+slew/384 all limit-cycled while no-ff spins clean); the
 // full-cap integrator carries BEMF instead, immune to estimator garbage. V2's dynamic Ik
 // window still clamps to the live voltage radius every cycle.
-#define FOC_UNHALVE_IK_ENABLE      1
+#define FOC_UNHALVE_IK_ENABLE      0
 
 // ---- V2 improvements (2026-07-08, see docs/foc_postmortem.md) ----
 // Feed-forward voltage terms added AFTER the PI (VESC pattern: dec_vd / dec_vq / dec_bemf,
