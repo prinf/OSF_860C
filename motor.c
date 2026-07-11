@@ -466,7 +466,13 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // NOTE (V2): with FOC_BEMF_FF_ENABLE the integrator no longer holds the back-EMF term, so
 // the halved cap no longer ceilings top speed — the feed-forward carries the BEMF voltage
 // and Ik only covers R·i + transients. Keep halved.
-#define FOC_UNHALVE_IK_ENABLE      0
+// 2026-07-11: enabled. In-situ measurement (140 erps at Ik=420 Uk pinned, 51.1 V, no-load
+// iq≈0) confirmed Ψ≈15.6 mWb — the halved cap WAS the top-speed ceiling. BEMF ff is
+// abandoned for bring-up (correct scaling, but estimate-transient dynamics destabilize it:
+// three bench flashes 512/512+slew/384 all limit-cycled while no-ff spins clean); the
+// full-cap integrator carries BEMF instead, immune to estimator garbage. V2's dynamic Ik
+// window still clamps to the live voltage radius every cycle.
+#define FOC_UNHALVE_IK_ENABLE      1
 
 // ---- V2 improvements (2026-07-08, see docs/foc_postmortem.md) ----
 // Feed-forward voltage terms added AFTER the PI (VESC pattern: dec_vd / dec_vq / dec_bemf,
