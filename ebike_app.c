@@ -2445,23 +2445,15 @@ static uint8_t foc_debug_value(uint8_t mode) {
 		case 12: // Vq (PI_iq output)
 			val = ((PI_iq.Uk * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
 			break;
-		case 13: { // Vd: PI_id.Uk in CLOSED_LOOP, or the applied ramp Vd during PRE_POSITION
-			int32_t vd;
-			if (motor_state == MOTOR_STATE_PRE_POSITION) {
-				extern volatile int16_t foc_align_vref;
-				vd = (int32_t)foc_align_vref;
-			} else {
-				vd = PI_id.Uk;
-			}
-			val = ((vd * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
+		case 13: // V2.1 diag (display label still "Vd"): angle_cmd at the last OC trip.
+			// Display auto-subtracts 128 on this mode, so encode angle/2 + 128:
+			// reading = trip angle / 2 (0..127); ×2 = angle byte (256 = 1 elec rev).
+			val = (int32_t)(foc_trip_angle >> 1) + 128;
 			break;
-		}
-		case 14: { // ISR1 max time in us (rolling max, resets each display frame)
-			uint16_t t = irq1_max;
-			irq1_max = 0;
-			val = t;
+		case 14: // V2.1 diag (display label still "Time"): iq at the last OC trip.
+			// Raw-rendered mode: subtract 128 manually; each unit = 128 counts ≈ 0.64 A.
+			val = ((int32_t)foc_trip_iq >> 7) + 128;
 			break;
-		}
 		case 15: // Motor state enum (motor.h: motor_state_t)
 			val = (uint8_t)motor_state;
 			break;
@@ -2470,16 +2462,16 @@ static uint8_t foc_debug_value(uint8_t mode) {
 			val = ((uk_eq * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
 			break;
 		}
-		case 17: { // PI_id.Ik
-			int32_t uk_eq = PI_id.Ik >> PI_id.Scale_KpKi;
-			val = ((uk_eq * FOC_SCALE_UK_Q16 + 32768) >> 16) + 128;
+		case 17: // V2.1 diag (display label still "Id_I"): electrical speed at the last
+			// OC trip. Display auto-subtracts 128, so reading = erps directly (0..127).
+			val = (foc_trip_erps > 127) ? 255 : ((int32_t)foc_trip_erps + 128);
 			break;
-		}
 		case 18: // Alignment progress 0..255 during PRE_POSITION (motor.c: foc_align_progress)
 			val = foc_align_progress;
 			break;
-		case 19: // Rotor electrical angle Q8.8 → 0..255 over one electrical rev
-			val = (uint32_t)debug_angle >> 8;
+		case 19: // V2.1 diag (display label still "Angle"): id at the last OC trip.
+			// Raw-rendered mode: subtract 128 manually; each unit = 128 counts ≈ 0.64 A.
+			val = ((int32_t)foc_trip_id >> 7) + 128;
 			break;
 		case 20: // iq_ref; range ±FOC_IQ_REF_MAX (~3500) → >>5 fits ±109
 			val = (i16_iq_ref >> 5) + 128;

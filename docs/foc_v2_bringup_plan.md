@@ -36,6 +36,36 @@
 - Mode 12 (Vq): at steady free-wheel coast ≈ BEMF; sanity: ~+48 decoded at 100 erps on a 48 V pack (420 Uk × 9953/65536 ≈ 64 = cap).
 - Mode 14 (ISR time): V2 adds ~2 µs (isqrt + feed-forward math). Should stay ≤ ~30 µs, budget 52.
 
+## V2.1 trip-snapshot diagnostic build (2026-07-11)
+
+Bench result 2026-07-11: walk-assist/throttle from standstill produced ~2 Hz jerks; Mode 21
+climbed ~1 episode per jerk, Mode 15 stayed 2, Mode 20 sawtoothed 0→30 (iq_ref ≈ 4.8 A),
+Mode 16 reached ~20 (Ik ≈ 4 V), Mode 10 mostly 0 with brief positive and **negative**
+excursions. Diagnosis so far: over-current latch fires each jerk at |I| > 20 A while the
+setpoint is only ~5 A — integrator winds up (current not following), then dumps. To see
+*where* the 20 A lands, four modes are temporarily remapped to values **frozen at the exact
+ISR cycle each episode latches** (refreshed on the next episode):
+
+| Mode | Old meaning | Now (label unchanged on display) | How to read |
+|---|---|---|---|
+| 13 | Vd | **angle_cmd at trip** | reading × 2 = angle byte (256 = 1 elec rev; ×1.4 = degrees) |
+| 14 | ISR time | **iq at trip** | subtract 128; each unit ≈ 0.64 A (128 counts) |
+| 17 | Id_I | **erps at trip** | read directly (0–127) |
+| 19 | angle | **id at trip** | subtract 128; each unit ≈ 0.64 A |
+
+What the patterns would mean:
+- **|id| ≫ |iq| at trip** → the current lands on the d-axis → angle is ~90° off in that
+  regime (offset / hall-mapping / frame problem).
+- **iq large positive, id small** → true q-axis overshoot → the PI (Kp=500 is nearly
+  integrator-only) is too slow for the current slew; gains, not angle.
+- **iq large NEGATIVE** → current driven against the reference → sign/direction inversion
+  in that angle regime (positive feedback through the loop).
+- **erps at trip**: 0 → trip happens in the frozen/hall-center regime; >0 → during
+  extrapolation (points at the interp handoff).
+
+Modes 10, 11, 12, 15, 16, 18, 20, 21 are unchanged. Restore the original 13/14/17/19
+mappings once this is diagnosed.
+
 ## Bench sequence (in order, stop on any failure)
 
 1. **Power-on, wheel free.** No error codes. Mode 15 = 0 (IDLE).

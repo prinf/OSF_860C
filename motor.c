@@ -328,6 +328,13 @@ volatile int16_t i16_id_ref = 0;
 volatile uint16_t foc_soft_clamp_cnt = 0;   // V2 telemetry: over-current envelope EPISODES (edge-counted)
 volatile uint16_t foc_overcurrent_hold = 0; // V2: ms of forced iq_ref=0 remaining (ISR sets, systick decrements)
 volatile uint16_t foc_align_abort_cnt = 0;  // V2 telemetry: PRE_POSITION aborts (rotor already spinning)
+// V2.1 diagnostics: operating point frozen at the ISR cycle an over-current episode
+// latches (display can only sample at 100 ms and misses the spike itself).
+// Surfaced on debug modes 13/14/17/19 while the diagnostic mapping is active.
+volatile int16_t foc_trip_id = 0;     // id at the trip cycle (ADC counts, ≈200/A)
+volatile int16_t foc_trip_iq = 0;     // iq at the trip cycle
+volatile uint8_t foc_trip_angle = 0;  // angle_cmd high byte at the trip cycle (256 = 1 elec rev)
+volatile uint8_t foc_trip_erps = 0;   // electrical speed at the trip cycle, erps
 
 // Derived from measured R=51.4 mΩ (VESC), L=210 µH (VESC), ωc=500 rad/s, pole-zero
 // cancellation: Kp_SI = ωc·L = 0.105 V/A, Ki_SI = ωc·R = 25.7 V/(A·s). Converted to
@@ -1575,7 +1582,17 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // reference cannot step back up to the remaining ramp when the hold expires.
     int32_t isq = (int32_t)i16_id * i16_id + (int32_t)i16_iq * i16_iq;
     if (isq > FOC_IQ_SOFT_LIMIT_SQ && motor_state != MOTOR_STATE_PRE_POSITION) {
-        if (foc_overcurrent_hold == 0) foc_soft_clamp_cnt++;   // edge-counted episodes
+        if (foc_overcurrent_hold == 0) {
+            foc_soft_clamp_cnt++;   // edge-counted episodes
+            // Freeze the trip-cycle operating point. Refreshes only on a NEW episode
+            // (hold expired in between), so a ~2 Hz jerk cycle leaves a stable,
+            // display-readable snapshot of the latest trip.
+            foc_trip_id    = i16_id;
+            foc_trip_iq    = i16_iq;
+            foc_trip_angle = (uint8_t)(ui16_angle_cmd >> 8);
+            uint32_t trip_erps = ((uint32_t)ui16_pll_step_q8_8 * 19000u) >> 16;
+            foc_trip_erps  = (trip_erps > 255u) ? 255u : (uint8_t)trip_erps;
+        }
         foc_overcurrent_hold = FOC_OC_HOLD_MS;
         if (motor_state == MOTOR_STATE_BREAK) foc_break_iq_start = 0;
     }

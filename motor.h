@@ -197,6 +197,12 @@ extern volatile uint16_t foc_soft_clamp_cnt;
 // V2: ms of forced iq_ref=0 remaining after an over-current episode (ISR sets to
 // FOC_OC_HOLD_MS, systick decrements and enforces i16_iq_ref = 0 while nonzero).
 extern volatile uint16_t foc_overcurrent_hold;
+// V2.1 diagnostics: operating point frozen at the ISR cycle each over-current
+// episode latched (surfaced on display debug modes 13/14/17/19).
+extern volatile int16_t foc_trip_id;
+extern volatile int16_t foc_trip_iq;
+extern volatile uint8_t foc_trip_angle;
+extern volatile uint8_t foc_trip_erps;
 
 void foc_pi_init(void);
 
