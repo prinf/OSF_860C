@@ -553,6 +553,12 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // from 10 transitions (1.7 elec revs of six-step at every start) to 3.
 #define FOC_LOWSPEED_INTERP          1
 #define FOC_HALL_STARTUP_TRANSITIONS 3
+// V2.3 (2026-07-11 night): rotate PI integrator states across angle-estimate steps larger
+// than this threshold (q8.8; 2048 = 11.25°) so the stator voltage vector is continuous
+// through hall-center jumps / interp corrections / handoffs. Smaller wander is left to
+// the PI. Bench trip fingerprint proved 60° steps at ~20 A were the start/stop jerks.
+#define FOC_ANGLE_STEP_ROTATE     1
+#define FOC_ANGLE_STEP_MIN_Q8_8   2048
 // Gated on the same flag so FOC_LOWSPEED_INTERP=0 restores the EXACT pre-V2 PLL,
 // including the 10-transition startup window — keeps the A/B fallback truly independent
 // (round-2 review finding 7).
@@ -1543,6 +1549,29 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // speed the step is ~0, so the correction self-disables.
     uint16_t ui16_pll_step_q8_8 = (uint16_t)(pll.ui32_pll_step_q8_24 >> SPEED_FRAC_BITS);
     uint16_t ui16_angle_cmd = ui16_angle + ui16_pll_step_q8_8;
+#if FOC_ANGLE_STEP_ROTATE
+    // V2.3: on an angle-estimate STEP (hall-center jumps, interp corrections at edges,
+    // alignment handoff), rotate both PI integrators into the new frame so the applied
+    // STATOR voltage vector stays continuous. Without this, unchanged (Vd,Vq) numbers at
+    // a +60° angle mean the stator voltage instantly rotates 60° and V/L slews ~20 A of
+    // current within a cycle — the trip fingerprint measured on the 2026-07-11 bench:
+    // start trips (id,iq) ≈ (−0.87,+0.5)·22 A, stop trips mirrored. park_transform_q15
+    // rotates a vector by −θ, which is exactly old-frame → new-frame for a +Δ step.
+    {
+        static uint16_t ui16_prev_park_angle_q8_8 = 0;
+        int16_t i16_ang_step = (int16_t)(ui16_angle - ui16_prev_park_angle_q8_8);
+        ui16_prev_park_angle_q8_8 = ui16_angle;
+        int16_t i16_step_mag = (i16_ang_step < 0) ? (int16_t)-i16_ang_step : i16_ang_step;
+        if (i16_step_mag > FOC_ANGLE_STEP_MIN_Q8_8) {
+            int16_t vd_i = (int16_t)(PI_id.Ik >> PI_id.Scale_KpKi);
+            int16_t vq_i = (int16_t)(PI_iq.Ik >> PI_iq.Scale_KpKi);
+            int16_t vd_r, vq_r;
+            park_transform_q15(vd_i, vq_i, (uint16_t)i16_ang_step, &vd_r, &vq_r);
+            PI_id.Ik = (int32_t)vd_r << PI_id.Scale_KpKi;
+            PI_iq.Ik = (int32_t)vq_r << PI_iq.Scale_KpKi;
+        }
+    }
+#endif
 #else
     uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + (((uint16_t)cordic_offset) <<8);
 #endif
