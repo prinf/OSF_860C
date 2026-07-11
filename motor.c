@@ -497,7 +497,13 @@ static const int16_t foc_deadtime_vd_table[] = { 10, 20, 30, 40, 50, 60, 70, 80,
 // deficit. So V2.2 runs ff at 75% (384) and calibrates in-situ: at steady full-throttle
 // free-wheel, NUM_true = 384 × (1 + Ik_residual/vq_ff), with Ik from mode 16, erps from
 // mode 17 (live, ×2), Vq from mode 12. Decoupling stays OFF until ff is calibrated.
-#define FOC_BEMF_FF_ENABLE     1
+// 2026-07-11 later: ff at 75% (384) STILL limit-cycles → the overshoot theory is dead
+// too; the volts-per-erps constant is far from any computed value, or the no-ff Vq is
+// not mostly BEMF at all (large no-load iq from a wrong angle offset would put resistive/
+// cross-axis volts in it). STOP ASSUMING: this flash is a MEASUREMENT build — ff off
+// (stable), live erps on mode 17; Vq (mode 12) vs erps at 2-3 steady speeds gives the
+// real constant as a slope, R·iq as the intercept, and mode 10 exposes no-load iq.
+#define FOC_BEMF_FF_ENABLE     0
 #define FOC_DECOUPLING_ENABLE  0
 #define FOC_BEMF_FF_NUM        384
 #define FOC_DEC_LQ_NUM         49
