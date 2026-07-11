@@ -95,6 +95,26 @@ Known risk to watch: the April Kp sweep saw load-dependent ~5 Hz ticks scaling w
 (observed WITHOUT dead-time comp, which is now on). If ticks reappear under load, run the
 step-6 Mode 20 vs Mode 10 discrimination before touching gains.
 
+### Evening session verdicts (2026-07-11, flashes 2003→2204)
+
+- ff at 75% (384) still limit-cycled → scaling theory dead. Measurement flash (ff off,
+  live erps on mode 17): 140 erps @ Ik pinned 420 Uk @ 51.1 V, no-load iq ≈ 0 →
+  **Ψ ≈ 15.6 mWb (assumed 14.57 fine), angle offset healthy, halved Ik cap WAS the
+  ceiling.** BEMF ff ABANDONED for bring-up: correct constant, but it tracks the speed
+  ESTIMATE and start-transient estimate dynamics destabilize it. Instead:
+  `FOC_UNHALVE_IK_ENABLE 1` — the integrator carries BEMF to full speed.
+- Start/stop jerks fingerprinted via trip snapshots: start (id,iq) ≈ (−0.87,+0.5)·22 A,
+  stop mirrored — **exactly a ±60° frame step at ~20 A** (hall-center jumps). Fixes:
+  - **V2.3 `FOC_ANGLE_STEP_ROTATE`**: PI integrators rotated across angle steps >11°;
+    stator voltage stays continuous, PI re-steers current at its own bandwidth.
+  - **V2.4 `FOC_ALIGN_SKIP`**: no PRE_POSITION alignment; closed loop directly from the
+    hall-center angle (the legacy path proves ±30° starts are smooth on this motor —
+    it never aligns and just ramps amplitude, which our iq_ref ramp reproduces).
+    **Mode 18 now reads 253** for a direct-from-hall start (255 aligned / 254 abort).
+    R/deadtime sweeps require `FOC_ALIGN_SKIP 0` (they run inside PRE_POSITION).
+- Live config: gains 1336/17, ff OFF, decoupling OFF, unhalved Ik, interp ON, step-rotate
+  ON, align-skip ON. Mode 17 = live erps/2; modes 13/14/19 = trip snapshots.
+
 ## Bench sequence (in order, stop on any failure)
 
 1. **Power-on, wheel free.** No error codes. Mode 15 = 0 (IDLE).
