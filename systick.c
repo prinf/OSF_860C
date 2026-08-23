@@ -361,9 +361,15 @@ void SysTick_Handler(void) {
                  //                           45 = between 10 and 55 ADC current 10 bits
 
 // Field weakening via lead angle extension (controlled by display FW toggle)
-#define FW_DUTY_TARGET          250    // ~98% duty: FW aims to keep PWM at this level
+#define FW_DUTY_TARGET          250    // ~98% duty: at/above this the FW offset ramps up
+#define FW_DUTY_LOW             244    // below this the FW offset ramps down; 244..249 holds
+                                       // (2026-08-23 smoothness fix: the single-threshold
+                                       // bang-bang had no equilibrium and hunted at ±10°/s)
 #define FW_LEAD_MAX_DEGREE      10     // max FW offset in degrees
 #define FW_LEAD_STEP_DEGREE     0.05   // ramp rate per 200Hz tick
+#define FW_LEAD_DECAY_FACTOR    2      // disable decay = 2x ramp step (20°/s: full 10°
+                                       // offset gone in 0.5 s — was an instant hard-zero,
+                                       // the dominant jerk; 2026-08-23 smoothness fix)
 #define LEAD_TOTAL_MAX_DEGREE   45     // absolute max total lead angle
 
 #define FW_LEAD_MAX_Q8_8    ((int32_t)((FW_LEAD_MAX_DEGREE * 65536L) / 360))
@@ -542,6 +548,11 @@ void update_lead_angle(void)
     // Reset du correctif si vitesse trop basse
     if (pll_velocity_used < hall_low_speed_threshold) {
         lead_corr_q8_8 = 0;
+    } else if (fw_lead_offset_q8_8 > 0) {
+        // freeze the integrator while field weakening holds the angle past the
+        // Id null (2026-08-23 smoothness fix): "correcting" toward Id=0 during
+        // FW just winds the correction to -7° against the FW offset (F3); hold
+        // the pre-FW optimum instead — it resumes once the offset decays to 0
     } else if (Id_effective != 0) {
         // Step adaptatif proportionnel à |Id/Iq|
         int32_t step_q15 = ( (abs(Id_effective) << 15) / abs_Iq ); // Q15 ratio
@@ -566,12 +577,17 @@ void update_lead_angle(void)
         uint8_t duty = (uint8_t)(ui16_g_duty_cycle >> 8);
         if (duty >= FW_DUTY_TARGET && fw_lead_offset_q8_8 < FW_LEAD_MAX_Q8_8) {
             fw_lead_offset_q8_8 += FW_LEAD_STEP_Q8_8;
-        } else if (duty < FW_DUTY_TARGET && fw_lead_offset_q8_8 > 0) {
+        } else if (duty < FW_DUTY_LOW && fw_lead_offset_q8_8 > 0) {
             fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
             if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
         }
-    } else {
-        fw_lead_offset_q8_8 = 0;
+        // duty in [FW_DUTY_LOW, FW_DUTY_TARGET) -> hold the offset (equilibrium)
+    } else if (fw_lead_offset_q8_8 > 0) {
+        // ramp down instead of hard-zero (2026-08-23 smoothness fix): the enable
+        // flag is recomputed every 25 ms and a single false sample used to wipe
+        // up to 10° of lead in one 5 ms tick — the primary jerk mechanism (F1)
+        fw_lead_offset_q8_8 -= (FW_LEAD_DECAY_FACTOR * FW_LEAD_STEP_Q8_8);
+        if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
     }
 
     // Add FW offset to total, with absolute cap

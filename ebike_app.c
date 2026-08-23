@@ -420,9 +420,15 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_duty_cycle_target = 0;
 	
 	// field weakening enable
+	// The current condition is hysteretic (2026-08-23 lead-angle smoothness fix):
+	// at full duty the filtered current sits right at the target, so the old strict
+	// `filtered < target` chattered every 25 ms and repeatedly zeroed the FW lead
+	// offset. Arm only with FW_ENABLE_CURRENT_MARGIN_ADC of headroom below the
+	// target; once armed, disarm at/above the target (unchanged disarm point).
+	uint8_t ui8_fw_arm_margin = ui8_field_weakening_enabled ? 0 : FW_ENABLE_CURRENT_MARGIN_ADC;
 	if ((ui8_field_weakening_feature_enabled)
 		&& (ui16_motor_speed_erps > MOTOR_SPEED_FIELD_WEAKENING_MIN)
-		&& (ui8_adc_battery_current_filtered < ui8_controller_adc_battery_current_target)
+		&& (((uint16_t)ui8_adc_battery_current_filtered + ui8_fw_arm_margin) < (uint16_t)ui8_controller_adc_battery_current_target)
 		&& (!ui8_adc_throttle_assist)) {
 			ui8_field_weakening_erps_delta = ui16_motor_speed_erps - MOTOR_SPEED_FIELD_WEAKENING_MIN;
 			ui8_fw_hall_counter_offset_max = ui8_field_weakening_erps_delta >> 5;
