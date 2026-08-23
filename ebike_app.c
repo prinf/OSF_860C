@@ -2885,7 +2885,8 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_tx_buffer[3] = ui8_m_system_state;
 		ui8_tx_buffer[4] = 0;
 		ui8_tx_buffer[5] = 21;
-		ui8_tx_buffer[6] = 51;
+		ui8_tx_buffer[6] = 60; // 0.21.60 = UI v2 contract: tx[24-26] reclaim + rx[13] selector
+		                       // (display gates the new byte meanings on patch >= 60)
 		ui8_len += 4;
 		break;
 
