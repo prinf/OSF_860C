@@ -597,8 +597,12 @@ void systick_security_checks(void){
         }
     } else t_motor_rms_persist = 0;
 
-    // Idc slow
-    if( ((uint16_t) ui8_adc_battery_current_filtered) > IDC_SLOW_WARN) {
+    // Idc slow — the reading is ADC10 but IDC_SLOW_WARN is in 15-bit IDC units (like its
+    // fast-trip sibling in motor.c, which compares the real 15-bit accumulator): scale the
+    // reading up << 5 so both IDC_* thresholds keep one unit. Unscaled, uint8 <= 255 could
+    // never exceed 5184 and this soft-derate branch had never executed (upstream bug,
+    // found 2026-08-23). Now trips at 162 ADC10 counts = ~25.9 A sustained > 100 ticks.
+    if( (((uint16_t) ui8_adc_battery_current_filtered) << 5) > IDC_SLOW_WARN) {
         t_idc_slow_persist++;
         if(t_idc_slow_persist > 100){
             t_idc_slow_persist--;
