@@ -189,6 +189,7 @@ void SysTick_Handler(void) {
     static uint32_t ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
     static uint32_t ui32_last_real_wheel_ticks = 0;
     static uint8_t  ui8_wheel_reject_count = 0;
+    static uint8_t  ui8_wheel_overspeed_count = 0;
 
     uint32_t ui32_wheel_pwm_tick = ui32_wheel_last_pwm_ticks; // aligned 32-bit read is atomic on Cortex-M0
     if (ui32_wheel_pwm_tick != ui32_prev_wheel_pwm_tick) {
@@ -199,8 +200,14 @@ void SysTick_Handler(void) {
             ui32_wheel_delta_ticks = (ui32_wheel_pwm_tick - ui32_prev_wheel_pwm_tick);
         }
         ui32_prev_wheel_pwm_tick = ui32_wheel_pwm_tick;
-        ui32_last_wheel_ms = ui32_ms_counter;
-        if (ui32_wheel_delta_ticks > WHEEL_SPEED_MIN_DELTA_TICKS) {
+        // NOTE: the timeout timestamp is refreshed only on ACCEPTED pulses (and the
+        // first pulse after a stop, to keep the 2nd-pulse window open). Refreshing it
+        // on every pulse froze the speed forever while pulses kept being rejected
+        // (bench 2026-08-23: lifted wheel spun past the MIN_DELTA ceiling, reading stuck).
+        if (ui32_wheel_delta_ticks == 0) {
+            ui32_last_wheel_ms = ui32_ms_counter; // baseline pulse, no speed yet
+        } else if (ui32_wheel_delta_ticks > WHEEL_SPEED_MIN_DELTA_TICKS) {
+            ui8_wheel_overspeed_count = 0;
             // plausibility: reject jumps >10x in speed (spike from noise that slipped past ISR blanking);
             // compare against unclamped delta so the baseline isn't falsified by the uint16_t clamp.
             if (ui32_last_real_wheel_ticks == 0
@@ -210,10 +217,29 @@ void SysTick_Handler(void) {
                 ui8_wheel_reject_count = 0;
                 ++ui32_wheel_speed_sensor_ticks_total;
                 ui32_wheel_timeout_ms = calc_wheel_timeout_ms(ui32_wheel_delta_ticks);
+                ui32_last_wheel_ms = ui32_ms_counter;
             } else if (++ui8_wheel_reject_count >= 3) {
                 // consecutive rejections: assume baseline is stale, re-sync on next pulse
                 ui32_last_real_wheel_ticks = 0;
                 ui8_wheel_reject_count = 0;
+            }
+        } else {
+            // Delta shorter than the noise ceiling. An isolated short delta is a spike
+            // that slipped past the 50ms ISR blanking — drop it. But a CONSECUTIVE train
+            // of short deltas is periodic, i.e. the wheel really is that fast (lifted
+            // wheel + assist): accept the real delta so the reading keeps tracking
+            // instead of freezing, and the speed limiter acts on the true speed.
+            // ISR blanking (950 ticks) bounds the accepted range from below.
+            if (ui8_wheel_overspeed_count < 3) {
+                ui8_wheel_overspeed_count++;
+            }
+            if (ui8_wheel_overspeed_count >= 3) {
+                ui16_wheel_speed_sensor_ticks = (uint16_t)ui32_wheel_delta_ticks;
+                ui32_last_real_wheel_ticks = ui32_wheel_delta_ticks;
+                ui8_wheel_reject_count = 0;
+                ++ui32_wheel_speed_sensor_ticks_total;
+                ui32_wheel_timeout_ms = calc_wheel_timeout_ms(ui32_wheel_delta_ticks);
+                ui32_last_wheel_ms = ui32_ms_counter;
             }
         }
     }
@@ -223,12 +249,14 @@ void SysTick_Handler(void) {
         if (ui16_wheel_speed_sensor_ticks == 0) {
             ui32_prev_wheel_pwm_tick = 0;
             ui32_last_real_wheel_ticks = 0;
+            ui8_wheel_overspeed_count = 0;
         } else {
             uint32_t doubled = (uint32_t)ui16_wheel_speed_sensor_ticks * 2;
             if (doubled > WHEEL_SPEED_DECAY_TICK_THRESHOLD) {
                 ui16_wheel_speed_sensor_ticks = 0;
                 ui32_last_real_wheel_ticks = 0;
                 ui32_prev_wheel_pwm_tick = 0;
+                ui8_wheel_overspeed_count = 0;
                 ui32_wheel_timeout_ms = WHEEL_SPEED_TIMEOUT_INITIAL_MS;
             } else {
                 ui16_wheel_speed_sensor_ticks = (uint16_t)doubled;
