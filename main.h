@@ -24,7 +24,7 @@
 //#include "config.h"
 #include "common.h"
                                     // !!!!!!!!!!!!!!
-#define FIRMWARE_VERSION "0.2.2"      //  !!! this version was derived from 0.1.13 for vlcd5 !!!!!!!!!!
+#define FIRMWARE_VERSION "0.2.4"      //  !!! this version was derived from 0.1.13 for vlcd5 !!!!!!!!!!
 //#define MAIN_CONFIGURATOR_VERSION 2   // for configurator (must be the same as in xls sheet)
 //#define SUB_CONFIGURATOR_VERSION 1    // is not used (just for reference)
 
@@ -77,7 +77,7 @@
 // those rules apply only when rotor rotation speed is fast enough otherwise we use "normal positioning"
 // Normal positionning means that extrapolation is based on each pattern change and on speed on last 360°
 
-#define DYNAMIC_LEAD_ANGLE      (0)   // (0) no dynamic
+//#define DYNAMIC_LEAD_ANGLE      (0)   // (0) no dynamic
                                       // (1) dynamic based on Id and a PID + optimiser 
                                       // (2) dynamic based on Idc and a optimiser (= esc) 
 
@@ -148,6 +148,7 @@
 // It seems TSDZ8 motor has an inductance of 180 uH and 4 poles
 // So, TSDZ2 uses a multiplier = 39, TSDZ8 should use 39 * 180 / 135 * 4 / 8 = 26  (foc is based on erps*L*I/V) 
 // I reduce it because erps should be 2X lower due to the reduced number of poles
+// note : with version O.2.X, this parameter is not used anymore because lead angle is dynamically optimised
 #define FOC_ANGLE_MULTIPLIER					26
 
 
@@ -403,6 +404,9 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 // note : Systick.c contains also some set up for lead angle (table, steps, RPM, ...)
 
+//======== next defines allows to disable some security checks on maximum current
+//#define DISABLE_PHASE_CURRENT_PEAK_PROTECTION
+//#define DISABLE_IDC_FAST_PROTECTION
 
 
 
