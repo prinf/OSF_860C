@@ -2520,18 +2520,30 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		if (ui8_target_battery_max_power_div25 != ui8_target_battery_max_power_div25_temp) {
 			ui8_target_battery_max_power_div25_temp = ui8_target_battery_max_power_div25;
 			
-			// result reaches 256 at a (mis)configured 41 A (4100/16) — clamp before narrowing
-			// to uint8 so an out-of-range setting degrades to a saturated maximum instead of
-			// wrapping to 0 = no assist (pre-flash review 2026-08-23, finding 4)
+			// Clamp both operands to the hardware limit BEFORE narrowing to uint8
+			// (post-commit review 2026-08-23, findings 1+2). temp_1 reaches 256 at a
+			// (mis)configured 41 A (4100/16) — unguarded it wraps to 0 = no assist;
+			// clamping to 255 instead (first attempt in 141631d) let
+			// ui8_adc_battery_overcurrent = max + 50 wrap a uint8 and latch
+			// ERROR_BATTERY_OVERCURRENT at ~0.3 A. temp_2 reaches ~295 at 1200 W on a
+			// sagged ~25 V pack — unguarded it truncates to 39 steps ≈ 6 A. With both
+			// clamped to ADC_10_BIT_BATTERY_CURRENT_MAX (143), the stored max can never
+			// exceed the hardware limit and the overcurrent threshold tops out at 193.
 			uint16_t ui16_adc_battery_current_max_temp_1 = (uint16_t)(ui8_battery_current_max * (uint8_t)100)
 					/ (uint16_t)BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-			uint8_t ui8_adc_battery_current_max_temp_1 = (ui16_adc_battery_current_max_temp_1 > 255)
-					? 255 : (uint8_t) ui16_adc_battery_current_max_temp_1;
+			if (ui16_adc_battery_current_max_temp_1 > ADC_10_BIT_BATTERY_CURRENT_MAX) {
+				ui16_adc_battery_current_max_temp_1 = ADC_10_BIT_BATTERY_CURRENT_MAX;
+			}
+			uint8_t ui8_adc_battery_current_max_temp_1 = (uint8_t) ui16_adc_battery_current_max_temp_1;
 
 			// calculate max battery current in ADC steps from the received power limit
 			uint32_t ui32_battery_current_max_x100 = ((uint32_t) ui8_target_battery_max_power_div25 * 2500000)
 					/ ui16_battery_voltage_filtered_x1000;
-			uint8_t ui8_adc_battery_current_max_temp_2 = ui32_battery_current_max_x100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
+			uint32_t ui32_adc_battery_current_max_temp_2 = ui32_battery_current_max_x100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
+			if (ui32_adc_battery_current_max_temp_2 > ADC_10_BIT_BATTERY_CURRENT_MAX) {
+				ui32_adc_battery_current_max_temp_2 = ADC_10_BIT_BATTERY_CURRENT_MAX;
+			}
+			uint8_t ui8_adc_battery_current_max_temp_2 = (uint8_t) ui32_adc_battery_current_max_temp_2;
 
 			// set max battery current
 			ui8_adc_battery_current_max = ui8_min(ui8_adc_battery_current_max_temp_1, ui8_adc_battery_current_max_temp_2);
