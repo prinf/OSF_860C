@@ -312,7 +312,12 @@ void ebike_app_controller(void) // is called every 25ms by main()
     ui8_battery_current_filtered_x5 = (uint8_t)(((uint16_t) ui8_adc_battery_current_filtered * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
 	
 	// Calculate filtered Motor Current (Ampx5)
-    ui8_motor_current_filtered_x5 = (uint8_t)(((uint16_t) ui16_adc_motor_phase_current * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+	// ui16_adc_motor_phase_current is an unclamped estimate (Ibatt/duty, systick.c) that can
+	// exceed 318 ADC counts at low duty; saturate at 255 so tx[20] doesn't wrap mod 256
+    {
+        uint32_t ui32_motor_current_x5 = ((uint32_t) ui16_adc_motor_phase_current * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20;
+        ui8_motor_current_filtered_x5 = (ui32_motor_current_x5 > 255) ? 255 : (uint8_t) ui32_motor_current_x5;
+    }
 	
 	// get pedal torque ; calculate ui16_adc_pedal_torque_delta and the no_boost value for tx[12..13]
 	get_pedal_torque();
