@@ -87,6 +87,7 @@ uint16_t ui16_battery_voltage_filtered_x1000 = 0;
 static uint8_t ui8_battery_current_filtered_x5 = 0;
 static uint8_t ui8_motor_current_filtered_x5 = 0;
 static uint8_t ui8_motor_stress_index = STRESS_INDEX_NOT_COMPUTED; // UI v2 tx[26]: 0-100 %, 255 = not computed
+static uint8_t ui8_motor_iq_current_x5 = 0; // UI v2 tx[25]: |Iq| x5 (0.2 A/LSB), same snapshot as the stress index
 static uint16_t ui16_adc_battery_voltage_filtered = 0;
 uint8_t ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
 uint8_t ui8_adc_battery_current_target = 0;
@@ -320,20 +321,30 @@ void ebike_app_controller(void) // is called every 25ms by main()
         ui8_motor_current_filtered_x5 = (ui32_motor_current_x5 > 255) ? 255 : (uint8_t) ui32_motor_current_x5;
     }
 
-	// UI v2 stress index for tx[26]: 100 * |Iq| / I_allowed(erps), clamped 0-100
-	// (101-254 reserved on the wire); 255 = not computed (PWM off -> Iq stale).
-	// Curve parameters and rationale: main.h STRESS_* (compute and show only, no limiting)
-    if (ui8_motor_enabled == 0) {
-        ui8_motor_stress_index = STRESS_INDEX_NOT_COMPUTED;
-    } else {
-        uint16_t ui16_i_allowed = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
-        if (ui16_motor_speed_erps < STRESS_I_ALLOWED_KNEE_ERPS) {
-            ui16_i_allowed = STRESS_I_ALLOWED_STANDSTILL_ADC10
-                + (uint16_t)(((uint32_t)(ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX - STRESS_I_ALLOWED_STANDSTILL_ADC10)
-                    * ui16_motor_speed_erps) / STRESS_I_ALLOWED_KNEE_ERPS);
+	// UI v2 tx[25]/tx[26]: one snapshot of |Iq| and the PWM state feeds both bytes, so the
+	// current and the stress index describe the same instant (can't disagree or straddle a
+	// motor disable). Stress index: 100 * |Iq| / I_allowed(erps), clamped 0-100 (101-254
+	// reserved on the wire); 255 = not computed (PWM off -> Iq stale). Curve parameters
+	// and rationale: main.h STRESS_* (compute and show only, no limiting)
+    {
+        uint16_t ui16_iq10 = ui16_adc_motor_current_iq10;
+        if (ui8_motor_enabled == 0) {
+            ui8_motor_iq_current_x5 = 0; // Iq is stale while PWM is off
+            ui8_motor_stress_index = STRESS_INDEX_NOT_COMPUTED;
+        } else {
+            // |Iq| in x5 amps (0.2 A/LSB), saturate at 255 = ">= 51 A"
+            uint32_t ui32_iq_x5 = ((uint32_t) ui16_iq10 * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20;
+            ui8_motor_iq_current_x5 = (ui32_iq_x5 > 255) ? 255 : (uint8_t) ui32_iq_x5;
+
+            uint16_t ui16_i_allowed = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
+            if (ui16_motor_speed_erps < STRESS_I_ALLOWED_KNEE_ERPS) {
+                ui16_i_allowed = STRESS_I_ALLOWED_STANDSTILL_ADC10
+                    + (uint16_t)(((uint32_t)(ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX - STRESS_I_ALLOWED_STANDSTILL_ADC10)
+                        * ui16_motor_speed_erps) / STRESS_I_ALLOWED_KNEE_ERPS);
+            }
+            uint32_t ui32_stress = ((uint32_t) ui16_iq10 * 100) / ui16_i_allowed;
+            ui8_motor_stress_index = (ui32_stress > 100) ? 100 : (uint8_t) ui32_stress;
         }
-        uint32_t ui32_stress = ((uint32_t) ui16_adc_motor_current_iq10 * 100) / ui16_i_allowed;
-        ui8_motor_stress_index = (ui32_stress > 100) ? 100 : (uint8_t) ui32_stress;
     }
 	
 	// get pedal torque ; calculate ui16_adc_pedal_torque_delta and the no_boost value for tx[12..13]
@@ -2509,8 +2520,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		if (ui8_target_battery_max_power_div25 != ui8_target_battery_max_power_div25_temp) {
 			ui8_target_battery_max_power_div25_temp = ui8_target_battery_max_power_div25;
 			
-			uint8_t ui8_adc_battery_current_max_temp_1 = (uint16_t)(ui8_battery_current_max * (uint8_t)100)
+			// result reaches 256 at a (mis)configured 41 A (4100/16) — clamp before narrowing
+			// to uint8 so an out-of-range setting degrades to a saturated maximum instead of
+			// wrapping to 0 = no assist (pre-flash review 2026-08-23, finding 4)
+			uint16_t ui16_adc_battery_current_max_temp_1 = (uint16_t)(ui8_battery_current_max * (uint8_t)100)
 					/ (uint16_t)BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
+			uint8_t ui8_adc_battery_current_max_temp_1 = (ui16_adc_battery_current_max_temp_1 > 255)
+					? 255 : (uint8_t) ui16_adc_battery_current_max_temp_1;
 
 			// calculate max battery current in ADC steps from the received power limit
 			uint32_t ui32_battery_current_max_x100 = ((uint32_t) ui8_target_battery_max_power_div25 * 2500000)
@@ -2675,16 +2691,22 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		// UI v2 contract (2026-08-23, specs/display-motor-contract.md "UI v2 wire additions"):
 		// tx[24] = active battery-current limit x5 (0.2 A/LSB) — the binding value after the
-		// limit chain above (min of configured amps and power-limit-derived current)
-		ui8_tx_buffer[24] = (uint8_t)(((uint16_t) ui8_adc_battery_current_max * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+		// limit chain above (min of configured amps and power-limit-derived current), clamped
+		// with the hardware limit because the safety clamp in ebike_control_motor() only runs
+		// while the motor may run (not while braking/level-0/error) — the advertised limit
+		// must never exceed the enforced one (pre-flash review 2026-08-23, finding 2)
+		{
+			uint8_t ui8_adc_limit = ui8_adc_battery_current_max;
+			if (ui8_adc_limit > ADC_10_BIT_BATTERY_CURRENT_MAX) {
+				ui8_adc_limit = ADC_10_BIT_BATTERY_CURRENT_MAX;
+			}
+			ui8_tx_buffer[24] = (uint8_t)(((uint16_t) ui8_adc_limit * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+		}
 
 		// tx[25] = honest motor current x5 (0.2 A/LSB) — |Iq| measured in the FOC IRQ, not
-		// the Ibatt/duty estimate of tx[20]; saturate at 255 = ">= 51 A"; 0 while PWM is off
-		// (Iq is stale then)
-		ui16_temp = (uint16_t)(((uint32_t) ui16_adc_motor_current_iq10 * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
-		if (ui16_temp > 255) { ui16_temp = 255; }
-		if (ui8_motor_enabled == 0) { ui16_temp = 0; }
-		ui8_tx_buffer[25] = (uint8_t) ui16_temp;
+		// the Ibatt/duty estimate of tx[20]; saturate 255 = ">= 51 A", 0 while PWM is off.
+		// Computed in the 25 ms loop from the same |Iq| snapshot as the stress index tx[26]
+		ui8_tx_buffer[25] = ui8_motor_iq_current_x5;
 
 		// UI v2 contract (2026-08-23): tx[26] = stress index 0-100 %, 255 = not computed
 		// (was: raw ADC battery current, redundant Technical-menu diag)
