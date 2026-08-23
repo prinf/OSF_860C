@@ -35,6 +35,7 @@ uint8_t lead_angle_multiplicator = 64;
 
 // battery current variables
 volatile uint16_t ui16_adc_motor_phase_current = 0; // mstrens: it was uint8 in original code
+volatile uint16_t ui16_adc_motor_current_iq10 = 0; // |Iq| measured in FOC IRQ, 10-bit-equivalent ADC steps (0.16 A/step)
 
 // ADC Values
 volatile uint16_t ui16_adc_voltage = 0;
@@ -479,6 +480,12 @@ void update_lead_angle(void)
         // only for debug
         debug_id = Id_filt;
         debug_iq = Iq_filt;
+        // export |Iq| for UART telemetry (UI v2 tx[25]/tx[26]): Iq is in 15-bit phase-ADC
+        // units (12-bit << 3); >> 5 gives 10-bit-equivalent steps on the same 0.16 A/step
+        // scale as battery current (2026-08-23 — assumes phase shunt+gain equals the battery
+        // shunt+gain, the same assumption behind PHASE_PEAK_ADC_NOMINAL in main.h; scale not
+        // yet bench-calibrated)
+        ui16_adc_motor_current_iq10 = (uint16_t)(((Iq_filt < 0) ? -Iq_filt : Iq_filt) >> 5);
         i32_id_sum = 0;
         i32_iq_sum = 0;
         ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter

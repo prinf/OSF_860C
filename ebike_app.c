@@ -2648,9 +2648,18 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_tx_buffer[22] = (uint8_t) ((ui32_wheel_speed_sensor_ticks_total >> 8) & 0xff);
 		ui8_tx_buffer[23] = (uint8_t) ((ui32_wheel_speed_sensor_ticks_total >> 16) & 0xff);
 
-		// pedal torque delta boost
-		ui8_tx_buffer[24] = (uint8_t) (ui16_adc_pedal_torque_delta & 0xff);
-		ui8_tx_buffer[25] = (uint8_t) (ui16_adc_pedal_torque_delta >> 8);
+		// UI v2 contract (2026-08-23, specs/display-motor-contract.md "UI v2 wire additions"):
+		// tx[24] = active battery-current limit x5 (0.2 A/LSB) — the binding value after the
+		// limit chain above (min of configured amps and power-limit-derived current)
+		ui8_tx_buffer[24] = (uint8_t)(((uint16_t) ui8_adc_battery_current_max * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+
+		// tx[25] = honest motor current x5 (0.2 A/LSB) — |Iq| measured in the FOC IRQ, not
+		// the Ibatt/duty estimate of tx[20]; saturate at 255 = ">= 51 A"; 0 while PWM is off
+		// (Iq is stale then)
+		ui16_temp = (uint16_t)(((uint32_t) ui16_adc_motor_current_iq10 * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+		if (ui16_temp > 255) { ui16_temp = 255; }
+		if (ui8_motor_enabled == 0) { ui16_temp = 0; }
+		ui8_tx_buffer[25] = (uint8_t) ui16_temp;
 
 		// first 8 bits of adc_motor_current
 		//ui8_tx_buffer[26] = (uint8_t) (ui16_adc_battery_current & 0xff);
