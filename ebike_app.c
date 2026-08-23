@@ -2561,6 +2561,14 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// virtual throttle
 		ui8_throttle_virtual = ui8_rx_buffer[11];
 
+		// UI v2 contract (2026-08-23): appended byte [13] = live debug-telemetry selector,
+		// same values as config [81]. Present only when the display sends len >= 14 (frame
+		// grew 15 -> 16 bytes); old displays send len 13 forever and config [81] keeps
+		// ruling. Kills the ~1 s PWM cut a config-frame mode switch costs.
+		if (ui8_rx_buffer[1] >= 14) {
+			ui8_lead_angle_to_display = ui8_rx_buffer[13];
+		}
+
 		///////////////////////////////////////////////////////////////////////////////////////
 		
 		// now send data back
