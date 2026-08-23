@@ -130,7 +130,6 @@ static uint16_t ui16_adc_pedal_torque = 0;
 static uint16_t ui16_adc_pedal_torque_delta = 0;
 static uint16_t ui16_adc_pedal_torque_delta_temp = 0;
 static uint16_t ui16_adc_pedal_torque_delta_no_boost = 0;
-static uint16_t ui16_pedal_torque_x100 = 0;
 static uint8_t ui8_torque_sensor_calibration_enabled = 0;
 static uint8_t ui8_hybrid_torque_parameter = 0;
 static uint8_t ui8_eMTB_based_on_power = 1;
@@ -1009,9 +1008,13 @@ static void apply_hybrid_assist(void)
 		// get the power assist multiplier
 		uint8_t ui8_power_assist_multiplier_x50 = ui8_riding_mode_parameter;
 
+		// calculate torque on pedals here (not in get_pedal_torque) because startup boost / expo
+		// may have changed ui16_adc_pedal_torque_delta since then (upstream c8fecc7)
+		uint32_t ui32_pedal_torque_x100 = (uint32_t)(ui16_adc_pedal_torque_delta * ui8_pedal_torque_per_10_bit_ADC_step_x100);
+
 		// calculate power assist by multiplying human power with the power assist multiplier
 		uint32_t ui32_power_assist_x100 = (((uint32_t)(ui8_pedal_cadence_RPM * ui8_power_assist_multiplier_x50))
-				* ui16_pedal_torque_x100) >> 8; // see note below
+				* ui32_pedal_torque_x100) >> 8; // see note below
 	
 		// calculate power assist target current x100
 		uint32_t ui32_battery_current_target_x100 = (ui32_power_assist_x100 * 1000) / ui16_battery_voltage_filtered_x1000;
@@ -1753,14 +1756,12 @@ static void get_pedal_torque(void) {
 	// here ui16_adc_pedal_torque_delta is known
 	ui16_adc_pedal_torque_delta_temp = ui16_adc_pedal_torque_delta;
 	
-	// for cadence sensor check
-	ui16_adc_pedal_torque_delta_no_boost = ui16_adc_pedal_torque_delta;
-	
-    // calculate torque on pedals
-    ui16_pedal_torque_x100 = ui16_adc_pedal_torque_delta * ui8_pedal_torque_per_10_bit_ADC_step_x100;
-	
+	// for cadence sensor check and sent in TX_buffer[12..13] for calculation of human power by display 860c
+	// must be the pre-expo value (upstream c8fecc7)
+	ui16_adc_pedal_torque_delta_no_boost = ui16_adc_pedal_torque_filtered_noExpo;
+
 }
-#else // NORMAL or KATANA logic : (USE_SPIDER_LOGIC_FOR_TORQUE == (0)) 
+#else // NORMAL or KATANA logic : (USE_SPIDER_LOGIC_FOR_TORQUE == (0))
       //       so with KATANA logic or Max logic
 #if (USE_KATANA1234_LOGIC_FOR_TORQUE == (1))
 #define KATANA_BUFFER_LEN 40
@@ -1992,12 +1993,11 @@ static void get_pedal_torque(void)
 	// here ui16_adc_pedal_torque_delta is known
 	ui16_adc_pedal_torque_delta_temp = ui16_adc_pedal_torque_delta;
 	
-	// for cadence sensor check
-	ui16_adc_pedal_torque_delta_no_boost = ui16_adc_pedal_torque_delta;
-	
-    // calculate torque on pedals
-    ui16_pedal_torque_x100 = ui16_adc_pedal_torque_delta * ui8_pedal_torque_per_10_bit_ADC_step_x100;
-	
+	// for cadence sensor check and sent in TX_buffer[12..13] for calculation of human power by display 860c
+	// must be the pre-expo value; this path's variable is ui16_adc_pedal_torque_noExpo (upstream c8fecc7 used
+	// filtered_noExpo here too, which looks spider-specific/wrong for this path)
+	ui16_adc_pedal_torque_delta_no_boost = ui16_adc_pedal_torque_noExpo;
+
 	/*------------------------------------------------------------------------
 
     NOTE: regarding the human power calculation

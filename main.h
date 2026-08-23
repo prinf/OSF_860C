@@ -164,7 +164,7 @@
 
 // Wheel speed filtering and timeout
 #define WHEEL_SPEED_BLANKING_TICKS              950     // 50ms at 19kHz — debounce after rising edge
-#define WHEEL_SPEED_MIN_DELTA_TICKS             600     // below this (~228 km/h) treat as noise
+#define WHEEL_SPEED_MIN_DELTA_TICKS             1800    // below this (~75 km/h) treat as noise (upstream 8ee176f: was 600, ~228 km/h)
 #define WHEEL_SPEED_MAX_JUMP_X10                80      // 8 km/h max speed increase per sensor tick
 #define WHEEL_SPEED_TIMEOUT_INITIAL_MS          (WHEEL_SPEED_SENSOR_TICKS_COUNTER_MIN / 19)
 #define WHEEL_SPEED_TIMEOUT_MIN_MS              500
