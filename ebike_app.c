@@ -86,6 +86,7 @@ uint8_t ui8_duty_cycle_ramp_down_inverse_step_default = PWM_DUTY_CYCLE_RAMP_DOWN
 uint16_t ui16_battery_voltage_filtered_x1000 = 0;
 static uint8_t ui8_battery_current_filtered_x5 = 0;
 static uint8_t ui8_motor_current_filtered_x5 = 0;
+static uint8_t ui8_motor_stress_index = STRESS_INDEX_NOT_COMPUTED; // UI v2 tx[26]: 0-100 %, 255 = not computed
 static uint16_t ui16_adc_battery_voltage_filtered = 0;
 uint8_t ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
 uint8_t ui8_adc_battery_current_target = 0;
@@ -317,6 +318,22 @@ void ebike_app_controller(void) // is called every 25ms by main()
     {
         uint32_t ui32_motor_current_x5 = ((uint32_t) ui16_adc_motor_phase_current * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20;
         ui8_motor_current_filtered_x5 = (ui32_motor_current_x5 > 255) ? 255 : (uint8_t) ui32_motor_current_x5;
+    }
+
+	// UI v2 stress index for tx[26]: 100 * |Iq| / I_allowed(erps), clamped 0-100
+	// (101-254 reserved on the wire); 255 = not computed (PWM off -> Iq stale).
+	// Curve parameters and rationale: main.h STRESS_* (compute and show only, no limiting)
+    if (ui8_motor_enabled == 0) {
+        ui8_motor_stress_index = STRESS_INDEX_NOT_COMPUTED;
+    } else {
+        uint16_t ui16_i_allowed = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
+        if (ui16_motor_speed_erps < STRESS_I_ALLOWED_KNEE_ERPS) {
+            ui16_i_allowed = STRESS_I_ALLOWED_STANDSTILL_ADC10
+                + (uint16_t)(((uint32_t)(ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX - STRESS_I_ALLOWED_STANDSTILL_ADC10)
+                    * ui16_motor_speed_erps) / STRESS_I_ALLOWED_KNEE_ERPS);
+        }
+        uint32_t ui32_stress = ((uint32_t) ui16_adc_motor_current_iq10 * 100) / ui16_i_allowed;
+        ui8_motor_stress_index = (ui32_stress > 100) ? 100 : (uint8_t) ui32_stress;
     }
 	
 	// get pedal torque ; calculate ui16_adc_pedal_torque_delta and the no_boost value for tx[12..13]
@@ -2661,9 +2678,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		if (ui8_motor_enabled == 0) { ui16_temp = 0; }
 		ui8_tx_buffer[25] = (uint8_t) ui16_temp;
 
-		// first 8 bits of adc_motor_current
-		//ui8_tx_buffer[26] = (uint8_t) (ui16_adc_battery_current & 0xff);
-		ui8_tx_buffer[26] = ui8_adc_battery_current_filtered;
+		// UI v2 contract (2026-08-23): tx[26] = stress index 0-100 %, 255 = not computed
+		// (was: raw ADC battery current, redundant Technical-menu diag)
+		ui8_tx_buffer[26] = ui8_motor_stress_index;
 	  
 		ui8_len += 24;
 		break;

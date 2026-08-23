@@ -402,6 +402,21 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 #define RAMP_UP_DELAY_TICKS 2000  // 2000 ms Timer anti ramp up (avoid ramp up when soft error occured for some ms)
 
+// UI v2 stress index (tx[26]): stress% = 100 * |Iq| / I_allowed(erps).
+// Mechanical-load estimate for the drivetrain internals (nylon gear, clutch): gear-tooth
+// load ~ shaft torque ~ phase current, and low-RPM/stall is the worst case (I_phase >>
+// I_batt at low duty). I_allowed ramps linearly from a low standstill allowance to the
+// full hardware phase limit at the knee erps, flat above. SAFETY-RELEVANT once reused as
+// a limiter — today it is COMPUTE AND SHOW ONLY, no limiting.
+// Values are conservative dated guesses (2026-08-23, source: ebike-docs
+// research/display-ui-v2/design.md "Open decisions" + tasks dispatch): standstill
+// allowance ~10 A = about 1/3 of the 30 A phase limit (ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX
+// = 187 steps); knee 160 erps ~ half of typical cruise (~312 erps, design.md mock).
+// Refine from bench measurements before any limiting use (rule: measure before limit).
+#define STRESS_I_ALLOWED_STANDSTILL_ADC10   62   // ~10 A phase allowance at 0 erps (0.16 A/step)
+#define STRESS_I_ALLOWED_KNEE_ERPS         160   // full allowance at/above this speed
+#define STRESS_INDEX_NOT_COMPUTED          255   // wire sentinel: display shows "--"
+
 // note : Systick.c contains also some set up for lead angle (table, steps, RPM, ...)
 
 //======== next defines allows to disable some security checks on maximum current
