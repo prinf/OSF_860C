@@ -375,6 +375,10 @@ void SysTick_Handler(void) {
 #define FW_LEAD_MAX_Q8_8    ((int32_t)((FW_LEAD_MAX_DEGREE * 65536L) / 360))
 #define FW_LEAD_STEP_Q8_8   ((int32_t)(FW_LEAD_STEP_DEGREE * (65536.0f / 360.0f) + 0.5f))
 #define LEAD_TOTAL_MAX_Q8_8 ((uint16_t)((LEAD_TOTAL_MAX_DEGREE * 65536L) / 360))
+// below this (~1.25°) the FW offset is noise from a brush with FW_DUTY_TARGET: it
+// decays in the hold band instead of holding, and does not freeze the Id-correction
+// integrator (2026-08-23 review fix — a 0.05° leftover used to freeze it indefinitely)
+#define FW_LEAD_FREEZE_MIN_Q8_8 (FW_LEAD_MAX_Q8_8 / 8)
 
 #define MAX_LEAD_CORR_Q8_8  ((uint16_t)((MAX_LEAD_CORR_DEGREE << 16)/360))  // apply on corection
 #define LEAD_STEP_MIN_Q8_8  ((uint16_t)(LEAD_STEP_MIN_DEGREE * (65536.0f / 360.0f) + 0.5f)) // apply on total   
@@ -413,7 +417,9 @@ uint16_t ui16_lead_base_total_q8_8 = 0;
 uint16_t ui16_lead_corr_q8_8 = 0;
 static int32_t  lead_corr_q8_8 = 0;
 static int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset
-uint16_t ui16_lead_total_q8_8 = 0;
+// volatile: read by the PWM ISR (motor.c) every cycle; written once per 200 Hz
+// update with an already-clamped value (aligned 16-bit store is atomic on M0)
+volatile uint16_t ui16_lead_total_q8_8 = 0;
 
 // ---------------------------------------------------
 // Fonctions utilitaires
@@ -548,11 +554,17 @@ void update_lead_angle(void)
     // Reset du correctif si vitesse trop basse
     if (pll_velocity_used < hall_low_speed_threshold) {
         lead_corr_q8_8 = 0;
-    } else if (fw_lead_offset_q8_8 > 0) {
+        // FW never applies at low speed; also clears a stale offset across a
+        // fault-disable/re-enable — motor_enable_pwm() does not touch it and
+        // motor.c consumes the total unconditionally (2026-08-23 review fix)
+        fw_lead_offset_q8_8 = 0;
+    } else if (fw_lead_offset_q8_8 >= FW_LEAD_FREEZE_MIN_Q8_8) {
         // freeze the integrator while field weakening holds the angle past the
         // Id null (2026-08-23 smoothness fix): "correcting" toward Id=0 during
         // FW just winds the correction to -7° against the FW offset (F3); hold
-        // the pre-FW optimum instead — it resumes once the offset decays to 0
+        // the pre-FW optimum instead — it resumes once the offset decays below
+        // FW_LEAD_FREEZE_MIN_Q8_8 (a sub-threshold residual is absorbed by the
+        // integrator like any other disturbance)
     } else if (Id_effective != 0) {
         // Step adaptatif proportionnel à |Id/Iq|
         int32_t step_q15 = ( (abs(Id_effective) << 15) / abs_Iq ); // Q15 ratio
@@ -566,10 +578,8 @@ void update_lead_angle(void)
         lead_corr_q8_8 = clamp32(lead_corr_q8_8, -MAX_LEAD_CORR_Q8_8, MAX_LEAD_CORR_Q8_8); // max = -10° + 10°
     }
     
-    ui16_lead_corr_q8_8 = (uint16_t) lead_corr_q8_8;
-    
-    // Calcul total
-    ui16_lead_total_q8_8 = (uint16_t)ui16_lead_base_total_q8_8 + (uint16_t)lead_corr_q8_8;
+    ui16_lead_corr_q8_8 = (uint16_t) lead_corr_q8_8; // two's-complement wrap intended:
+    // the mode-14 export in ebike_app.c sign-decodes the high byte (>=128 branch)
 
     // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
     // Controlled by display FW toggle (ui8_field_weakening_enabled includes speed check)
@@ -577,11 +587,14 @@ void update_lead_angle(void)
         uint8_t duty = (uint8_t)(ui16_g_duty_cycle >> 8);
         if (duty >= FW_DUTY_TARGET && fw_lead_offset_q8_8 < FW_LEAD_MAX_Q8_8) {
             fw_lead_offset_q8_8 += FW_LEAD_STEP_Q8_8;
-        } else if (duty < FW_DUTY_LOW && fw_lead_offset_q8_8 > 0) {
+        } else if ((duty < FW_DUTY_LOW || fw_lead_offset_q8_8 < FW_LEAD_FREEZE_MIN_Q8_8)
+                && fw_lead_offset_q8_8 > 0) {
             fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
             if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
         }
-        // duty in [FW_DUTY_LOW, FW_DUTY_TARGET) -> hold the offset (equilibrium)
+        // duty in [FW_DUTY_LOW, FW_DUTY_TARGET) with a meaningful offset -> hold
+        // (equilibrium); a sub-FREEZE_MIN residual decays to 0 instead so a one-tick
+        // brush with FW_DUTY_TARGET can't leave a permanent crumb (2026-08-23 review fix)
     } else if (fw_lead_offset_q8_8 > 0) {
         // ramp down instead of hard-zero (2026-08-23 smoothness fix): the enable
         // flag is recomputed every 25 ms and a single false sample used to wipe
@@ -590,10 +603,18 @@ void update_lead_angle(void)
         if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
     }
 
-    // Add FW offset to total, with absolute cap
-    ui16_lead_total_q8_8 += (uint16_t)fw_lead_offset_q8_8;
-    if (ui16_lead_total_q8_8 > LEAD_TOTAL_MAX_Q8_8)
-        ui16_lead_total_q8_8 = LEAD_TOTAL_MAX_Q8_8;
+    // Total: build in int32 and publish with ONE store (2026-08-23 review fix).
+    // The old uint16 sum wrapped when lead_corr_q8_8 was more negative than the
+    // base angle (low speed, low current) and the cap then latched 45° of lead;
+    // it also published in three steps while the PWM ISR (motor.c) reads the
+    // value every cycle, so intermediate sums could be commutated with.
+    int32_t i32_lead_total_q8_8 = (int32_t)ui16_lead_base_total_q8_8
+        + lead_corr_q8_8 + fw_lead_offset_q8_8;
+    if (i32_lead_total_q8_8 < 0)
+        i32_lead_total_q8_8 = 0;
+    if (i32_lead_total_q8_8 > (int32_t)LEAD_TOTAL_MAX_Q8_8)
+        i32_lead_total_q8_8 = LEAD_TOTAL_MAX_Q8_8;
+    ui16_lead_total_q8_8 = (uint16_t)i32_lead_total_q8_8;
 
 }
 

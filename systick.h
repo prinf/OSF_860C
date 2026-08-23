@@ -51,13 +51,13 @@ extern uint16_t ui16_lead_base_rpm_q8_8;
 extern uint16_t ui16_lead_base_current_q8_8;
 extern uint16_t ui16_lead_base_total_q8_8; 
 extern uint16_t ui16_lead_corr_q8_8;
-extern uint16_t ui16_lead_total_q8_8;
+extern volatile uint16_t ui16_lead_total_q8_8;
 
 
 
 
 //extern uint8_t ui8_pas_counter; // counter to detect a full pedal rotation (after 20 valid transitions)
-extern uint16_t ui16_lead_total_q8_8; // sum of lead base (from a table based on velocity) and correction (based on Id)
+extern volatile uint16_t ui16_lead_total_q8_8; // sum of lead base (from a table based on velocity) and correction (based on Id)
 
 void SysTick_Handler(void) ;
 void update_lead_angle(void);

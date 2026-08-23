@@ -139,10 +139,11 @@
 //#define ERPS_SPEED_OF_MOTOR_REENABLING				320 // 60 rpm
 //For TSDZ8, I expect that it must be 2 * smaller for the same mecanical speed (4 poles instead of 8)
 #define MOTOR_SPEED_FIELD_WEAKENING_MIN				245 // 90 rpm
-// hysteresis band for the FW enable current condition: arm only when filtered
-// battery current is this many ADC10 steps (0.16 A each) below the controller
-// target; disarm at/above the target (2026-08-23 lead-angle smoothness fix —
-// the strict single threshold chattered at full duty and zeroed the FW offset)
+// hysteresis band for the FW enable current condition: arm when filtered battery
+// current is below the controller target; once armed, stay armed until it exceeds
+// the target by this many ADC10 steps (0.16 A each). The margin sits on the DISARM
+// side because the current loop regulates to exactly the target — an arm-side
+// margin still chattered there (2026-08-23 review fix of the smoothness fix)
 #define FW_ENABLE_CURRENT_MARGIN_ADC				4 // ~0.64 A
 
 // for TSDZ8 is must be 2 * smaller (320 for TSDZ2 becomes 160)

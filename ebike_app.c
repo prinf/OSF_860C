@@ -420,15 +420,17 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_duty_cycle_target = 0;
 	
 	// field weakening enable
-	// The current condition is hysteretic (2026-08-23 lead-angle smoothness fix):
-	// at full duty the filtered current sits right at the target, so the old strict
-	// `filtered < target` chattered every 25 ms and repeatedly zeroed the FW lead
-	// offset. Arm only with FW_ENABLE_CURRENT_MARGIN_ADC of headroom below the
-	// target; once armed, disarm at/above the target (unchanged disarm point).
-	uint8_t ui8_fw_arm_margin = ui8_field_weakening_enabled ? 0 : FW_ENABLE_CURRENT_MARGIN_ADC;
+	// The current condition is hysteretic on the DISARM side (2026-08-23 review fix):
+	// the current loop regulates filtered current to exactly the target, so both a
+	// strict `filtered < target` and an arm-side margin still chattered at the
+	// regulation dead point, decaying FW lead at full duty. Arm when filtered is
+	// below target; once armed, stay armed until filtered exceeds the target by
+	// FW_ENABLE_CURRENT_MARGIN_ADC — while armed, the duty-band loop in
+	// update_lead_angle() owns the offset dynamics (ramp/hold/decay).
+	uint8_t ui8_fw_stay_margin = ui8_field_weakening_enabled ? FW_ENABLE_CURRENT_MARGIN_ADC : 0;
 	if ((ui8_field_weakening_feature_enabled)
 		&& (ui16_motor_speed_erps > MOTOR_SPEED_FIELD_WEAKENING_MIN)
-		&& (((uint16_t)ui8_adc_battery_current_filtered + ui8_fw_arm_margin) < (uint16_t)ui8_controller_adc_battery_current_target)
+		&& ((uint16_t)ui8_adc_battery_current_filtered < ((uint16_t)ui8_controller_adc_battery_current_target + ui8_fw_stay_margin))
 		&& (!ui8_adc_throttle_assist)) {
 			ui8_field_weakening_erps_delta = ui16_motor_speed_erps - MOTOR_SPEED_FIELD_WEAKENING_MIN;
 			ui8_fw_hall_counter_offset_max = ui8_field_weakening_erps_delta >> 5;
@@ -643,7 +645,10 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
 			&& (ui8_adc_battery_current_target > 0U)) {
 		ui8_motor_enabled = 1;
-		motor_enable_pwm(); // other actions are done here like reset pll timeout, reset fw, reset duty cycle 
+		motor_enable_pwm(); // restarts the PWM timers (sets motor_just_starting); it does
+		// NOT clear the FW lead offset — update_lead_angle() zeroes that below the
+		// low-speed threshold (the old "reset fw" note referred to the removed
+		// hall-counter FW scheme)
 	}
 
 	/*  is not in 860C tsdz2 version ?????
@@ -1752,12 +1757,18 @@ static const uint16_t torque_lin_norm[]  = {0, 5, 12, 20, 27,  45,  80, 132, 160
 #define TORQUE_LIN_POINTS (sizeof(torque_lin_delta) / sizeof(torque_lin_delta[0]))
 
 static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
+	if (ui16_norm_old == 0) {
+		return 0; // no measured torque above the config offset. Without this
+		// guard, configs where offset_set > offset_init (allowed by the
+		// calibration window) reconstructed norm 0 to the offset gap and
+		// reported phantom kg at rest (2026-08-23 review fix)
+	}
 	// invert the linear wire normalization back to raw ADC counts. The forward
 	// normalization floors, so a reported norm corresponds to raws starting at
-	// ceil(norm * range / 160) above the config offset — ceil recovers the
-	// exact raw when the quantization bucket is one count wide (2026-08-23:
-	// midpoint rounding overshot by a count, which the steep 213-225 segments
-	// turn into multiple kg; host-verified worst residual 0.40 kg with ceil)
+	// ceil(norm * range / 160) above the config offset — ceil picks the low end
+	// of the ~1.66-count quantization bucket, a smaller (downward) bias than
+	// midpoint rounding, which overshot by a count that the steep 213-225
+	// segments turn into multiple kg (host-verified worst residual 0.40 kg)
 	uint16_t ui16_adc_equiv = ui16_adc_pedal_torque_offset_set
 		+ (uint16_t)(((uint32_t)ui16_norm_old * ui16_adc_pedal_torque_range
 			+ (ADC_TORQUE_SENSOR_RANGE_TARGET - 1)) / ADC_TORQUE_SENSOR_RANGE_TARGET);
@@ -1772,11 +1783,8 @@ static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
 	while (ui16_d > torque_lin_delta[ui8_i]) {
 		ui8_i++;
 	}
-	uint16_t ui16_seg_d = torque_lin_delta[ui8_i] - torque_lin_delta[ui8_i - 1];
-	uint16_t ui16_seg_n = torque_lin_norm[ui8_i] - torque_lin_norm[ui8_i - 1];
-	return torque_lin_norm[ui8_i - 1]
-		+ (uint16_t)(((uint32_t)(ui16_d - torque_lin_delta[ui8_i - 1]) * ui16_seg_n
-			+ (ui16_seg_d / 2)) / ui16_seg_d);
+	return map_ui16(ui16_d, torque_lin_delta[ui8_i - 1], torque_lin_delta[ui8_i],
+		torque_lin_norm[ui8_i - 1], torque_lin_norm[ui8_i]);
 }
 
 static void get_pedal_torque(void) {
