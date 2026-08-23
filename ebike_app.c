@@ -1541,7 +1541,17 @@ void get_battery_voltage(void)
      ---------------------------------------------------------*/
 
     static uint16_t ui16_adc_battery_voltage_accumulated;
-	
+
+    // seed the accumulator from the first (nonzero) ADC reading: statically
+    // zero-initialized it made the filtered voltage ramp up from 0 after
+    // power-on, and that value divides the power->current-target conversions
+    // (an under-read voltage briefly inflates current targets). 10-bit ADC
+    // << 2 fits uint16; with a live battery the accumulator never returns
+    // to 0, so this runs once.
+    if (ui16_adc_battery_voltage_accumulated == 0) {
+        ui16_adc_battery_voltage_accumulated = ui16_adc_voltage << READ_BATTERY_VOLTAGE_FILTER_COEFFICIENT;
+    }
+
     // low pass filter the voltage readed value, to avoid possible fast spikes/noise
     ui16_adc_battery_voltage_accumulated -= ui16_adc_battery_voltage_accumulated >> READ_BATTERY_VOLTAGE_FILTER_COEFFICIENT;
     ui16_adc_battery_voltage_accumulated += ui16_adc_voltage;
