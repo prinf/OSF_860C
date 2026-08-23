@@ -1720,6 +1720,67 @@ void new_torque_sample() {
 
 //( (USE_SPIDER_LOGIC_FOR_TORQUE > 0 (so 1, 2, 3)
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX 100 // max value is 160
+
+// ---------------------------------------------------------------------------
+// Provisional torque linearization — REPORTED delta (tx[12..13]) only.
+// The display derives kg (delta * step_x100 / 167, step 67) and human W from
+// this value; with these anchors the glass shows true kg. The assist path
+// (ui16_adc_pedal_torque_delta) is deliberately NOT remapped, so the
+// engagement point and ride feel are unchanged (Ivan's hard requirement,
+// 2026-08-23).
+//
+// Anchors: provisional fit, 2026-08-23 body-weight data
+// (ebike-docs/research/torque-calibration/static-weights-2026-08-23.md),
+// display-math-validated against Color_LCD_860C state.c. Deltas are raw ADC
+// counts above the BOOT-measured offset (idle measured 234-235 that day; the
+// stored config offset 205 is 29 counts low — that gap was the phantom ~6 kg
+// at idle). Output norm = kg * 167 / 67; the 160 wire cap = ~64 kg.
+//   ~18 kg -> raw ~371 -> delta 137 -> norm  45
+//   ~32 kg -> raw ~447 -> delta 213 -> norm  80
+//   press A  -> raw ~458 (measured) -> delta 224 -> norm 130
+//   cap   -> delta 227 -> norm 160 (press B measured 460-465: sensor is
+//   saturated above ~32 kg; the last segments are steep on purpose — honest
+//   jitter, not precision). Re-parameterize when the 1/3/5 kg + 5-30 kg
+//   static anchors land.
+#define TORQUE_LIN_D1 137
+#define TORQUE_LIN_N1 45
+#define TORQUE_LIN_D2 213
+#define TORQUE_LIN_N2 80
+#define TORQUE_LIN_D3 224
+#define TORQUE_LIN_N3 130
+#define TORQUE_LIN_D4 227
+
+static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
+	// invert the linear wire normalization back to raw ADC counts (rounded —
+	// a floor here plus the floor in the forward normalization costs ~2 counts)
+	uint16_t ui16_adc_equiv = ui16_adc_pedal_torque_offset_set
+		+ (uint16_t)(((uint32_t)ui16_norm_old * ui16_adc_pedal_torque_range
+			+ (ADC_TORQUE_SENSOR_RANGE_TARGET / 2)) / ADC_TORQUE_SENSOR_RANGE_TARGET);
+	if (ui16_adc_equiv <= ui16_adc_pedal_torque_offset_init) {
+		return 0; // at/below the boot-measured zero
+	}
+	uint16_t ui16_d = ui16_adc_equiv - ui16_adc_pedal_torque_offset_init;
+	uint32_t ui32_norm;
+	if (ui16_d <= TORQUE_LIN_D1) {
+		ui32_norm = ((uint32_t)ui16_d * TORQUE_LIN_N1 + (TORQUE_LIN_D1 / 2)) / TORQUE_LIN_D1;
+	} else if (ui16_d <= TORQUE_LIN_D2) {
+		ui32_norm = TORQUE_LIN_N1 + ((uint32_t)(ui16_d - TORQUE_LIN_D1) * (TORQUE_LIN_N2 - TORQUE_LIN_N1)
+			+ ((TORQUE_LIN_D2 - TORQUE_LIN_D1) / 2)) / (TORQUE_LIN_D2 - TORQUE_LIN_D1);
+	} else if (ui16_d <= TORQUE_LIN_D3) {
+		ui32_norm = TORQUE_LIN_N2 + ((uint32_t)(ui16_d - TORQUE_LIN_D2) * (TORQUE_LIN_N3 - TORQUE_LIN_N2)
+			+ ((TORQUE_LIN_D3 - TORQUE_LIN_D2) / 2)) / (TORQUE_LIN_D3 - TORQUE_LIN_D2);
+	} else if (ui16_d <= TORQUE_LIN_D4) {
+		ui32_norm = TORQUE_LIN_N3 + ((uint32_t)(ui16_d - TORQUE_LIN_D3) * (ADC_TORQUE_SENSOR_RANGE_TARGET - TORQUE_LIN_N3)
+			+ ((TORQUE_LIN_D4 - TORQUE_LIN_D3) / 2)) / (TORQUE_LIN_D4 - TORQUE_LIN_D3);
+	} else {
+		ui32_norm = ADC_TORQUE_SENSOR_RANGE_TARGET;
+	}
+	if (ui32_norm > ADC_TORQUE_SENSOR_RANGE_TARGET) {
+		ui32_norm = ADC_TORQUE_SENSOR_RANGE_TARGET;
+	}
+	return (uint16_t)ui32_norm;
+}
+
 static void get_pedal_torque(void) {
 	if (toffset_cycle_counter < TOFFSET_CYCLES) {  // less than 3 sec
 		ui16_adc_pedal_torque_offset_init = filter(ui16_adc_torque_filtered, ui16_adc_pedal_torque_offset_init , 4) ; // get filtered torque captured in motor.c irq1
@@ -1800,8 +1861,9 @@ static void get_pedal_torque(void) {
 	ui16_adc_pedal_torque_delta_temp = ui16_adc_pedal_torque_delta;
 	
 	// for cadence sensor check and sent in TX_buffer[12..13] for calculation of human power by display 860c
-	// must be the pre-expo value (upstream c8fecc7)
-	ui16_adc_pedal_torque_delta_no_boost = ui16_adc_pedal_torque_filtered_noExpo;
+	// must be the pre-expo value (upstream c8fecc7); linearized so the display's
+	// kg / human W read true (provisional 2026-08-23 fit — see torque_report_linearize)
+	ui16_adc_pedal_torque_delta_no_boost = torque_report_linearize(ui16_adc_pedal_torque_filtered_noExpo);
 
 }
 #else // NORMAL or KATANA logic : (USE_SPIDER_LOGIC_FOR_TORQUE == (0))
