@@ -314,7 +314,7 @@ void ebike_app_controller(void) // is called every 25ms by main()
 	// Calculate filtered Motor Current (Ampx5)
     ui8_motor_current_filtered_x5 = (uint8_t)(((uint16_t) ui16_adc_motor_phase_current * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
 	
-	// get pedal torque ; calculate ui16_pedal_torque_x100 and ui16_human_power_x10 (human power)
+	// get pedal torque ; calculate ui16_adc_pedal_torque_delta and the no_boost value for tx[12..13]
 	get_pedal_torque();
 	
 	// send/receive data every 2 cycles (25ms * 2)
