@@ -1728,63 +1728,55 @@ void new_torque_sample() {
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX 100 // max value is 160
 
 // ---------------------------------------------------------------------------
-// Provisional torque linearization — REPORTED delta (tx[12..13]) only.
+// Torque linearization — REPORTED delta (tx[12..13]) only.
 // The display derives kg (delta * step_x100 / 167, step 67) and human W from
 // this value; with these anchors the glass shows true kg. The assist path
 // (ui16_adc_pedal_torque_delta) is deliberately NOT remapped, so the
 // engagement point and ride feel are unchanged (Ivan's hard requirement,
 // 2026-08-23).
 //
-// Anchors: provisional fit, 2026-08-23 body-weight data
-// (ebike-docs/research/torque-calibration/static-weights-2026-08-23.md),
-// display-math-validated against Color_LCD_860C state.c. Deltas are raw ADC
-// counts above the BOOT-measured offset (idle measured 234-235 that day; the
-// stored config offset 205 is 29 counts low — that gap was the phantom ~6 kg
-// at idle). Output norm = kg * 167 / 67; the 160 wire cap = ~64 kg.
-//   ~18 kg -> raw ~371 -> delta 137 -> norm  45
-//   ~32 kg -> raw ~447 -> delta 213 -> norm  80
-//   press A  -> raw ~458 (measured) -> delta 224 -> norm 130
-//   cap   -> delta 227 -> norm 160 (press B measured 460-465: sensor is
-//   saturated above ~32 kg; the last segments are steep on purpose — honest
-//   jitter, not precision). Re-parameterize when the 1/3/5 kg + 5-30 kg
-//   static anchors land.
-#define TORQUE_LIN_D1 137
-#define TORQUE_LIN_N1 45
-#define TORQUE_LIN_D2 213
-#define TORQUE_LIN_N2 80
-#define TORQUE_LIN_D3 224
-#define TORQUE_LIN_N3 130
-#define TORQUE_LIN_D4 227
+// Anchors: precision fit, 2026-08-23 water-bucket session (1-11 kg in 1 kg
+// steps, boot offset 237) + inferred light test loads (18/32 kg) + measured adult
+// presses — ebike-docs/research/torque-calibration/fit-2026-08-23.md.
+// Deltas are raw ADC counts above the BOOT-measured offset. Output
+// norm = kg * 167 / 67; the 160 wire cap = ~64 kg. Worst-case residual
+// 0.39 kg over the trusted points (the old single 0->137 segment read the
+// whole 1-11 kg region 20-30% low). Cap anchor 225 per Ivan's 2026-08-23
+// amendment, pinning the measured adult presses: press A delta 223.5,
+// press B delta 225 (raw 462) -> the 64 display cap. One ADC count
+// swings up to ~11 kg in the 223-225 band — that IS the sensor's honest
+// resolution there (saturated above ~32 kg; steep segments = honest jitter,
+// not precision).
+static const uint16_t torque_lin_delta[] = {0, 9, 25, 45, 69, 137, 213, 224, 225};
+static const uint16_t torque_lin_norm[]  = {0, 5, 12, 20, 27,  45,  80, 132, 160};
+#define TORQUE_LIN_POINTS (sizeof(torque_lin_delta) / sizeof(torque_lin_delta[0]))
 
 static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
-	// invert the linear wire normalization back to raw ADC counts (rounded —
-	// a floor here plus the floor in the forward normalization costs ~2 counts)
+	// invert the linear wire normalization back to raw ADC counts. The forward
+	// normalization floors, so a reported norm corresponds to raws starting at
+	// ceil(norm * range / 160) above the config offset — ceil recovers the
+	// exact raw when the quantization bucket is one count wide (2026-08-23:
+	// midpoint rounding overshot by a count, which the steep 213-225 segments
+	// turn into multiple kg; host-verified worst residual 0.40 kg with ceil)
 	uint16_t ui16_adc_equiv = ui16_adc_pedal_torque_offset_set
 		+ (uint16_t)(((uint32_t)ui16_norm_old * ui16_adc_pedal_torque_range
-			+ (ADC_TORQUE_SENSOR_RANGE_TARGET / 2)) / ADC_TORQUE_SENSOR_RANGE_TARGET);
+			+ (ADC_TORQUE_SENSOR_RANGE_TARGET - 1)) / ADC_TORQUE_SENSOR_RANGE_TARGET);
 	if (ui16_adc_equiv <= ui16_adc_pedal_torque_offset_init) {
 		return 0; // at/below the boot-measured zero
 	}
 	uint16_t ui16_d = ui16_adc_equiv - ui16_adc_pedal_torque_offset_init;
-	uint32_t ui32_norm;
-	if (ui16_d <= TORQUE_LIN_D1) {
-		ui32_norm = ((uint32_t)ui16_d * TORQUE_LIN_N1 + (TORQUE_LIN_D1 / 2)) / TORQUE_LIN_D1;
-	} else if (ui16_d <= TORQUE_LIN_D2) {
-		ui32_norm = TORQUE_LIN_N1 + ((uint32_t)(ui16_d - TORQUE_LIN_D1) * (TORQUE_LIN_N2 - TORQUE_LIN_N1)
-			+ ((TORQUE_LIN_D2 - TORQUE_LIN_D1) / 2)) / (TORQUE_LIN_D2 - TORQUE_LIN_D1);
-	} else if (ui16_d <= TORQUE_LIN_D3) {
-		ui32_norm = TORQUE_LIN_N2 + ((uint32_t)(ui16_d - TORQUE_LIN_D2) * (TORQUE_LIN_N3 - TORQUE_LIN_N2)
-			+ ((TORQUE_LIN_D3 - TORQUE_LIN_D2) / 2)) / (TORQUE_LIN_D3 - TORQUE_LIN_D2);
-	} else if (ui16_d <= TORQUE_LIN_D4) {
-		ui32_norm = TORQUE_LIN_N3 + ((uint32_t)(ui16_d - TORQUE_LIN_D3) * (ADC_TORQUE_SENSOR_RANGE_TARGET - TORQUE_LIN_N3)
-			+ ((TORQUE_LIN_D4 - TORQUE_LIN_D3) / 2)) / (TORQUE_LIN_D4 - TORQUE_LIN_D3);
-	} else {
-		ui32_norm = ADC_TORQUE_SENSOR_RANGE_TARGET;
+	if (ui16_d >= torque_lin_delta[TORQUE_LIN_POINTS - 1]) {
+		return ADC_TORQUE_SENSOR_RANGE_TARGET; // at/above the cap anchor
 	}
-	if (ui32_norm > ADC_TORQUE_SENSOR_RANGE_TARGET) {
-		ui32_norm = ADC_TORQUE_SENSOR_RANGE_TARGET;
+	uint8_t ui8_i = 1;
+	while (ui16_d > torque_lin_delta[ui8_i]) {
+		ui8_i++;
 	}
-	return (uint16_t)ui32_norm;
+	uint16_t ui16_seg_d = torque_lin_delta[ui8_i] - torque_lin_delta[ui8_i - 1];
+	uint16_t ui16_seg_n = torque_lin_norm[ui8_i] - torque_lin_norm[ui8_i - 1];
+	return torque_lin_norm[ui8_i - 1]
+		+ (uint16_t)(((uint32_t)(ui16_d - torque_lin_delta[ui8_i - 1]) * ui16_seg_n
+			+ (ui16_seg_d / 2)) / ui16_seg_d);
 }
 
 static void get_pedal_torque(void) {
@@ -1868,7 +1860,7 @@ static void get_pedal_torque(void) {
 	
 	// for cadence sensor check and sent in TX_buffer[12..13] for calculation of human power by display 860c
 	// must be the pre-expo value (upstream c8fecc7); linearized so the display's
-	// kg / human W read true (provisional 2026-08-23 fit — see torque_report_linearize)
+	// kg / human W read true (precision 2026-08-23 fit — see torque_report_linearize)
 	ui16_adc_pedal_torque_delta_no_boost = torque_report_linearize(ui16_adc_pedal_torque_filtered_noExpo);
 
 }
