@@ -1755,6 +1755,13 @@ void new_torque_sample() {
 static const uint16_t torque_lin_delta[] = {0, 9, 25, 45, 69, 137, 213, 224, 225};
 static const uint16_t torque_lin_norm[]  = {0, 5, 12, 20, 27,  45,  80, 132, 160};
 #define TORQUE_LIN_POINTS (sizeof(torque_lin_delta) / sizeof(torque_lin_delta[0]))
+// Known-good idle zero used when the boot capture is implausible (see the
+// plausibility check in torque_report_linearize). SINGLE-OWNER-BIKE VALUE,
+// measured on Ivan's sensor: idle raw 234-235 (2026-08-23 morning boot) and
+// 237 (bucket-session boot) -> 236, costing at most ~0.5-0.7 kg of low-end
+// accuracy vs a clean per-session capture. Re-measure if the torque sensor
+// is ever replaced or re-shimmed (2026-08-24, Ivan's request).
+#define TORQUE_REPORT_IDLE_ZERO_ADC 236
 
 static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
 	if (ui16_norm_old == 0) {
@@ -1763,22 +1770,23 @@ static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
 		// calibration window) reconstructed norm 0 to the offset gap and
 		// reported phantom kg at rest (2026-08-23 review fix)
 	}
-	// Harden against a poisoned boot capture (2026-08-24 field bug): offset_init
-	// is measured from the live ADC in the first 3 s after power-on, and a foot
-	// on the pedal during that window lands it near/above the reconstruction
-	// ceiling (offset_set + range), silently zeroing every reported kg for the
-	// whole session (and with it the E03 cadence check, which keys on this
-	// value). A genuine sensor zero sits near the configured offset, so clamp
-	// the boot value used by THIS REPORT PATH ONLY to offset_set +/-
-	// ADC_TORQUE_SENSOR_OFFSET_THRESHOLD (the firmware's own offset-validity
-	// tolerance, 60): a bad boot then degrades to slightly-shifted readings
-	// instead of silent zeros. Assist is unaffected either way (it never uses
-	// offset_init); the real boot capture itself is left untouched.
+	// Harden against a poisoned boot capture (2026-08-24 field bug, root cause
+	// field-confirmed): offset_init is measured from the live ADC in the first
+	// 3 s after power-on, and a foot on the pedal during that window lands it
+	// near/above the reconstruction ceiling (offset_set + range), silently
+	// zeroing every reported kg for the whole session (and with it the E03
+	// cadence check, which keys on this value). A genuine sensor zero sits
+	// near the configured offset, so THIS REPORT PATH ONLY sanity-checks the
+	// boot value against offset_set +/- ADC_TORQUE_SENSOR_OFFSET_THRESHOLD
+	// (the firmware's own offset-validity tolerance, 60) and, when it is
+	// implausible, falls back to the known-good measured idle instead
+	// (2026-08-24, Ivan's request): a loaded/mid-ride power-on then reads
+	// near-exact rather than a-few-kg-low. Assist is unaffected either way
+	// (it never uses offset_init); the real boot capture itself is untouched.
 	uint16_t ui16_offset_init_used = ui16_adc_pedal_torque_offset_init;
-	if (ui16_offset_init_used > ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD) {
-		ui16_offset_init_used = ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
-	} else if (ui16_offset_init_used + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD < ui16_adc_pedal_torque_offset_set) {
-		ui16_offset_init_used = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+	if ((ui16_offset_init_used > ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD)
+		|| (ui16_offset_init_used + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD < ui16_adc_pedal_torque_offset_set)) {
+		ui16_offset_init_used = TORQUE_REPORT_IDLE_ZERO_ADC;
 	}
 	// invert the linear wire normalization back to raw ADC counts. The forward
 	// normalization floors, so a reported norm corresponds to raws starting at
