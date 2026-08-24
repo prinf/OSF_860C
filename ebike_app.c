@@ -1763,6 +1763,23 @@ static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
 		// calibration window) reconstructed norm 0 to the offset gap and
 		// reported phantom kg at rest (2026-08-23 review fix)
 	}
+	// Harden against a poisoned boot capture (2026-08-24 field bug): offset_init
+	// is measured from the live ADC in the first 3 s after power-on, and a foot
+	// on the pedal during that window lands it near/above the reconstruction
+	// ceiling (offset_set + range), silently zeroing every reported kg for the
+	// whole session (and with it the E03 cadence check, which keys on this
+	// value). A genuine sensor zero sits near the configured offset, so clamp
+	// the boot value used by THIS REPORT PATH ONLY to offset_set +/-
+	// ADC_TORQUE_SENSOR_OFFSET_THRESHOLD (the firmware's own offset-validity
+	// tolerance, 60): a bad boot then degrades to slightly-shifted readings
+	// instead of silent zeros. Assist is unaffected either way (it never uses
+	// offset_init); the real boot capture itself is left untouched.
+	uint16_t ui16_offset_init_used = ui16_adc_pedal_torque_offset_init;
+	if (ui16_offset_init_used > ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD) {
+		ui16_offset_init_used = ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+	} else if (ui16_offset_init_used + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD < ui16_adc_pedal_torque_offset_set) {
+		ui16_offset_init_used = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+	}
 	// invert the linear wire normalization back to raw ADC counts. The forward
 	// normalization floors, so a reported norm corresponds to raws starting at
 	// ceil(norm * range / 160) above the config offset — ceil picks the low end
@@ -1772,10 +1789,10 @@ static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
 	uint16_t ui16_adc_equiv = ui16_adc_pedal_torque_offset_set
 		+ (uint16_t)(((uint32_t)ui16_norm_old * ui16_adc_pedal_torque_range
 			+ (ADC_TORQUE_SENSOR_RANGE_TARGET - 1)) / ADC_TORQUE_SENSOR_RANGE_TARGET);
-	if (ui16_adc_equiv <= ui16_adc_pedal_torque_offset_init) {
+	if (ui16_adc_equiv <= ui16_offset_init_used) {
 		return 0; // at/below the boot-measured zero
 	}
-	uint16_t ui16_d = ui16_adc_equiv - ui16_adc_pedal_torque_offset_init;
+	uint16_t ui16_d = ui16_adc_equiv - ui16_offset_init_used;
 	if (ui16_d >= torque_lin_delta[TORQUE_LIN_POINTS - 1]) {
 		return ADC_TORQUE_SENSOR_RANGE_TARGET; // at/above the cap anchor
 	}
