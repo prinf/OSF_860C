@@ -131,6 +131,10 @@ static uint8_t ui8_coaster_brake_torque_threshold = 0;
 static uint16_t ui16_adc_pedal_torque = 0;
 static uint16_t ui16_adc_pedal_torque_delta = 0;
 static uint16_t ui16_adc_pedal_torque_delta_temp = 0;
+// defined with the torque linearization table (~line 1760); declared here because
+// the assist-mode functions above that point compare against converted thresholds
+static uint16_t torque_report_linearize(uint16_t ui16_norm_old);
+static uint16_t torque_assist_linearize(uint16_t ui16_norm_old);
 static uint16_t ui16_adc_pedal_torque_delta_no_boost = 0;
 static uint8_t ui8_torque_sensor_calibration_enabled = 0;
 static uint8_t ui8_hybrid_torque_parameter = 0;
@@ -757,7 +761,7 @@ static void apply_power_assist(void)
 	// check for assist without pedal rotation when there is no pedal rotation
 	if (ui8_assist_without_pedal_rotation_enabled) {
 		if ((!ui8_pedal_cadence_RPM) &&
-		   (ui16_adc_pedal_torque_delta > (120 - ui8_assist_without_pedal_rotation_threshold))) {
+		   (ui16_adc_pedal_torque_delta > torque_assist_linearize((uint16_t)(120 - ui8_assist_without_pedal_rotation_threshold)))) {
 				ui8_pedal_cadence_RPM = 5; // substitute cadence for power formula (1 gives near-zero at low PAS)
 		}
 	}
@@ -841,7 +845,7 @@ static void apply_torque_assist(void)
 	// check for assist without pedal rotation when there is no pedal rotation
 	if (ui8_assist_without_pedal_rotation_enabled) {
 		if ((ui8_pedal_cadence_RPM == 0U)&&
-			(ui16_adc_pedal_torque_delta > (120 - ui8_assist_without_pedal_rotation_threshold))) {
+			(ui16_adc_pedal_torque_delta > torque_assist_linearize((uint16_t)(120 - ui8_assist_without_pedal_rotation_threshold)))) {
 				ui8_pedal_cadence_RPM = 1;
 		}
 	}
@@ -941,7 +945,7 @@ static void apply_emtb_assist(void)
 	// check for assist without pedal rotation when there is no pedal rotation
 	if (ui8_assist_without_pedal_rotation_enabled) {
 		if ((ui8_pedal_cadence_RPM == 0U)&&
-			(ui16_adc_pedal_torque_delta > (120 - ui8_assist_without_pedal_rotation_threshold))) {
+			(ui16_adc_pedal_torque_delta > torque_assist_linearize((uint16_t)(120 - ui8_assist_without_pedal_rotation_threshold)))) {
 				ui8_pedal_cadence_RPM = 1;
 		}
 	}
@@ -1026,7 +1030,7 @@ static void apply_hybrid_assist(void)
 	// check for assist without pedal rotation when there is no pedal rotation
 	if (ui8_assist_without_pedal_rotation_enabled) {
 		if ((ui8_pedal_cadence_RPM == 0U)&&
-			(ui16_adc_pedal_torque_delta > (120 - ui8_assist_without_pedal_rotation_threshold))) {
+			(ui16_adc_pedal_torque_delta > torque_assist_linearize((uint16_t)(120 - ui8_assist_without_pedal_rotation_threshold)))) {
 				ui8_pedal_cadence_RPM = 1;
 		}
 	}
@@ -1733,12 +1737,13 @@ void new_torque_sample() {
 #define TORQUE_SENSOR_ADC_REMAP_NORM_DIFF_MAX 100 // max value is 160
 
 // ---------------------------------------------------------------------------
-// Torque linearization — REPORTED delta (tx[12..13]) only.
+// Torque linearization — reported delta (tx[12..13]) AND, since Stage A
+// (2026-08-24, Ivan's go), the assist input via torque_assist_linearize below.
 // The display derives kg (delta * step_x100 / 167, step 67) and human W from
-// this value; with these anchors the glass shows true kg. The assist path
-// (ui16_adc_pedal_torque_delta) is deliberately NOT remapped, so the
-// engagement point and ride feel are unchanged (Ivan's hard requirement,
-// 2026-08-23).
+// the reported value; with these anchors the glass shows true kg. The assist
+// path uses the same map capped at the ~32 kg knee, so motor response is
+// uniform per true kg (the 2026-08-23 "assist untouched" stance was Stage 0;
+// superseded by Ivan's Stage A go after the kg-trust gate passed).
 //
 // Anchors: precision fit, 2026-08-23 water-bucket session (1-11 kg in 1 kg
 // steps, boot offset 237) + inferred light test loads (18/32 kg) + measured adult
@@ -1810,6 +1815,28 @@ static uint16_t torque_report_linearize(uint16_t ui16_norm_old) {
 	}
 	return map_ui16(ui16_d, torque_lin_delta[ui8_i - 1], torque_lin_delta[ui8_i],
 		torque_lin_norm[ui8_i - 1], torque_lin_norm[ui8_i]);
+}
+
+// Assist-path linearization (Stage A of the assist redesign, 2026-08-24, Ivan's
+// go — research/assist-redesign-notes-2026-08-23.md). Same map as the reported
+// delta, so the assist input becomes proportional to TRUE kg (kg = value * 67/167
+// and the motor-side human-power estimate delta*step*cadence becomes true watts),
+// but capped at the ~32 kg knee: the map's top segments (delta 213-225 -> norm
+// 80-160) span 32-64 kg over ~12 ADC counts — following them for assist would
+// turn sensor noise at high load into assist surges. Above ~32 kg of real force
+// the assist input holds flat (the sensor is saturated there anyway).
+// NO new engagement threshold: like today, response is proportional from zero —
+// but the phantom baseline (~19 norm counts at zero force, from the config
+// offset 205 sitting below the true sensor idle) maps to 0, so the free assist
+// at zero pedal force disappears.
+#define TORQUE_ASSIST_LIN_CAP	80	// linearized norm at the ~32 kg knee
+
+static uint16_t torque_assist_linearize(uint16_t ui16_norm_old) {
+	uint16_t ui16_lin = torque_report_linearize(ui16_norm_old);
+	if (ui16_lin > TORQUE_ASSIST_LIN_CAP) {
+		ui16_lin = TORQUE_ASSIST_LIN_CAP;
+	}
+	return ui16_lin;
 }
 
 static void get_pedal_torque(void) {
@@ -1884,16 +1911,22 @@ static void get_pedal_torque(void) {
 		ui16_adc_pedal_torque_filtered_noExpo = filter( ui16_TorqueDeltaADC_norm , ui16_adc_pedal_torque_filtered_noExpo , 5); 
 	}
 #endif	
+	// Stage A assist linearization (2026-08-24): the assist input is the
+	// linearized (true-kg-proportional) delta, capped at the ~32 kg knee —
+	// see torque_assist_linearize. expo still applies afterwards, now shaping
+	// response over true kg (neutral at range_adj 20 -> k=0, identity).
 	ui16_adc_pedal_torque_delta =  expo(
-				(int) ui16_adc_pedal_torque_filtered_noExpo  ,
+				(int) torque_assist_linearize(ui16_adc_pedal_torque_filtered_noExpo)  ,
 					((int) ui8_adc_pedal_torque_range_adj - 20) * 12 ); // apply expo ; *12 because expo expect a value in range -256/+256
-			
+
 	// here ui16_adc_pedal_torque_delta is known
 	ui16_adc_pedal_torque_delta_temp = ui16_adc_pedal_torque_delta;
-	
+
 	// for cadence sensor check and sent in TX_buffer[12..13] for calculation of human power by display 860c
 	// must be the pre-expo value (upstream c8fecc7); linearized so the display's
-	// kg / human W read true (precision 2026-08-23 fit — see torque_report_linearize)
+	// kg / human W read true (precision 2026-08-23 fit — see torque_report_linearize).
+	// Deliberately UNCAPPED (unlike the assist input): the display should show the
+	// honest 32-64 kg saturation band even though assist ignores it.
 	ui16_adc_pedal_torque_delta_no_boost = torque_report_linearize(ui16_adc_pedal_torque_filtered_noExpo);
 
 }
