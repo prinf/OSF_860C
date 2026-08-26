@@ -374,6 +374,12 @@ void SysTick_Handler(void) {
 
 #define FW_LEAD_MAX_Q8_8    ((int32_t)((FW_LEAD_MAX_DEGREE * 65536L) / 360))
 #define FW_LEAD_STEP_Q8_8   ((int32_t)(FW_LEAD_STEP_DEGREE * (65536.0f / 360.0f) + 0.5f))
+// erps taper thresholds (FW_ERPS_TAPER_* in main.h, option C 2026-08-26) converted
+// to the PLL velocity units used in update_lead_angle(): 67 velocity units per erps
+// (ratio table in motor.c). The FW allowance ramps 0 -> FW_LEAD_MAX_Q8_8 linearly
+// between these two speeds.
+#define FW_TAPER_VEL_LOW    ((int32_t)FW_ERPS_TAPER_LOW * 67)
+#define FW_TAPER_VEL_HIGH   ((int32_t)FW_ERPS_TAPER_HIGH * 67)
 #define LEAD_TOTAL_MAX_Q8_8 ((uint16_t)((LEAD_TOTAL_MAX_DEGREE * 65536L) / 360))
 // below this (~1.25°) the FW offset is noise from a brush with FW_DUTY_TARGET: it
 // decays in the hold band instead of holding, and does not freeze the Id-correction
@@ -584,21 +590,39 @@ void update_lead_angle(void)
     // the mode-14 export in ebike_app.c sign-decodes the high byte (>=128 branch)
 
     // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
-    // Controlled by display FW toggle (ui8_field_weakening_enabled = feature + speed +
-    // no-throttle since 2026-08-26; the current condition lives HERE now, not in the
-    // arm flag). Two variables steer the offset, with one rule: ramp DOWN when either
-    // says too much (current over target, or duty below FW_DUTY_LOW), ramp UP only
-    // when both are healthy (duty at target band AND current a full margin under its
-    // target), HOLD in between. Over-target uses the normal step, not the fast decay:
-    // the old disarm-at-target path decayed at 2x whenever filtered current touched
-    // the target — bang-bang current regulation via the lead angle whose duty cycle
-    // pinned the mean offset at a few degrees (the ~15° barrier at high power).
-    // Letting it back out at 10°/s lets the offset SETTLE where current just touches
-    // the target. Braking/errors/level-0 zero the current target in ebike_control_motor(),
-    // which routes to the fast-decay branch below like a real disable.
+    // Arm flag (ebike_app.c, 25 ms) = feature toggle + no throttle since 2026-08-26
+    // option C+E; BOTH the current condition and the speed condition live HERE now.
+    // Speed: an erps-tapered ALLOWANCE (0 -> 10° linearly over erps 180..280,
+    // FW_TAPER_VEL_* above) replaces the old hard arm cliff at erps 245 — that
+    // inherited threshold sat above the loaded full-duty speed (~200-260 erps at
+    // 48 V), locking FW out of the region it exists for (regime-map report §7,
+    // Ivan's pick 2026-08-26). The allowance is a MOVING cap computed from the same
+    // filtered PLL velocity as the base table: when erps drops, an offset above the
+    // shrunken allowance ramps down at the normal 10°/s — never a hard clip (that
+    // was the original F1 jerk). Otherwise one rule, unchanged from 58af718: ramp
+    // DOWN when anything says too much (over allowance, current over target, duty
+    // below FW_DUTY_LOW), ramp UP only when duty is at the target band AND current
+    // is a full margin under its target AND the allowance has room, HOLD in
+    // between — the offset settles where current touches target or at the taper
+    // cap, whichever is lower. Braking/errors/level-0 zero the current target in
+    // ebike_control_motor(), routing to the fast-decay branch like a real disable;
+    // a throttle command now disarms via the (fixed) arm flag, same fast decay.
     if (ui8_field_weakening_enabled && (ui8_controller_adc_battery_current_target > 0)) {
+        int32_t fw_allowance_q8_8;
+        if (pll_velocity_used <= FW_TAPER_VEL_LOW) {
+            fw_allowance_q8_8 = 0;
+        } else if (pll_velocity_used >= FW_TAPER_VEL_HIGH) {
+            fw_allowance_q8_8 = FW_LEAD_MAX_Q8_8;
+        } else {
+            fw_allowance_q8_8 = ((pll_velocity_used - FW_TAPER_VEL_LOW) * FW_LEAD_MAX_Q8_8)
+                                / (FW_TAPER_VEL_HIGH - FW_TAPER_VEL_LOW);
+        }
         uint8_t duty = (uint8_t)(ui16_g_duty_cycle >> 8);
-        if (ui8_adc_battery_current_filtered > ui8_controller_adc_battery_current_target) {
+        if (fw_lead_offset_q8_8 > fw_allowance_q8_8) {
+            // over the (possibly shrunken) speed allowance: back out gently
+            fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
+            if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
+        } else if (ui8_adc_battery_current_filtered > ui8_controller_adc_battery_current_target) {
             // battery current over its target: back the offset out gently
             if (fw_lead_offset_q8_8 > 0) {
                 fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
@@ -607,7 +631,7 @@ void update_lead_angle(void)
         } else if (duty >= FW_DUTY_TARGET
                 && (((uint16_t)ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC)
                     <= (uint16_t)ui8_controller_adc_battery_current_target)
-                && fw_lead_offset_q8_8 < FW_LEAD_MAX_Q8_8) {
+                && fw_lead_offset_q8_8 < fw_allowance_q8_8) {
             fw_lead_offset_q8_8 += FW_LEAD_STEP_Q8_8;
         } else if ((duty < FW_DUTY_LOW || fw_lead_offset_q8_8 < FW_LEAD_FREEZE_MIN_Q8_8)
                 && fw_lead_offset_q8_8 > 0) {
@@ -615,13 +639,18 @@ void update_lead_angle(void)
             if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
         }
         // otherwise hold (equilibrium): duty in [FW_DUTY_LOW, FW_DUTY_TARGET) and/or
-        // current within the margin band just under target; a sub-FREEZE_MIN residual
-        // decays to 0 instead so a one-tick brush with FW_DUTY_TARGET can't leave a
-        // permanent crumb (2026-08-23 review fix)
+        // current within the margin band just under target, or sitting exactly at
+        // the taper allowance; a sub-FREEZE_MIN residual decays to 0 instead so a
+        // one-tick brush with FW_DUTY_TARGET can't leave a permanent crumb
+        // (2026-08-23 review fix). Note: at the very bottom of the taper (erps
+        // ~180-192, allowance < FREEZE_MIN) the offset dithers +-one step around
+        // the allowance by design — bounded at ~1 mode-15 count, invisible.
     } else if (fw_lead_offset_q8_8 > 0) {
-        // real disable (FW toggle off, throttle, erps below minimum, or zeroed
-        // current target): ramp down fast but not hard-zero (2026-08-23 smoothness
-        // fix — a hard zero wiped up to 10° of lead in one 5 ms tick, jerk F1)
+        // real disable (FW toggle off, throttle — actually effective since the
+        // 2026-08-26 latch fix — or zeroed current target = brake/error/level-0):
+        // ramp down fast but not hard-zero (2026-08-23 smoothness fix — a hard
+        // zero wiped up to 10° of lead in one 5 ms tick, jerk F1). Low speed no
+        // longer disarms; it shrinks the taper allowance above instead.
         fw_lead_offset_q8_8 -= (FW_LEAD_DECAY_FACTOR * FW_LEAD_STEP_Q8_8);
         if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
     }

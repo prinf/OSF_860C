@@ -138,7 +138,22 @@
 //#define MOTOR_SPEED_FIELD_WEAKENING_MIN			490 // 90 rpm
 //#define ERPS_SPEED_OF_MOTOR_REENABLING				320 // 60 rpm
 //For TSDZ8, I expect that it must be 2 * smaller for the same mecanical speed (4 poles instead of 8)
+// SUPERSEDED 2026-08-26 (kept for history): the hard erps-245 FW arm threshold was
+// inherited from TSDZ2's 490 "90 rpm" and never tuned for this motor — at 48 V the
+// loaded full-duty speed is ~200-260 erps, so the cliff locked FW out of the very
+// region it exists for (research/lead-angle-regime-map-2026-08-26.md). Replaced by
+// the FW_ERPS_TAPER_* allowance below; no code references this constant any more.
 #define MOTOR_SPEED_FIELD_WEAKENING_MIN				245 // 90 rpm
+// Field-weakening erps taper (option C of the regime-map report §7, Ivan's pick
+// 2026-08-26): the FW offset allowance ramps linearly 0 -> FW_LEAD_MAX_DEGREE (10°)
+// over erps 180..280 in update_lead_angle(), replacing the hard arm cliff above.
+// Safety-adjacent values, dated + sourced: 180 keeps the allowance at zero where
+// voltage headroom is real (high lead at genuinely low speed is heat, not speed);
+// 280 ≈ no-load base speed at 48 V, where the full 10° becomes available. The
+// battery-current target and the duty >= FW_DUTY_TARGET condition still govern
+// whether any of the allowance is actually used.
+#define FW_ERPS_TAPER_LOW					180
+#define FW_ERPS_TAPER_HIGH					280
 // FW offset ramp-up headroom (2026-08-26 barrier fix; was the arm/disarm hysteresis
 // of the now-removed current condition on ui8_field_weakening_enabled): in
 // update_lead_angle() the FW offset may ramp up only while filtered battery current

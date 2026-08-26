@@ -69,7 +69,6 @@ static uint8_t ui8_lights_configuration = 0;
 static uint8_t ui8_assist_with_error_enabled = 0;
 uint8_t ui8_lights_state = 0;
 static uint8_t ui8_field_weakening_feature_enabled = 0;
-static uint8_t ui8_field_weakening_erps_delta = 0;
 uint8_t ui8_error_battery_overcurrent = 0;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
 static uint8_t ui8_battery_overcurrent_delay = 2;
@@ -153,6 +152,16 @@ static uint8_t ui8_motor_temperature_min_value_to_limit = 0;
 
 // throttle control
 static uint8_t ui8_adc_throttle_assist = 0;
+// Latched copy of the effective throttle command, valid ACROSS 25 ms cycles
+// (2026-08-26 fix, regime-map report §5): ui8_adc_throttle_assist is zeroed at
+// the end of every apply_throttle() pass, so readers that run before
+// apply_throttle() in the cycle — the FW arm gate and check_system()'s
+// riding-torque-mode test — always saw 0 and their throttle conditions were
+// dead code (upstream bug, present since the first upload). This latch is
+// cleared right before the optional-ADC dispatch and re-set by apply_throttle()
+// when a throttle (ADC or virtual) is actually commanding, so those readers see
+// the previous cycle's state: one 25 ms of lag, never a permanent 0.
+static uint8_t ui8_throttle_assist_latched = 0;
 static uint8_t ui8_throttle_adc_in = 0;
 static uint8_t ui8_throttle_virtual = 0;
 static uint8_t ui8_throttle_legal = 0;
@@ -424,22 +433,21 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_duty_cycle_target = 0;
 	
 	// field weakening enable
-	// No current condition here (2026-08-26 barrier fix): the flag now means only
-	// "FW is legitimate" — feature on, speed above minimum, no throttle. The old
-	// disarm at target + margin fed the fast 20°/s decay whenever filtered current
-	// touched the target, then re-armed once it fell — bang-bang regulation of
-	// battery current through the lead angle, which is exactly the ~15° barrier
-	// Ivan rides into at high power. The current-vs-target comparison moved into
-	// the 200 Hz offset dynamics in update_lead_angle(), where over-target ramps
-	// the offset down at the normal rate so it settles instead of cycling.
+	// 2026-08-26, option C+E of the regime-map report (Ivan's pick): the flag is
+	// now only "FW is legitimate" — feature toggle on and no throttle commanding.
+	// The erps condition is GONE from here: the inherited hard cliff at erps 245
+	// sat above the loaded full-duty speed (~200-260 erps at 48 V) and locked FW
+	// out of the very region it exists for. Speed now scales a 0..10° ALLOWANCE
+	// (linear over erps FW_ERPS_TAPER_LOW..HIGH) inside update_lead_angle(), which
+	// also ramps an over-allowance offset down at the normal 10°/s when erps drops
+	// — one mechanism, no stacked gates. The throttle condition reads the latched
+	// copy because ui8_adc_throttle_assist itself is always 0 here (§5 of the
+	// report: zeroed at the end of every apply_throttle() pass) — with the latch,
+	// FW genuinely disarms under throttle for the first time.
+	// (The old hall-counter-offset computation that lived here served the removed
+	// pre-lead-angle FW scheme; its outputs had no remaining consumers.)
 	if ((ui8_field_weakening_feature_enabled)
-		&& (ui16_motor_speed_erps > MOTOR_SPEED_FIELD_WEAKENING_MIN)
-		&& (!ui8_adc_throttle_assist)) {
-			ui8_field_weakening_erps_delta = ui16_motor_speed_erps - MOTOR_SPEED_FIELD_WEAKENING_MIN;
-			ui8_fw_hall_counter_offset_max = ui8_field_weakening_erps_delta >> 5;
-			if (ui8_fw_hall_counter_offset_max > FW_HALL_COUNTER_OFFSET_MAX) {
-				ui8_fw_hall_counter_offset_max = FW_HALL_COUNTER_OFFSET_MAX;
-			}
+		&& (!ui8_throttle_assist_latched)) {
 			ui8_field_weakening_enabled = 1;
 	}
 	else {
@@ -493,6 +501,11 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	}
 
     // select optional ADC function
+	// clear the throttle latch first: apply_throttle() re-sets it below when a
+	// throttle is actually commanding; on paths where apply_throttle() does not
+	// run at all (virtual throttle released, function switched) the latch must
+	// not hold a stale nonzero forever (2026-08-26 throttle-disable fix)
+	ui8_throttle_assist_latched = 0;
     switch (ui8_optional_ADC_function) {   //  received from display
 		case THROTTLE_CONTROL:    // 2 = throttle
 			apply_throttle();
@@ -1340,7 +1353,12 @@ static void apply_throttle(void)
 		if ((ui8_throttle_legal)&&(ui8_pedal_cadence_RPM == 0U)) {
 			ui8_adc_throttle_assist = 0;
 		}
-	
+
+		// latch the effective throttle command for cross-cycle readers (FW arm
+		// gate, check_system) — ui8_adc_throttle_assist itself is zeroed again
+		// at the end of this function (2026-08-26 throttle-disable fix)
+		ui8_throttle_assist_latched = ui8_adc_throttle_assist;
+
 		if (ui8_adc_throttle_assist) {
 			// map ADC throttle value from 0 to max battery current
 			uint8_t ui8_adc_battery_current_target_throttle = map_ui8(ui8_adc_throttle_assist,
@@ -2192,7 +2210,8 @@ static void check_system(void)
 	  ||(ui8_riding_mode == TORQUE_ASSIST_MODE)
 	  ||(ui8_riding_mode == HYBRID_ASSIST_MODE)
 	  ||(ui8_riding_mode == eMTB_ASSIST_MODE))
-	  && (ui8_adc_throttle_assist == 0U)) {
+	  && (ui8_throttle_assist_latched == 0U)) { // latched: the raw variable is
+		// always 0 by the time check_system() runs (2026-08-26 throttle fix)
 		ui8_riding_torque_mode = 1;
 	}
 	else {
