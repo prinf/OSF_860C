@@ -633,6 +633,15 @@ void update_lead_angle(void)
                     <= (uint16_t)ui8_controller_adc_battery_current_target)
                 && fw_lead_offset_q8_8 < fw_allowance_q8_8) {
             fw_lead_offset_q8_8 += FW_LEAD_STEP_Q8_8;
+            // no overshoot past the allowance (2026-08-26 review fix): the step (9)
+            // does not divide the cap (1820) or a mid-taper allowance, so an
+            // unclamped increment landed above the allowance and the over-allowance
+            // branch pulled it back — a permanent +-1-step limit cycle at ANY
+            // binding allowance (mode 15 toggling 159/160 at full cap), and around
+            // erps ~192 the pair straddled FW_LEAD_FREEZE_MIN_Q8_8, unfreezing the
+            // Id-correction integrator on alternate ticks (partial F3 re-opening)
+            if (fw_lead_offset_q8_8 > fw_allowance_q8_8)
+                fw_lead_offset_q8_8 = fw_allowance_q8_8;
         } else if ((duty < FW_DUTY_LOW || fw_lead_offset_q8_8 < FW_LEAD_FREEZE_MIN_Q8_8)
                 && fw_lead_offset_q8_8 > 0) {
             fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
