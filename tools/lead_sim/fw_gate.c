@@ -5,18 +5,21 @@
 // of its else branch). If the block in ebike_app.c changes shape, the build
 // breaks instead of silently simulating stale logic.
 //
-// The variables the block touches are mirrors of the ebike_app.c statics;
-// the harness sets the three inputs before each 25 ms controller tick.
+// The variables the block touches are mirrors of the ebike_app.c statics.
+// Since option C (34c2581) the gate reads exactly TWO inputs: the feature
+// toggle and the throttle latch — the erps/hall-offset logic moved into
+// update_lead_angle() as the taper allowance. The other mirrors below are
+// kept only because the harness still assigns them (plant bookkeeping).
 #include <stdint.h>
-#include "main.h" // MOTOR_SPEED_FIELD_WEAKENING_MIN, FW_HALL_COUNTER_OFFSET_MAX
+#include "main.h"
 
-uint8_t ui8_field_weakening_feature_enabled = 1; // display FW toggle (config bit)
-uint16_t ui16_motor_speed_erps = 0;              // set from the plant each 25 ms
-uint8_t ui8_adc_throttle_assist = 0;             // raw throttle (zeroed each pass in fw)
-uint8_t ui8_throttle_assist_latched = 0;         // cross-cycle latch (2026-08-26 fix E) —
-                                                 // the variable the gate actually reads
+uint8_t ui8_field_weakening_feature_enabled = 1; // display FW toggle (config bit) — gate input
+uint8_t ui8_throttle_assist_latched = 0;         // cross-cycle latch (2026-08-26 fix E) — gate input
+uint16_t ui16_motor_speed_erps = 0;              // set from the plant each 25 ms; NOT read
+                                                 // by the gate since option C
+uint8_t ui8_adc_throttle_assist = 0;             // raw throttle (zeroed each pass in fw); not
+                                                 // read by the gate (it reads the latch)
 
-extern volatile uint8_t ui8_fw_hall_counter_offset_max; // defined in systick.c
 extern volatile uint8_t ui8_field_weakening_enabled;    // defined in systick.c
 
 void fw_gate_run(void)

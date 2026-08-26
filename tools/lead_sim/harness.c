@@ -27,6 +27,7 @@
 // Everything below main() is scenario plumbing and CSV/console reporting.
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -241,7 +242,6 @@ static void run_span(input_fn fn, double n_s, FILE *csv, double avg_win_s,
     for (long ms = 0; ms < n_ms; ms++, g_ms++) {
         fn((double)ms / 1000.0, &in);
         g_erps_chain = in.erps;
-        g_noise_amp = g_noise_amp; // scenario may set via globals
         ui8_field_weakening_feature_enabled = (uint8_t)in.feature_on;
         ui8_adc_throttle_assist = 0;
 
@@ -343,6 +343,17 @@ static void in_taper_downstep(double t, sim_input_t *in) { // moving-cap check:
     in->target_adc = sc_target; in->feature_on = 1;
 }
 
+
+// fopen with a hard error instead of a NULL-deref segfault when the output
+// directory does not exist (run via `make run`, which mkdirs it) (2026-08-26 review fix)
+static FILE *open_csv(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        fprintf(stderr, "lead_sim: cannot open %s - create the output directory or use `make run`\n", path);
+        exit(1);
+    }
+    return f;
+}
 static const char *CSV_HDR =
     "scenario,t_s,erps,cadence_rpm,duty_pct,ibatt_A,ibatt_adc,target_adc,"
     "base_deg,corr_deg,fw_deg,total_deg,mode15,binding\n";
@@ -360,7 +371,7 @@ int main(int argc, char **argv) {
     for (unsigned c = 0; c < sizeof cal_list / sizeof *cal_list; c++) {
         g_delta0_deg = cal_list[c];
         snprintf(path, sizeof path, "%s/grid_cal%c.csv", outdir, 'A' + c);
-        FILE *g = fopen(path, "w");
+        FILE *g = open_csv(path);
         fprintf(g, "erps,cadence_rpm,target_adc,target_A,duty_pct,ibatt_A,eff_pct,base_deg,corr_deg,fw_deg,total_deg,binding\n");
         printf("=== Regime grid, calibration %c: delta0 = %.0f deg (Vdc=48.0, noise=1 count) ===\n",
                'A' + c, cal_list[c]);
@@ -394,7 +405,7 @@ int main(int argc, char **argv) {
     // headroom in update_lead_angle() do all the governing.
     static const double erps_ng[] = {150, 180, 200, 210, 220, 240, 255};
     snprintf(path, sizeof path, "%s/grid_nogate.csv", outdir);
-    FILE *g2 = fopen(path, "w");
+    FILE *g2 = open_csv(path);
     fprintf(g2, "erps,cadence_rpm,target_adc,target_A,duty_pct,ibatt_A,eff_pct,base_deg,corr_deg,fw_deg,total_deg,binding\n");
     printf("\n=== WHAT-IF grid: erps arm condition removed (sim only) ===\n");
     printf("%6s %8s %9s | %7s %8s %5s | %6s %6s %6s %7s  %s\n",
@@ -421,7 +432,7 @@ int main(int argc, char **argv) {
 
     // ---------------- narrative time-domain scenarios ----------------
     snprintf(path, sizeof path, "%s/traces.csv", outdir);
-    FILE *csv = fopen(path, "w");
+    FILE *csv = open_csv(path);
     fprintf(csv, "%s", CSV_HDR);
 
     struct { const char *tag; input_fn fn; double dur; double erps; int tgt; int noise; } scen[] = {
@@ -485,8 +496,7 @@ int main(int argc, char **argv) {
            "case", "target_A", "duty%", "Ibatt_A", "fw", "mode10", "binding");
     for (unsigned i = 0; i < sizeof sa / sizeof *sa; i++) {
         double power_x100 = (cad * sa[i].mult * sa[i].delta * 67.0) / 256.0;
-        int tgt = (int)(power_x100 * 1000.0 / (48.0 * 1000.0 * 100.0) / 0.16 * 100.0 / 100.0);
-        tgt = (int)(power_x100 / 48.0 / 16.0);       // same thing, integer path
+        int tgt = (int)(power_x100 / 48.0 / 16.0); // power_x100/(48 V * 100)/0.16 A-per-count
         if (tgt > 143) tgt = 143;
         scenario_reset();
         sc_erps = cad * ERPS_PER_CADENCE; sc_target = tgt; g_noise_amp = 1;
