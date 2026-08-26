@@ -6,15 +6,19 @@
 // breaks instead of silently simulating stale logic.
 //
 // The variables the block touches are mirrors of the ebike_app.c statics.
-// Since option C (34c2581) the gate reads exactly TWO inputs: the feature
-// toggle and the throttle latch — the erps/hall-offset logic moved into
-// update_lead_angle() as the taper allowance. The other mirrors below are
-// kept only because the harness still assigns them (plant bookkeeping).
+// Since Ivan's 2026-08-26 field decision (throttle does not gate FW) the gate
+// reads exactly ONE input: the feature toggle — the erps/hall-offset logic
+// moved into update_lead_angle() as the taper allowance (option C), and the
+// short-lived option-E throttle term was removed after the ride report. The
+// other mirrors below are kept only because the harness still assigns them
+// (plant bookkeeping).
 #include <stdint.h>
 #include "main.h"
 
-uint8_t ui8_field_weakening_feature_enabled = 1; // display FW toggle (config bit) — gate input
-uint8_t ui8_throttle_assist_latched = 0;         // cross-cycle latch (2026-08-26 fix E) — gate input
+uint8_t ui8_field_weakening_feature_enabled = 1; // display FW toggle (config bit) — the gate input
+uint8_t ui8_throttle_assist_latched = 0;         // cross-cycle latch; NOT read by the
+                                                 // gate since 2026-08-26 (only
+                                                 // check_system's E02 test reads it)
 uint16_t ui16_motor_speed_erps = 0;              // set from the plant each 25 ms; NOT read
                                                  // by the gate since option C
 uint8_t ui8_adc_throttle_assist = 0;             // raw throttle (zeroed each pass in fw); not

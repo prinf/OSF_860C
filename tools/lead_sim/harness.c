@@ -89,9 +89,10 @@ static double g_eff;           // last plant efficiency (mech out / elec in)
 // pins at 100% around erps 200-210 under load with ~5-15 A. Both are run;
 // conclusions quoted in the report are those that hold under both.
 static double g_delta0_deg = 0;
-static int    g_nogate = 0;    // WHAT-IF (sim only): arm FW without the erps
-                               // condition (feature + no-throttle only) —
-                               // evaluates ADDENDUM 2's removal option
+static int    g_nogate = 0;    // WHAT-IF: arm FW without the erps condition —
+                               // evaluated ADDENDUM 2's removal option; since
+                               // 2026-08-26 the real gate is feature-only, so
+                               // this variant now matches the firmware gate
 static double g_filt_acc = 0;  // battery-current filter accumulator (counts)
 static uint32_t g_rng = 0x1234567;
 

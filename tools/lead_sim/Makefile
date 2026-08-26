@@ -22,7 +22,7 @@ fw_gate_extract.inc: $(REPO)/ebike_app.c
 	awk '/\/\/ field weakening enable/{f=1} f{print} f && /ui8_field_weakening_enabled = 0;/{getline; print; exit}' $< > $@
 	@grep -q "ui8_field_weakening_enabled = 1;" $@ || \
 	  (echo "ERROR: FW gate extraction from ebike_app.c failed - block moved?"; rm -f $@; exit 1)
-	@grep -q "ui8_throttle_assist_latched" $@ || \
+	@grep -q "ui8_field_weakening_feature_enabled" $@ || \
 	  (echo "ERROR: FW gate extraction incomplete"; rm -f $@; exit 1)
 
 lead_sim: harness.c fw_gate.c fw_gate_extract.inc $(REPO)/systick.c $(REPO)/main.h $(REPO)/systick.h
