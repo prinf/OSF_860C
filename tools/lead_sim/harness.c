@@ -179,13 +179,20 @@ static void plant_step(void) {
 static const char *binding_label(int target_adc) {
     if (!ui8_field_weakening_enabled) {
         if (!ui8_field_weakening_feature_enabled) return "FEATURE_OFF";
-        if (ui16_motor_speed_erps <= MOTOR_SPEED_FIELD_WEAKENING_MIN) return "ERPS_GATE";
-        return "GATE_OTHER";
+        return "GATE_THROTTLE"; // only remaining arm condition since option C+E
     }
     if (target_adc == 0) return "TARGET_ZERO";
+    // erps-taper allowance, same formula as update_lead_angle() (label only)
+    int32_t vel = (int32_t)(g_erps * 67.0);
+    int32_t allow = 0;
+    if (vel >= (int32_t)FW_ERPS_TAPER_HIGH * 67) allow = SIM_FW_MAX_Q8_8;
+    else if (vel > (int32_t)FW_ERPS_TAPER_LOW * 67)
+        allow = ((vel - (int32_t)FW_ERPS_TAPER_LOW * 67) * SIM_FW_MAX_Q8_8)
+                / (((int32_t)FW_ERPS_TAPER_HIGH - FW_ERPS_TAPER_LOW) * 67);
     uint8_t duty = (uint8_t)(ui16_g_duty_cycle >> 8);
+    if (fw_lead_offset_q8_8 >= allow)
+        return allow == 0 ? "ERPS_TAPER_0" : (allow < SIM_FW_MAX_Q8_8 ? "ERPS_TAPER" : "AT_MAX");
     if (ui8_adc_battery_current_filtered > target_adc) return "CURRENT_OVER";
-    if (fw_lead_offset_q8_8 >= SIM_FW_MAX_Q8_8) return "AT_MAX";
     if (duty < FW_DUTY_TARGET_SIM) {
         return duty < 244 ? "DUTY_DOWN" : "DUTY_HOLD";
     }
@@ -329,6 +336,12 @@ static void in_launch(double t, sim_input_t *in) { // standing start to cruising
     in->erps = t < 10 ? sc_erps * t / 10.0 : sc_erps;
     in->target_adc = sc_target; in->feature_on = 1;
 }
+static void in_taper_downstep(double t, sim_input_t *in) { // moving-cap check:
+    // build FW high in the taper, then drop erps so the allowance shrinks below
+    // the standing offset — must ramp down at 10 deg/s, not hard-clip
+    in->erps = t < 20 ? 300 : 210;
+    in->target_adc = sc_target; in->feature_on = 1;
+}
 
 static const char *CSV_HDR =
     "scenario,t_s,erps,cadence_rpm,duty_pct,ibatt_A,ibatt_adc,target_adc,"
@@ -431,6 +444,9 @@ int main(int argc, char **argv) {
         {"launch_nogate",  in_launch,       30, 210, 75, 1},
         // and the grind regime with the gate removed
         {"grind200_nogate",in_const,        40, 200, 55, 1},
+        // option-C moving cap: erps 300 -> 210 with FW standing above the new
+        // allowance (3.0 deg at erps 210) — expect a 10 deg/s ramp-down to it
+        {"taper_downstep", in_taper_downstep,40,   0, 143, 1},
     };
     printf("\n=== Time-domain scenarios (traces.csv) ===\n");
     printf("%-15s | %7s %8s | %6s %6s %6s %7s  %s\n",

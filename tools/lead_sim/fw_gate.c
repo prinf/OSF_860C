@@ -12,9 +12,9 @@
 
 uint8_t ui8_field_weakening_feature_enabled = 1; // display FW toggle (config bit)
 uint16_t ui16_motor_speed_erps = 0;              // set from the plant each 25 ms
-uint8_t ui8_adc_throttle_assist = 0;             // throttle overrides FW
-
-static uint8_t ui8_field_weakening_erps_delta = 0;
+uint8_t ui8_adc_throttle_assist = 0;             // raw throttle (zeroed each pass in fw)
+uint8_t ui8_throttle_assist_latched = 0;         // cross-cycle latch (2026-08-26 fix E) —
+                                                 // the variable the gate actually reads
 
 extern volatile uint8_t ui8_fw_hall_counter_offset_max; // defined in systick.c
 extern volatile uint8_t ui8_field_weakening_enabled;    // defined in systick.c
