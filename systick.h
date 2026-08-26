@@ -47,6 +47,7 @@ extern volatile uint8_t ui8_fw_hall_counter_offset;
 extern volatile uint8_t ui8_fw_hall_counter_offset_max;
 extern volatile uint8_t ui8_field_weakening_enabled;
 
+extern int32_t fw_lead_offset_q8_8; // FW lead offset, q8_8 (360° = 65536); for debug mode 15
 extern uint16_t ui16_lead_base_rpm_q8_8;
 extern uint16_t ui16_lead_base_current_q8_8;
 extern uint16_t ui16_lead_base_total_q8_8; 

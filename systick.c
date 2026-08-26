@@ -416,7 +416,9 @@ uint16_t ui16_lead_base_current_q8_8 = 0;
 uint16_t ui16_lead_base_total_q8_8 = 0; 
 uint16_t ui16_lead_corr_q8_8 = 0;
 static int32_t  lead_corr_q8_8 = 0;
-static int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset
+int32_t  fw_lead_offset_q8_8 = 0; // field weakening lead angle offset; non-static
+                                  // since 2026-08-26: exported for debug mode 15
+                                  // (read as one aligned LDR in ebike_app.c — atomic on M0)
 // volatile: read by the PWM ISR (motor.c) every cycle; written once per 200 Hz
 // update with an already-clamped value (aligned 16-bit store is atomic on M0)
 volatile uint16_t ui16_lead_total_q8_8 = 0;
@@ -582,23 +584,44 @@ void update_lead_angle(void)
     // the mode-14 export in ebike_app.c sign-decodes the high byte (>=128 branch)
 
     // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
-    // Controlled by display FW toggle (ui8_field_weakening_enabled includes speed check)
-    if (ui8_field_weakening_enabled) {
+    // Controlled by display FW toggle (ui8_field_weakening_enabled = feature + speed +
+    // no-throttle since 2026-08-26; the current condition lives HERE now, not in the
+    // arm flag). Two variables steer the offset, with one rule: ramp DOWN when either
+    // says too much (current over target, or duty below FW_DUTY_LOW), ramp UP only
+    // when both are healthy (duty at target band AND current a full margin under its
+    // target), HOLD in between. Over-target uses the normal step, not the fast decay:
+    // the old disarm-at-target path decayed at 2x whenever filtered current touched
+    // the target — bang-bang current regulation via the lead angle whose duty cycle
+    // pinned the mean offset at a few degrees (the ~15° barrier at high power).
+    // Letting it back out at 10°/s lets the offset SETTLE where current just touches
+    // the target. Braking/errors/level-0 zero the current target in ebike_control_motor(),
+    // which routes to the fast-decay branch below like a real disable.
+    if (ui8_field_weakening_enabled && (ui8_controller_adc_battery_current_target > 0)) {
         uint8_t duty = (uint8_t)(ui16_g_duty_cycle >> 8);
-        if (duty >= FW_DUTY_TARGET && fw_lead_offset_q8_8 < FW_LEAD_MAX_Q8_8) {
+        if (ui8_adc_battery_current_filtered > ui8_controller_adc_battery_current_target) {
+            // battery current over its target: back the offset out gently
+            if (fw_lead_offset_q8_8 > 0) {
+                fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
+                if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
+            }
+        } else if (duty >= FW_DUTY_TARGET
+                && (((uint16_t)ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC)
+                    <= (uint16_t)ui8_controller_adc_battery_current_target)
+                && fw_lead_offset_q8_8 < FW_LEAD_MAX_Q8_8) {
             fw_lead_offset_q8_8 += FW_LEAD_STEP_Q8_8;
         } else if ((duty < FW_DUTY_LOW || fw_lead_offset_q8_8 < FW_LEAD_FREEZE_MIN_Q8_8)
                 && fw_lead_offset_q8_8 > 0) {
             fw_lead_offset_q8_8 -= FW_LEAD_STEP_Q8_8;
             if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
         }
-        // duty in [FW_DUTY_LOW, FW_DUTY_TARGET) with a meaningful offset -> hold
-        // (equilibrium); a sub-FREEZE_MIN residual decays to 0 instead so a one-tick
-        // brush with FW_DUTY_TARGET can't leave a permanent crumb (2026-08-23 review fix)
+        // otherwise hold (equilibrium): duty in [FW_DUTY_LOW, FW_DUTY_TARGET) and/or
+        // current within the margin band just under target; a sub-FREEZE_MIN residual
+        // decays to 0 instead so a one-tick brush with FW_DUTY_TARGET can't leave a
+        // permanent crumb (2026-08-23 review fix)
     } else if (fw_lead_offset_q8_8 > 0) {
-        // ramp down instead of hard-zero (2026-08-23 smoothness fix): the enable
-        // flag is recomputed every 25 ms and a single false sample used to wipe
-        // up to 10° of lead in one 5 ms tick — the primary jerk mechanism (F1)
+        // real disable (FW toggle off, throttle, erps below minimum, or zeroed
+        // current target): ramp down fast but not hard-zero (2026-08-23 smoothness
+        // fix — a hard zero wiped up to 10° of lead in one 5 ms tick, jerk F1)
         fw_lead_offset_q8_8 -= (FW_LEAD_DECAY_FACTOR * FW_LEAD_STEP_Q8_8);
         if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
     }

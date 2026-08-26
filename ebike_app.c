@@ -424,17 +424,16 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_duty_cycle_target = 0;
 	
 	// field weakening enable
-	// The current condition is hysteretic on the DISARM side (2026-08-23 review fix):
-	// the current loop regulates filtered current to exactly the target, so both a
-	// strict `filtered < target` and an arm-side margin still chattered at the
-	// regulation dead point, decaying FW lead at full duty. Arm when filtered is
-	// below target; once armed, stay armed until filtered exceeds the target by
-	// FW_ENABLE_CURRENT_MARGIN_ADC — while armed, the duty-band loop in
-	// update_lead_angle() owns the offset dynamics (ramp/hold/decay).
-	uint8_t ui8_fw_stay_margin = ui8_field_weakening_enabled ? FW_ENABLE_CURRENT_MARGIN_ADC : 0;
+	// No current condition here (2026-08-26 barrier fix): the flag now means only
+	// "FW is legitimate" — feature on, speed above minimum, no throttle. The old
+	// disarm at target + margin fed the fast 20°/s decay whenever filtered current
+	// touched the target, then re-armed once it fell — bang-bang regulation of
+	// battery current through the lead angle, which is exactly the ~15° barrier
+	// Ivan rides into at high power. The current-vs-target comparison moved into
+	// the 200 Hz offset dynamics in update_lead_angle(), where over-target ramps
+	// the offset down at the normal rate so it settles instead of cycling.
 	if ((ui8_field_weakening_feature_enabled)
 		&& (ui16_motor_speed_erps > MOTOR_SPEED_FIELD_WEAKENING_MIN)
-		&& ((uint16_t)ui8_adc_battery_current_filtered < ((uint16_t)ui8_controller_adc_battery_current_target + ui8_fw_stay_margin))
 		&& (!ui8_adc_throttle_assist)) {
 			ui8_field_weakening_erps_delta = ui16_motor_speed_erps - MOTOR_SPEED_FIELD_WEAKENING_MIN;
 			ui8_fw_hall_counter_offset_max = ui8_field_weakening_erps_delta >> 5;
@@ -2786,8 +2785,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 									   // 11 =  part of base lead angle depending on rpm
 									   // 12 =  part of base lead angle depending on current
 									   // 13 = base lead angle (sum of 2 parts)
-									   // 14 = correction based on Id 
-			uint8_t ui8_lead_angle_temp;
+									   // 14 = correction based on Id
+									   // 15 = field weakening offset (raw unsigned, 1/16° per count)
+			uint8_t ui8_lead_angle_temp = 0;
 			switch (ui8_lead_angle_to_display) {
 			case 11:
 				ui8_lead_angle_temp = (int16_t)(ui16_lead_base_rpm_q8_8 >> 8);
@@ -2801,11 +2801,22 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			case 14:
 				ui8_lead_angle_temp = (uint8_t)(ui16_lead_corr_q8_8 >> 8);
 				break;
+			case 15:
+				// FW lead offset, contract 2026-08-26 (display renders raw: no -128,
+				// no x14/10): exact 1/16° per count — the offset is q8_8 with
+				// 360° = 65536, so deg x 16 = q8_8 x 45 >> 9 (65536 x 45 / 360 = 8192
+				// exactly); range 0..159 for the 0-10° offset. Written to the buffer
+				// directly because values 128..159 would be mangled by the
+				// negative-value encode below.
+				ui8_tx_buffer[18] = (uint8_t)((fw_lead_offset_q8_8 * 45) >> 9);
+				break;
 			default :
 				ui8_lead_angle_temp = (uint8_t)(ui16_lead_total_q8_8 >> 8);
 				break;		
 		}
-		if (ui8_lead_angle_temp < 128) { 
+		if (ui8_lead_angle_to_display == 15) {
+			// tx[18] already written raw in the case above
+		} else if (ui8_lead_angle_temp < 128) {
 			ui8_tx_buffer[18] = ui8_lead_angle_temp;  // use when positive displayed values will be 0, 1, 2, 4, 5, 7
 		} else {
 			// Display apply a ratio *14/10; it can't display more than 255 (uint8) ,nor negative figures.
