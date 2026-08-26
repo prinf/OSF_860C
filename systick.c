@@ -590,8 +590,9 @@ void update_lead_angle(void)
     // the mode-14 export in ebike_app.c sign-decodes the high byte (>=128 branch)
 
     // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
-    // Arm flag (ebike_app.c, 25 ms) = feature toggle + no throttle since 2026-08-26
-    // option C+E; BOTH the current condition and the speed condition live HERE now.
+    // Arm flag (ebike_app.c, 25 ms) = the feature toggle alone since 2026-08-26
+    // (throttle does not gate FW — Ivan's field decision, see the gate comment);
+    // BOTH the current condition and the speed condition live HERE now.
     // Speed: an erps-tapered ALLOWANCE (0 -> 10° linearly over erps 180..280,
     // FW_TAPER_VEL_* above) replaces the old hard arm cliff at erps 245 — that
     // inherited threshold sat above the loaded full-duty speed (~200-260 erps at
@@ -605,8 +606,10 @@ void update_lead_angle(void)
     // is a full margin under its target AND the allowance has room, HOLD in
     // between — the offset settles where current touches target or at the taper
     // cap, whichever is lower. Braking/errors/level-0 zero the current target in
-    // ebike_control_motor(), routing to the fast-decay branch like a real disable;
-    // a throttle command now disarms via the (fixed) arm flag, same fast decay.
+    // ebike_control_motor(), routing to the fast-decay branch like a real disable.
+    // Throttle is neither an arm blocker nor a disable trigger (Ivan 2026-08-26
+    // field decision): under throttle the taper + current headroom + duty band
+    // bound FW exactly as when pedaling.
     if (ui8_field_weakening_enabled && (ui8_controller_adc_battery_current_target > 0)) {
         int32_t fw_allowance_q8_8;
         if (pll_velocity_used <= FW_TAPER_VEL_LOW) {
@@ -655,8 +658,8 @@ void update_lead_angle(void)
         // ~180-192, allowance < FREEZE_MIN) the offset dithers +-one step around
         // the allowance by design — bounded at ~1 mode-15 count, invisible.
     } else if (fw_lead_offset_q8_8 > 0) {
-        // real disable (FW toggle off, throttle — actually effective since the
-        // 2026-08-26 latch fix — or zeroed current target = brake/error/level-0):
+        // real disable (FW toggle off, or zeroed current target =
+        // brake/error/level-0 — throttle is NOT a disable, Ivan 2026-08-26):
         // ramp down fast but not hard-zero (2026-08-23 smoothness fix — a hard
         // zero wiped up to 10° of lead in one 5 ms tick, jerk F1). Low speed no
         // longer disarms; it shrinks the taper allowance above instead.

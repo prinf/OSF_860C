@@ -433,21 +433,26 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_duty_cycle_target = 0;
 	
 	// field weakening enable
-	// 2026-08-26, option C+E of the regime-map report (Ivan's pick): the flag is
-	// now only "FW is legitimate" — feature toggle on and no throttle commanding.
+	// 2026-08-26, option C of the regime-map report (Ivan's pick): the flag is
+	// now only "FW is legitimate" — the display feature toggle.
 	// The erps condition is GONE from here: the inherited hard cliff at erps 245
 	// sat above the loaded full-duty speed (~200-260 erps at 48 V) and locked FW
 	// out of the very region it exists for. Speed now scales a 0..10° ALLOWANCE
 	// (linear over erps FW_ERPS_TAPER_LOW..HIGH) inside update_lead_angle(), which
 	// also ramps an over-allowance offset down at the normal 10°/s when erps drops
-	// — one mechanism, no stacked gates. The throttle condition reads the latched
-	// copy because ui8_adc_throttle_assist itself is always 0 here (§5 of the
-	// report: zeroed at the end of every apply_throttle() pass) — with the latch,
-	// FW genuinely disarms under throttle for the first time.
+	// — one mechanism, no stacked gates.
+	// Throttle intentionally does not gate FW — Ivan 2026-08-26 field decision
+	// after riding the option-E build (throttle-only capped ~250 erps base-only;
+	// throttle-while-pedaling killed the FW offset mid-climb). Upstream's
+	// !throttle arm term was never-functional dead code (ui8_adc_throttle_assist
+	// is always 0 here — zeroed at the end of every apply_throttle() pass) and we
+	// do not adopt it: throttle-with-FW is the long field-tested behavior. FW
+	// stays bounded under throttle by the erps taper + current-target headroom +
+	// duty >= FW_DUTY_TARGET in update_lead_angle() (sim-checked 2026-08-26 for
+	// the gate-removal option, regime-map report §7).
 	// (The old hall-counter-offset computation that lived here served the removed
 	// pre-lead-angle FW scheme; its outputs had no remaining consumers.)
-	if ((ui8_field_weakening_feature_enabled)
-		&& (!ui8_throttle_assist_latched)) {
+	if (ui8_field_weakening_feature_enabled) {
 			ui8_field_weakening_enabled = 1;
 	}
 	else {
@@ -1354,9 +1359,11 @@ static void apply_throttle(void)
 			ui8_adc_throttle_assist = 0;
 		}
 
-		// latch the effective throttle command for cross-cycle readers (FW arm
-		// gate, check_system) — ui8_adc_throttle_assist itself is zeroed again
-		// at the end of this function (2026-08-26 throttle-disable fix)
+		// latch the effective throttle command for the cross-cycle reader
+		// (check_system's E02 riding-torque-mode test) — ui8_adc_throttle_assist
+		// itself is zeroed again at the end of this function (2026-08-26 fix).
+		// The FW arm gate no longer reads it: Ivan's 2026-08-26 field decision,
+		// throttle does not gate FW (see the gate comment)
 		ui8_throttle_assist_latched = ui8_adc_throttle_assist;
 
 		if (ui8_adc_throttle_assist) {
