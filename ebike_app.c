@@ -185,6 +185,21 @@ static uint16_t ui16_walk_assist_erps_max = 0;
 static uint16_t ui16_walk_assist_erps_speed_ratio_x256 = WALK_ASSIST_ERPS_SPEED_RATIO_DEFAULT;
 static uint32_t ui32_walk_assist_last_wheel_ticks = 0;
 
+// chain-lubrication mode (Ivan's chain-lube request 2026-09-13; docs-agent safety framing)
+// — state of the latched walk variant, see apply_chain_lube() and the chain_lube_* functions
+static uint8_t ui8_chain_lube_latched = 0;
+static uint32_t ui32_chain_lube_level_ref = 0;          // level bytes [3],[4],[7] packed: the lock/unlock reference
+static uint8_t ui8_chain_lube_walk_prev = 0;             // walk bit of the previous periodic frame
+static uint8_t ui8_chain_lube_walk_running_prev = 0;     // walk assist decided by the previous frame
+static uint16_t ui16_chain_lube_ticks = 0;               // 25 ms ticks since latch (timeouts)
+static uint8_t ui8_chain_lube_settled = 0;               // erps window reached and dwelt
+static uint8_t ui8_chain_lube_settle_cnt = 0;
+static uint8_t ui8_chain_lube_stall_cnt = 0;
+static uint8_t ui8_chain_lube_sag_cnt = 0;
+static uint8_t ui8_chain_lube_iq_cnt = 0;
+static uint8_t ui8_chain_lube_duty_stop = 0;             // no-load duty + allowed rise, set at settle
+static uint8_t ui8_chain_lube_iq_stop_x5 = 0;            // no-load |Iq| x5 + allowed rise, set at settle
+
 // startup boost
 static uint8_t ui8_startup_boost_enabled = 0;
 static uint8_t ui8_startup_boost_at_zero = 0;
@@ -291,6 +306,12 @@ static void apply_hybrid_assist(void);
 static void apply_cruise(void);
 static void apply_walk_assist(void);
 static void apply_calibration_assist(void);
+static void walk_assist_regulate_duty(uint8_t ui8_duty_min, uint8_t ui8_duty_max);
+static void apply_chain_lube(void);
+static void chain_lube_latch(void);
+static void chain_lube_stop(void);
+static void chain_lube_frame_update(uint8_t ui8_walk_bit, uint8_t ui8_walk_running);
+static void chain_lube_control_update(void);
 static void apply_throttle(void);
 static void apply_temperature_limiting(void);
 static void apply_speed_limit(void);
@@ -468,6 +489,10 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 
 	// added by mstrens (test mode flag)
 	 // ********************* here the 2 main ways to run the motor (one for test/calibration, the other for normal use) *****************
+	// chain-lube mode: fast unlocks (brake, pedals, throttle, rolling, errors, test mode,
+	// timeouts) and the auto-stop-on-load rules run every 25 ms, before the mode is
+	// dispatched — outside the test-mode branch so a latch cannot outlive a mode switch
+	chain_lube_control_update();
 	if (ui8_test_mode_flag == NORMAL_RUNNING_MODE) {
     // select riding mode and calculate ui8_adc_battery_current_target and ui8_duty_cycle_target is 255 (or 0)
     //        It also adapt the ramp up and down inverse step that has an impact on how fast the motor react to a change.
@@ -480,6 +505,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			case CRUISE_MODE: apply_cruise(); break;
 			case WALK_ASSIST_MODE: apply_walk_assist(); break;
 			case MOTOR_CALIBRATION_MODE: apply_calibration_assist(); break;
+			// only ever reached through chain_lube_latch(); a display sending 9 in rx[8]
+			// must not run the latched controller without its safety state
+			case CHAIN_LUBE_MODE: if (ui8_chain_lube_latched) { apply_chain_lube(); } break;
 		}
 	} else { // we are in testing mode 
 		// for testing, we force the 4 parameters used to control the motor
@@ -1155,18 +1183,8 @@ static void apply_walk_assist(void)
 				? (ui16_walk_assist_erps_target - ui16_erps_deadband) : 0;
 			ui16_walk_assist_erps_max = ui16_walk_assist_erps_target + ui16_erps_deadband;
 
-			// regulate: ±1 duty every 5 ticks (125 ms)
-			if (++ui8_walk_assist_duty_cycle_counter >= 5) {
-				ui8_walk_assist_duty_cycle_counter = 0;
-				if (ui16_motor_speed_erps < ui16_walk_assist_erps_min) {
-					if (ui8_walk_assist_duty_cycle_target < WALK_ASSIST_DUTY_CYCLE_MAX)
-						ui8_walk_assist_duty_cycle_target++;
-				}
-				else if (ui16_motor_speed_erps > ui16_walk_assist_erps_max) {
-					if (ui8_walk_assist_duty_cycle_target > WALK_ASSIST_DUTY_CYCLE_MIN)
-						ui8_walk_assist_duty_cycle_target--;
-				}
-			}
+			// regulate: ±1 duty every 5 ticks (125 ms) — shared with chain-lube mode
+			walk_assist_regulate_duty(WALK_ASSIST_DUTY_CYCLE_MIN, WALK_ASSIST_DUTY_CYCLE_MAX);
 
 			// calibrate ratio on each new wheel pulse
 			uint32_t ui32_ticks_now = ui32_wheel_speed_sensor_ticks_total;
@@ -1213,6 +1231,243 @@ static void apply_walk_assist(void)
 	// set duty cycle targett   // so here duty_cycle_target can be less than 255
 	ui8_duty_cycle_target = ui8_walk_assist_duty_cycle_target;
 }
+
+// --- chain-lube begin --- (tools/lube_sim extracts this block verbatim at build time; keep both markers)
+// Chain-lubrication mode — Ivan's request 2026-09-13, docs-agent safety framing.
+//
+// A LATCHED walk-assist variant: lube the chain with the rear wheel lifted without
+// holding "-" the whole time. Motor-side only and display-transparent: the display
+// (4f7ae77a / 32dc9b56) knows nothing — the motor reads the gesture off the frames it
+// already gets. Per-button state machines on the display run in parallel, so an UP
+// click fires while "-" is held; UP_CLICK is not blocked during walk (DOWN_CLICK is),
+// and it bumps the assist level => periodic bytes [3] (level factor), [4] (assist
+// level; torque factor in hybrid mode) and [7] (walk factor) change on the next frame
+// — read here through the already-parsed ui8_riding_mode_parameter /
+// ui8_hybrid_torque_parameter / ui8_walk_assist_parameter.
+//
+// LOCK   : walk assist running for at least one full frame (walk bit + speed
+//          condition on two consecutive frames), motor turning, none of the unlock
+//          inputs active, and the level bytes change vs. their value at walk
+//          engagement. On the glass: hold "-" (walk runs), click "+", release.
+// RUN    : the existing walk erps regulator (+-1 duty / 125 ms) holds
+//          CHAIN_LUBE_ERPS_TARGET with its own duty floor/ceiling and a battery-current
+//          cap of CHAIN_LUBE_ADC_BATTERY_CURRENT_MAX. The walk bit dropping (~0.4 s
+//          after "-" is released) is ignored; rx[9] reverting from the 6 km/h walk
+//          substitute to the road limit is irrelevant — 30 erps is 0.9-5.9 km/h at the
+//          wheel depending on the gear, below any limit's low edge.
+// UNLOCK : brake; any level-byte change (UP or DOWN click); walk bit rising again;
+//          cadence > 0 (pedals moved); any throttle input (ADC or virtual); wheel speed
+//          at/above walk's own threshold (the bike is rolling — lube is not a ride
+//          mode); any system error, PWM off (config frame = menu entered/exited, comms
+//          watchdog); test mode; CHAIN_LUBE_TIMEOUT_TICKS hard timeout. Stop = the
+//          latch clears; the dispatch case then leaves both targets at 0 (normal
+//          ramp-down) until the next periodic frame re-decides the mode. M clicks and
+//          short power clicks change nothing in the frame and therefore do NOT unlock.
+// AUTO-STOP ON LOAD (wheel touches the ground, hand on the wheel): stall (erps under
+//          CHAIN_LUBE_STALL_ERPS for 250 ms, any phase); never settling into the erps
+//          band within CHAIN_LUBE_SETTLE_TIMEOUT_TICKS; |Iq| above
+//          CHAIN_LUBE_IQ_NOLOAD_MAX_X5 at settle (the wheel was not free); and once
+//          settled (band held for the dwell with the regulator not pushing up, no-load
+//          duty and |Iq| latched): erps sagging out of the band for 250 ms, duty
+//          CHAIN_LUBE_DUTY_RISE above the no-load value (the regulator pushing against
+//          a load), or |Iq| CHAIN_LUBE_IQ_RISE_X5 above no-load for 250 ms.
+//          Host-checked in tools/lube_sim (a plausibility model, not bench truth).
+//
+// No WALK_ASSIST_* constant and no hardware limit is touched; the latched state only
+// ever narrows what walk assist may already do.
+
+// walk-assist erps regulator: +-1 duty every 5 ticks (125 ms) toward the
+// [ui16_walk_assist_erps_min, ui16_walk_assist_erps_max] window, bounded to [min, max]
+static void walk_assist_regulate_duty(uint8_t ui8_duty_min, uint8_t ui8_duty_max)
+{
+	if (++ui8_walk_assist_duty_cycle_counter >= 5) {
+		ui8_walk_assist_duty_cycle_counter = 0;
+		if (ui16_motor_speed_erps < ui16_walk_assist_erps_min) {
+			if (ui8_walk_assist_duty_cycle_target < ui8_duty_max)
+				ui8_walk_assist_duty_cycle_target++;
+		}
+		else if (ui16_motor_speed_erps > ui16_walk_assist_erps_max) {
+			if (ui8_walk_assist_duty_cycle_target > ui8_duty_min)
+				ui8_walk_assist_duty_cycle_target--;
+		}
+	}
+}
+
+static void apply_chain_lube(void)
+{
+	// the erps window and the inherited walk duty were set once in chain_lube_latch();
+	// the regulator's own bounds keep the duty inside [MIN, MAX] from there on
+	walk_assist_regulate_duty(CHAIN_LUBE_DUTY_CYCLE_MIN, CHAIN_LUBE_DUTY_CYCLE_MAX);
+
+	// same ramps as walk assist
+	ui8_duty_cycle_ramp_up_inverse_step = WALK_ASSIST_DUTY_CYCLE_RAMP_UP_INVERSE_STEP;
+	ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT;
+
+	// battery current cap far below walk's (safety framing item 2)
+	ui8_adc_battery_current_target = ui8_min(CHAIN_LUBE_ADC_BATTERY_CURRENT_MAX, ui8_adc_battery_current_max);
+
+	ui8_duty_cycle_target = ui8_walk_assist_duty_cycle_target;
+}
+
+// the three level bytes of the current frame as one comparable key
+static uint32_t chain_lube_level_key(void)
+{
+	return ((uint32_t) ui8_riding_mode_parameter << 16)
+		| ((uint32_t) ui8_hybrid_torque_parameter << 8)
+		| (uint32_t) ui8_walk_assist_parameter;
+}
+
+// the inputs that both refuse a latch and end a running one (the frame-level
+// unlocks — level change, walk bit rising — live in chain_lube_frame_update())
+static uint8_t chain_lube_blocked(void)
+{
+	// any throttle input: virtual (rx[11]) or the mapped ADC pot when it is the optional
+	// ADC function (ui8_throttle_assist_latched is a strict, one-cycle-late subset)
+	uint8_t ui8_throttle_input = ui8_throttle_virtual
+		|| ((ui8_optional_ADC_function == THROTTLE_CONTROL) && ui8_throttle_adc_in);
+
+	return ui8_brake_state
+		|| ui8_pedal_cadence_RPM
+		|| ui8_throttle_input
+		|| (ui16_wheel_speed_x10 >= WALK_ASSIST_THRESHOLD_SPEED_X10)
+		|| ui8_m_system_state
+		|| (!ui8_motor_enabled)
+		|| (ui8_test_mode_flag != NORMAL_RUNNING_MODE);
+}
+
+static void chain_lube_latch(void)
+{
+	ui8_chain_lube_latched = 1;
+	ui16_chain_lube_ticks = 0;
+	ui8_chain_lube_settled = 0;
+	ui8_chain_lube_settle_cnt = 0;
+	ui8_chain_lube_stall_cnt = 0;
+	ui8_chain_lube_sag_cnt = 0;
+	ui8_chain_lube_iq_cnt = 0;
+	// fixed erps window; the regulator carries on from the walk duty it inherits
+	// (clamped into the lube range), so the speed change is a regulated descent
+	ui16_walk_assist_erps_min = CHAIN_LUBE_ERPS_TARGET - CHAIN_LUBE_ERPS_DEADBAND;
+	ui16_walk_assist_erps_max = CHAIN_LUBE_ERPS_TARGET + CHAIN_LUBE_ERPS_DEADBAND;
+	ui8_walk_assist_duty_cycle_target = ui8_max(CHAIN_LUBE_DUTY_CYCLE_MIN,
+		ui8_min(ui8_walk_assist_duty_cycle_target, CHAIN_LUBE_DUTY_CYCLE_MAX));
+}
+
+// ends the latched state; safe from the 25 ms loop and from the frame handler. The
+// CHAIN_LUBE_MODE dispatch case does nothing while the latch is clear, so the targets
+// stay 0 until the next periodic frame re-decides the riding mode
+static void chain_lube_stop(void)
+{
+	ui8_chain_lube_latched = 0;
+	// walk assist resuming straight out of lube (erps != 0, so its own startup branch
+	// is skipped) must not start from the lube duty, far under its floor of 40
+	ui8_walk_assist_duty_cycle_target = WALK_ASSIST_DUTY_CYCLE_STARTUP;
+}
+
+// periodic-frame half (100 ms): called after a CRC-checked periodic frame is parsed and
+// before the riding-mode decision, with the frame's walk bit and whether walk assist
+// would run this frame (walk bit + speed condition). Lock detection and the frame-level
+// unlocks live here because the level bytes are only trustworthy here.
+static void chain_lube_frame_update(uint8_t ui8_walk_bit, uint8_t ui8_walk_running)
+{
+	uint32_t ui32_level_key = chain_lube_level_key();
+	uint8_t ui8_level_changed = (ui32_level_key != ui32_chain_lube_level_ref);
+
+	if (ui8_chain_lube_latched) {
+		if (ui8_level_changed || (ui8_walk_bit && !ui8_chain_lube_walk_prev)) {
+			// UP/DOWN click, or "-" held long again (walk resumes if it is held)
+			chain_lube_stop();
+		}
+	}
+	else if (!(ui8_walk_running && ui8_chain_lube_walk_running_prev)) {
+		// walk not running for a full frame yet: the reference follows the level, so
+		// it freezes at the level bytes of the frame that engaged walk
+		ui32_chain_lube_level_ref = ui32_level_key;
+	}
+	else if (ui8_level_changed
+	  && (ui16_motor_speed_erps > 0U)
+	  && ui8_walk_assist_parameter
+	  && (!chain_lube_blocked())) {
+		// safety framing item 3: engage only from an already-running walk-assist state
+		// (while an unlock input is active the reference stays frozen, so the pending
+		// level change still latches once it clears — e.g. cadence decaying to 0)
+		chain_lube_latch();
+		ui32_chain_lube_level_ref = ui32_level_key; // any further change unlocks
+	}
+
+	ui8_chain_lube_walk_prev = ui8_walk_bit;
+	ui8_chain_lube_walk_running_prev = ui8_walk_running;
+}
+
+// "condition has held for ui8_ticks consecutive calls" — the counter resets on any false
+static uint8_t chain_lube_held(uint8_t *ui8_cnt, uint8_t ui8_cond, uint8_t ui8_ticks)
+{
+	if (!ui8_cond) {
+		*ui8_cnt = 0;
+		return 0;
+	}
+	if (*ui8_cnt < ui8_ticks) {
+		(*ui8_cnt)++;
+	}
+	return (*ui8_cnt >= ui8_ticks);
+}
+
+// control-loop half (25 ms): fast unlocks, timeouts and the auto-stop-on-load rules
+static void chain_lube_control_update(void)
+{
+	if (!ui8_chain_lube_latched) {
+		return;
+	}
+
+	if (chain_lube_blocked() || (++ui16_chain_lube_ticks >= CHAIN_LUBE_TIMEOUT_TICKS)) {
+		chain_lube_stop();
+		return;
+	}
+
+	// stall: the PLL reports 0 under ~20 erps, so this also covers "reads zero"
+	if (chain_lube_held(&ui8_chain_lube_stall_cnt,
+			ui16_motor_speed_erps < CHAIN_LUBE_STALL_ERPS, CHAIN_LUBE_STALL_TICKS)) {
+		chain_lube_stop();
+		return;
+	}
+
+	if (!ui8_chain_lube_settled) {
+		// approach: from the walk speed down (or, with a tiny walk factor, up) to the band
+		if (ui16_chain_lube_ticks >= CHAIN_LUBE_SETTLE_TIMEOUT_TICKS) {
+			chain_lube_stop();
+			return;
+		}
+		// "at rest" band: below the regulator's own floor it is still pushing the duty
+		// up, so the no-load references would be taken off a transient
+		uint8_t ui8_at_rest = (ui16_motor_speed_erps >= (CHAIN_LUBE_ERPS_TARGET - CHAIN_LUBE_ERPS_DEADBAND))
+			&& (ui16_motor_speed_erps <= (CHAIN_LUBE_ERPS_TARGET + CHAIN_LUBE_ERPS_SETTLE_BAND));
+		if (chain_lube_held(&ui8_chain_lube_settle_cnt, ui8_at_rest, CHAIN_LUBE_SETTLE_DWELL_TICKS)) {
+			// a free lifted wheel at 30 erps draws very little: more than that at
+			// settle means the wheel was already loaded when the mode was latched
+			if (ui8_motor_iq_current_x5 > CHAIN_LUBE_IQ_NOLOAD_MAX_X5) {
+				chain_lube_stop();
+				return;
+			}
+			ui8_chain_lube_settled = 1;
+			// stop thresholds = no-load references + the allowed rise (no overflow:
+			// duty <= CHAIN_LUBE_DUTY_CYCLE_MAX, |Iq| <= CHAIN_LUBE_IQ_NOLOAD_MAX_X5 here)
+			ui8_chain_lube_duty_stop = ui8_walk_assist_duty_cycle_target + CHAIN_LUBE_DUTY_RISE;
+			ui8_chain_lube_iq_stop_x5 = ui8_motor_iq_current_x5 + CHAIN_LUBE_IQ_RISE_X5;
+		}
+	}
+	else {
+		// settled at no load: leaving the band downward, the regulator pushing the duty
+		// up, or the phase current rising all mean an external load
+		if (chain_lube_held(&ui8_chain_lube_sag_cnt,
+				ui16_motor_speed_erps < (CHAIN_LUBE_ERPS_TARGET - CHAIN_LUBE_ERPS_SETTLE_BAND), CHAIN_LUBE_SAG_TICKS)
+		  || (ui8_walk_assist_duty_cycle_target >= ui8_chain_lube_duty_stop)
+		  || chain_lube_held(&ui8_chain_lube_iq_cnt,
+				ui8_motor_iq_current_x5 > ui8_chain_lube_iq_stop_x5, CHAIN_LUBE_IQ_TICKS)) {
+			chain_lube_stop();
+			return;
+		}
+	}
+}
+// --- chain-lube end ---
 
 static void apply_cruise(void)
 {
@@ -2712,7 +2967,14 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_walk_assist_parameter = ui8_rx_buffer[7];
 		
 		// riding mode
-		if ((ui8_walk_assist)&&(ui16_wheel_speed_x10 < WALK_ASSIST_THRESHOLD_SPEED_X10)) {
+		uint8_t ui8_walk_running = (ui8_walk_assist)&&(ui16_wheel_speed_x10 < WALK_ASSIST_THRESHOLD_SPEED_X10);
+		// chain-lube mode (2026-09-13): lock detection / frame-level unlocks, then the
+		// latched state is the first arm of the decision below
+		chain_lube_frame_update(ui8_walk_assist, ui8_walk_running);
+		if (ui8_chain_lube_latched) {
+			ui8_riding_mode = CHAIN_LUBE_MODE;
+		}
+		else if (ui8_walk_running) {
 			// enable walk assist depending on speed
 			ui8_riding_mode = WALK_ASSIST_MODE;
 		}

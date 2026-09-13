@@ -408,6 +408,37 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #define WALK_ASSIST_ERPS_SPEED_RATIO_MAX       550   // 11T rear, 42T front, 29" wheel ≈ 501
 #define WALK_ASSIST_ERPS_CALIBRATION_MIN        10   // min ERPS to trust for calibration
 
+// chain-lubrication mode — a LATCHED low-speed walk-assist variant for lubing the chain
+// with the rear wheel lifted (Ivan's chain-lube request 2026-09-13; docs-agent safety
+// framing). It deliberately removes the hold-to-run dead-man of walk assist, so it has its
+// own, tighter set of bounds; none of the WALK_ASSIST_* constants above are touched and
+// none of the hardware limits (ADC_10_BIT_*, IDC_*, PHASE_*) are involved. Every value
+// here is a dated provisional guess — tune on the bench (wheel lifted), see the
+// 2026-09-13 entry in ebike-docs/active/motor/log.md. Ticks are the 25 ms control loop.
+#define CHAIN_LUBE_ERPS_TARGET                  30   // ~11 crank rpm (erps ~ 2.72 x rpm); provisional
+#define CHAIN_LUBE_ERPS_DEADBAND                 4   // regulator holds inside target +/- 4 erps
+#define CHAIN_LUBE_ERPS_SETTLE_BAND              8   // "settled" = inside target +/- 8 for the dwell;
+                                                     // leaving it downward afterwards = load (or stall)
+#define CHAIN_LUBE_DUTY_CYCLE_MIN               20   // below walk's 40: unloaded 30 erps needs ~26-30
+                                                     // by the BEMF math (Psi 14.6 mWb, 48 V), and the
+                                                     // motor already starts at PWM_DUTY_CYCLE_STARTUP 30
+#define CHAIN_LUBE_DUTY_CYCLE_MAX               80   // ~2.5x the estimated no-load need; bounds phase
+                                                     // current under the battery cap to ~6 A at a stall
+#define CHAIN_LUBE_ADC_BATTERY_CURRENT_MAX      12   // 12 x 0.16 A = 1.92 A — well below walk's 40 (6.4 A)
+#define CHAIN_LUBE_TIMEOUT_TICKS              4800   // 120 s hard timeout, then stop regardless
+#define CHAIN_LUBE_SETTLE_TIMEOUT_TICKS        400   // 10 s to reach the erps window, else stop
+#define CHAIN_LUBE_SETTLE_DWELL_TICKS           40   // 1 s inside the band before the no-load
+                                                     // references (duty, |Iq|) are latched
+#define CHAIN_LUBE_STALL_ERPS                   10   // erps below this (the PLL reads 0 under ~20 erps)
+#define CHAIN_LUBE_STALL_TICKS                  10   // ... for 250 ms = stalled -> stop (any phase)
+#define CHAIN_LUBE_SAG_TICKS                    10   // erps below the settle band for 250 ms -> stop
+#define CHAIN_LUBE_DUTY_RISE                     6   // duty 6 above the settled no-load value (= the
+                                                     // regulator pushed for 0.75 s against a load) -> stop
+#define CHAIN_LUBE_IQ_RISE_X5                   10   // |Iq| 2.0 A above the settled no-load value
+#define CHAIN_LUBE_IQ_TICKS                     10   // ... for 250 ms -> stop
+#define CHAIN_LUBE_IQ_NOLOAD_MAX_X5             20   // |Iq| above 4.0 A at settle = the wheel was not
+                                                     // free when the mode was latched -> stop
+
 
 
 // security checks added by mstrens (see use in systick.c and motor.c)
