@@ -188,7 +188,8 @@ static uint32_t ui32_walk_assist_last_wheel_ticks = 0;
 // chain-lubrication mode (Ivan's chain-lube request 2026-09-13; docs-agent safety framing)
 // — state of the latched walk variant, see apply_chain_lube() and the chain_lube_* functions
 static uint8_t ui8_chain_lube_latched = 0;
-static uint32_t ui32_chain_lube_level_ref = 0;          // level bytes [3],[4],[7] packed: the lock/unlock reference
+static uint8_t ui8_chain_lube_request_prev = 0;          // rx[8] == 9 (the display's lube request) in the previous frame
+static uint8_t ui8_riding_mode_normal = OFF_MODE;        // last rx[8] that was not the lube request
 static uint8_t ui8_chain_lube_walk_prev = 0;             // walk bit of the previous periodic frame
 static uint8_t ui8_chain_lube_walk_running_prev = 0;     // walk assist decided by the previous frame
 static uint16_t ui16_chain_lube_ticks = 0;               // 25 ms ticks since latch (timeouts)
@@ -310,7 +311,7 @@ static void walk_assist_regulate_duty(uint8_t ui8_duty_min, uint8_t ui8_duty_max
 static void apply_chain_lube(void);
 static void chain_lube_latch(void);
 static void chain_lube_stop(void);
-static void chain_lube_frame_update(uint8_t ui8_walk_bit, uint8_t ui8_walk_running);
+static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk_bit, uint8_t ui8_walk_running);
 static void chain_lube_control_update(void);
 static void apply_throttle(void);
 static void apply_temperature_limiting(void);
@@ -505,8 +506,8 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			case CRUISE_MODE: apply_cruise(); break;
 			case WALK_ASSIST_MODE: apply_walk_assist(); break;
 			case MOTOR_CALIBRATION_MODE: apply_calibration_assist(); break;
-			// only ever reached through chain_lube_latch(); a display sending 9 in rx[8]
-			// must not run the latched controller without its safety state
+			// only ever reached through chain_lube_latch() (a bare 9 in rx[8] is a request,
+			// never the riding mode) and left by chain_lube_stop(); the guard is defensive
 			case CHAIN_LUBE_MODE: if (ui8_chain_lube_latched) { apply_chain_lube(); } break;
 		}
 	} else { // we are in testing mode 
@@ -1233,36 +1234,40 @@ static void apply_walk_assist(void)
 }
 
 // --- chain-lube begin --- (tools/lube_sim extracts this block verbatim at build time; keep both markers)
-// Chain-lubrication mode — Ivan's request 2026-09-13, docs-agent safety framing.
+// Chain-lubrication mode — Ivan's request 2026-09-13, docs-agent safety framing;
+// v2 trigger 2026-09-19 (contract §Chain-lube v2).
 //
 // A LATCHED walk-assist variant: lube the chain with the rear wheel lifted without
-// holding "-" the whole time. Motor-side only and display-transparent: the display
-// (4f7ae77a / 32dc9b56) knows nothing — the motor reads the gesture off the frames it
-// already gets. Per-button state machines on the display run in parallel, so an UP
-// click fires while "-" is held; UP_CLICK is not blocked during walk (DOWN_CLICK is),
-// and it bumps the assist level => periodic bytes [3] (level factor), [4] (assist
-// level; torque factor in hybrid mode) and [7] (walk factor) change on the next frame
-// — read here through the already-parsed ui8_riding_mode_parameter /
-// ui8_hybrid_torque_parameter / ui8_walk_assist_parameter.
+// holding "-" the whole time. The display owns the gesture (hold "-" so walk runs,
+// click "+") and asks for the mode explicitly: while its request is latched the
+// periodic frame carries rx[8] = 9 instead of the normal riding mode, every other byte
+// as usual. (v1 sniffed the gesture off the assist-level bytes; that detection is gone.)
 //
-// LOCK   : walk assist running for at least one full frame (walk bit + speed
-//          condition on two consecutive frames), motor turning, none of the unlock
-//          inputs active, and the level bytes change vs. their value at walk
-//          engagement. On the glass: hold "-" (walk runs), click "+", release.
+// LOCK   : the request RISES (rx[8] becomes 9) while walk assist has been running for
+//          at least one full frame (walk bit + speed condition on two consecutive
+//          frames), with the motor turning and none of the unlock inputs active — all
+//          in the frame of the edge. An edge that finds any of that missing (cadence
+//          still decaying, brake, PLL still reading 0 in walk's first moments) is
+//          consumed: nothing stays pending, so the mode can never start at a moment
+//          the rider no longer associates with the click. A request that is merely held
+//          never latches: after any stop or refusal a fresh rising edge is needed, and
+//          a 9 outside a running walk (mid-ride, standing) is inert — the last normal
+//          rx[8] applies.
 // RUN    : the existing walk erps regulator (+-1 duty / 125 ms) holds
 //          CHAIN_LUBE_ERPS_TARGET with its own duty floor/ceiling and a battery-current
 //          cap of CHAIN_LUBE_ADC_BATTERY_CURRENT_MAX. The walk bit dropping (~0.4 s
 //          after "-" is released) is ignored; rx[9] reverting from the 6 km/h walk
 //          substitute to the road limit is irrelevant — 30 erps is 0.9-5.9 km/h at the
 //          wheel depending on the gear, below any limit's low edge.
-// UNLOCK : brake; any level-byte change (UP or DOWN click); walk bit rising again;
+// UNLOCK : the request gone from the wire (the display drops it on any button event,
+//          on config entry and on its own timeout); brake; walk bit rising again;
 //          cadence > 0 (pedals moved); any throttle input (ADC or virtual); wheel speed
 //          at/above walk's own threshold (the bike is rolling — lube is not a ride
-//          mode); any system error, PWM off (config frame = menu entered/exited, comms
-//          watchdog); test mode; CHAIN_LUBE_TIMEOUT_TICKS hard timeout. Stop = the
-//          latch clears; the dispatch case then leaves both targets at 0 (normal
-//          ramp-down) until the next periodic frame re-decides the mode. M clicks and
-//          short power clicks change nothing in the frame and therefore do NOT unlock.
+//          mode); any system error, PWM off (config frame, comms watchdog); test mode;
+//          CHAIN_LUBE_TIMEOUT_TICKS hard timeout; the load rules below. Every stop is an
+//          unlock, never a fault: the latch clears, no error bit is set, and the riding
+//          mode goes straight back to the last normal rx[8]; the next periodic frame
+//          (<= 100 ms) re-decides as always (walk if "-" is held, cruise, normal rx[8]).
 // AUTO-STOP ON LOAD (wheel touches the ground, hand on the wheel): stall (erps under
 //          CHAIN_LUBE_STALL_ERPS for 250 ms, any phase); never settling into the erps
 //          band within CHAIN_LUBE_SETTLE_TIMEOUT_TICKS; |Iq| above
@@ -1309,16 +1314,8 @@ static void apply_chain_lube(void)
 	ui8_duty_cycle_target = ui8_walk_assist_duty_cycle_target;
 }
 
-// the three level bytes of the current frame as one comparable key
-static uint32_t chain_lube_level_key(void)
-{
-	return ((uint32_t) ui8_riding_mode_parameter << 16)
-		| ((uint32_t) ui8_hybrid_torque_parameter << 8)
-		| (uint32_t) ui8_walk_assist_parameter;
-}
-
 // the inputs that both refuse a latch and end a running one (the frame-level
-// unlocks — level change, walk bit rising — live in chain_lube_frame_update())
+// unlocks — request dropped, walk bit rising — live in chain_lube_frame_update())
 static uint8_t chain_lube_blocked(void)
 {
 	// any throttle input: virtual (rx[11]) or the mapped ADC pot when it is the optional
@@ -1352,48 +1349,47 @@ static void chain_lube_latch(void)
 		ui8_min(ui8_walk_assist_duty_cycle_target, CHAIN_LUBE_DUTY_CYCLE_MAX));
 }
 
-// ends the latched state; safe from the 25 ms loop and from the frame handler. The
-// CHAIN_LUBE_MODE dispatch case does nothing while the latch is clear, so the targets
-// stay 0 until the next periodic frame re-decides the riding mode
+// ends the latched state; safe from the 25 ms loop and from the frame handler (same
+// main-loop context). Back to normal riding at once — not left to the next frame's
+// decision, whose cruise arm can leave the riding mode unassigned
 static void chain_lube_stop(void)
 {
 	ui8_chain_lube_latched = 0;
+	ui8_riding_mode = ui8_riding_mode_normal;
 	// walk assist resuming straight out of lube (erps != 0, so its own startup branch
 	// is skipped) must not start from the lube duty, far under its floor of 40
 	ui8_walk_assist_duty_cycle_target = WALK_ASSIST_DUTY_CYCLE_STARTUP;
 }
 
 // periodic-frame half (100 ms): called after a CRC-checked periodic frame is parsed and
-// before the riding-mode decision, with the frame's walk bit and whether walk assist
-// would run this frame (walk bit + speed condition). Lock detection and the frame-level
-// unlocks live here because the level bytes are only trustworthy here.
-static void chain_lube_frame_update(uint8_t ui8_walk_bit, uint8_t ui8_walk_running)
+// before the riding-mode decision, with the frame's rx[8] (9 = lube request, anything
+// else = the normal riding mode), its walk bit and whether walk assist would run this
+// frame (walk bit + speed condition).
+static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk_bit, uint8_t ui8_walk_running)
 {
-	uint32_t ui32_level_key = chain_lube_level_key();
-	uint8_t ui8_level_changed = (ui32_level_key != ui32_chain_lube_level_ref);
+	uint8_t ui8_request = (ui8_rx_riding_mode == CHAIN_LUBE_MODE);
+	if (!ui8_request) {
+		ui8_riding_mode_normal = ui8_rx_riding_mode;
+	}
 
 	if (ui8_chain_lube_latched) {
-		if (ui8_level_changed || (ui8_walk_bit && !ui8_chain_lube_walk_prev)) {
-			// UP/DOWN click, or "-" held long again (walk resumes if it is held)
+		if ((!ui8_request) || (ui8_walk_bit && !ui8_chain_lube_walk_prev)) {
+			// request dropped (any button event on the display, config entry, its
+			// timeout), or "-" held long again (walk resumes if it is held)
 			chain_lube_stop();
 		}
 	}
-	else if (!(ui8_walk_running && ui8_chain_lube_walk_running_prev)) {
-		// walk not running for a full frame yet: the reference follows the level, so
-		// it freezes at the level bytes of the frame that engaged walk
-		ui32_chain_lube_level_ref = ui32_level_key;
-	}
-	else if (ui8_level_changed
+	else if (ui8_request && (!ui8_chain_lube_request_prev)
+	  && ui8_walk_running && ui8_chain_lube_walk_running_prev
 	  && (ui16_motor_speed_erps > 0U)
 	  && ui8_walk_assist_parameter
 	  && (!chain_lube_blocked())) {
-		// safety framing item 3: engage only from an already-running walk-assist state
-		// (while an unlock input is active the reference stays frozen, so the pending
-		// level change still latches once it clears — e.g. cadence decaying to 0)
+		// rising edge only, and safety framing item 3: engage only from a walk-assist
+		// state that has already run a full frame
 		chain_lube_latch();
-		ui32_chain_lube_level_ref = ui32_level_key; // any further change unlocks
 	}
 
+	ui8_chain_lube_request_prev = ui8_request;
 	ui8_chain_lube_walk_prev = ui8_walk_bit;
 	ui8_chain_lube_walk_running_prev = ui8_walk_running;
 }
@@ -2968,9 +2964,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		
 		// riding mode
 		uint8_t ui8_walk_running = (ui8_walk_assist)&&(ui16_wheel_speed_x10 < WALK_ASSIST_THRESHOLD_SPEED_X10);
-		// chain-lube mode (2026-09-13): lock detection / frame-level unlocks, then the
-		// latched state is the first arm of the decision below
-		chain_lube_frame_update(ui8_walk_assist, ui8_walk_running);
+		// chain-lube mode (v2, 2026-09-19): rx[8] == 9 is the display's lube request, never
+		// a riding mode of its own — latch / frame-level unlocks first, then the latched
+		// state is the first arm of the decision below. While the request is on the wire
+		// without a latch (refused, or after any stop) the last normal rx[8] applies
+		// (ui8_riding_mode_normal, tracked in chain_lube_frame_update()), so every stop
+		// hands control back to normal riding
+		chain_lube_frame_update(ui8_rx_buffer[8], ui8_walk_assist, ui8_walk_running);
 		if (ui8_chain_lube_latched) {
 			ui8_riding_mode = CHAIN_LUBE_MODE;
 		}
@@ -2985,7 +2985,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			}
 		}
 		else {
-			ui8_riding_mode = ui8_rx_buffer[8];
+			ui8_riding_mode = ui8_riding_mode_normal;
 		}
 		if (!ui8_walk_assist) {
 			// sync wheel tick snapshot so re-entry doesn't see a stale "new pulse"

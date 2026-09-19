@@ -1,4 +1,5 @@
-# Host-side plausibility check of the chain-lubrication mode (2026-09-13).
+# Host-side plausibility check of the chain-lubrication mode (2026-09-13; v2 trigger
+# 2026-09-19, the display's explicit rx[8] = 9 request).
 #
 # The code under test is the REAL firmware block from ebike_app.c, extracted
 # verbatim at build time between the "// --- chain-lube begin ---" and

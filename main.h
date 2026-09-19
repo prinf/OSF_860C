@@ -415,6 +415,8 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 // none of the hardware limits (ADC_10_BIT_*, IDC_*, PHASE_*) are involved. Every value
 // here is a dated provisional guess — tune on the bench (wheel lifted), see the
 // 2026-09-13 entry in ebike-docs/active/motor/log.md. Ticks are the 25 ms control loop.
+// v2 (Ivan 2026-09-19): the mode is requested explicitly by the display (rx[8] = 9,
+// contract §Chain-lube v2); timeout and battery-current cap amended, dated below.
 #define CHAIN_LUBE_ERPS_TARGET                  30   // ~11 crank rpm (erps ~ 2.72 x rpm); provisional
 #define CHAIN_LUBE_ERPS_DEADBAND                 4   // regulator holds inside target +/- 4 erps
 #define CHAIN_LUBE_ERPS_SETTLE_BAND              8   // "settled" = inside target +/- 8 for the dwell;
@@ -423,9 +425,15 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
                                                      // by the BEMF math (Psi 14.6 mWb, 48 V), and the
                                                      // motor already starts at PWM_DUTY_CYCLE_STARTUP 30
 #define CHAIN_LUBE_DUTY_CYCLE_MAX               80   // ~2.5x the estimated no-load need; bounds phase
-                                                     // current under the battery cap to ~6 A at a stall
-#define CHAIN_LUBE_ADC_BATTERY_CURRENT_MAX      12   // 12 x 0.16 A = 1.92 A — well below walk's 40 (6.4 A)
-#define CHAIN_LUBE_TIMEOUT_TICKS              4800   // 120 s hard timeout, then stop regardless
+                                                     // current under the battery cap to ~4 A at a stall
+#define CHAIN_LUBE_ADC_BATTERY_CURRENT_MAX       8   // 8 x 0.16 A = 1.28 A (was 12 = 1.92 A). Ivan 2026-09-19:
+                                                     // lower if it safely clears no-load. Estimated no-load
+                                                     // draw at 30 erps <= 0.3 A = 2 ADC steps (drive friction
+                                                     // + iron ~5-8 W, +-1 step offset; lube never spins up
+                                                     // from standstill, walk does) => >= 4x margin. Walk's 40
+                                                     // (6.4 A) untouched. Bench number still pending
+#define CHAIN_LUBE_TIMEOUT_TICKS              7200   // 180 s hard timeout (was 4800 = 120 s; Ivan 2026-09-19),
+                                                     // then stop regardless
 #define CHAIN_LUBE_SETTLE_TIMEOUT_TICKS        400   // 10 s to reach the erps window, else stop
 #define CHAIN_LUBE_SETTLE_DWELL_TICKS           40   // 1 s inside the band before the no-load
                                                      // references (duty, |Iq|) are latched

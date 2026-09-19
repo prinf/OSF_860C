@@ -1,4 +1,5 @@
-// Host-side plausibility check of the chain-lubrication mode (2026-09-13).
+// Host-side plausibility check of the chain-lubrication mode (2026-09-13; v2 trigger
+// 2026-09-19: explicit rx[8] = 9 request from the display).
 //
 // REAL firmware code under test (compiled, not re-typed): the chain-lube block of
 // ebike_app.c — walk_assist_regulate_duty(), apply_chain_lube(), chain_lube_latch(),
@@ -17,7 +18,8 @@
 //   - |Iq|: no-load friction 1.0 A plus 2.5 A per unit of load torque, x5 on the wire.
 //   - battery-current cap: not modeled as a limiter (the load cases are meant to be
 //     stopped by the rules long before the cap binds; the cap is a backstop).
-//   - the 100 ms periodic frame supplies the walk bit and level bytes; the 25 ms
+//   - the 100 ms periodic frame supplies the walk bit and the lube request (rx[8] = 9
+//     while the display's request is latched, else the normal riding mode); the 25 ms
 //     tick runs chain_lube_control_update() and apply_chain_lube() exactly as
 //     ebike_control_motor() would, plus a minimal apply_walk_assist stand-in for the
 //     pre-latch walk phase (regulate toward the walk erps target).
@@ -60,10 +62,9 @@ static uint8_t ui8_duty_cycle_ramp_up_inverse_step = 0;
 static uint8_t ui8_duty_cycle_ramp_down_inverse_step = 0;
 volatile uint8_t ui8_rx_buffer[88]; // UART_NUMBER_DATA_BYTES_TO_RECEIVE (ebike_app.c)
 
-static uint8_t ui8_riding_mode_parameter = 0;
-static uint8_t ui8_hybrid_torque_parameter = 0;
 static uint8_t ui8_chain_lube_latched = 0;
-static uint32_t ui32_chain_lube_level_ref = 0;
+static uint8_t ui8_chain_lube_request_prev = 0;
+static uint8_t ui8_riding_mode_normal = OFF_MODE;
 static uint8_t ui8_chain_lube_walk_prev = 0;
 static uint8_t ui8_chain_lube_walk_running_prev = 0;
 static uint16_t ui16_chain_lube_ticks = 0;
@@ -148,26 +149,21 @@ static void walk_stand_in(void)
 // ---------------------------------------------------------------------------
 // display stand-in: periodic frame every 4 ticks
 // ---------------------------------------------------------------------------
-static uint8_t g_level = 3;
 static uint8_t g_walk_bit = 0;
+static uint8_t g_request = 0;       // display's latched lube request: rx[8] = 9 while set (v2)
 
 static void frame(void)
 {
-    // display 4f7ae77a state.c: [3] level factor, [4] assist level, [7] walk factor
-    ui8_rx_buffer[3] = (uint8_t) (g_level * 20);
-    ui8_rx_buffer[4] = g_level;
-    ui8_rx_buffer[7] = g_level ? g_walk_factor : 0;
-    ui8_rx_buffer[8] = POWER_ASSIST_MODE;
+    ui8_rx_buffer[7] = g_walk_factor;
+    ui8_rx_buffer[8] = g_request ? CHAIN_LUBE_MODE : POWER_ASSIST_MODE;
     // parsed the way the periodic case does, before the riding-mode decision
-    ui8_riding_mode_parameter = ui8_rx_buffer[3];
-    ui8_hybrid_torque_parameter = ui8_rx_buffer[4];
     ui8_walk_assist_parameter = ui8_rx_buffer[7];
     // riding-mode decision (ebike_app.c periodic case), wheel speed ~0 so walk runs on the bit
     uint8_t ui8_walk_running = g_walk_bit;
-    chain_lube_frame_update(g_walk_bit, ui8_walk_running);
+    chain_lube_frame_update(ui8_rx_buffer[8], g_walk_bit, ui8_walk_running);
     if (ui8_chain_lube_latched) ui8_riding_mode = CHAIN_LUBE_MODE;
     else if (ui8_walk_running) ui8_riding_mode = WALK_ASSIST_MODE;
-    else ui8_riding_mode = ui8_rx_buffer[8];
+    else ui8_riding_mode = ui8_riding_mode_normal;
 }
 
 static void tick(void)
@@ -198,7 +194,7 @@ static void run_ticks(int n, const char *name)
         if ((g_tick & 3) == 0) frame();
         tick();
         g_tick++; g_t += TICK_S;
-        fprintf(g_trace, "%s,%.3f,%d,%d,%u,%u,%u,%u,%u,%u\n", name, g_t, g_walk_bit, g_level,
+        fprintf(g_trace, "%s,%.3f,%d,%d,%u,%u,%u,%u,%u,%u\n", name, g_t, g_walk_bit, g_request,
                     ui8_riding_mode, ui8_chain_lube_latched, ui8_chain_lube_settled,
                     ui16_motor_speed_erps, ui8_duty_cycle_target, ui8_motor_iq_current_x5);
     }
@@ -207,7 +203,7 @@ static void run_ticks(int n, const char *name)
 static void reset_all(void)
 {
     g_erps = 0; g_load = 0; g_stalled = 0; g_t = 0; g_tick = 0; g_k = 1.07;
-    g_level = 3; g_walk_bit = 0;
+    g_walk_bit = 0; g_request = 0;
     ui8_brake_state = 0; ui8_m_system_state = 0; ui8_motor_enabled = 1;
     ui8_pedal_cadence_RPM = 0; ui8_throttle_virtual = 0; ui8_throttle_assist_latched = 0;
     ui8_throttle_adc_in = 0; ui8_optional_ADC_function = 0;
@@ -215,7 +211,8 @@ static void reset_all(void)
     ui8_walk_assist_duty_cycle_target = WALK_ASSIST_DUTY_CYCLE_MIN;
     ui8_walk_assist_duty_cycle_counter = 0;
     ui8_chain_lube_latched = 0; ui8_chain_lube_settled = 0;
-    ui8_chain_lube_walk_prev = 0; ui8_chain_lube_walk_running_prev = 0; ui32_chain_lube_level_ref = 0;
+    ui8_chain_lube_walk_prev = 0; ui8_chain_lube_walk_running_prev = 0;
+    ui8_chain_lube_request_prev = 0; ui8_riding_mode_normal = OFF_MODE;
     ui16_wheel_speed_x10 = 0; ui8_test_mode_flag = NORMAL_RUNNING_MODE;
     ui16_chain_lube_ticks = 0;
     ui8_chain_lube_settle_cnt = ui8_chain_lube_stall_cnt = ui8_chain_lube_sag_cnt = ui8_chain_lube_iq_cnt = 0;
@@ -228,8 +225,8 @@ static void gesture(const char *name, double walk_s)
 {
     g_walk_bit = 1;
     run_ticks((int) (walk_s / TICK_S), name);
-    g_level++;                                   // UP click while "-" held
-    run_ticks(8, name);                          // 0.2 s: two frames carry the change
+    g_request = 1;                               // UP click while "-" held: display latches the request
+    run_ticks(8, name);                          // 0.2 s: two frames carry rx[8] = 9
     g_walk_bit = 0;                              // release; display drops the bit ~0.4 s later (folded in)
 }
 
@@ -254,7 +251,7 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s/traces.csv", out);
     g_trace = fopen(path, "w");
     if (!g_trace) { perror(path); return 2; }
-    fprintf(g_trace, "scenario,t,walk_bit,level,mode,latched,settled,erps,duty,iq_x5\n");
+    fprintf(g_trace, "scenario,t,walk_bit,request,mode,latched,settled,erps,duty,iq_x5\n");
 
     printf("chain-lube host check — constants: target %d erps, band +-%d/+-%d, duty %d..%d, "
            "timeout %d s, settle %d s\n", CHAIN_LUBE_ERPS_TARGET, CHAIN_LUBE_ERPS_DEADBAND,
@@ -262,11 +259,11 @@ int main(int argc, char **argv)
            CHAIN_LUBE_TIMEOUT_TICKS / 40, CHAIN_LUBE_SETTLE_TIMEOUT_TICKS / 40);
 
     // 1. nominal: latch from a 4 km/h walk, settle, run to the hard timeout, no false stop
-    printf("\n[1] nominal — latch from walk, free wheel, run to the 120 s timeout\n");
+    printf("\n[1] nominal — latch from walk, free wheel, run to the %d s timeout\n", CHAIN_LUBE_TIMEOUT_TICKS / 40);
     reset_all(); g_jitter = 1;
     gesture("nominal", 3.0);
-    expect(ui8_chain_lube_latched && ui8_riding_mode == CHAIN_LUBE_MODE, "latched on the level change while walk ran");
-    double t_s = wait_stop(200.0, "nominal");
+    expect(ui8_chain_lube_latched && ui8_riding_mode == CHAIN_LUBE_MODE, "latched on the request's rising edge while walk ran");
+    double t_s = wait_stop(250.0, "nominal");
     expect(!ui8_chain_lube_latched, "stopped by itself");
     printf("  ran %.1f s after latch (hard timeout is %d s); settled=%d duty_stop=%u iq_stop=%u erps_at_end=%u\n",
            t_s, CHAIN_LUBE_TIMEOUT_TICKS / 40, ui8_chain_lube_settled, ui8_chain_lube_duty_stop,
@@ -274,26 +271,39 @@ int main(int argc, char **argv)
     expect(fabs(t_s - CHAIN_LUBE_TIMEOUT_TICKS / 40.0) < 0.2, "the stop was the hard timeout (no false load trip)");
     expect(ui8_chain_lube_settled, "reached and dwelt in the erps band");
 
-    // 2. no latch without the level change (plain walk, release)
+    // 2. no latch without the request (plain walk, release)
     printf("\n[2] plain walk — hold, release, no click: must not latch\n");
     reset_all(); g_jitter = 0;
     g_walk_bit = 1; run_ticks(120, "plainwalk"); g_walk_bit = 0; run_ticks(40, "plainwalk");
     expect(!ui8_chain_lube_latched && ui8_riding_mode == POWER_ASSIST_MODE, "not latched, back to the frame's riding mode");
 
-    // 3. level change while walk is NOT running (UP click on the road) — no latch
-    printf("\n[3] UP click with no walk — must not latch\n");
-    reset_all(); run_ticks(40, "noclick"); g_level++; run_ticks(40, "noclick");
-    expect(!ui8_chain_lube_latched, "not latched");
+    // 3. a 9 on the wire with no walk (standing / mid-ride): inert, normal riding mode kept;
+    //    and engaging walk while that 9 is still held must not latch either (no rising edge)
+    printf("\n[3] unexpected rx[8]=9 with no walk — inert; walk under a held 9 does not latch\n");
+    reset_all(); run_ticks(40, "stray9"); g_request = 1; run_ticks(40, "stray9");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == POWER_ASSIST_MODE, "not latched, riding mode stays the last normal rx[8]");
+    g_walk_bit = 1; run_ticks(120, "stray9");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == WALK_ASSIST_MODE, "walk runs normally under the held 9, no latch");
+    g_walk_bit = 0; run_ticks(8, "stray9");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == POWER_ASSIST_MODE, "back to the normal riding mode after walk");
+    // a 9 from the very first frame after boot: nothing to fall back on but OFF
+    reset_all(); g_request = 1; run_ticks(40, "boot9");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == OFF_MODE, "9 since boot: OFF, never mode 9");
+    // the request rising on the same frame that engages walk: walk has not run a full frame
+    reset_all(); run_ticks(40, "sameframe"); g_walk_bit = 1; g_request = 1; run_ticks(120, "sameframe");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == WALK_ASSIST_MODE, "request rising with the walk bit: no latch");
 
     // 4. unlocks
     printf("\n[4] unlock triggers (each from a settled lube state)\n");
     #define UNLOCK_CASE(label, stmt) do { \
         reset_all(); g_jitter = 1; gesture(label, 3.0); run_ticks(400, label); \
         expect(ui8_chain_lube_latched && ui8_chain_lube_settled, label ": settled before the trigger"); \
-        stmt; double tw = wait_stop(2.0, label); \
+        stmt; uint8_t sys0 = ui8_m_system_state; double tw = wait_stop(2.0, label); \
         expect(!ui8_chain_lube_latched && tw <= 0.2, label ": unlocked within 200 ms"); \
+        expect(ui8_riding_mode != CHAIN_LUBE_MODE, label ": riding mode back to normal with the stop itself"); \
         run_ticks(4, label); \
         expect(ui8_riding_mode != CHAIN_LUBE_MODE, label ": riding mode re-decided by the next frame"); \
+        expect(ui8_m_system_state == sys0, label ": no error bit set by the stop"); \
     } while (0)
     UNLOCK_CASE("brake",     ui8_brake_state = 1);
     UNLOCK_CASE("cadence",   ui8_pedal_cadence_RPM = 6);
@@ -301,21 +311,33 @@ int main(int argc, char **argv)
     UNLOCK_CASE("adcthrottle", (ui8_optional_ADC_function = THROTTLE_CONTROL, ui8_throttle_adc_in = 12));
     UNLOCK_CASE("error",     ui8_m_system_state = ERROR_MOTOR_BLOCKED);
     UNLOCK_CASE("pwmoff",    ui8_motor_enabled = 0);
-    UNLOCK_CASE("levelup",   g_level++);
-    UNLOCK_CASE("leveldown", g_level--);
+    UNLOCK_CASE("reqdrop",   g_request = 0);
     UNLOCK_CASE("walkagain", g_walk_bit = 1);
     UNLOCK_CASE("rolling",   ui16_wheel_speed_x10 = WALK_ASSIST_THRESHOLD_SPEED_X10);
     UNLOCK_CASE("testmode",  ui8_test_mode_flag = TESTING_MODE);
 
-    // 4b. walk re-engaged must resume WALK, and must NOT re-latch by itself
-    printf("\n[4b] walk re-engaged after lube: walk resumes, no re-latch while held\n");
-    reset_all(); gesture("walkresume", 3.0); run_ticks(400, "walkresume");
-    g_walk_bit = 1; run_ticks(8, "walkresume");
-    expect(!ui8_chain_lube_latched && ui8_riding_mode == WALK_ASSIST_MODE, "walk running, not latched");
+    // 4b. held request after a motor-side stop: never re-latches, normal riding returns;
+    //     a fresh gesture (request dropped, then a new rising edge during walk) latches again
+    printf("\n[4b] held 9 after a motor-side stop: no re-latch, normal mode; fresh gesture latches\n");
+    reset_all(); gesture("held9", 3.0); run_ticks(400, "held9");
+    ui8_brake_state = 1; run_ticks(8, "held9"); ui8_brake_state = 0;
+    expect(!ui8_chain_lube_latched, "brake stopped it");
+    run_ticks(400, "held9");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == POWER_ASSIST_MODE, "10 s of held 9: no re-latch, normal riding mode");
+    g_walk_bit = 1; run_ticks(120, "held9");     // (a real display drops the request on this DOWN long click)
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == WALK_ASSIST_MODE, "walk under the still-held 9: walk runs, no re-latch");
     expect(ui8_duty_cycle_target >= WALK_ASSIST_DUTY_CYCLE_STARTUP, "walk restarted from its startup duty, not the lube duty");
-    run_ticks(192, "walkresume");
-    g_level++; run_ticks(8, "walkresume");
-    expect(ui8_chain_lube_latched, "a NEW level change while walk runs latches again");
+    g_request = 0; run_ticks(8, "held9"); g_request = 1; run_ticks(8, "held9");
+    expect(ui8_chain_lube_latched, "request dropped and risen again while walk runs: latches");
+
+    // 4c. request-drop unlock timing, measured from the display clearing the request
+    printf("\n[4c] request-drop unlock timing\n");
+    reset_all(); g_jitter = 1; gesture("droptime", 3.0); run_ticks(401, "droptime"); // off the frame grid: worst case
+    g_request = 0; double tq = wait_stop(2.0, "droptime");
+    printf("  unlatched %.3f s after the display cleared the request\n", tq);
+    expect(!ui8_chain_lube_latched && tq <= 0.1 + 1e-9, "within one frame period (100 ms)");
+    run_ticks(1, "droptime");
+    expect(ui8_riding_mode == POWER_ASSIST_MODE, "the same frame hands back the normal riding mode");
 
     // 5. hard load after settle: hand grabs the wheel (stall)
     printf("\n[5] auto-stop: hand grabs the wheel after settle (stall)\n");
@@ -359,15 +381,26 @@ int main(int argc, char **argv)
     printf("  stopped %.2f s after latch (settle timeout %d s)\n", tb, CHAIN_LUBE_SETTLE_TIMEOUT_TICKS / 40);
     expect(tb <= CHAIN_LUBE_SETTLE_TIMEOUT_TICKS / 40.0 + 0.3, "by the settle timeout at the latest (here: the settle-time |Iq| backstop)");
 
-    // 8b. click while cadence is still decaying: no latch, click kept pending, latches when clear
-    printf("\n[8b] click while cadence still nonzero: latch waits for cadence to clear, level not wasted\n");
+    // 8b. request rising while cadence is still decaying: the edge is consumed, nothing stays
+    //     pending; a second gesture (display: "+" again clears, "+" again sets) latches
+    printf("\n[8b] request while cadence still nonzero: refused for good, a fresh edge latches\n");
     reset_all(); g_jitter = 1; ui8_pedal_cadence_RPM = 4;
-    g_walk_bit = 1; run_ticks(120, "cadpend"); g_level++; run_ticks(40, "cadpend");
+    g_walk_bit = 1; run_ticks(120, "cadpend"); g_request = 1; run_ticks(40, "cadpend");
     expect(!ui8_chain_lube_latched && ui8_riding_mode == WALK_ASSIST_MODE, "no latch while cadence > 0, walk keeps running");
-    ui8_pedal_cadence_RPM = 0; run_ticks(8, "cadpend");
-    expect(ui8_chain_lube_latched, "latched as soon as cadence cleared (pending click honored)");
+    ui8_pedal_cadence_RPM = 0; run_ticks(200, "cadpend");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == WALK_ASSIST_MODE, "cadence cleared, 5 s later: still no latch (nothing pending)");
+    g_request = 0; run_ticks(8, "cadpend"); g_request = 1; run_ticks(8, "cadpend");
+    expect(ui8_chain_lube_latched, "fresh rising edge with cadence clear: latches");
     g_walk_bit = 0; run_ticks(400, "cadpend");
     expect(ui8_chain_lube_latched && ui8_chain_lube_settled, "runs and settles");
+
+    // 8d. click while braking, brake released later with "-" still held: walk restarts from
+    //     standstill and must NOT turn into lube mid spin-up (review finding 2026-09-19)
+    printf("\n[8d] click under brake, brake released later: walk restarts, no late latch\n");
+    reset_all(); g_walk_bit = 1; run_ticks(120, "brakeclick");
+    ui8_brake_state = 1; g_stalled = 1; g_request = 1; run_ticks(80, "brakeclick");
+    ui8_brake_state = 0; g_stalled = 0; run_ticks(200, "brakeclick");
+    expect(!ui8_chain_lube_latched && ui8_riding_mode == WALK_ASSIST_MODE, "walk runs again under the held 9, no latch");
 
     // 8c. latch during the walk start-up ramp: a real approach from BELOW the band
     printf("\n[8c] latch during walk start-up (erps still climbing): approach from below\n");
