@@ -19,7 +19,7 @@
 //   E3  assist input on a hard press / on easing off while the cranks keep turning
 //   E4  hybrid mode: smooth start re-arms on every coast; standstill kick then collapse
 //   E5  cadence timeout versus wheel speed
-//   E6  wheel-speed reading after the bike has stopped
+//   E6  wheel-speed reading: after a stop, pulling away after a long stop, single glitches
 //   E7  one PAS edge crossed twice: cadence spike while pedalling, phantom cadence at rest
 
 #include <stdio.h>
@@ -137,6 +137,7 @@ static double g_pas_uneven = 0; // 0 = evenly spaced edges; 0.2 = 60/40 spacing
 static double g_wheel_rev = 0;  // wheel position, revolutions
 static double g_speed_kmh = 0;  // true bike speed
 static double g_pwm_ticks = 0;  // fractional PWM tick counter (19047.6 Hz)
+static int    g_skip_wheel_pulse = 0; // drop the next wheel pulse (missed magnet)
 static double g_stroke_phase = 0; // crank revolutions added to the stroke shape (0.25 = start at peak)
 
 // true pedal force (kg) -> raw ADC, through the inverse of the firmware's own
@@ -176,7 +177,10 @@ static void step_1ms(void) {
     // wheel: one pulse per revolution
     double before = floor(g_wheel_rev);
     g_wheel_rev += (g_speed_kmh / 3.6) / (ui16_wheel_perimeter / 1000.0) / 1000.0;
-    if (floor(g_wheel_rev) > before) ui32_wheel_last_pwm_ticks = ui32_pwm_ticks;
+    if (floor(g_wheel_rev) > before) {
+        if (g_skip_wheel_pulse) g_skip_wheel_pulse = 0;
+        else ui32_wheel_last_pwm_ticks = ui32_pwm_ticks;
+    }
 
     SysTick_Handler();
     if (ui8_pas_new_transition) new_torque_sample();   // main.c:377
@@ -447,11 +451,62 @@ static void e6_stop(double decel_ms2) {
            decel_ms2, t_stop / 1000.0, at_stop, (below_walk - t_stop) / 1000.0, (zero - t_stop) / 1000.0);
 }
 
+// pull away after standing still for stand_s seconds: what the reading does
+static void e6_restart(double stand_s) {
+    world_reset();
+    g_speed_kmh = 25;
+    for (int ms = 0; ms < 15000; ms++) { step_1ms(); if (ms % 26 == 25) loop_26ms_sense(); }
+    for (int ms = 0; ms < 6000; ms++) {   // brake to a stop at 1.5 m/s^2, then stand
+        g_speed_kmh -= 1.5 * 3.6 / 1000.0; if (g_speed_kmh < 0) g_speed_kmh = 0;
+        step_1ms(); if (ms % 26 == 25) loop_26ms_sense();
+    }
+    for (int ms = 0; ms < (int)(stand_s * 1000) - 1400; ms++) { step_1ms(); if (ms % 26 == 25) loop_26ms_sense(); }
+    uint32_t odo0 = ui32_wheel_speed_sensor_ticks_total; double rev0 = floor(g_wheel_rev);
+    printf("  stood %2.0f s, then 1.0 m/s^2 up to 18 km/h:  true/read km/h at +1..+7 s:", stand_s);
+    for (int ms = 0; ms < 9000; ms++) {
+        if (g_speed_kmh < 18) g_speed_kmh += 1.0 * 3.6 / 1000.0;
+        step_1ms(); if (ms % 26 == 25) loop_26ms_sense();
+        if (ms % 1000 == 999 && ms < 7000) printf("  %2.0f/%4.1f", g_speed_kmh, ui16_wheel_speed_x10 / 10.0);
+    }
+    printf("\n      wheel revolutions %d, counted by the odometer %u\n",
+           (int)(floor(g_wheel_rev) - rev0), (unsigned)(ui32_wheel_speed_sensor_ticks_total - odo0));
+}
+
+// a single noise pulse / a single missed magnet pulse at a steady 25 km/h
+static void e6_glitch(int spike_after_ms, int miss) {
+    world_reset();
+    g_speed_kmh = 25;
+    double peak = 0, low = 99; int done = 0, t0 = -1;
+    for (int ms = 0; ms < 30000; ms++) {
+        uint32_t tick_before = ui32_wheel_last_pwm_ticks;
+        if (miss && ms == 15000) { g_skip_wheel_pulse = 1; done = 1; t0 = ms; }
+        step_1ms();
+        if (!miss && ms > 15000 && !done && ui32_wheel_last_pwm_ticks != tick_before) { t0 = ms; done = 2; }
+        if (done == 2 && ms == t0 + spike_after_ms) { ui32_wheel_last_pwm_ticks = ui32_pwm_ticks; done = 1; }
+        if (ms % 26 == 25) {
+            loop_26ms_sense();
+            if (done == 1 && ms < t0 + 4000) {
+                double v = ui16_wheel_speed_x10 / 10.0;
+                if (v > peak) peak = v;
+                if (v < low) low = v;
+            }
+        }
+    }
+    if (miss) printf("  one missed pulse at 25 km/h: reading dips to %.1f km/h\n", low);
+    else      printf("  one noise pulse %3d ms after a real one at 25 km/h: reading peaks at %.1f km/h\n", spike_after_ms, peak);
+}
+
 static void e6_wheel_speed(void) {
-    printf("== E6: wheel-speed reading after the bike has stopped (real SysTick wheel code + calc_wheel_speed()) ==\n");
+    printf("== E6: wheel-speed reading (real SysTick wheel code + calc_wheel_speed()) ==\n");
     e6_stop(1.5);
     e6_stop(3.0);
     e6_stop(6.0);
+    e6_restart(5);
+    e6_restart(20);
+    e6_restart(45);
+    e6_glitch(70, 0);
+    e6_glitch(150, 0);
+    e6_glitch(0, 1);
     printf("\n");
 }
 

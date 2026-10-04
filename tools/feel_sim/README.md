@@ -44,7 +44,7 @@ The build fails if an extracted block moves or changes shape.
 | E3 | Assist input on a hard press and on easing off while the cranks keep turning: the rotation-average and the instantaneous filter alternate within one crank revolution |
 | E4 | Hybrid mode: the smooth-start ramp re-arms on every coast; with assist-without-rotation a standing start gets full assist, then ~0, then the ramp |
 | E5 | Slowest cadence that still reads as pedalling, per wheel speed |
-| E6 | Wheel-speed reading after the bike has stopped |
+| E6 | Wheel-speed reading: how long it lingers after the bike has stopped; pulling away after a stop longer than ~13 s (reads ~1 km/h for several seconds, odometer drops revolutions); a single noise pulse or missed magnet pulse at 25 km/h |
 | E7 | One PAS edge crossed forward-back-forward: the isolated reverse code is dropped by the debounce and the second forward crossing is timed as a full magnet period — a cadence spike while pedalling, a phantom cadence with the cranks only rocking |
 | pll_sim | Fraction of stops after which the speed estimate stays latched non-zero, per deceleration rate |
 
