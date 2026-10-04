@@ -1,0 +1,64 @@
+# feel_sim — host-side checks for the 2026-10-04 rider-feel bug hunt
+
+Built for the read-only bug-hunt round on `f53c619` (`ebike-docs/active/motor/log.md`,
+entry of 2026-10-04). Two programs; `make run` builds and runs both.
+
+## What is real firmware code (compiled, not re-typed)
+
+- **`systick.c` and `common.c` compiled whole** against stub hardware headers
+  (`stubs/`, ADC and GPIO reads routed to the harness): `SysTick_Handler()`
+  (cadence and wheel capture with their timeouts, the torque ADC filter),
+  `update_duty_cycle()`, `filter()`, `map_ui16()`, `map_ui8()`.
+- **Three blocks of `ebike_app.c`, extracted verbatim at build time**: the torque
+  chain (`new_torque_sample()`, `torque_report_linearize()`,
+  `torque_assist_linearize()`, `get_pedal_torque()` — Spider v3 path), the assist
+  modes (`set_motor_ramp()` … `apply_hybrid_assist()`, including
+  `apply_smooth_start()`), and `calc_wheel_speed()` / `calc_cadence()`.
+- **`pll_sim`: the hall PLL of `motor.c`** (defines + `pll_init()`,
+  `pll_on_pwm_tick()`, `pll_on_hall_event()`, `pll_get_erps()`), extracted verbatim.
+
+The build fails if an extracted block moves or changes shape.
+
+## What is modeled or re-typed
+
+- The rider: pedal force over crank angle (two strokes per revolution), cadence,
+  bike speed. Force is converted to raw torque ADC counts through the inverse of
+  the firmware's own calibration map, with Ivan's config snapshot (offset 205,
+  range 265, boot idle 236).
+- PAS quadrature edges (80 per crank revolution) and wheel pulses, written into
+  the same variables the PWM interrupt writes.
+- `pll_harness.c` re-types the ~10 lines of `CCU80_0_IRQHandler()` that turn a
+  hall edge into a `pll_on_hall_event()` call (`motor.c:705-734`) and the default
+  sector base angles; the rotor is pure kinematics (constant or exponential
+  deceleration), no electrical model.
+- E4 uses a crude motor speed (follows the chainring, reads 0 under 20 erps) and
+  illustrative level factors; it shows the *shape* of the smooth-start ramp, not
+  Ivan's amps.
+
+## Experiments
+
+| | What it shows |
+|---|---|
+| E1 | `ui16_g_duty_cycle` does not return to exactly 0 after a ramp-down at the default rates, so the PWM-off condition in `ebike_control_motor()` is never met — unless the brake input or a non-zero idle current reading keeps the ramp going |
+| E2 | Duty ramp-down rate per inverse step (links the `pll_sim` deceleration cases to ramp settings) |
+| E3 | Assist input on a hard press and on easing off while the cranks keep turning: the rotation-average and the instantaneous filter alternate within one crank revolution |
+| E4 | Hybrid mode: the smooth-start ramp re-arms on every coast; with assist-without-rotation a standing start gets full assist, then ~0, then the ramp |
+| E5 | Slowest cadence that still reads as pedalling, per wheel speed |
+| E6 | Wheel-speed reading after the bike has stopped |
+| E7 | One PAS edge crossed forward-back-forward: the isolated reverse code is dropped by the debounce and the second forward crossing is timed as a full magnet period — a cadence spike while pedalling, a phantom cadence with the cranks only rocking |
+| pll_sim | Fraction of stops after which the speed estimate stays latched non-zero, per deceleration rate |
+
+## Run
+
+    make run
+
+Console tables on stdout; traces in `out/e3_torque.csv` and `out/e4_*.csv`.
+
+## Known limits
+
+- No electrical or thermal model. Whether the rotor really decelerates as fast as
+  the `pll_sim` cases assume, and whether the battery-current ADC idles at exactly
+  0, are bench questions — each has an on-glass check in the log entry.
+- The pedal-force shape is a sine-squared stroke; real strokes differ, but the
+  mode switch E3 shows depends only on a ≥100-count change at the same crank
+  position one revolution apart.
