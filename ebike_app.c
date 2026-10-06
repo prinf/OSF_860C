@@ -515,9 +515,11 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		ui8_duty_cycle_ramp_up_inverse_step = PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT;     // 194
 		ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT;  //73
 		// set current target to the testing value and check with max
-		ui8_adc_battery_current_target = (uint16_t) ui8_battery_current_target_testing *100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-		if (ui8_adc_battery_current_target > ADC_10_BIT_BATTERY_CURRENT_MAX)
-				ui8_adc_battery_current_target = ADC_10_BIT_BATTERY_CURRENT_MAX;
+		// clamp before narrowing to 8 bits: 41 A or more wrapped (41 A -> 0, 50 A -> ~9 A)
+		uint16_t ui16_adc_battery_current_target_testing = (uint16_t) ui8_battery_current_target_testing *100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
+		if (ui16_adc_battery_current_target_testing > ADC_10_BIT_BATTERY_CURRENT_MAX)
+				ui16_adc_battery_current_target_testing = ADC_10_BIT_BATTERY_CURRENT_MAX;
+		ui8_adc_battery_current_target = (uint8_t) ui16_adc_battery_current_target_testing;
 		// in case of error, force current target to 0 to avoid that motor starts again (with code for motor enable)
 		// todo : added by mstrens change ui8_system_state because 860c uses another field
 		if(	ui8_m_system_state )  {
