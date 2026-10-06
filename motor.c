@@ -1294,6 +1294,7 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
         pll.ui32_phase_acc_q8_24 = ((uint32_t)hall_center_q8_8) << SPEED_FRAC_BITS;
         pll.ui32_phase_acc_max_q8_24 = pll.ui32_phase_acc_q8_24 + MAX_ANGLE_BETWEEN_HALL_Q8_24;
         pll.ui32_pll_step_q8_24 = 0;
+        pll.ui32_hall_step_q8_24 = 0; // no hall front for 50 ms: speed is 0 (else erps stays latched if the rotor stops inside one sector)
         pll.i32_integrator_q8_19 = 0; // Q19 because ki is in Q11 (so it is q8 /q11)
         pll.hall_transition_count = 0;  // reset count
         // IMPORTANT: remettre la référence pour éviter rebouclage immédiat
