@@ -678,6 +678,8 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // read irq data before reading current time stamp (to be sure that time now follow the ISR timestamp)
     hall_sample_t hall_isr_sample_local;
     bool hall_event_pending_local = hall_event_pending;
+    // clear before copying the sample: an edge arriving later is processed next tick (a re-read duplicate is dropped below)
+    if (hall_event_pending_local) hall_event_pending = false;
     hall_isr_sample_local.raw = hall_irq_sample.raw;// Lecture atomique (32 bits)
         
     // get now timestamp
@@ -702,8 +704,11 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
     }
 
-    if (hall_event_pending_local) { //set on true in hall ISR when a new hall pattern occured
-        hall_event_pending = false; // reset flag localement
+    // an event reporting the pattern already processed is a glitch on a hall line (the sector did not change):
+    // drop it, else it moves the timestamp and the next front computes a full sector over a partial time
+    if (hall_event_pending_local && (hall_isr_sample_local.pattern == ui8_prev_hall_pattern)) {
+        if (hall_pattern_error_counter < 0xFFFF) hall_pattern_error_counter++;
+    } else if (hall_event_pending_local) { //set on true in hall ISR when a new hall pattern occured
         // split hall ISR data (pattern & timestamp)
         uint16_t ui16_curr_hall_ticks = hall_isr_sample_local.ticks; // Extraction from ISR
         ui8_curr_hall_pattern_local = hall_isr_sample_local.pattern;  
@@ -716,6 +721,8 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         
         // Vérification de séquence
         bool seq_ok = (ui8_curr_hall_pattern_local == expected_pattern_table[ui8_prev_hall_pattern]);
+        // count sequence errors (glitch evidence); not the first front after a start, whose previous pattern is unknown
+        if (!seq_ok && valid_prev_hall_ticks && (hall_pattern_error_counter < 0xFFFF)) hall_pattern_error_counter++;
 
         // Calculate time and angle interval only when previous timestamp is valid and sequence is valid
         uint16_t ui16_us_between_2_hall_fronts = 0;
