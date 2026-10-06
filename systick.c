@@ -95,8 +95,10 @@ void SysTick_Handler(void) {
     // --- cadence ---
     #define CADENCE_REVERSE_DEBOUNCE 3   // consecutive reverse codes before believing a real backward rotation
     static int8_t i8_prev_cadence_index = -1;      // -1 = pas encore de référence
+    static int8_t i8_last_fwd_cadence_index = -1;  // last forward code processed (-1 = none since stop)
     static uint8_t ui8_cadence_reverse_cnt = 0;    // consecutive reverse quadrature codes (dither rejection)
-    static uint32_t ui32_prev_cadence_tick = 0;
+    static uint32_t ui32_prev_cadence_tick = 0;    // timestamp of the reference transition the period is measured from
+    static uint32_t ui32_ref_cadence_tick_seen = 0; // last value seen in the reference slot (may be a rejected re-fire)
     static uint32_t ui32_last_cadence_ms = 0;
     static uint32_t ui32_prev_cadence_tick_max = 0;          // pour détecter un vrai nouveau front
     static uint8_t ui8_pas_counter = 0; // counter to detect a full pedal rotation (after 20 valid transitions)
@@ -144,25 +146,43 @@ void SysTick_Handler(void) {
             if (ui8_cadence_reverse_cnt >= CADENCE_REVERSE_DEBOUNCE) { // believed real backward rotation
                 ui16_cadence_sensor_ticks = 0; // reset value used in ebike_app.c
                 i8_prev_cadence_index = -1;
+                i8_last_fwd_cadence_index = -1;
                 ui8_pas_new_transition = 0x80; // used in mspider logic for torque sensor // to do
             }
             // else: ignore this isolated reverse - keep cadence and the torque buffer intact
+            // (and do not refresh the stop timeout: the crank did not advance)
+        } else if ((int8_t)ui8_cadence_idx_max == i8_last_fwd_cadence_index) { // --- same forward code again ---
+            // No other forward code in between: one edge crossed forward-back-forward (detent dither while
+            // pedalling, or cranks rocking at rest) - the crank did not advance. Timing it as a 1/20-rev period
+            // gave a cadence spike, or a phantom cadence at the rocking rate. Ignore it: no period, no torque
+            // sample, no stop-timeout refresh. The reference period stays measured from the first crossing.
+            ui8_cadence_reverse_cnt = 0;
+            ui32_ref_cadence_tick_seen = ui32_cadence_tick_snapshot[i8_prev_cadence_index]; // >= 0 here: set and reset with the last forward index
         } else { // --- forward cadence (codes 0..3) ---
             ui8_cadence_reverse_cnt = 0; // a forward transition clears the reverse debounce
+            int8_t i8_prev_fwd_cadence_index = i8_last_fwd_cadence_index;
+            i8_last_fwd_cadence_index = (int8_t)ui8_cadence_idx_max;
             //ui16_debug_fw_cnt++;
             if (i8_prev_cadence_index < 0) {   // Premier front après arrêt → initialise seulement
                 i8_prev_cadence_index = (int8_t)ui8_cadence_idx_max;
                 //i8_debug_idx_ref = i8_prev_cadence_index;
                 ui32_prev_cadence_tick = ui32_cadence_tick_max;
+                ui32_ref_cadence_tick_seen = ui32_cadence_tick_max;
                 ui8_pas_counter = 0; // mstrens :  reset the counter for full rotation used to detect a full rotation for torque (spider)
             } else { // On a déjà une référence
                 uint32_t ui32_curr_cadence_tick = ui32_cadence_tick_snapshot[i8_prev_cadence_index]; 
                 // if tick for same index is different, then calculate elapsed ticks
-                if (ui32_curr_cadence_tick != ui32_prev_cadence_tick) {
+                if ((ui32_curr_cadence_tick != ui32_ref_cadence_tick_seen) && (i8_prev_fwd_cadence_index == i8_prev_cadence_index)) {
+                    // the reference slot changed although the reference was the last forward code processed: it
+                    // re-fired within the same ms as this code (same edge crossed again) - consume it, no period
+                    ui32_ref_cadence_tick_seen = ui32_curr_cadence_tick;
+                } else if (ui32_curr_cadence_tick != ui32_ref_cadence_tick_seen) {
                     uint32_t ui32_cadence_delta_ticks = ui32_curr_cadence_tick  - ui32_prev_cadence_tick;
                     //ui32_debug_delta_ticks = ui32_cadence_delta_ticks ; 
-                    ui16_cadence_sensor_ticks = (uint16_t) ui32_cadence_delta_ticks;
+                    // clamp before narrowing: a period over 65535 ticks would wrap to a short one (a cadence spike)
+                    ui16_cadence_sensor_ticks = (ui32_cadence_delta_ticks > 0xFFFFU) ? 0xFFFFU : (uint16_t) ui32_cadence_delta_ticks;
                     ui32_prev_cadence_tick =  ui32_curr_cadence_tick;
+                    ui32_ref_cadence_tick_seen = ui32_curr_cadence_tick;
                     
                     ui8_pas_new_transition = 1; // mspider logic for torque sensor;mark for one of the 20 transitions per rotation
                     ui8_pas_counter++; // mstrens : increment the counter when the transition is valid           
@@ -172,14 +192,15 @@ void SysTick_Handler(void) {
                     if (ui16_cadence_sensor_ticks == 0) ui16_cadence_sensor_ticks = CADENCE_TICKS_STARTUP; // 7619
                 }
             }
+            ui32_last_cadence_ms = ui32_ms_counter;
         }
-        ui32_last_cadence_ms = ui32_ms_counter;
     }
 
     // cadence TIMEOUTS ---------
     if ((ui32_ms_counter - ui32_last_cadence_ms) > (ui16_cadence_ticks_count_min_speed_adj)) { // adj =4270 at 4km/h ... 341 at 40 km/h
         ui16_cadence_sensor_ticks = 0; // reset cadence
         i8_prev_cadence_index = -1;
+        i8_last_fwd_cadence_index = -1;
         ui32_prev_cadence_tick = 0;
         ui8_pas_new_transition = 0x80; // for mspider logic for torque sensor
         ui8_pas_counter = 0; // mstrens :  reset the counter for full rotation

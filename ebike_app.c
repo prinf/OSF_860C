@@ -772,7 +772,9 @@ static void apply_startup_boost(void)
 	}
 	// pedal torque delta & startup boost
 	if (ui8_startup_boost_flag) {
-		uint32_t ui32_temp = ((uint32_t)(ui16_adc_pedal_torque_delta * ui16_startup_boost_factor_array[ui8_pedal_cadence_RPM])) / 100;
+		// cadence is clamped to 120 but the table ends at index 119: index 120 read the next variable
+		uint8_t ui8_boost_index = ui8_min(ui8_pedal_cadence_RPM, (sizeof(ui16_startup_boost_factor_array) / sizeof(ui16_startup_boost_factor_array[0])) - 1U);
+		uint32_t ui32_temp = ((uint32_t)(ui16_adc_pedal_torque_delta * ui16_startup_boost_factor_array[ui8_boost_index])) / 100;
 		ui16_adc_pedal_torque_delta += (uint16_t) ui32_temp;
 	}
 }
@@ -1781,11 +1783,13 @@ static void calc_cadence(void)
     // !!!warning if PWM_CYCLES_SECOND > 21845
 	// * 3 because 60 sec in 1 min and 20 magnetic in one pedal rotation
     if (ui16_cadence_sensor_ticks_temp > 0U) {
-        ui8_pedal_cadence_RPM = (uint8_t)((PWM_CYCLES_SECOND * 3U) / ui16_cadence_sensor_ticks_temp);
+        // clamp before narrowing to 8 bits: a period of 223 ticks or less would otherwise wrap to an arbitrary cadence
+        uint16_t ui16_pedal_cadence_RPM = (uint16_t)((PWM_CYCLES_SECOND * 3U) / ui16_cadence_sensor_ticks_temp);
 		
-		if (ui8_pedal_cadence_RPM > 120) {
-			ui8_pedal_cadence_RPM = 120;
+		if (ui16_pedal_cadence_RPM > 120) {
+			ui16_pedal_cadence_RPM = 120;
 		}
+		ui8_pedal_cadence_RPM = (uint8_t) ui16_pedal_cadence_RPM;
 	}
 	else {
         ui8_pedal_cadence_RPM = 0;
