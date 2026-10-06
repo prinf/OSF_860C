@@ -54,6 +54,7 @@ static uint8_t ui8_wheel_speed_max = 25;                  		// 25 Km/h
 uint8_t ui8_pedal_torque_per_10_bit_ADC_step_x100 = 67;
 static uint8_t ui8_target_battery_max_power_div25 = 20;    		// 500W (500/25 = 20)
 static uint8_t ui8_target_battery_max_power_div25_temp = 0;
+static uint16_t ui16_battery_voltage_x1000_at_power_max = 0; // filtered voltage the power limit was last converted at
 static uint8_t ui8_optional_ADC_function = 0;               	// 0 = no function
 
 // system
@@ -2926,8 +2927,16 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		// calculate max battery current in ADC steps
 		// from the received battery current limit & power limit
-		if (ui8_target_battery_max_power_div25 != ui8_target_battery_max_power_div25_temp) {
+		// (also when the filtered pack voltage has moved > 1 V since the last conversion: converted once, the
+		// watt limit stayed a fixed current cap all ride - e.g. 1000 W at 54.6 V = 18.3 A, only 805 W at 44 V.
+		// On a voltage move only the battery cap and the overcurrent threshold follow; the phase max stays
+		// scaled from the cap at configuration time, as the power-task design of record requires)
+		uint8_t ui8_power_limit_configured = (ui8_target_battery_max_power_div25 != ui8_target_battery_max_power_div25_temp);
+		if ((ui8_power_limit_configured)
+				|| (ui16_battery_voltage_filtered_x1000 > ui16_battery_voltage_x1000_at_power_max + 1000U)
+				|| (ui16_battery_voltage_filtered_x1000 + 1000U < ui16_battery_voltage_x1000_at_power_max)) {
 			ui8_target_battery_max_power_div25_temp = ui8_target_battery_max_power_div25;
+			ui16_battery_voltage_x1000_at_power_max = ui16_battery_voltage_filtered_x1000;
 			
 			// Clamp both operands to the hardware limit BEFORE narrowing to uint8
 			// (post-commit review 2026-08-23, findings 1+2). temp_1 reaches 256 at a
@@ -2958,11 +2967,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			ui8_adc_battery_current_max = ui8_min(ui8_adc_battery_current_max_temp_1, ui8_adc_battery_current_max_temp_2);
 			
 			// set max motor phase current
-			ui16_temp = (uint16_t)(ui8_adc_battery_current_max * ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX);
-			ui16_adc_motor_phase_current_max = (ui16_temp / ADC_10_BIT_BATTERY_CURRENT_MAX);
-			// limit max motor phase current if higher than configured hardware limit (safety)
-			if (ui16_adc_motor_phase_current_max > ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX) {
-				ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
+			if (ui8_power_limit_configured) {
+				ui16_temp = (uint16_t)(ui8_adc_battery_current_max * ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX);
+				ui16_adc_motor_phase_current_max = (ui16_temp / ADC_10_BIT_BATTERY_CURRENT_MAX);
+				// limit max motor phase current if higher than configured hardware limit (safety)
+				if (ui16_adc_motor_phase_current_max > ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX) {
+					ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
+				}
 			}
 			// set limit battery overcurrent
 			ui8_adc_battery_overcurrent = ui8_adc_battery_current_max + ADC_10_BIT_BATTERY_EXTRACURRENT;
