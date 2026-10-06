@@ -204,6 +204,29 @@ static void glitch_case(double v, double frac_of_sector, int straddle)
            erps_max, exc_max * 360.0 / 65536.0, hall_pattern_error_counter - err_before);
 }
 
+// Rotor at rest, one hall line chattering (vibration on a sector edge): a front every edge_ms,
+// alternating next pattern (in sequence) / current pattern (out of sequence). Reports the erps read
+// at the end of 1 s of chatter and 0.1 s after it stops.
+static void chatter_case(double edge_ms)
+{
+    world_start(0.0);
+    while (g_t < 0.1) pwm_period(0);
+    int s0 = g_sector, toggled = 0;
+    double next = g_t;
+    while (g_t < 1.1) {
+        if (g_t >= next) {
+            toggled = !toggled;
+            posif_irq((uint16_t)(uint64_t)(g_t * 1e6), sector_to_pattern[toggled ? (s0 + 1) % 6 : s0]);
+            next += edge_ms / 1000.0;
+        }
+        pwm_period(0);
+    }
+    unsigned during = pll_get_erps();
+    while (g_t < 1.2) pwm_period(0);
+    printf("  hall line chattering at rest, a front every %4.1f ms: erps reads %3u during, %u 0.1 s after\n",
+           edge_ms, during, pll_get_erps());
+}
+
 int main(void)
 {
     printf("== pll_sim: speed estimate 0.5 s after the rotor has stopped ==\n");
@@ -227,5 +250,9 @@ int main(void)
         for (int i = 0; i < 4; i++) glitch_case(200, fr[i], st);
         for (int i = 0; i < 4; i++) glitch_case(120, fr[i], st);
     }
+
+    printf("\n== pll_sim: a hall edge chattering with the rotor at rest ==\n");
+    double cp[] = { 1, 2, 4, 6, 8, 10 };
+    for (int i = 0; i < 6; i++) chatter_case(cp[i]);
     return 0;
 }

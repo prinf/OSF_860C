@@ -48,7 +48,17 @@ The build fails if an extracted block moves or changes shape.
 | E5 | Slowest cadence that still reads as pedalling, per wheel speed |
 | E6 | Wheel-speed reading: how long it lingers after the bike has stopped; pulling away after a stop longer than ~13 s (reads ~1 km/h for several seconds, odometer drops revolutions); a single noise pulse or missed magnet pulse at 25 km/h |
 | E7 | One PAS edge crossed forward-back-forward (A: once while pedalling; B: cranks rocking at rest; C: every edge while pedalling slowly; D: rocking across two edges). On `f53c619` the second crossing was timed as a full magnet period — a cadence spike, a phantom cadence. Since the 2026-10-06 fix A-C read clean (A covers re-crossings 2-7 ms after the edge, including one landing in the same SysTick ms as the next edge); D is a known residual, not fixed |
-| pll_sim | Fraction of stops after which the speed estimate stays latched non-zero, per deceleration rate (0 % since the 2026-10-06 fix); one glitch on a hall line — erps and angle excursion it causes, both when ISR0 sees it as one duplicate event (clean since the 2026-10-06 fix) and when an ISR0 run falls inside it (a known residual, not fixed) |
+| pll_sim | Fraction of stops after which the speed estimate stays latched non-zero, per deceleration rate (0 % since the 2026-10-06 fix); one glitch on a hall line — erps and angle excursion it causes, both when ISR0 sees it as one duplicate event (clean since the 2026-10-06 fix) and when an ISR0 run falls inside it (a known residual, not fixed); a hall edge chattering with the rotor at rest (phantom erps, finding N3 — not fixed) |
+
+## n1_cal (separate, `n1_cal/run.sh [runs_per_case]`)
+
+Finding N1 (2026-10-06, read-only investigation): the once-per-boot hall calibration
+armed during a launch. Extracts the real ISR0 hall block, `hall_calibrate()`, the PLL
+and the hall tables from `motor.c`, runs launch profiles (gear, acceleration, crawl,
+power-on while rolling, stop mid-calibration) on modelled rotor kinematics with the
+default table as the true hall positions, and reports the calibrated base-angle error,
+the published-angle ripple and cos(error) losses. Variants 1/2 are candidate arming
+rules (dt != 0; gate ~100 erps + 12 consecutive fronts), for comparison only.
 
 ## Run
 
