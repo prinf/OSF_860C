@@ -2990,6 +2990,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 				// enable cruise function depending on speed
 				ui8_riding_mode = CRUISE_MODE;
 			}
+			else {
+				// legal cruise needs pedalling: without this, a cruise already engaged kept driving after the pedals stopped
+				ui8_riding_mode = ui8_riding_mode_normal;
+			}
 		}
 		else {
 			ui8_riding_mode = ui8_riding_mode_normal;
