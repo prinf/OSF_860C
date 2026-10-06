@@ -692,6 +692,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     }
 	else if (!ui8_motor_enabled
 			&& (!ui8_brake_state)
+			// the errors that disable the motor above must also keep it disabled: else, latched while the rider
+			// pedals (app target still > 0), the motor was re-enabled and disabled on alternate loops
+			&& (!(ui8_m_system_state & (ERROR_MOTOR_BLOCKED | ERROR_BATTERY_OVERCURRENT | ERROR_THROTTLE | ERROR_FATAL)))
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
 			&& (ui8_adc_battery_current_target > 0U)) {
 		ui8_motor_enabled = 1;
