@@ -15,7 +15,9 @@ entry of 2026-10-04). Two programs; `make run` builds and runs both.
   modes (`set_motor_ramp()` … `apply_hybrid_assist()`, including
   `apply_smooth_start()`), and `calc_wheel_speed()` / `calc_cadence()`.
 - **`pll_sim`: the hall PLL of `motor.c`** (defines + `pll_init()`,
-  `pll_on_pwm_tick()`, `pll_on_hall_event()`, `pll_get_erps()`), extracted verbatim.
+  `pll_on_pwm_tick()`, `pll_on_hall_event()`, `pll_get_erps()`) and the hall-event
+  block of `CCU80_0_IRQHandler()` (duplicate drop, sequence check, timestamps)
+  and the hall tables, extracted verbatim.
 
 The build fails if an extracted block moves or changes shape.
 
@@ -27,10 +29,10 @@ The build fails if an extracted block moves or changes shape.
   range 265, boot idle 236).
 - PAS quadrature edges (80 per crank revolution) and wheel pulses, written into
   the same variables the PWM interrupt writes.
-- `pll_harness.c` re-types the ~10 lines of `CCU80_0_IRQHandler()` that turn a
-  hall edge into a `pll_on_hall_event()` call (`motor.c:705-734`) and the default
-  sector base angles; the rotor is pure kinematics (constant or exponential
-  deceleration), no electrical model.
+- `pll_harness.c` re-types the POSIF hall capture (timestamp + pattern + pending
+  flag) and the ISR0 lines around the extracted block (flag clear, sample copy);
+  the rotor is pure kinematics (constant or exponential deceleration, or steady
+  with one injected hall glitch), no electrical model.
 - E4 uses a crude motor speed (follows the chainring, reads 0 under 20 erps) and
   illustrative level factors; it shows the *shape* of the smooth-start ramp, not
   Ivan's amps.
@@ -45,8 +47,8 @@ The build fails if an extracted block moves or changes shape.
 | E4 | Hybrid mode: the smooth-start ramp re-arms on every coast; with assist-without-rotation a standing start gets full assist, then ~0, then the ramp |
 | E5 | Slowest cadence that still reads as pedalling, per wheel speed |
 | E6 | Wheel-speed reading: how long it lingers after the bike has stopped; pulling away after a stop longer than ~13 s (reads ~1 km/h for several seconds, odometer drops revolutions); a single noise pulse or missed magnet pulse at 25 km/h |
-| E7 | One PAS edge crossed forward-back-forward: the isolated reverse code is dropped by the debounce and the second forward crossing is timed as a full magnet period — a cadence spike while pedalling, a phantom cadence with the cranks only rocking |
-| pll_sim | Fraction of stops after which the speed estimate stays latched non-zero, per deceleration rate |
+| E7 | One PAS edge crossed forward-back-forward (A: once while pedalling; B: cranks rocking at rest; C: every edge while pedalling slowly; D: rocking across two edges). On `f53c619` the second crossing was timed as a full magnet period — a cadence spike, a phantom cadence. Since the 2026-10-06 fix A-C read clean (A covers re-crossings 2-7 ms after the edge, including one landing in the same SysTick ms as the next edge); D is a known residual, not fixed |
+| pll_sim | Fraction of stops after which the speed estimate stays latched non-zero, per deceleration rate (0 % since the 2026-10-06 fix); one glitch on a hall line — erps and angle excursion it causes, both when ISR0 sees it as one duplicate event (clean since the 2026-10-06 fix) and when an ISR0 run falls inside it (a known residual, not fixed) |
 
 ## Run
 

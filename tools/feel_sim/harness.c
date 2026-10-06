@@ -517,18 +517,23 @@ static void e7_same_edge(void) {
     printf("== E7: the reference PAS edge re-fires after an ignored reverse code ==\n");
     printf("(real SysTick cadence code + calc_cadence(); the single reverse is dropped by the 3-code debounce)\n");
     // A) steady pedalling, the reference edge dithers once
-    double gaps_ms[] = { 2, 3, 5, 12 };
+    // the re-crossing must come before the next real edge (9.4 ms at 80 rpm): a later one would need the
+    // next edge to be crossed back first (a second reverse code). The injection is skipped if the next edge
+    // came first; at 7 ms the re-fire usually lands in the same SysTick ms as the next real edge
+    double gaps_ms[] = { 2, 3, 5, 7 };
     for (unsigned g = 0; g < 4; g++) {
         world_reset();
         g_cadence = 80; g_speed_kmh = 22;
-        int armed = 0, t_inject = -1, lo = 255, hi = 0, bad_loops = 0;
+        int armed = 0, t_inject = -1, lo = 255, hi = 0, bad_loops = 0, edges_at_inject = 0, refired = 0;
         for (int ms = 0; ms < 6000; ms++) {
             int before = g_pas_edges;
             step_1ms();
             // after world_reset() the first forward edge (code 1) is the reference code
-            if (ms > 3000 && !armed && g_pas_edges != before && (g_pas_edges % 4) == 1) { armed = 1; t_inject = ms; }
+            if (ms > 3000 && !armed && g_pas_edges != before && (g_pas_edges % 4) == 1) { armed = 1; t_inject = ms; edges_at_inject = g_pas_edges; }
             if (armed && ms == t_inject + 1) ui32_cadence_last_ticks[4] = ui32_pwm_ticks;                     // reverse code
-            if (armed && ms == t_inject + 1 + (int)gaps_ms[g]) ui32_cadence_last_ticks[1] = ui32_pwm_ticks;   // same edge, forward again
+            if (armed && ms == t_inject + 1 + (int)gaps_ms[g] && g_pas_edges == edges_at_inject) {            // only before the next real edge
+                ui32_cadence_last_ticks[1] = ui32_pwm_ticks; refired = 1;                                    // same edge, forward again
+            }
             if (ms % 26 == 25) {
                 loop_26ms_sense();
                 if (armed && ms > t_inject && ms < t_inject + 400) {
@@ -538,8 +543,11 @@ static void e7_same_edge(void) {
                 }
             }
         }
-        printf("  A) true cadence 80 rpm, edge re-crossed %2.0f ms later: cadence reads %d..%d for %d control loop(s)\n",
-               gaps_ms[g], lo, hi, bad_loops);
+        if (refired)
+            printf("  A) true cadence 80 rpm, edge re-crossed %2.0f ms later: cadence reads %d..%d for %d control loop(s)\n",
+                   gaps_ms[g], lo, hi, bad_loops);
+        else
+            printf("  A) true cadence 80 rpm, edge re-crossed %2.0f ms later: not injected (the next real edge came first)\n", gaps_ms[g]);
     }
     // B) cranks not turning, rocking across one edge
     double periods_ms[] = { 40, 80, 150, 200 };
@@ -562,6 +570,55 @@ static void e7_same_edge(void) {
         }
         printf("  B) cranks stopped, rocking over one edge every %3d ms at %2.0f km/h: cadence non-zero in %3d %% of loops (reads %d rpm)\n",
                P, speeds[s], 100 * nonzero / loops, last);
+    }
+    // C) slow steady pedalling with EVERY edge dithered once (forward, back 1 ms later, forward again 2 ms
+    //    after that): the re-fires and isolated reverses must not move the period nor let the stop timeout fire
+    double cads[] = { 20, 40, 80 };
+    for (unsigned c = 0; c < 3; c++) {
+        world_reset();
+        g_cadence = cads[c]; g_speed_kmh = 4;
+        int last_edge_ms = -100, code = 0, loops = 0, off = 0, zero = 0, lo = 255, hi = 0;
+        for (int ms = 0; ms < 12000; ms++) {
+            int before = g_pas_edges;
+            step_1ms();
+            if (g_pas_edges != before) { last_edge_ms = ms; code = g_pas_edges % 4; }
+            else if (ms == last_edge_ms + 1) ui32_cadence_last_ticks[4] = ui32_pwm_ticks;      // back over the edge
+            else if (ms == last_edge_ms + 3) ui32_cadence_last_ticks[code] = ui32_pwm_ticks;   // forward over it again
+            if (ms % 26 != 25) continue;
+            loop_26ms_sense();
+            if (ms > 4000) {
+                loops++;
+                int r = ui8_pedal_cadence_RPM;
+                if (!r) zero++;
+                if (fabs(r - cads[c]) > 0.1 * cads[c]) off++;
+                if (r < lo) lo = r;
+                if (r > hi) hi = r;
+            }
+        }
+        printf("  C) true cadence %2.0f rpm, every edge dithered: reads %d..%d, off by >10%% in %d of %d loops, zero in %d\n",
+               cads[c], lo, hi, off, loops, zero);
+    }
+    // D) cranks stopped, rocking across TWO edges (~9 deg): forward 1, forward 2, back, back
+    for (unsigned p = 0; p < 4; p++) {
+        world_reset();
+        g_cadence = 0; g_speed_kmh = 0;
+        int P = (int)periods_ms[p] * 2, nonzero = 0, loops = 0, last = 0;
+        for (int ms = 0; ms < 12000; ms++) {
+            step_1ms();
+            if (ms > 8000) {
+                int ph = ms % P;
+                if (ph == 0)         ui32_cadence_last_ticks[1] = ui32_pwm_ticks;
+                if (ph == P / 4)     ui32_cadence_last_ticks[2] = ui32_pwm_ticks;
+                if (ph == P / 2)     ui32_cadence_last_ticks[4] = ui32_pwm_ticks;
+                if (ph == 3 * P / 4) ui32_cadence_last_ticks[4] = ui32_pwm_ticks;
+            }
+            if (ms % 26 == 25) {
+                loop_26ms_sense();
+                if (ms > 9500) { loops++; if (ui8_pedal_cadence_RPM) { nonzero++; last = ui8_pedal_cadence_RPM; } }
+            }
+        }
+        printf("  D) cranks stopped, rocking over TWO edges every %3d ms: cadence non-zero in %3d %% of loops (reads %d rpm)\n",
+               P, 100 * nonzero / loops, last);
     }
     printf("\n");
 }
