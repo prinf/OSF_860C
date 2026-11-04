@@ -63,7 +63,7 @@ static uint8_t ui8_riding_mode = OFF_MODE;
 uint8_t ui8_riding_mode_parameter = 0;
 static uint8_t ui8_walk_assist_parameter = 0;
 //static uint8_t ui8_cruise_parameter = 0;
-uint8_t ui8_motor_enabled = 1;
+volatile uint8_t ui8_motor_enabled = 1; // volatile: ISR1 clears it on a hard trip
 uint8_t ui8_assist_without_pedal_rotation_threshold = 0;
 static uint8_t ui8_assist_without_pedal_rotation_enabled = 0;
 static uint8_t ui8_lights_configuration = 0;
@@ -698,6 +698,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			// the errors that disable the motor above must also keep it disabled: else, latched while the rider
 			// pedals (app target still > 0), the motor was re-enabled and disabled on alternate loops
 			&& (!(ui8_m_system_state & (ERROR_MOTOR_BLOCKED | ERROR_BATTERY_OVERCURRENT | ERROR_THROTTLE | ERROR_FATAL)))
+			// an ISR1 hard trip landing after this pass folded the flags into the error state above disabled
+			// the motor without the error bit yet: read the latched trip flags here too
+			&& (!fault_phase_current_peak) && (!fault_idc_fast)
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
 			&& (ui8_adc_battery_current_target > 0U)) {
 		ui8_motor_enabled = 1;
