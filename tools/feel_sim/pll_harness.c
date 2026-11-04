@@ -62,6 +62,13 @@ uint16_t hall_cal_total_count;
 volatile uint32_t debug_us_2_fronts = 0, debug_angle_2_fronts = 0;
 static uint16_t ui16_prev_hall_ticks = 0;   // statics of CCU80_0_IRQHandler()
 static uint8_t ui8_prev_hall_pattern = 0;
+// motor_just_starting block (extracted, 2026-11-04): its globals and the GPIO hall read
+bool motor_just_starting = false;
+uint16_t ui16_g_duty_cycle = 0;
+uint8_t ui8_fw_hall_counter_offset = 0;
+static int g_sector;
+static uint8_t read_hall_pattern(void) { return sector_to_pattern[g_sector]; }
+static int g_unseed = -1;   // >= 0: put this stale pattern back after the block (models 0d5d7ba, no reseed)
 
 // POSIF0_0_IRQHandler(), RE-TYPED (motor.c): timestamp + pattern, then the pending flag
 static void posif_irq(uint16_t ticks_us, uint8_t pattern)
@@ -79,6 +86,8 @@ static void isr0_hall(void)
     bool hall_event_pending_local = hall_event_pending;
     if (hall_event_pending_local) hall_event_pending = false;
     hall_isr_sample_local.raw = hall_irq_sample.raw;
+#include "start_extract.inc"
+    if (g_unseed >= 0) { ui8_prev_hall_pattern = (uint8_t)g_unseed; g_unseed = -1; }
 #include "hall_isr_extract.inc"
     ui8_curr_hall_pattern = ui8_curr_hall_pattern_local;
     pll_on_pwm_tick();
@@ -97,7 +106,6 @@ static int sector_of(double th)
 }
 
 static double g_theta, g_t;
-static int g_sector;
 
 static void world_start(double phase0)
 {
@@ -114,6 +122,9 @@ static void world_start(double phase0)
     pll_init();
 }
 
+// optional per-edge hook, called after the edge's POSIF interrupt (slow_case: contact bounce)
+static void (*g_edge_hook)(uint16_t us, int from, int to) = 0;
+
 // rotor motion over one PWM period (sub-stepped for the edge time), then ISR0
 static void pwm_period(double v)
 {
@@ -122,11 +133,20 @@ static void pwm_period(double v)
         g_t += PWM_DT / 8;
         int s = sector_of(g_theta);
         if (s != g_sector) {
+            int from = g_sector;
             g_sector = s;
-            posif_irq((uint16_t)(uint64_t)(g_t * 1e6), sector_to_pattern[s]);
+            uint16_t us = (uint16_t)(uint64_t)(g_t * 1e6);
+            posif_irq(us, sector_to_pattern[s]);
+            if (g_edge_hook) g_edge_hook(us, from, s);
         }
     }
     isr0_hall();
+}
+
+// PLL angle minus true rotor angle, q16 of an electrical turn (wrap-safe)
+static double angle_err_q16(void)
+{
+    return (double)(int16_t)(pll_get_angle_q8_8() - (uint16_t)(fmod(g_theta, 1.0) * 65536.0));
 }
 
 // One stop: steady v0 erps for 0.4 s, then decelerate. mode 0 = constant decel
@@ -177,7 +197,7 @@ static void glitch_case(double v, double frac_of_sector, int straddle)
     double sum = 0; int cnt = 0;
     while (g_t < 0.32) {
         pwm_period(v);
-        double err = (double)(int16_t)(pll_get_angle_q8_8() - (uint16_t)(fmod(g_theta, 1.0) * 65536.0));
+        double err = angle_err_q16();
         sum += err; cnt++;
     }
     double err0 = sum / cnt;
@@ -196,7 +216,7 @@ static void glitch_case(double v, double frac_of_sector, int straddle)
     while (g_t < t_end) {
         pwm_period(v);
         unsigned e = pll_get_erps(); if (e > erps_max) erps_max = e;
-        double err = (double)(int16_t)(pll_get_angle_q8_8() - (uint16_t)(fmod(g_theta, 1.0) * 65536.0)) - err0;
+        double err = angle_err_q16() - err0;
         if (fabs(err) > fabs(exc_max)) exc_max = err;
     }
     printf("  %3.0f erps, %s %.0f%% into a sector: erps up to %3u, angle excursion %+5.1f deg, error counter +%u\n",
@@ -227,6 +247,82 @@ static void chatter_case(double edge_ms)
            edge_ms, during, pll_get_erps());
 }
 
+// Pre-flash pass 2026-11-04 (M-11 + M-15 at low erps): a rotor turning slowly for 3 s - speed
+// v erps with a pedal-frequency ripple of +-ripple (cadence ripple, 1.2 Hz), and optionally a
+// contact bounce on every real edge: the line toggles next/current/next within one PWM period
+// (three POSIF interrupts, ISR0 sees one event holding the final pattern), or (bounce 2) back to the
+// current pattern before an ISR0 run and to the next one only after it: ISR0 drops a duplicate event and
+// takes the edge one PWM period late, timestamped at the settle. Reports, after the
+// first 0.3 s: real edges, edges the ISR0 state failed to follow (the processed pattern differs
+// from the rotor's at the end of a PWM period for more than one period - a dropped edge), the
+// error counter (duplicate drops + sequence errors), the share of PWM periods with erps == 0, and
+// the erps range against the true speed.
+static int g_bounce, g_late;
+static long g_edges;
+static void bounce_hook(uint16_t us, int from, int to)
+{
+    if (g_bounce) {
+        posif_irq(us + 2, sector_to_pattern[from]);
+        if (g_bounce == 2) g_late = to;   // settles only after the next ISR0: ISR0 sees a duplicate, then the edge
+        else posif_irq(us + 4, sector_to_pattern[to]);
+    }
+    if (g_t > 0.3) g_edges++;
+}
+
+static void slow_case(double v, double ripple, int bounce)
+{
+    world_start(0.0);
+    long lost = 0, zero = 0, periods = 0; int behind = 0;
+    unsigned e_lo = 9999, e_hi = 0; unsigned err0 = 0;
+    g_bounce = bounce; g_late = -1; g_edges = 0; g_edge_hook = bounce_hook;
+    while (g_t < 3.3) {
+        if (g_late >= 0) { posif_irq((uint16_t)(uint64_t)(g_t * 1e6), sector_to_pattern[g_late]); g_late = -1; }
+        pwm_period(v * (1.0 + ripple * sin(2 * M_PI * 1.2 * g_t)));
+        if (g_t > 0.3) {
+            if (periods == 0) err0 = hall_pattern_error_counter;
+            periods++;
+            if (ui8_prev_hall_pattern != sector_to_pattern[g_sector]) { if (++behind == 2) lost++; } else behind = 0;
+            unsigned e = pll_get_erps();
+            if (e == 0) zero++;
+            if (e < e_lo) e_lo = e;
+            if (e > e_hi) e_hi = e;
+        }
+    }
+    printf("  %3.0f erps +-%2.0f%%%s: %5ld edges, %ld not followed, error counter +%u, erps 0 in %5.1f%% of periods, reads %u..%u\n",
+           v, 100 * ripple, bounce == 2 ? ", bounce past an ISR0 " : bounce ? ", every edge bouncing" : ",                    ", g_edges, lost,
+           hall_pattern_error_counter - err0, 100.0 * zero / periods, e_lo, e_hi);
+    g_edge_hook = 0;
+}
+
+// Pre-flash pass 2026-11-04, review finding 7 (M-15 + motor start): ui8_prev_hall_pattern is one
+// sector AHEAD of the rotor when the motor is enabled (a misread on a backward edge while PWM was
+// off), then the rotor turns forward at v erps. The real motor_just_starting block runs; reseed = 0
+// puts the stale pattern back after it (0d5d7ba). Reports whether the first real front is followed
+// and the worst PLL-minus-rotor angle in the first 150 ms.
+static void stale_start_case(double v, int reseed)
+{
+    world_start(0.0);
+    while (g_t < 0.05) pwm_period(0);       // rotor at rest, PWM off
+    int s0 = g_sector;
+    int stale = sector_to_pattern[(s0 + 1) % 6];
+    ui8_prev_hall_pattern = (uint8_t)stale;
+    motor_just_starting = true;
+    if (!reseed) g_unseed = stale;
+    double worst = 0, t0 = g_t, t_edge = -1; int dropped = -1;
+    while (g_t < t0 + 0.15) {
+        pwm_period(v);
+        if (t_edge < 0 && g_sector != s0) t_edge = g_t;
+        if (dropped < 0 && t_edge > 0 && g_t > t_edge + 2 * PWM_DT)
+            dropped = (ui8_curr_hall_pattern != sector_to_pattern[g_sector]);
+        double err = angle_err_q16() * 360.0 / 65536.0;
+        if (fabs(err) > fabs(worst)) worst = err;
+    }
+    int edge_ms = (int)((t_edge - t0) * 1000);
+    printf("  %3.0f erps, %s: first real front (%3d ms after enable) %s, worst PLL-minus-rotor angle %+6.1f deg\n",
+           v, reseed ? "reseeded at start (fix)" : "stale prev (0d5d7ba)   ", edge_ms,
+           dropped < 0 ? "not reached" : dropped ? "DROPPED as a duplicate" : "processed             ", worst);
+}
+
 int main(void)
 {
     printf("== pll_sim: speed estimate 0.5 s after the rotor has stopped ==\n");
@@ -254,5 +350,18 @@ int main(void)
     printf("\n== pll_sim: a hall edge chattering with the rotor at rest ==\n");
     double cp[] = { 1, 2, 4, 6, 8, 10 };
     for (int i = 0; i < 6; i++) chatter_case(cp[i]);
+
+    printf("\n== pll_sim: slow steady rotation (launch / walk / chain-lube ~30 erps), M-11 + M-15 ==\n");
+    printf("(the PLL reads 0 below 20 erps by design: RPM_LOW_SPEED 300 rpm; 50 ms hall timeout = 3.3 erps)\n");
+    double sv[] = { 5, 12, 25, 30, 40, 80 };
+    for (int b = 0; b < 3; b++)
+        for (int i = 0; i < 6; i++) slow_case(sv[i], 0.10, b);
+    slow_case(30, 0.30, 0);
+    slow_case(30, 0.30, 1);
+
+    printf("\n== pll_sim: stale previous pattern at motor enable (review finding 7, fixed 2026-11-04) ==\n");
+    double st[] = { 3, 10, 25 };
+    for (int r = 0; r < 2; r++)
+        for (int i = 0; i < 3; i++) stale_start_case(st[i], r);
     return 0;
 }

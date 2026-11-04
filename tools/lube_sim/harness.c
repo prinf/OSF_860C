@@ -41,7 +41,7 @@
 uint16_t ui16_motor_speed_erps = 0;
 volatile uint8_t ui8_brake_state = 0;
 uint8_t ui8_m_system_state = 0;
-uint8_t ui8_motor_enabled = 1;
+volatile uint8_t ui8_motor_enabled = 1;   // volatile like ebike_app.c (2026-11-04)
 static uint8_t ui8_riding_mode = OFF_MODE;
 static uint8_t ui8_pedal_cadence_RPM = 0;
 static uint8_t ui8_throttle_virtual = 0;

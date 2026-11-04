@@ -23,7 +23,7 @@ CFLAGS := -O1 -g -Wall -Wno-unused-variable -Wno-unused-but-set-variable \
 OUT := out
 INCS := torque_extract.inc modes_extract.inc speed_extract.inc
 
-all: feel_sim pll_sim
+all: feel_sim pll_sim limit_sim
 
 torque_extract.inc: $(REPO)/ebike_app.c Makefile
 	awk '/^unsigned int expou\(/{f=1} /^#else \/\/ NORMAL or KATANA logic/{f=0} f{print}' $< > $@
@@ -67,16 +67,44 @@ hall_tables_extract.inc: $(REPO)/motor.c Makefile
 	@[ $$(grep -c "^};\|^} hall_sample_t;" $@) -eq 4 ] || \
 	  (echo "ERROR: hall-table extraction from motor.c failed"; rm -f $@; exit 1)
 
-pll_sim: pll_harness.c pll_defines_extract.inc pll_extract.inc hall_isr_extract.inc hall_tables_extract.inc $(REPO)/motor.h
+pll_sim: pll_harness.c start_extract.inc pll_defines_extract.inc pll_extract.inc hall_isr_extract.inc hall_tables_extract.inc $(REPO)/motor.h
 	$(CC) $(CFLAGS) -o $@ pll_harness.c -lm
 
-run: feel_sim pll_sim
+# limit_sim (pre-flash pass 2026-11-04): get_battery_voltage() and the M-10 power-limit block of
+# communications_process_packages(), from the configured test to the E07 threshold and its brace
+voltage_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^void get_battery_voltage\(void\)/{f=1} f{print} f&&/^}/{exit}' $< > $@
+	@grep -q "ui16_battery_voltage_filtered_x1000 = ui16_adc_battery_voltage_filtered" $@ || \
+	  (echo "ERROR: get_battery_voltage() extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+limit_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^\t\tuint8_t ui8_power_limit_configured = /{f=1} f{print} f&&/ui8_adc_battery_overcurrent = ui8_adc_battery_current_max \+ ADC_10_BIT_BATTERY_EXTRACURRENT;/{g=1;next} g&&/^\t\t}/{exit}' $< > $@
+	@grep -q "ui16_battery_voltage_x1000_at_power_max + 1000U" $@ && [ $$(wc -l < $@) -lt 80 ] || \
+	  (echo "ERROR: power-limit block extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+# the motor enable / disable decision of ebike_control_motor() (enable gate, 95f9fb1 + 2026-11-04 trip flags)
+gate_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^    \/\/ check if the motor should be enabled or disabled/{f=1} /^\t\/\*  is not in 860C tsdz2 version/{f=0} f{print}' $< > $@
+	@grep -q "motor_enable_pwm();" $@ && grep -q "fault_idc_fast" $@ && [ $$(wc -l < $@) -lt 40 ] || \
+	  (echo "ERROR: enable-gate extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+# the motor_just_starting block of CCU80_0_IRQHandler() (PLL anchor at motor enable)
+start_extract.inc: $(REPO)/motor.c Makefile
+	awk '/^    if \(motor_just_starting\) \{/{f=1} f{print} f&&/^    \}/{exit}' $< > $@
+	@grep -q "pll_init();" $@ && [ $$(wc -l < $@) -lt 20 ] || \
+	  (echo "ERROR: motor_just_starting extraction from motor.c failed"; rm -f $@; exit 1)
+
+limit_sim: limit_harness.c voltage_extract.inc limit_extract.inc gate_extract.inc $(REPO)/common.c $(REPO)/main.h $(REPO)/ebike_app.h stubs/*.h
+	$(CC) $(CFLAGS) -o $@ limit_harness.c $(REPO)/common.c -lm
+
+run: feel_sim pll_sim limit_sim
 	@mkdir -p $(OUT)
 	./feel_sim $(OUT)
 	./pll_sim
+	./limit_sim
 
 clean:
-	rm -f feel_sim pll_sim *_extract.inc
+	rm -f feel_sim pll_sim limit_sim *_extract.inc
 	rm -rf $(OUT)
 
 .PHONY: all run clean

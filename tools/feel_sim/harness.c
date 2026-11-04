@@ -620,6 +620,38 @@ static void e7_same_edge(void) {
         printf("  D) cranks stopped, rocking over TWO edges every %3d ms: cadence non-zero in %3d %% of loops (reads %d rpm)\n",
                P, 100 * nonzero / loops, last);
     }
+    // E) pre-flash pass 2026-11-04: fast, uneven pedalling against a bouncy sensor - 60/40 edge spacing,
+    //    +-15 % cadence ripple twice per crank turn (the strokes), and a random 25 % of edges dithered
+    //    (back 1 ms after the edge, forward again 1 ms later, only while the next real edge is still ahead).
+    //    Must never read 0 (= assist cut mid-stroke) and must stay near the true cadence.
+    double fast[] = { 60, 90, 120, 140 };
+    srand(20261104);
+    for (unsigned c = 0; c < 4; c++) {
+        world_reset();
+        g_pas_uneven = 0.2; g_speed_kmh = 25;
+        int last_edge_ms = -100, code = 0, dither = 0, loops = 0, zero = 0, off = 0, lo = 255, hi = 0, dithered = 0;
+        for (int ms = 0; ms < 14000; ms++) {
+            g_cadence = fast[c] * (1.0 + 0.15 * sin(4.0 * M_PI * g_crank_rev));
+            int before = g_pas_edges;
+            step_1ms();
+            if (g_pas_edges != before) { last_edge_ms = ms; code = g_pas_edges % 4; dither = (rand() % 4) == 0; }
+            else if (dither && ms == last_edge_ms + 1) { ui32_cadence_last_ticks[4] = ui32_pwm_ticks; }
+            else if (dither && ms == last_edge_ms + 2) { ui32_cadence_last_ticks[code] = ui32_pwm_ticks; dithered++; dither = 0; }
+            if (ms % 26 != 25) continue;
+            loop_26ms_sense();
+            if (ms > 6000) {
+                loops++;
+                int r = ui8_pedal_cadence_RPM;
+                if (!r) zero++;
+                if (r < 0.75 * fast[c] || r > 1.25 * fast[c]) off++;
+                if (r < lo) lo = r;
+                if (r > hi) hi = r;
+            }
+        }
+        printf("  E) cadence %3.0f rpm +-15%%, 60/40 edges, %4d dithered edges: reads %3d..%3d, outside +-25%% in %d of %d loops, zero in %d\n",
+               fast[c], dithered, lo, hi, off, loops, zero);
+    }
+    g_pas_uneven = 0;
     printf("\n");
 }
 
