@@ -698,6 +698,7 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         ui16_g_duty_cycle = 0;
         ui8_fw_hall_counter_offset = 0; // field weakening        
         ui8_curr_hall_pattern_local = read_hall_pattern();
+        ui8_prev_hall_pattern = ui8_curr_hall_pattern_local; // the PLL is anchored on this pattern: else a stale one can drop the first real front as a duplicate
         ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
         ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
         ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
