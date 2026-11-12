@@ -95,7 +95,13 @@ start_extract.inc: $(REPO)/motor.c Makefile
 	@grep -q "pll_init();" $@ && [ $$(wc -l < $@) -lt 20 ] || \
 	  (echo "ERROR: motor_just_starting extraction from motor.c failed"; rm -f $@; exit 1)
 
-limit_sim: limit_harness.c voltage_extract.inc limit_extract.inc gate_extract.inc $(REPO)/common.c $(REPO)/main.h $(REPO)/ebike_app.h stubs/*.h
+# bounded recovery of the soft E07 (2026-11-12): throttle_input_active() .. e07_soft_recovery() of ebike_app.c
+recovery_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^static uint8_t throttle_input_active\(void\)$$/{f=1} f{print} f&&/^}/{n++} n==2{exit}' $< > $@
+	@grep -q "^static void e07_soft_recovery(void)" $@ && grep -q "E07_SOFT_CLEARS_MAX" $@ && [ $$(wc -l < $@) -lt 45 ] || \
+	  (echo "ERROR: e07_soft_recovery() extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+limit_sim: limit_harness.c voltage_extract.inc limit_extract.inc gate_extract.inc e07_extract.inc recovery_extract.inc $(REPO)/common.c $(REPO)/main.h $(REPO)/ebike_app.h stubs/*.h
 	$(CC) $(CFLAGS) -o $@ limit_harness.c $(REPO)/common.c -lm
 
 # slip_sim (2026-11-12, E07 on wheel slip -> regrip): a q-axis electrical + drivetrain plant

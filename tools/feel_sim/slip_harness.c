@@ -57,6 +57,7 @@
 uint8_t ui8_adc_battery_overcurrent = (uint8_t)(ADC_10_BIT_BATTERY_CURRENT_MAX + ADC_10_BIT_BATTERY_EXTRACURRENT);
 static uint8_t ui8_battery_overcurrent_delay = 2;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
+static uint8_t ui8_e07_soft_latched = 0;          // set by the extracted latch; the recovery itself is limit_sim's
 uint8_t ui8_m_system_state = 0;
 volatile uint8_t ui8_motor_enabled = 1;
 static uint8_t ui8_assist_level_flag = 1;

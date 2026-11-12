@@ -74,6 +74,10 @@ uint8_t ui8_error_battery_overcurrent = 0;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
 static uint8_t ui8_battery_overcurrent_delay = 2;
 uint8_t ui8_adc_battery_overcurrent = (uint8_t)(ADC_10_BIT_BATTERY_CURRENT_MAX + ADC_10_BIT_BATTERY_EXTRACURRENT);
+static uint8_t ui8_e07_soft_latched = 0;   // E07 was set by the filtered-current latch (see e07_soft_recovery())
+static uint8_t ui8_e07_soft_rest_ticks = 0; // consecutive 25 ms passes of full rest while soft-latched
+static uint8_t ui8_e07_soft_clears = 0;     // soft E07 clears since power-on
+static uint8_t ui8_cruise_armed = 0;       // rx cruise-enabled bit, kept for e07_soft_recovery()
 static uint16_t ui16_adc_voltage_shutdown = 0;
 static uint8_t ui8_voltage_shutdown_flag = 0;
 
@@ -447,6 +451,44 @@ void ebike_app_controller(void) // is called every 25ms by main()
 }
 
 
+// any throttle input: virtual (rx[11]) or the mapped ADC pot when it is the optional ADC function
+// (ui8_throttle_assist_latched is a strict, one-cycle-late subset)
+static uint8_t throttle_input_active(void)
+{
+	return ui8_throttle_virtual
+		|| ((ui8_optional_ADC_function == THROTTLE_CONTROL) && ui8_throttle_adc_in);
+}
+
+// Bounded recovery of the SOFT E07 (2026-11-12; rationale and limits at E07_SOFT_* in main.h). Only the
+// filtered-current latch clears, never the ISR hard trips. The rest conditions overlap on purpose:
+// several inputs already feed ui8_adc_battery_current_target, they are checked raw as a second layer,
+// and cruise / test / calibration are listed because they set a target without a fresh rider input.
+// After a clear the motor restarts only through the normal enable gate, which needs target > 0.
+static void e07_soft_recovery(void)
+{
+	if (ui8_e07_soft_latched
+			&& (!fault_phase_current_peak) && (!fault_idc_fast)
+			&& (ui8_e07_soft_clears < E07_SOFT_CLEARS_MAX)
+			&& (!ui8_motor_enabled)
+			&& (ui8_adc_battery_current_filtered <= E07_SOFT_CLEAR_CURRENT_MAX_ADC)
+			&& (!throttle_input_active())
+			&& (ui8_pedal_cadence_RPM == 0U)
+			&& (ui16_adc_pedal_torque_delta == 0U)
+			&& (ui8_adc_battery_current_target == 0U)
+			&& (!ui8_cruise_armed)
+			&& (ui8_test_mode_flag == NORMAL_RUNNING_MODE)
+			&& (ui8_riding_mode != MOTOR_CALIBRATION_MODE)) {
+		if (++ui8_e07_soft_rest_ticks >= E07_SOFT_CLEAR_REST_TICKS) {
+			ui8_m_system_state &= ~ERROR_BATTERY_OVERCURRENT;
+			ui8_error_battery_overcurrent_counter = 0;
+			ui8_e07_soft_latched = 0;
+			ui8_e07_soft_clears++;
+		}
+	} else {
+		ui8_e07_soft_rest_ticks = 0;
+	}
+}
+
 static void ebike_control_motor(void) // is called every 25ms by ebike_app_controller()
 {
     // reset control variables (safety)
@@ -606,11 +648,13 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		}
 		if (ui8_error_battery_overcurrent_counter >= ui8_battery_overcurrent_delay) {
 			//ui8_m_system_state |= ui8_error_battery_overcurrent;
-			ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ; 
+			ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ;
+			ui8_e07_soft_latched = 1;   // this path (only) may be cleared by e07_soft_recovery()
 		}
 	}
 	// added by mstrens to use also checks done in motor.c (in ISR) that are only to protect controller (does not take care of user parameter in congig or 860c setup)
 	if (fault_phase_current_peak || fault_idc_fast) ui8_m_system_state |= ERROR_BATTERY_OVERCURRENT ;
+	e07_soft_recovery();
 
 	// for debug
 	// calculate an average in mA (to find parameters giving lowest current)
@@ -1329,14 +1373,9 @@ static void apply_chain_lube(void)
 // unlocks — request dropped, walk bit rising — live in chain_lube_frame_update())
 static uint8_t chain_lube_blocked(void)
 {
-	// any throttle input: virtual (rx[11]) or the mapped ADC pot when it is the optional
-	// ADC function (ui8_throttle_assist_latched is a strict, one-cycle-late subset)
-	uint8_t ui8_throttle_input = ui8_throttle_virtual
-		|| ((ui8_optional_ADC_function == THROTTLE_CONTROL) && ui8_throttle_adc_in);
-
 	return ui8_brake_state
 		|| ui8_pedal_cadence_RPM
-		|| ui8_throttle_input
+		|| throttle_input_active()
 		|| (ui16_wheel_speed_x10 >= WALK_ASSIST_THRESHOLD_SPEED_X10)
 		|| ui8_m_system_state
 		|| (!ui8_motor_enabled)
@@ -2913,6 +2952,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_assist_level_flag = (ui8_temp & 4) >> 2;
 		// cruise enabled
 		uint8_t ui8_cruise_enabled = (ui8_temp & 8) >> 3;
+		ui8_cruise_armed = ui8_cruise_enabled;
 		// startup assist
 		ui8_startup_assist_flag = (ui8_temp & 16) >> 4;
 		// throttle enabled

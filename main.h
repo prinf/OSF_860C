@@ -477,6 +477,15 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #define BATTERY_CURRENT_OVERSHOOT_CUT_ADC       25   // 4.0 A on the raw sample (0.16 A per step)
 #define BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC   12   // 1.9 A on the 64-sample average
 
+// Bounded recovery of the soft E07 (2026-11-12, same task; Ivan power-cycled after each overcurrent on a
+// snow ride; e07_soft_recovery() in ebike_app.c): only the filtered-current latch clears, after
+// E07_SOFT_CLEAR_REST_TICKS consecutive passes of full rest (PWM off, current ~0, no throttle / cadence /
+// pedal torque / assist request, cruise not armed, normal running mode), at most E07_SOFT_CLEARS_MAX
+// times per power-on. The ISR hard trips (fault_phase_current_peak, fault_idc_fast) never clear.
+#define E07_SOFT_CLEAR_REST_TICKS          120   // 3 s of 25 ms passes
+#define E07_SOFT_CLEARS_MAX                  3   // the 4th E07 of a power-on latches until power-off
+#define E07_SOFT_CLEAR_CURRENT_MAX_ADC       3   // 0.48 A: "no current" with room for an idle offset
+
 // UI v2 stress index (tx[26]): stress% = 100 * |Iq| / I_allowed(erps).
 // Mechanical-load estimate for the drivetrain internals (nylon gear, clutch): gear-tooth
 // load ~ shaft torque ~ phase current, and low-RPM/stall is the worst case (I_phase >>
