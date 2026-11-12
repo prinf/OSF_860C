@@ -42,9 +42,13 @@
 static uint16_t sim_torque_adc10 = 236;   // torque sensor, 10-bit counts
 static uint16_t sim_voltage_adc10 = 552;  // 48.0 V / 87 mV
 static uint8_t  sim_brake = 0;
+static uint16_t sim_idc_adc12 = 0;        // battery-current shunt, 12-bit counts (0.04 A) — slip_sim
+static uint16_t sim_throttle_adc12 = 0;   // throttle pot, 12-bit counts — slip_sim
 uint32_t sim_adc_result(int grp, int reg) {
     if (grp == vadc_0_group_0_HW && reg == VADC_TORQUE_RESULT_REG) return (uint32_t)sim_torque_adc10 << 2;
     if (grp == vadc_0_group_1_HW && reg == VADC_VDC_RESULT_REG)    return (uint32_t)sim_voltage_adc10 << 2;
+    if (grp == vadc_0_group_0_HW && reg == VADC_I4_RESULT_REG)     return sim_idc_adc12;
+    if (grp == vadc_0_group_1_HW && reg == VADC_POT_RESULT_REG)    return sim_throttle_adc12;
     return 0;
 }
 uint32_t sim_gpio_input(int port, int pin) { (void)port; (void)pin; return sim_brake ? 0 : 1; }
@@ -54,6 +58,7 @@ unsigned SEGGER_RTT_WriteNoLock(unsigned i, const void *b, unsigned n) { (void)i
 // firmware globals owned by motor.c in the real build
 // ---------------------------------------------------------------------------
 volatile uint8_t ui8_adc_battery_current_filtered = 0;
+uint32_t ui32_adc_battery_current_15b = 0;   // latest raw sample (motor.c); the overshoot cutback reads it
 volatile int32_t i32_id_sum = 0, i32_iq_sum = 0;
 volatile uint8_t ui8_id_iq_counter = 0;
 volatile int32_t debug_id = 0, debug_iq = 0;
@@ -655,6 +660,7 @@ static void e7_same_edge(void) {
     printf("\n");
 }
 
+#ifndef FEEL_SIM_NO_MAIN   // slip_harness.c includes this file for its world and extracts
 int main(int argc, char **argv) {
     const char *outdir = (argc > 1) ? argv[1] : "out";
     e1_duty_residual();
@@ -667,3 +673,4 @@ int main(int argc, char **argv) {
     e7_same_edge();
     return 0;
 }
+#endif

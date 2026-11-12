@@ -44,6 +44,8 @@
 // motor.c is not compiled on the host)
 // ---------------------------------------------------------------------------
 volatile uint8_t ui8_adc_battery_current_filtered = 0;
+uint8_t ui8_adc_battery_current_max = 143;     // ebike_app.c; read by the systick.c overshoot cutback (2026-11-12)
+uint32_t ui32_adc_battery_current_15b = 0;      // motor.c raw sample; 0 = the cutback never acts in this sim
 volatile int32_t i32_id_sum = 0;
 volatile int32_t i32_iq_sum = 0;
 volatile uint8_t ui8_id_iq_counter = 0;

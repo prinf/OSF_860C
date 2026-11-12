@@ -6,7 +6,8 @@
 #   - systick.c and common.c are compiled whole against stub hardware headers:
 #     SysTick_Handler() (cadence + wheel timeouts, torque ADC filter),
 #     update_duty_cycle(), filter(), map_ui16()/map_ui8().
-#   - three blocks of ebike_app.c are extracted verbatim at build time:
+#   - blocks of ebike_app.c are extracted verbatim at build time (feel_sim; limit_sim and
+#     slip_sim extract more, see their rules below):
 #     the torque chain (expo .. get_pedal_torque, Spider v3 path), the assist
 #     modes (set_motor_ramp .. apply_hybrid_assist) and calc_wheel_speed() /
 #     calc_cadence().
@@ -23,7 +24,7 @@ CFLAGS := -O1 -g -Wall -Wno-unused-variable -Wno-unused-but-set-variable \
 OUT := out
 INCS := torque_extract.inc modes_extract.inc speed_extract.inc
 
-all: feel_sim pll_sim limit_sim
+all: feel_sim pll_sim limit_sim slip_sim
 
 torque_extract.inc: $(REPO)/ebike_app.c Makefile
 	awk '/^unsigned int expou\(/{f=1} /^#else \/\/ NORMAL or KATANA logic/{f=0} f{print}' $< > $@
@@ -97,14 +98,55 @@ start_extract.inc: $(REPO)/motor.c Makefile
 limit_sim: limit_harness.c voltage_extract.inc limit_extract.inc gate_extract.inc $(REPO)/common.c $(REPO)/main.h $(REPO)/ebike_app.h stubs/*.h
 	$(CC) $(CFLAGS) -o $@ limit_harness.c $(REPO)/common.c -lm
 
-run: feel_sim pll_sim limit_sim
+# slip_sim (2026-11-12, E07 on wheel slip -> regrip): a q-axis electrical + drivetrain plant
+# under the real duty controller (systick.c whole, via harness.c), the real 64-sample battery
+# current average and the Idc fast trip (motor.c, CCU80_1 ISR), and the real 25 ms app pieces below
+throttle_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^static void apply_throttle\(void\)$$/{f=1} f{print} f&&/^}/{exit}' $< > $@
+	@grep -q "ui8_adc_battery_current_target_throttle" $@ && [ $$(wc -l < $@) -lt 90 ] || \
+	  (echo "ERROR: apply_throttle() extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+speedlimit_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^static void apply_speed_limit\(void\)$$/{f=1} f{print} f&&/^}/{exit}' $< > $@
+	@grep -q "speed_limit_high" $@ && [ $$(wc -l < $@) -lt 30 ] || \
+	  (echo "ERROR: apply_speed_limit() extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+# ebike_control_motor(): the filtered E07 latch + trip-flag fold, then the safety reset / clamp
+# block that hands the targets to the 1 kHz controller
+e07_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^\tif \(ui8_battery_overcurrent_delay > 0\) \{/{f=1} f{print} f&&/fault_idc_fast\) ui8_m_system_state \|= ERROR_BATTERY_OVERCURRENT/{exit}' $< > $@
+	@grep -q "ui8_error_battery_overcurrent_counter >= ui8_battery_overcurrent_delay" $@ && [ $$(wc -l < $@) -lt 20 ] || \
+	  (echo "ERROR: E07 latch extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+ctrl_extract.inc: $(REPO)/ebike_app.c Makefile
+	awk '/^    \/\/ reset control parameters if\.\.\. \(safety\)/{f=1} f{print} f&&/^\t}$$/{exit}' $< > $@
+	@grep -q "ui8_controller_duty_cycle_target = ui8_duty_cycle_target;" $@ && [ $$(wc -l < $@) -lt 70 ] || \
+	  (echo "ERROR: control hand-over extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+# battery current (motor.c, CCU80_1 ISR): 64-sample moving average, the filtered ADC10 value, the Idc fast trip
+idc_extract.inc: $(REPO)/motor.c Makefile
+	awk '/^static __attribute__\(\(always_inline\)\) uint32_t update_moving_average/{f=1} f{print} f&&/^}/{exit}' $< > $@
+	@echo 'static void isr0_battery_current(void) {' >> $@
+	awk '/^    uint32_t ui32_temp_adc_battery_current_15b = /{f=1} f{print} f&&/ui8_adc_battery_current_filtered = ui32_adc_battery_current_15b_moving_average/{exit}' $< >> $@
+	awk '/^    #ifndef DISABLE_IDC_FAST_PROTECTION/{f=1} f{print} f&&/^    #endif/{exit}' $< >> $@
+	@echo '}' >> $@
+	@grep -q "return (battery_current_moving_avg_sum + 32) >> 6;" $@ && grep -q "ui32_adc_battery_current_15b > IDC_FAST_TRIP" $@ && \
+	  [ $$(wc -l < $@) -lt 40 ] || (echo "ERROR: battery-current extraction from motor.c failed"; rm -f $@; exit 1)
+
+SLIP_INCS := throttle_extract.inc speedlimit_extract.inc e07_extract.inc ctrl_extract.inc idc_extract.inc
+
+slip_sim: slip_harness.c harness.c $(INCS) $(SLIP_INCS) $(REPO)/systick.c $(REPO)/common.c $(REPO)/main.h $(REPO)/systick.h stubs/*.h
+	$(CC) $(CFLAGS) -o $@ slip_harness.c $(REPO)/systick.c $(REPO)/common.c -lm
+
+run: feel_sim pll_sim limit_sim slip_sim
 	@mkdir -p $(OUT)
 	./feel_sim $(OUT)
 	./pll_sim
 	./limit_sim
+	./slip_sim
 
 clean:
-	rm -f feel_sim pll_sim limit_sim *_extract.inc
+	rm -f feel_sim pll_sim limit_sim slip_sim *_extract.inc
 	rm -rf $(OUT)
 
 .PHONY: all run clean
