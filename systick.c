@@ -711,7 +711,7 @@ static uint16_t t_motor_rms_persist = 0;
 static uint16_t t_idc_slow_persist = 0;
 // Timer anti ramp up (avoid ramp up when soft error occured for some ms)
 static uint16_t t_ramp_up_delay = 0; // compteur en ticks de SysTick (1 tick = 1 ms par exemple)
-static bool duty_limit_active = false;
+static bool duty_limit_active = false; // the battery-current overshoot cutback is a separate layer in update_duty_cycle()
 static bool fault_phase_rms = false;
 static bool fault_motor_rms = false;
 static bool fault_Idc_slow = false;
@@ -804,6 +804,13 @@ uint16_t ui16_controller_duty_cycle_ramp_down_step= 0;
 uint16_t ui16_fw_hall_counter_offset = 0;
 
 uint32_t debug_duty_limit_active_cnt = 0;
+uint32_t debug_overshoot_cut_cnt = 0;   // ms the overshoot cutback acted (debugger / host sim only)
+// Cap the overshoot cutback measures against: follows a cap rise at once, a cap drop by one ADC10 step
+// (0.16 A) per ms, slower than the normal ramp-down brings the current down. So a deliberate cap drop
+// under load (street toggle, watt-limit change) keeps today's ramp onto the new cap instead of a 1/8
+// cut that overshoots far below it (code review 2026-11-12); on a regrip the cap is steady and this is
+// the cap itself.
+static uint8_t ui8_overshoot_ref_cap = 0;
 
 void update_duty_cycle(void){
     // update ramp steps when they change
@@ -828,8 +835,26 @@ void update_duty_cycle(void){
         ui16_g_duty_cycle -= ui16_g_duty_cycle >> 3 ; // reduce duty_cycle by 1/8
         debug_duty_limit_active_cnt++;
         return;
-    }     
-    
+    }
+
+    // Overshoot cutback (2026-11-12, E07 on wheel slip -> regrip; sizing at BATTERY_CURRENT_OVERSHOOT_*
+    // in main.h): on a regrip the rotor is dragged back to ground speed while the duty is still high and
+    // the current rises faster than the fixed-step ramp-down below can follow, past the recoverable layer
+    // above, to an E07 latch. While the raw sample AND the 64-sample average are over their lines above
+    // the battery CAP, take 1/8 of the duty off each ms; the normal ramp-down then runs too (the current
+    // is above every target, which never exceeds the cap). The raw sample makes it fast enough, the
+    // average keeps a lone noisy sample from cutting. Reference = the cap, not the target, so a throttle
+    // release or pedal stop keeps today's ramp-down. No ramp-up block, no latch, no error.
+    if (ui8_adc_battery_current_max >= ui8_overshoot_ref_cap) ui8_overshoot_ref_cap = ui8_adc_battery_current_max;
+    else ui8_overshoot_ref_cap--;
+    if (((uint16_t)(ui32_adc_battery_current_15b >> 5)
+                > ((uint16_t) ui8_overshoot_ref_cap + BATTERY_CURRENT_OVERSHOOT_CUT_ADC))
+            && ((uint16_t) ui8_adc_battery_current_filtered
+                > ((uint16_t) ui8_overshoot_ref_cap + BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC))) {
+        ui16_g_duty_cycle -= ui16_g_duty_cycle >> 3;
+        debug_overshoot_cut_cnt++;
+    }
+
     if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))                     // requested duty cycle is lower than actual
             || (ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered)  // requested current is lower than actual
             || (ui16_adc_motor_phase_current >  ui16_adc_motor_phase_current_max)               // motor phase is to high

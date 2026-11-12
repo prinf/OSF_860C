@@ -463,6 +463,20 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 
 #define RAMP_UP_DELAY_TICKS 2000  // 2000 ms Timer anti ramp up (avoid ramp up when soft error occured for some ms)
 
+// Battery-current overshoot cutback (2026-11-12; source: ebike-docs active/motor/tasks.md "E07 on wheel
+// slip -> regrip", Ivan's snow ride; sized in tools/feel_sim slip_sim, host sim only, not bench-tested).
+// update_duty_cycle() takes 1/8 of the duty off every ms the latest raw battery-current sample is more
+// than CUT above the battery cap (ui8_adc_battery_current_max, a cap drop followed at 0.16 A/ms) AND the
+// 64-sample average more than CONFIRM above it. A layer between the cap and E07 (average > cap + 8 A,
+// ADC_10_BIT_BATTERY_EXTRACURRENT, for 1-5 passes of ~26 ms). slip_sim, +-0.3 A shunt noise, pack
+// 0.15 ohm: over the swept regrips (30-200 ms linear drag-down, 5-25 km/h) the average peaks at cap
+// + 4.8 A (23 A cap) / + 5.8 A (10 A cap); the code review found up to + 7.4 A at the 10 A cap with
+// +-1 A noise and less headroom on a stiffer pack, and friction-limited regrips faster than ~5-8 A/ms
+// still reach the 38.9 A raw trip in a few cases. Ordinary rides: average <= cap + ~2.4 A, no cut with
+// up to +-3 A per-sample noise (1000 seeds; at +-4 A ~4 % of seeds give one cut). Changes no existing limit.
+#define BATTERY_CURRENT_OVERSHOOT_CUT_ADC       25   // 4.0 A on the raw sample (0.16 A per step)
+#define BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC   12   // 1.9 A on the 64-sample average
+
 // UI v2 stress index (tx[26]): stress% = 100 * |Iq| / I_allowed(erps).
 // Mechanical-load estimate for the drivetrain internals (nylon gear, clutch): gear-tooth
 // load ~ shaft torque ~ phase current, and low-RPM/stall is the worst case (I_phase >>

@@ -45,6 +45,9 @@ extern uint16_t ui16_adc_coaster_brake_threshold;
 // ADC motor phase current max
 extern volatile uint16_t ui16_adc_motor_phase_current_max;
 
+// battery current cap (ADC10 steps): min(configured amps, watt limit); the overshoot cutback in systick.c reads it
+extern uint8_t ui8_adc_battery_current_max;
+
 // Motor enabled
 extern volatile uint8_t ui8_motor_enabled;
 

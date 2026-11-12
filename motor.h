@@ -23,6 +23,7 @@
 
 // power variables
 extern volatile uint8_t ui8_adc_battery_current_filtered;
+extern uint32_t ui32_adc_battery_current_15b;   // latest raw sample, 15-bit (>> 5 = ADC10 steps of 0.16 A)
 extern volatile uint16_t ui16_hall_counter_total;    
 extern volatile uint16_t ui16_hall_calib_cnt[6];
 extern uint8_t ui8_hall_ref_angles[8];  // was 6 in tsdz2
