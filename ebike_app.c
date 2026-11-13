@@ -3058,8 +3058,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_tx_buffer[8] |= ((ui8_voltage_shutdown_flag & 1) << 6);
 		// ui8_tx_buffer[8] |= ((available & 1) << 7);
 
-		// throttle value from ADC
-		ui8_tx_buffer[9] = (uint8_t)(ui16_adc_throttle >> 2);
+		// raw P2.5 ADC (the throttle pin; the sensor in temperature mode), read here so it is live in every
+		// state. Same register and scaling as apply_throttle()'s read, which keeps its own gated copy
+		// ui16_adc_throttle - change both together
+		ui8_tx_buffer[9] = (uint8_t)((XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_POT_RESULT_REG ) & 0x0FFF) >> 4);
 		// adjusted throttle value or temperature limit depending on user setup
 		if (ui8_optional_ADC_function == TEMPERATURE_CONTROL) {
 			// temperature value
