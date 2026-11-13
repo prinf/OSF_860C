@@ -1598,12 +1598,12 @@ static void apply_throttle(void)
     // changed by mstrens to take care of infineon init
 	ui16_adc_throttle = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_POT_RESULT_REG ) & 0x0FFF) >> 2; // throttle gr1 ch7 result 7  in bg  p2.5
     if (ui8_throttle_feature_enabled) {
-		// map adc value from 0 to 255
-		ui8_throttle_adc_in = map_ui8((uint8_t)(ui16_adc_throttle >> 2),
-            ui8_throttle_min,
-            ui8_throttle_max,
-            (uint8_t) 0,
-            (uint8_t) 255);
+		// map adc value from 0 to 255. min >= max is not a throttle calibration (e.g. 0 / 0 left from "unused"
+		// while the display menu switches the pin to throttle): map_ui8 would give 255 for any reading above
+		// min, full throttle with the lever at rest. Treat it as no ADC throttle (2026-11-13)
+		ui8_throttle_adc_in = (ui8_throttle_min < ui8_throttle_max)
+			? map_ui8((uint8_t)(ui16_adc_throttle >> 2), ui8_throttle_min, ui8_throttle_max, (uint8_t) 0, (uint8_t) 255)
+			: 0;
 			
 		// set throttle assist, virtual or adc
 		if (ui8_throttle_virtual) {
