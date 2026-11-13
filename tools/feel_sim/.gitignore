@@ -4,3 +4,4 @@ pll_sim
 out/
 limit_sim
 slip_sim
+thr_guard

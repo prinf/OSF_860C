@@ -24,7 +24,7 @@ CFLAGS := -O1 -g -Wall -Wno-unused-variable -Wno-unused-but-set-variable \
 OUT := out
 INCS := torque_extract.inc modes_extract.inc speed_extract.inc
 
-all: feel_sim pll_sim limit_sim slip_sim
+all: feel_sim pll_sim limit_sim slip_sim thr_guard
 
 torque_extract.inc: $(REPO)/ebike_app.c Makefile
 	awk '/^unsigned int expou\(/{f=1} /^#else \/\/ NORMAL or KATANA logic/{f=0} f{print}' $< > $@
@@ -103,7 +103,7 @@ limit_sim: limit_harness.c voltage_extract.inc limit_extract.inc gate_extract.in
 # current average and the Idc fast trip (motor.c, CCU80_1 ISR), and the real 25 ms app pieces below
 throttle_extract.inc: $(REPO)/ebike_app.c Makefile
 	awk '/^static void apply_throttle\(void\)$$/{f=1} f{print} f&&/^}/{exit}' $< > $@
-	@grep -q "ui8_adc_battery_current_target_throttle" $@ && [ $$(wc -l < $@) -lt 90 ] || \
+	@grep -q "ui8_adc_battery_current_target_throttle" $@ && [ $$(wc -l < $@) -lt 110 ] || \
 	  (echo "ERROR: apply_throttle() extraction from ebike_app.c failed"; rm -f $@; exit 1)
 
 speedlimit_extract.inc: $(REPO)/ebike_app.c Makefile
@@ -138,15 +138,20 @@ SLIP_INCS := throttle_extract.inc speedlimit_extract.inc e07_extract.inc ctrl_ex
 slip_sim: slip_harness.c harness.c $(INCS) $(SLIP_INCS) $(REPO)/systick.c $(REPO)/common.c $(REPO)/main.h $(REPO)/systick.h stubs/*.h
 	$(CC) $(CFLAGS) -o $@ slip_harness.c $(REPO)/systick.c $(REPO)/common.c -lm
 
-run: feel_sim pll_sim limit_sim slip_sim
+# thr_guard (2026-11-13): the throttle min >= max guard in apply_throttle(), on slip_sim's world
+thr_guard: thr_guard.c slip_harness.c harness.c $(INCS) $(SLIP_INCS) $(REPO)/systick.c $(REPO)/common.c $(REPO)/main.h $(REPO)/systick.h stubs/*.h
+	$(CC) $(CFLAGS) -Wno-unused-function -o $@ thr_guard.c $(REPO)/systick.c $(REPO)/common.c -lm
+
+run: feel_sim pll_sim limit_sim slip_sim thr_guard
 	@mkdir -p $(OUT)
 	./feel_sim $(OUT)
 	./pll_sim
 	./limit_sim
 	./slip_sim
+	./thr_guard
 
 clean:
-	rm -f feel_sim pll_sim limit_sim slip_sim *_extract.inc
+	rm -f feel_sim pll_sim limit_sim slip_sim thr_guard *_extract.inc
 	rm -rf $(OUT)
 
 .PHONY: all run clean

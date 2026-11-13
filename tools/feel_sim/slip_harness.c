@@ -426,6 +426,7 @@ static void cap_drop(const char *outdir) {
 
 static void slip_sweep(const char *outdir);
 
+#ifndef SLIP_SIM_NO_MAIN   // thr_guard.c includes this file for its world and extracts
 int main(int argc, char **argv) {
     const char *outdir = (argc > 1) ? argv[1] : "out";
     if (getenv("SLIP_NOISE_A")) g_noise_a = atof(getenv("SLIP_NOISE_A"));
@@ -442,6 +443,7 @@ int main(int argc, char **argv) {
     printf("\nride summary: %d ordinary ride case(s) with a cutback action or an E07\n", bad);
     return 0;
 }
+#endif
 
 static void slip_sweep(const char *outdir)
 {
