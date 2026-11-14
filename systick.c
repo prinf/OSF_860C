@@ -809,8 +809,11 @@ uint32_t debug_overshoot_cut_cnt = 0;   // ms the overshoot cutback acted (debug
 // (0.16 A) per ms, slower than the normal ramp-down brings the current down. So a deliberate cap drop
 // under load (street toggle, watt-limit change) keeps today's ramp onto the new cap instead of a 1/8
 // cut that overshoots far below it (code review 2026-11-12); on a regrip the cap is steady and this is
-// the cap itself.
-static uint8_t ui8_overshoot_ref_cap = 0;
+// the cap itself. The E07 check in ebike_app.c reads it too, so the E07 threshold comes down with it
+// on a cap drop (2026-11-14). Updated every ms after the hard-trip / soft-limit returns below, as for the
+// cutback: while those hold, the duty is being forced down and the E07 line stays at its value (never
+// above the pre-drop line). Keep this update running every ms - the E07 line depends on it.
+volatile uint8_t ui8_overshoot_ref_cap = 0;
 
 void update_duty_cycle(void){
     // update ramp steps when they change
@@ -845,12 +848,14 @@ void update_duty_cycle(void){
     // is above every target, which never exceeds the cap). The raw sample makes it fast enough, the
     // average keeps a lone noisy sample from cutting. Reference = the cap, not the target, so a throttle
     // release or pedal stop keeps today's ramp-down. No ramp-up block, no latch, no error.
-    if (ui8_adc_battery_current_max >= ui8_overshoot_ref_cap) ui8_overshoot_ref_cap = ui8_adc_battery_current_max;
-    else ui8_overshoot_ref_cap--;
+    uint8_t ui8_ref_cap = ui8_overshoot_ref_cap;   // one load of the volatile, one store
+    if (ui8_adc_battery_current_max >= ui8_ref_cap) ui8_ref_cap = ui8_adc_battery_current_max;
+    else ui8_ref_cap--;
+    ui8_overshoot_ref_cap = ui8_ref_cap;
     if (((uint16_t)(ui32_adc_battery_current_15b >> 5)
-                > ((uint16_t) ui8_overshoot_ref_cap + BATTERY_CURRENT_OVERSHOOT_CUT_ADC))
+                > ((uint16_t) ui8_ref_cap + BATTERY_CURRENT_OVERSHOOT_CUT_ADC))
             && ((uint16_t) ui8_adc_battery_current_filtered
-                > ((uint16_t) ui8_overshoot_ref_cap + BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC))) {
+                > ((uint16_t) ui8_ref_cap + BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC))) {
         ui16_g_duty_cycle -= ui16_g_duty_cycle >> 3;
         debug_overshoot_cut_cnt++;
     }

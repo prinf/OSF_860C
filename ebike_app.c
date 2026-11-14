@@ -599,7 +599,12 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	
 	// modified by mstrens (a reset was missing; we use the filtered value (based on moving average))
 	if (ui8_battery_overcurrent_delay > 0) {  // OVERCURRENT_DELAY
-		if ( ui8_adc_battery_current_filtered > ui8_adc_battery_overcurrent){ // 112+50 in tsdz2 (*0,16A) => 26A
+		// E07 line = max(cap + 50 as set with the cap, slewed cap + 50): after a cap drop it comes down with
+		// ui8_overshoot_ref_cap (systick.c) instead of at once (Ivan 2026-11-14). Keep the max(): the slewed
+		// cap is 0 at boot and takes up to 1 ms to follow a cap rise.
+		uint16_t ui16_e07_threshold = (uint16_t) ui8_overshoot_ref_cap + ADC_10_BIT_BATTERY_EXTRACURRENT;
+		if (ui16_e07_threshold < ui8_adc_battery_overcurrent) ui16_e07_threshold = ui8_adc_battery_overcurrent;
+		if ( ui8_adc_battery_current_filtered > ui16_e07_threshold){
 			ui8_error_battery_overcurrent_counter++;
 		} else {
 			ui8_error_battery_overcurrent_counter = 0;
@@ -1598,10 +1603,11 @@ static void apply_throttle(void)
     // changed by mstrens to take care of infineon init
 	ui16_adc_throttle = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_POT_RESULT_REG ) & 0x0FFF) >> 2; // throttle gr1 ch7 result 7  in bg  p2.5
     if (ui8_throttle_feature_enabled) {
-		// map adc value from 0 to 255. min >= max is not a throttle calibration (e.g. 0 / 0 left from "unused"
-		// while the display menu switches the pin to throttle): map_ui8 would give 255 for any reading above
-		// min, full throttle with the lever at rest. Treat it as no ADC throttle (2026-11-13)
-		ui8_throttle_adc_in = (ui8_throttle_min < ui8_throttle_max)
+		// map adc value from 0 to 255. A span below THROTTLE_MIN_SPAN_ADC (min >= max included) is not a
+		// throttle calibration: limits left from the previous pin function (0 / 0 "unused", 65 / 85
+		// temperature) while the display menu switches the pin to throttle would give full throttle with
+		// the lever at rest or at a quarter of its travel. Treat it as no ADC throttle (2026-11-13/14)
+		ui8_throttle_adc_in = (((uint16_t) ui8_throttle_min + THROTTLE_MIN_SPAN_ADC) <= ui8_throttle_max)
 			? map_ui8((uint8_t)(ui16_adc_throttle >> 2), ui8_throttle_min, ui8_throttle_max, (uint8_t) 0, (uint8_t) 255)
 			: 0;
 			

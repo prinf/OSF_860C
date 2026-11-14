@@ -24,6 +24,7 @@ extern volatile uint16_t ui16_adc_motor_phase_current; // mstrens: it was uint8 
 extern volatile uint16_t ui16_adc_motor_current_iq10; // |Iq| measured in FOC IRQ, 10-bit-equivalent ADC steps (0.16 A/step)
 
 extern volatile uint16_t ui16_adc_voltage;
+extern volatile uint8_t ui8_overshoot_ref_cap;   // battery cap, a drop followed at 1 ADC10 step per ms (update_duty_cycle)
 
 extern volatile uint16_t ui16_adc_torque_filtered  ; 
 

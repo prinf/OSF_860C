@@ -477,6 +477,12 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #define BATTERY_CURRENT_OVERSHOOT_CUT_ADC       25   // 4.0 A on the raw sample (0.16 A per step)
 #define BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC   12   // 1.9 A on the 64-sample average
 
+// Smallest throttle min -> max span apply_throttle() accepts (2026-11-14, Ivan's decision on the hub's
+// review, ebike-docs active/motor/tasks.md "Final pre-flash motor changes"): a narrower pair (rx[12]/[13]
+// left from another pin function, e.g. temperature 65 / 85, or min >= max) gives no ADC throttle. Real
+// throttles span ~0.8-4.2 V (~43-218 8-bit); Ivan's 47 / 176 and the display's calibration (>= 100) pass.
+#define THROTTLE_MIN_SPAN_ADC                   50   // 8-bit ADC counts, ~1 V
+
 // UI v2 stress index (tx[26]): stress% = 100 * |Iq| / I_allowed(erps).
 // Mechanical-load estimate for the drivetrain internals (nylon gear, clutch): gear-tooth
 // load ~ shaft torque ~ phase current, and low-RPM/stall is the worst case (I_phase >>
