@@ -132,6 +132,7 @@ typedef struct {
     int t_cap; double cap1_a;   // cap changes under load (street-mode toggle, M-10 step)
     int t_gear; double gear1;   // gear shift under load (80 ms ratio slew)
     int t_grade; double grade0, grade1;
+    int t_fault; double fault_a; // a standing extra current through the shunt the controller cannot reduce (A)
     int end_ms;
     double stroke_kg;
 } ride_t;
@@ -151,6 +152,7 @@ static unsigned g_noise = 12345;
 static double g_noise_a = 0.3;                        // shunt noise, +- A (uniform); SLIP_NOISE_A overrides
 static double noise(void) { g_noise = g_noise * 1103515245u + 12345u; return ((g_noise >> 16) & 0x7FFF) / 32767.0 - 0.5; }
 static double g_raw_peak_a; static int g_track;
+static double g_fault_a;                              // injected standing overcurrent, A (ride_t.fault_a)
 
 static double v_to_wm(double v, double gear) { return v / R_WHEEL * REDUCTION * gear; }
 static double wm_to_v(double w, double gear) { return w / (REDUCTION * gear) * R_WHEEL; }
@@ -203,7 +205,7 @@ static void isr_step(void) {
         }
     }
 
-    double raw12 = (g_ibat + noise() * 2.0 * g_noise_a) / 0.04;   // 0.04 A per 12-bit count, +-g_noise_a
+    double raw12 = (g_ibat + g_fault_a + noise() * 2.0 * g_noise_a) / 0.04;   // 0.04 A per 12-bit count, +-g_noise_a
     if (raw12 < 0) raw12 = 0;
     if (raw12 > 4095) raw12 = 4095;
     sim_idc_adc12 = (uint16_t)raw12;
@@ -263,6 +265,7 @@ static void run_case(const ride_t *c, result_t *r, const char *csv) {
         sim_throttle_adc12 = (uint16_t)((ui8_throttle_min + thr * (220 - ui8_throttle_min)) * 16);
         sim_voltage_adc10 = (uint16_t)(g_vbat / 0.087);
         // events
+        g_fault_a = (c->t_fault && ms >= c->t_fault) ? c->fault_a : 0;
         if (c->t_grade && ms == c->t_grade) g_grade = c->grade1;
         if (c->t_gear && ms >= c->t_gear && ms <= c->t_gear + 80) {
             g_gear = gear_from + (c->gear1 - gear_from) * (ms - c->t_gear) / 80.0;
@@ -402,22 +405,50 @@ static int rides(const char *outdir) {
 
 // street-mode toggle under load (2026-11-04 candidate 1): the cap drops from 23 A to a watt-limit cap with ~20 A flowing
 static void cap_drop(const char *outdir) {
-    printf("\n-- cap drops under load (street-mode toggle, 2026-11-04 candidate 1) --\n");
-    printf("  %-34s | pre A | peak filt  raw | cut ms | E07\n", "case");
+    printf("\n-- cap drops under load (street-mode toggle / watt-limit drop, 2026-11-04 candidate 1) --\n");
+    printf("  %-40s | pre A | peak filt  raw | cut ms | E07\n", "case");
     static const double to[] = {15, 10, 7.5, 5};    // 5 A = a 250 W street limit at ~50 V
+    // slower duty ramp-down at lower speed; below ~16 km/h the phase-current limit keeps the battery
+    // current under the new E07 lines anyway, so 16 km/h (~19 A drawn) is the slowest case that can latch
+    static const struct { double kmh, grade, cap0; const char *name; } where[] = {
+        { 20, 0.08, 23, "8 % climb at 20 km/h" },
+        { 16, 0.10, 23, "10 % climb at 16 km/h" },
+    };
     char path[256];
     for (uint8_t delay = 2; delay >= 1; delay--) {   // display "overcurrent delay": default 2, lowest 1
+    ui8_battery_overcurrent_delay = delay;
+    printf("  overcurrent delay %u\n", delay);
+    for (int w = 0; w < 2; w++)
+    for (int i = 0; i < 4; i++) {
+        if (to[i] >= where[w].cap0) continue;
+        ride_t c = BASE;
+        c.throttle = 1; c.kmh0 = where[w].kmh; c.end_ms = 6000; c.grade0 = where[w].grade; c.cap_a = where[w].cap0;
+        c.t_cap = 3500; c.cap1_a = to[i];
+        result_t r;
+        snprintf(path, sizeof path, "%s/slip_capdrop%02.0f_%02.0fkmh_d%u.csv", outdir, to[i], where[w].kmh, delay);
+        run(&c, &r, path);
+        char name[64]; snprintf(name, sizeof name, "%s, cap %.0f -> %.1f A", where[w].name, where[w].cap0, to[i]);
+        printf("  %-40s | %5.1f | %5.1f %5.1f | %5d  | %s", name, r.pre_cap_a, r.peak_filt_a, r.peak_raw_a, r.cut_ms, e07_name(&r));
+        if (r.e07_ms >= 0) printf(" (+%d ms after the cap change)", r.e07_ms - (c.t_cap - c.t_on));
+        printf("\n");
+    }
+    }
+
+    // a REAL overcurrent after the drop: a standing shunt current the controller cannot reduce, ~1 A above
+    // the new cap + 8 A from the drop on - must still latch. The throttle is released 1 s before, so the
+    // reading is the fault alone (on top of 23 A of drive it would go past the 38.9 A raw trip at once)
+    printf("\n-- real overcurrent after a cap drop 23 A -> x (standing fault current from the drop on) --\n");
+    for (uint8_t delay = 2; delay >= 1; delay--) {
     ui8_battery_overcurrent_delay = delay;
     printf("  overcurrent delay %u\n", delay);
     for (int i = 0; i < 4; i++) {
         ride_t c = BASE;
         c.throttle = 1; c.kmh0 = 20; c.end_ms = 6000; c.grade0 = 0.08; c.t_cap = 3500; c.cap1_a = to[i];
+        c.t_thr_off = 2500; c.t_fault = 3500; c.fault_a = to[i] + ADC_A(ADC_10_BIT_BATTERY_EXTRACURRENT) + 1.0;   // 1 A over the new E07 line
         result_t r;
-        snprintf(path, sizeof path, "%s/slip_capdrop%02.0f_d%u.csv", outdir, to[i], delay);
-        run(&c, &r, path);
-        char name[64]; snprintf(name, sizeof name, "8 %% climb at 20 km/h, cap 23 -> %.1f A", to[i]);
-        printf("  %-34s | %5.1f | %5.1f %5.1f | %5d  | %s", name, r.pre_cap_a, r.peak_filt_a, r.peak_raw_a, r.cut_ms, e07_name(&r));
-        if (r.e07_ms >= 0) printf(" (+%d ms after the cap change)", r.e07_ms - (c.t_cap - c.t_on));
+        run(&c, &r, NULL);
+        printf("  cap 23 -> %4.1f A, fault %4.1f A        | E07 %s", to[i], c.fault_a, e07_name(&r));
+        if (r.e07_ms >= 0) printf(" +%d ms after the drop", r.e07_ms - (c.t_cap - c.t_on));
         printf("\n");
     }
     }

@@ -1,4 +1,4 @@
-// thr_guard — the throttle min >= max guard in apply_throttle() (2026-11-13, ebike-docs
+// thr_guard — the throttle min / max guard in apply_throttle() (min >= max 2026-11-13, minimum span 2026-11-14; ebike-docs
 // active/motor/tasks.md "Throttle guard: min >= max means no throttle").
 //
 // REAL firmware code: apply_throttle() of ebike_app.c, extracted verbatim (throttle_extract.inc),
@@ -13,6 +13,11 @@
 #include "slip_harness.c"
 
 typedef struct { uint8_t adc_in, target, duty_target; } thr_out_t;
+#ifdef THROTTLE_MIN_SPAN_ADC
+#define VALID(mn, mx) ((unsigned)(mn) + THROTTLE_MIN_SPAN_ADC <= (unsigned)(mx))
+#else
+#define VALID(mn, mx) ((mn) < (mx))   // built against firmware before the 2026-11-14 span
+#endif
 
 static uint8_t g_fn = THROTTLE_CONTROL;   // pin function (rx[10])
 
@@ -27,7 +32,9 @@ static thr_out_t throttle_once(uint8_t min, uint8_t max, uint8_t virt, uint8_t r
 }
 
 int main(int argc, char **argv) {
-    static const uint8_t pairs[][2] = { {0, 0}, {50, 50}, {60, 50}, {255, 0}, {47, 176}, {0, 255}, {1, 2} };
+    // rejected (span < THROTTLE_MIN_SPAN_ADC): min >= max, temperature leftovers, tiny pairs; then accepted ones
+    static const uint8_t pairs[][2] = { {0, 0}, {50, 50}, {60, 50}, {255, 0}, {65, 85}, {125, 135}, {1, 2}, {0, 49},
+                                        {0, 50}, {47, 176}, {0, 255} };
     static const uint8_t virts[] = { 0, 100, 255 };
     const int table = argc > 1 && !strcmp(argv[1], "table");
     int bad = 0;
@@ -43,7 +50,7 @@ int main(int argc, char **argv) {
         int lo_in = 255, hi_in = 0, lo_t = 255, hi_t = 0, map_diff = 0;
         for (int r = 0; r < 256; r++) {
             thr_out_t o = throttle_once(mn, mx, vt, (uint8_t)r);
-            if (mn < mx && o.adc_in != map_ui8((uint8_t)r, mn, mx, 0, 255)) map_diff++;   // valid pair: mapping untouched
+            if (VALID(mn, mx) && o.adc_in != map_ui8((uint8_t)r, mn, mx, 0, 255)) map_diff++;   // valid pair: mapping untouched
             if (table) printf("%d %u %u %u %d -> %u %u %u\n", f, mn, mx, vt, r, o.adc_in, o.target, o.duty_target);
             if (o.adc_in < lo_in) lo_in = o.adc_in;
             if (o.adc_in > hi_in) hi_in = o.adc_in;
@@ -53,8 +60,8 @@ int main(int argc, char **argv) {
         if (table) continue;
         const char *expect;
         int ok;
-        if (mn >= mx && vt == 0) { expect = "no throttle"; ok = hi_in == 0 && hi_t == 0; }
-        else if (mn >= mx) { expect = "virtual drives, ADC 0"; ok = hi_in == 0 && lo_t > 0 && lo_t == hi_t; }
+        if (!VALID(mn, mx) && vt == 0) { expect = "no throttle"; ok = hi_in == 0 && hi_t == 0; }
+        else if (!VALID(mn, mx)) { expect = "virtual drives, ADC 0"; ok = hi_in == 0 && lo_t > 0 && lo_t == hi_t; }
         else if (f && vt == 0) { expect = "mapped, never drives"; ok = map_diff == 0 && hi_t == 0; }
         else if (vt) { expect = "mapped, virtual drives"; ok = map_diff == 0 && lo_t > 0 && lo_t == hi_t; }
         else { expect = "normal mapping"; ok = map_diff == 0; }
