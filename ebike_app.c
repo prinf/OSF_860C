@@ -14,6 +14,7 @@
 #include "common.h"
 #include "adc.h"
 #include "systick.h"
+#include "diag.h"
 
 //#include "uart.h"
 
@@ -707,7 +708,11 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			// the motor without the error bit yet: read the latched trip flags here too
 			&& (!fault_phase_current_peak) && (!fault_idc_fast)
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
-			&& (ui8_adc_battery_current_target > 0U)) {
+			&& (ui8_adc_battery_current_target > 0U)
+#if DIAG_BUILD
+			&& (!diag_drive_locked()) // no drive while a diagnostics capture is written to flash
+#endif
+			) {
 		ui8_motor_enabled = 1;
 		motor_enable_pwm(); // restarts the PWM timers (sets motor_just_starting); it does
 		// NOT clear the FW lead offset — update_lead_angle() zeroes that below the
@@ -3374,6 +3379,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
       // firmware version
       case COMM_FRAME_TYPE_FIRMWARE_VERSION:
+#if DIAG_BUILD
+		diag_seq_reset(); // the display sends this at every start: its DIAG seq restarts
+#endif
 		ui8_tx_buffer[3] = ui8_m_system_state;
 		ui8_tx_buffer[4] = 0;
 		ui8_tx_buffer[5] = 21;
@@ -3392,6 +3400,12 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_tx_buffer[3] = ui8_m_motor_init_status;
 		ui8_len += 1;
 		break;
+
+#if DIAG_BUILD
+      case COMM_FRAME_TYPE_DIAG:
+		ui8_len += diag_frame(&ui8_rx_buffer[3], ui8_rx_buffer[1], &ui8_tx_buffer[3]);
+		break;
+#endif
 
       default:
 		break;
@@ -3540,3 +3554,11 @@ void ebike_app_init(void)
 	}
 }
 */
+
+#if DIAG_BUILD
+// diagnostics (diag.c): REST / ARM_START / SAVE only at standstill, re-checked before every flash page
+uint8_t diag_standstill(void)
+{
+	return (ui8_motor_enabled == 0u) && (ui16_motor_speed_erps == 0u) && (ui16_wheel_speed_x10 == 0u);
+}
+#endif

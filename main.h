@@ -24,6 +24,11 @@
 //#include "config.h"
 #include "common.h"
                                     // !!!!!!!!!!!!!!
+// Diagnostics round 1 (2026-11-16, branch diag_round1 only): passive capture, on-board
+// analysis, flash save, DIAG frame type 5 (diag.c, diag_analysis.c). 0 = the drive
+// firmware exactly as the final flash build 8e69a0b.
+#define DIAG_BUILD 1
+
 #define FIRMWARE_VERSION "0.2.4"      //  !!! this version was derived from 0.1.13 for vlcd5 !!!!!!!!!!
 //#define MAIN_CONFIGURATOR_VERSION 2   // for configurator (must be the same as in xls sheet)
 //#define SUB_CONFIGURATOR_VERSION 1    // is not used (just for reference)

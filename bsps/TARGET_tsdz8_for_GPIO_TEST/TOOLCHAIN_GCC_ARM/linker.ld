@@ -80,7 +80,9 @@ ENTRY(Reset_Handler)
 
 MEMORY
 {
-    FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0x10000
+    /* diag_round1 (2026-11-16): code ends below 0x1000A000 (the build fails if it would
+       not); 0x1000A000-0x1000E1FF holds the two diagnostics capture slots (diag.c) */
+    FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0x9000
     SRAM(!RX) : ORIGIN = 0x20000000, LENGTH = 0x4000
 }
 

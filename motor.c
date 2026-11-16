@@ -15,6 +15,7 @@
 #include "adc.h"
 #include <math.h>
 #include "systick.h"
+#include "diag_isr.h"
 
 #include "cy_retarget_io.h"
 //#include "cy_utils.h"
@@ -882,6 +883,9 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     uint16_t I1 = VADC_I1_GROUP->RES[VADC_I1_RESULT_REG]&0X0FFF; // first conversion = G1 ch 0
     uint16_t I2 = VADC_I2_GROUP->RES[VADC_I2_RESULT_REG]&0X0FFF; // second conversion = G0 ch 0
     uint16_t I3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG]&0X0FFF; // third conversion = G1 ch 1
+    #if DIAG_BUILD
+    diag_isr_store(I1, I2, I3); // diagnostics capture: store or not, nothing else
+    #endif
     
     // take care that result registers from ADC could contains different phase currents depending on rotor position (alias being used)
     // furthermore in some cases, only 2 currents from the 3 should be used (not in this version)

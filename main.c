@@ -28,6 +28,7 @@
 #include "motor.h"
 #include "ebike_app.h"
 #include "systick.h"
+#include "diag.h"
 #include <xmc_math.h>
 //#include "eeprom.h"
 
@@ -157,6 +158,10 @@ void jlink_print_system_state();
 int main(void)
 {
     cy_rslt_t result;
+
+    #if DIAG_BUILD
+    diag_stack_fill(); // stack watermark for P2.9 (nothing else runs yet)
+    #endif
 
     uint32_t wait_time = 1200000;
     while (wait_time > 0){  // wait a little at power on to let VCC be stable and so get probably better ADC conversions
@@ -353,6 +358,9 @@ int main(void)
         wait_time--;
     }
     
+   #if DIAG_BUILD
+   diag_boot(); // CRC check of the two saved capture slots, before the watchdog runs
+   #endif
    XMC_WDT_Start();
    XMC_WDT_Service();
 
@@ -395,6 +403,9 @@ int main(void)
            ui32_last_controller_ms = temp_ticks;
             ebike_app_controller();  // this performs some checks and update some variable every 25 msec
         }
+        #if DIAG_BUILD
+        diag_task(); // capture end, analysis slice or one flash page per pass
+        #endif
         
         #if (DYNAMIC_LEAD_ANGLE == (1))
         temp_ticks = ui32_ms_counter;
