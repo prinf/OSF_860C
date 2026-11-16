@@ -1,0 +1,5 @@
+harness
+*_extract.inc
+region.bin
+decoded/
+park_guard.ok

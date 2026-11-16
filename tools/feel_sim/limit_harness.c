@@ -134,10 +134,32 @@ static uint8_t ui8_brake_state = 0, ui8_adc_battery_current_target = 0;
 static uint16_t ui16_motor_speed_erps = 0, ui16_g_duty_cycle = 0;
 static void motor_enable_pwm(void) { }
 static void motor_disable_pwm(void) { }
+#if DIAG_BUILD
+// diag_round1: no drive while a diagnostics capture is written to flash. False = riding,
+// so every case below runs the gate exactly as without diagnostics; diag_lock_check()
+// shows the lock (prints only on a failure, so the output stays identical to HEAD).
+static bool diag_save_running = false;
+static bool diag_drive_locked(void) { return diag_save_running; }
+#endif
 static void enable_decision(void)
 {
 #include "gate_extract.inc"
 }
+#if DIAG_BUILD
+static void diag_lock_check(void)
+{
+    ui8_motor_enabled = 0; ui8_brake_state = 0; ui8_adc_battery_current_target = 40;
+    ui8_m_system_state = 0; fault_phase_current_peak = false; fault_idc_fast = false;
+    ui16_motor_speed_erps = 0; ui16_g_duty_cycle = 0;
+    diag_save_running = true;
+    enable_decision();
+    if (ui8_motor_enabled) printf("FAIL: drive enabled while a diagnostics save runs\n");
+    diag_save_running = false;
+    enable_decision();
+    if (!ui8_motor_enabled) printf("FAIL: drive not enabled after the save\n");
+    ui8_motor_enabled = 0;
+}
+#endif
 
 // state after one 26 ms pass, PWM off at entry, rider pedalling (target 40), rotor slow (erps 30)
 static void gate_case(const char *label, uint8_t state, bool peak, bool idc)
@@ -151,6 +173,9 @@ static void gate_case(const char *label, uint8_t state, bool peak, bool idc)
 
 int main(void)
 {
+#if DIAG_BUILD
+    diag_lock_check();
+#endif
     printf("== enable gate: one pass with PWM off, pedalling (target > 0, erps 30) ==\n");
     gate_case("no error", 0, false, false);
     gate_case("E04 motor blocked latched", ERROR_MOTOR_BLOCKED, false, false);
