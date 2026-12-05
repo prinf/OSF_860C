@@ -25,6 +25,7 @@
 
 #include "sin_table_extract.inc"   // const int16_t sin_table[256] from motor.c
 #include "crc16_extract.inc"       // crc16() from common.c
+#include "speed_k_extract.inc"     // DIAG_WHEEL_SPEED_K_X256 from diag.h
 
 #define PI 3.14159265358979323846
 
@@ -49,6 +50,10 @@ typedef struct {
     uint16_t bias[3];
     uint8_t cordic;
 } gen_t;
+
+// capture format: 2 packs a duty step into the 8 bits that are spare in format 1
+static int gen_version = 2;
+static uint8_t gen_duty(uint16_t k) { return (uint8_t) ((k * 7u + 3u) & 0xFFu); }   // every value, every bit
 
 static void generate(const gen_t *g)
 {
@@ -76,6 +81,12 @@ static void generate(const gen_t *g)
         rec[k].i2_en = (uint16_t) (raw[1] | (1u << 12));
         rec[k].i3 = raw[2];
         rec[k].angle = angle;
+        if (gen_version >= 2) {     // the firmware's packing (diag_isr.h diag_isr_store)
+            uint16_t duty = gen_duty(k);
+            rec[k].i1_hall |= (uint16_t) ((duty & 0x80u) << 8);
+            rec[k].i2_en |= (uint16_t) ((duty & 0x70u) << 9);
+            rec[k].i3 |= (uint16_t) (duty << 12);
+        }
     }
 }
 
@@ -123,8 +134,8 @@ static void fill_header(diag_header_fields_t *h, const gen_t *g, uint8_t trigger
 {
     memset(h, 0, sizeof(*h));
     h->magic = DIAG_HEADER_MAGIC;
-    h->version = DIAG_HEADER_VERSION;
-    h->build_id = 1;
+    h->version = (uint16_t) gen_version;
+    h->build_id = (gen_version >= 2) ? 3 : 1;
     h->trigger = trigger;
     h->decimation = g->dec;
     h->slot = 0xFF;
@@ -287,12 +298,18 @@ static uint8_t region[2 * SLOT_BYTES];
 static void make_slot(int slot, const gen_t *g, uint8_t trigger, uint16_t erps, uint16_t duty)
 {
     generate(g);
-    if (trigger == 3) for (unsigned k = 0; k < DIAG_SAMPLES; k++) rec[k].i2_en &= 0x0FFF; // drive off
+    if (trigger == 3) for (unsigned k = 0; k < DIAG_SAMPLES; k++) rec[k].i2_en &= (uint16_t) ~0x1000u; // drive off
     diag_an_t an;
     analyse(g, &an, 32, trigger == TRIG_NOW);
     diag_header_t hdr;
     memset(&hdr, 0, sizeof(hdr));
     fill_header(&hdr.f, g, trigger, erps, erps, duty);
+    if (gen_version >= 2) {
+        for (unsigned i = 0; i < DIAG_LEAD_SAMPLES; i++) hdr.f.lead_q8_8[i] = (uint16_t) (1200 + 40 * i - (slot ? 2000 : 0));
+        hdr.f.battery_voltage_end_x1000 = (uint16_t) (hdr.f.battery_voltage_x1000 - 150);
+        hdr.f.lead_corr_end_q8_8 = (uint16_t) -700;
+        hdr.f.adc_battery_current_end = (uint8_t) (hdr.f.adc_battery_current + 3);
+    }
     hdr.f.slot = (uint8_t) slot;
     hdr.f.result_gen = (uint8_t) (slot + 1);
     diag_results(&hdr.f, &an, hdr.f.page[0], hdr.f.page[1], hdr.f.page[3], hdr.f.page[4]);
@@ -308,6 +325,85 @@ static void make_slot(int slot, const gen_t *g, uint8_t trigger, uint16_t erps, 
     memcpy(&region[slot * SLOT_BYTES + 256], rec, sizeof(rec));
 }
 
+// capture format 2: the duty bits must not disturb anything format 1 reads, and must
+// come back unchanged for every value next to full-scale neighbours
+static void v2_bits(void)
+{
+    gen_t g = { 120, 1, 600, 1, 95, 2.0, -1, {2037, 2058, 2044}, 128 };
+    diag_an_t a1, a2;
+    int16_t p1a[10], p4a[10], p3a[6], p1b[10], p4b[10], p3b[6];
+    uint32_t seed = rng;
+    gen_version = 1; generate(&g); analyse(&g, &a1, 64, 1); diag_an_finish(&a1, p1a, p4a, p3a);
+    for (unsigned k = 0; k < DIAG_SAMPLES; k++) CHECK(DIAG_REC_DUTY(&rec[k]) == 0, "format 1 record %u has duty bits", k);
+    rng = seed;
+    gen_version = 2; generate(&g); analyse(&g, &a2, 64, 1); diag_an_finish(&a2, p1b, p4b, p3b);
+    CHECK(!memcmp(p1a, p1b, sizeof(p1a)) && !memcmp(p4a, p4b, sizeof(p4a)) && !memcmp(p3a, p3b, sizeof(p3a)),
+          "page values differ between format 1 and format 2 records");
+    CHECK(a1.hall_last == a2.hall_last && a1.enabled_seen == a2.enabled_seen, "hall / enabled differ");
+    for (unsigned k = 0; k < DIAG_SAMPLES; k++) CHECK(DIAG_REC_DUTY(&rec[k]) == gen_duty((uint16_t) k), "record %u duty", k);
+    for (unsigned d = 0; d < 256; d++) {
+        for (unsigned full = 0; full < 2; full++) {     // other fields all zeros / all ones
+            diag_rec_t r;
+            uint16_t raw = full ? 0x0FFFu : 0u, hall = full ? 7u : 0u, en = full;
+            r.i1_hall = (uint16_t) (raw | (hall << 12) | ((d & 0x80u) << 8));
+            r.i2_en = (uint16_t) (raw | (en << 12) | ((d & 0x70u) << 9));
+            r.i3 = (uint16_t) (raw | (d << 12));
+            CHECK(DIAG_REC_DUTY(&r) == d && DIAG_RAW(r.i1_hall) == raw && DIAG_RAW(r.i2_en) == raw && DIAG_RAW(r.i3) == raw
+                  && DIAG_REC_HALL(&r) == hall && DIAG_REC_ENABLED(&r) == en, "duty %u packing", d);
+        }
+    }
+    printf("format 2: duty bits round-trip for 0..255, currents / hall / enabled unchanged, pages identical to format 1\n");
+}
+
+static int write_region(const char *path, int version)
+{
+    gen_t spin = { 120, 4, 600, 1, 95, 2.0, -1, {2037, 2058, 2044}, 128 };
+    gen_t rest = { 0, 1, 0, 1, 0, 1.5, -1, {2037, 2058, 2044}, 128 };
+    gen_version = version;
+    make_slot(0, &spin, 1, 120, 90 << 8);
+    make_slot(1, &rest, 3, 0, 0);
+    gen_version = 2;
+    FILE *f = fopen(path, "wb");
+    if (!f || fwrite(region, 1, sizeof(region), f) != sizeof(region)) { printf("cannot write %s\n", path); return 2; }
+    fclose(f);
+    printf("region image, format %d: %s (%zu bytes = the two capture slots, the first 0x4200 bytes of the region): slot 0 spin capture, slot 1 REST\n",
+           version, path, sizeof(region));
+    return 0;
+}
+
+// derived wheel speed (diag.h DIAG_DERIVED_WHEEL_SPEED): the firmware's conversion with the
+// firmware's K against an exact 64-bit reference; the listed points assume K = 414
+static void derived_speed(void)
+{
+    static const struct { uint16_t erps, speed_x10; } pt[] = {
+        { 0, 0 }, { 1, 1 }, { 20, 32 }, { 100, 161 }, { 153, 247 }, { 158, 255 }, { 159, 257 },
+        { 313, 506 }, { 600, 970 }, { 617, 997 }, { 618, 999 }, { 619, 999 }, { 2000, 999 }, { 65535, 999 },
+    };
+    unsigned k = DIAG_WHEEL_SPEED_K_X256;
+    printf("derived wheel speed: K = %u / 256 (0.1 km/h per erps)\n", k);
+    CHECK(k == 414, "points below are for K = 414, diag.h has %u: update them", k);
+    for (unsigned i = 0; i < sizeof(pt) / sizeof(pt[0]); i++) {
+        uint16_t got = diag_derived_speed_x10(pt[i].erps, (uint16_t) k);
+        printf("  erps %5u -> %3u (%2u.%u km/h)\n", pt[i].erps, got, got / 10, got % 10);
+        CHECK(got == pt[i].speed_x10, "erps %u: %u, expected %u", pt[i].erps, got, pt[i].speed_x10);
+    }
+    // every erps, and K over the whole walk-ratio range: exact, monotonic, clamped, 0 only at 0
+    static const unsigned ks[] = { 80, 400, 414, 429, 550, 65535 };
+    for (unsigned j = 0; j < sizeof(ks) / sizeof(ks[0]); j++) {
+        uint16_t prev = 0;
+        for (uint32_t e = 0; e <= 65535; e++) {
+            uint64_t ref = ((uint64_t) e * ks[j]) >> 8;
+            if (ref > 999) ref = 999;
+            uint16_t got = diag_derived_speed_x10((uint16_t) e, (uint16_t) ks[j]);
+            if (got != ref || got < prev) { CHECK(0, "K %u erps %u: %u, reference %u, previous %u", ks[j], e, got, (unsigned) ref, prev); break; }
+            prev = got;
+        }
+    }
+    // what a 16-bit product would have given at 313 erps (the reason for the 32-bit one)
+    CHECK((uint16_t) ((uint16_t) (313u * 414u) >> 8) == 250, "16-bit wrap example");
+    CHECK(diag_derived_speed_x10(1, 414) > 0 && diag_derived_speed_x10(0, 414) == 0, "speed 0 exactly when erps 0 (standstill check)");
+}
+
 int main(int argc, char **argv)
 {
     printf("diag harness — analysis = diag_analysis.c (firmware file, -DDIAG_HOST)\n");
@@ -316,15 +412,16 @@ int main(int argc, char **argv)
     extremes();
     dead_channel();
     flags();
-    if (argc > 1) {
-        gen_t spin = { 120, 4, 600, 1, 95, 2.0, -1, {2037, 2058, 2044}, 128 };
-        gen_t rest = { 0, 1, 0, 1, 0, 1.5, -1, {2037, 2058, 2044}, 128 };
-        make_slot(0, &spin, 1, 120, 90 << 8);
-        make_slot(1, &rest, 3, 0, 0);
-        FILE *f = fopen(argv[1], "wb");
-        if (!f || fwrite(region, 1, sizeof(region), f) != sizeof(region)) { printf("cannot write %s\n", argv[1]); return 2; }
+    derived_speed();
+    v2_bits();
+    // usage: harness [region_v2.bin [region_v1.bin [expected_duty.csv]]]
+    if (argc > 1 && write_region(argv[1], 2)) return 2;
+    if (argc > 2 && write_region(argv[2], 1)) return 2;
+    if (argc > 3) {     // what decode.py must print as k,duty_step for slot 0 of the format 2 image
+        FILE *f = fopen(argv[3], "w");
+        if (!f) { printf("cannot write %s\n", argv[3]); return 2; }
+        for (unsigned k = 0; k < DIAG_SAMPLES; k++) fprintf(f, "%u,%u\n", k, gen_duty((uint16_t) k));
         fclose(f);
-        printf("region image: %s (%zu bytes = savebin 0x1000A000 0x4200): slot 0 spin capture, slot 1 REST\n", argv[1], sizeof(region));
     }
     printf("%s (%d failures)\n", fails ? "FAILED" : "ALL OK", fails);
     return fails ? 1 : 0;

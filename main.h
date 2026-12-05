@@ -458,7 +458,7 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #define PHASE_PEAK_ADC_NOMINAL     (800.0)     // not sure about the value; I do not know the shunt, gain of amp.
                                               // ADC is 12 bit = max 4096; offset is about 2048; So max is about 2048
                                               // initial value to test is 800
-#define PHASE_PEAK_TRIP_RATIO       (2.8)      // disable the motor when this limit is reached (need a power off to reset) (first value was 2.2)
+#define PHASE_PEAK_TRIP_RATIO       (2.8)      // NOT USED since M14 (2026-12-04): the phase trip is phase_trip.h, 1400 counts twice in a row. Was: disable the motor when this limit is reached (need a power off to reset) (first value was 2.2)
 #define PHASE_RMS_WARN_RATIO       (1.8)       // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec)
 #define IMOTOR_RMS_WARN_RATIO       (1.5)      // reduce power during RAMP_UP_DELAY_TICKS (e.g. 2 sec)
 

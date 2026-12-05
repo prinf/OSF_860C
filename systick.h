@@ -68,6 +68,7 @@ void systick_security_checks(void);
 
 
 
+// (PHASE_PEAK_TRIP2 is no longer used: since M14 ISR1 compares with the RAM level of phase_trip.h, 1400 counts)
 #define PHASE_PEAK_TRIP2 ((uint32_t)(PHASE_PEAK_ADC_NOMINAL * PHASE_PEAK_ADC_NOMINAL * PHASE_PEAK_TRIP_RATIO * PHASE_PEAK_TRIP_RATIO) )  // I^2
 #define PHASE_RMS_WARN2  ((uint32_t)(PHASE_PEAK_ADC_NOMINAL * PHASE_PEAK_ADC_NOMINAL * PHASE_RMS_WARN_RATIO * PHASE_RMS_WARN_RATIO))
 #define IMOTOR_RMS_WARN2 ((uint32_t)(PHASE_PEAK_ADC_NOMINAL * PHASE_PEAK_ADC_NOMINAL * IMOTOR_RMS_WARN_RATIO * IMOTOR_RMS_WARN_RATIO * 3.0 )) // *3 because motor is sum of the 3 phase

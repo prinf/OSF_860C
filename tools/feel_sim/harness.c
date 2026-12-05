@@ -64,6 +64,10 @@ volatile uint8_t ui8_id_iq_counter = 0;
 volatile int32_t debug_id = 0, debug_iq = 0;
 volatile uint32_t ui32_Iu_rms_2_filt = 0, ui32_Iv_rms_2_filt = 0, ui32_Iw_rms_2_filt = 0, ui32_Imotor_rms_2_filt = 0;
 volatile bool fault_phase_current_peak = false, fault_idc_fast = false;
+uint16_t hall_pattern_error_counter = 0;   // motor.c; read by the lead-trim envelope in systick.c (lead_trim.h, 2026-12-04)
+uint8_t lead_trim_host_rail = 0;       // modes 3 / 4 of the lead trim: "a phase channel was at a rail" (systick.c)
+volatile uint8_t ui8_motor_enabled;        // ebike_app.c; same reader. No initialiser: slip_harness.c, which
+                                           // includes this file, defines it with one (the trim mode is 0 here anyway)
 static double g_erps = 0;   // what the PLL getters report
 uint32_t pll_get_velocity(void) { return (uint32_t)(g_erps * 67.0 + 0.5); }
 uint32_t pll_get_rpm(void)      { return (uint32_t)(g_erps * 15.0 + 0.5); }

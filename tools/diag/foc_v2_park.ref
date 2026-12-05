@@ -1,0 +1,24 @@
+__RAM_FUNC static __attribute__((always_inline)) inline int16_t mult_q15(int16_t a, int16_t b)
+{
+    int32_t temp = (int32_t)a * (int32_t)b;
+    temp += 0x4000;  // arrondi
+    return (int16_t)(temp >> 15);
+}
+
+__RAM_FUNC static __attribute__((always_inline)) inline void park_transform_q15(int16_t Ialpha, int16_t Ibeta, uint16_t angle_q8_8,
+                        int16_t *Id, int16_t *Iq)
+{
+    // Index dans la table
+    uint16_t index = (angle_q8_8 >> ANGLE_TO_INDEX_SHIFT) & (SIN_TABLE_SIZE - 1);
+    uint16_t cos_index = (index + (SIN_TABLE_SIZE / 4)) & (SIN_TABLE_SIZE - 1);
+
+    int16_t sin_t = sin_table[index];
+    int16_t cos_t = sin_table[cos_index];
+
+    // Park transform
+    int16_t Id_tmp = mult_q15(Ialpha, cos_t) + mult_q15(Ibeta, sin_t);
+    int16_t Iq_tmp = mult_q15(Ibeta, cos_t) - mult_q15(Ialpha, sin_t);
+
+    *Id = Id_tmp;
+    *Iq = Iq_tmp;
+}

@@ -43,8 +43,8 @@ static math_stub_t math_stub;
 
 uint16_t ui16_curr_base_angle_q8_8 = 0;
 void pll_init(void);
-void pll_on_pwm_tick(void);
-void pll_on_hall_event(uint16_t dt_us, uint16_t hall_phase_q8_8, uint16_t a, bool seq_ok);
+static void pll_on_pwm_tick(void);        // static in motor.c since M6 (2026-12-04)
+static void pll_on_hall_event(uint16_t dt_us, uint16_t hall_phase_q8_8, uint16_t a, bool seq_ok);
 uint16_t pll_get_angle_q8_8(void);
 uint16_t pll_get_erps(void);
 uint32_t pll_get_velocity(void);

@@ -7,6 +7,19 @@
 #include "adc.h"
 #include <math.h>
 #include "systick.h"
+#if DIAG_BUILD
+#include "lead_trim.h"
+#if DIAG_BUILD && defined(__arm__)     // not in the host harnesses (tools/), which compile this file whole
+#include "diag.h"
+#include "diag_ride.h"
+#include "diag_peak.h"
+extern diag_peak_t diag_peak;
+#endif
+#endif
+#if DIAG_FOC_ACT
+static void foc_rec_tick(void);         // what takes the duty down, and (stand variant) the regulator's record: further down
+static void foc_rec_cut(uint8_t flags);
+#endif
 
 #include "cy_retarget_io.h"
 //#include "cy_utils.h"
@@ -87,6 +100,11 @@ static inline uint32_t calc_wheel_timeout_ms(uint32_t ticks) {
     return ms;
 }
 
+static int32_t i32_pll_velocity_filt_q8_8X1024;     // (defined below with the lead angle: the trip service reads it)
+#if DIAG_BUILD
+typedef char phase_trip_vel_check[(PHASE_TRIP_VEL_PER_ERPS == LEAD_TRIM_VEL_PER_ERPS) ? 1 : -1];
+#endif
+
 void SysTick_Handler(void) {
     
     // --- Wheel --- 
@@ -110,6 +128,15 @@ void SysTick_Handler(void) {
 //    return a;
 //}
     ui32_ms_counter++;  // used to detect timeout
+    #if defined(__arm__)
+    phase_trip_service(i32_pll_velocity_filt_q8_8X1024);  // phase-current trip: count, block, latch, class (phase_trip.h)
+    #endif
+    #if DIAG_FOC_ACT
+    foc_rec_tick();                         // the duty's "why down" flags; stand variant: a trip just counted goes into the regulator's record. Observe only
+    #endif
+    #if DIAG_BUILD && defined(__arm__)
+    foc_shadow_tick();                      // FOC shadow: one sample per millisecond, observe only (foc_shadow.h)
+    #endif
     // --------- 1) cadence ---------
     // Cherche l'index (0..4) ayant le timestamp le plus grand
     uint8_t ui8_cadence_idx_max = 0;
@@ -307,10 +334,16 @@ void SysTick_Handler(void) {
     //      5) get ui16_g_motor_phase_current (used to reduced duty cycle in systick and to get an error in ebike_app.c)
     if (ui16_g_duty_cycle > 0) {
         // calculate phase current.
+        // M8b (2026-12-04, independent review F1): this estimate keeps the battery reading
+        // WITHOUT the zero subtracted (battery_zero.h). It is the reading times 256 / duty;
+        // 3 steps taken off the reading would be 26 steps at the start-up duty of 30 -
+        // about 4 A of phase current that the start-up limiter (below: "motor phase is too
+        // high") would no longer see. With the raw reading that limiter acts exactly as
+        // before the zero was introduced.
         if (ui16_g_duty_cycle > (2<<8)) {
-            ui16_adc_motor_phase_current = (uint16_t)((uint16_t)(((uint16_t)ui8_adc_battery_current_filtered) << 8)) / (ui16_g_duty_cycle >> 8);
+            ui16_adc_motor_phase_current = (uint16_t)((uint16_t)(((uint16_t)ui8_adc_battery_current_raw) << 8)) / (ui16_g_duty_cycle >> 8);
         } else {
-            ui16_adc_motor_phase_current = (uint16_t)ui8_adc_battery_current_filtered;
+            ui16_adc_motor_phase_current = (uint16_t)ui8_adc_battery_current_raw;
         }
     } else {
         ui16_adc_motor_phase_current = 0;
@@ -354,6 +387,15 @@ void SysTick_Handler(void) {
     update_duty_cycle();    // apply ramp up/down on duty cycle   
     debug_rpm = pll_get_rpm();
     debug_erps = pll_get_erps();
+    #if DIAG_BUILD && defined(__arm__)
+    // peak-hold: updates allowed until the next tick (diag_peak.h). LAST in the tick (M12, second
+    // independent review F4): the update exception has this tick's priority and waits for its
+    // end, and it looks back only DIAG_PEAK_RING PWM cycles. Refilled at the start, the budget
+    // was spent on the first samples of the tick, and a tick longer than that look-back (the FOC
+    // shadow made it longer) lost them. Refilled here, the samples it admits are the ones right
+    // before the update can run.
+    diag_peak.budget = diag_peak.refill;
+    #endif
          
 } // end systick_handler
 
@@ -416,19 +458,28 @@ void SysTick_Handler(void) {
 // ---------------------------------------------------
 // Derived from: angle(RPM) = 0.464 × arctan(0.000297 × RPM)
 // See lead_angle_curve.md for curve fitting details
-const uint16_t speed_tab[] = {0,     500,  1000, 2000, 3000, 4000, 4700, 5500};
-#define SPEED_TAB_SIZE (sizeof(speed_tab) / sizeof(speed_tab[0]))
-                              // RPM:  0     500   1000  2000   3000   4000   4700   5500
-const float lead_base_deg[] = {0.0f, 4.0f, 8.0f, 14.0f, 19.0f, 23.0f, 25.0f, 27.0f};
-
-// ---------------------------------------------------
-// Tables internes générées au premier passage
-// ---------------------------------------------------
-static uint16_t velocity_tab[SPEED_TAB_SIZE];
-static uint16_t lead_base_q8_8[SPEED_TAB_SIZE];
-static uint32_t inv_delta_velocity_q30[SPEED_TAB_SIZE - 1];
-static uint32_t hall_low_speed_threshold = 0;
-static uint8_t tables_initialized = 0;
+// The table: motor speed in RPM and the base lead angle in degrees at that speed.
+//          RPM:  0     500   1000  2000   3000   4000   4700   5500
+//          deg:  0.0   4.0   8.0   14.0   19.0   23.0   25.0   27.0
+// M6 (2026-12-04): the three tables below were filled at the first pass by
+// init_lead_tables() with float arithmetic, which linked the single-precision library
+// (about 3.1 KB). They are now constants; the expressions are the ones init_lead_tables()
+// used, folded by the compiler in the same single precision. Values (checked against the
+// old code run on the host, tools/diag/lead_tables_check.c):
+//   velocity 0 2237 4474 8948 13422 17896 21028 24607 - lead 0 728 1456 2549 3459 4187 4551 4915
+#define LEAD_TAB_VEL(rpm)   ((uint16_t)((rpm) * HALL_VELOCITY_RATIO + 0.5f))
+#define LEAD_TAB_INV(rpm_a, rpm_b)  (Q30_SCALE / (uint32_t)(LEAD_TAB_VEL(rpm_b) - LEAD_TAB_VEL(rpm_a)))
+#define SPEED_TAB_SIZE 8
+static const uint16_t velocity_tab[SPEED_TAB_SIZE] = {
+    LEAD_TAB_VEL(0), LEAD_TAB_VEL(500), LEAD_TAB_VEL(1000), LEAD_TAB_VEL(2000),
+    LEAD_TAB_VEL(3000), LEAD_TAB_VEL(4000), LEAD_TAB_VEL(4700), LEAD_TAB_VEL(5500) };
+static const uint16_t lead_base_q8_8[SPEED_TAB_SIZE] = {
+    DEG_TO_Q8_8(0.0f), DEG_TO_Q8_8(4.0f), DEG_TO_Q8_8(8.0f), DEG_TO_Q8_8(14.0f),
+    DEG_TO_Q8_8(19.0f), DEG_TO_Q8_8(23.0f), DEG_TO_Q8_8(25.0f), DEG_TO_Q8_8(27.0f) };
+static const uint32_t inv_delta_velocity_q30[SPEED_TAB_SIZE - 1] = {
+    LEAD_TAB_INV(0, 500), LEAD_TAB_INV(500, 1000), LEAD_TAB_INV(1000, 2000), LEAD_TAB_INV(2000, 3000),
+    LEAD_TAB_INV(3000, 4000), LEAD_TAB_INV(4000, 4700), LEAD_TAB_INV(4700, 5500) };
+#define hall_low_speed_threshold    ((uint32_t)(LOW_SPEED_RPM * HALL_VELOCITY_RATIO + 0.5f))
 
 // ---------------------------------------------------
 // Variables dynamiques
@@ -456,23 +507,6 @@ volatile uint16_t ui16_lead_total_q8_8 = 0;
 uint8_t debug_tab_index = 0; 
 uint16_t debug_velocity_tab = 0;
 uint16_t debug_lead_base_q8_8 = 0;
-
-static void init_lead_tables(void)
-{
-    for (uint8_t i = 0; i < SPEED_TAB_SIZE; i++) {
-        velocity_tab[i] = (uint16_t)(speed_tab[i] * HALL_VELOCITY_RATIO + 0.5f);
-        lead_base_q8_8[i] = DEG_TO_Q8_8(lead_base_deg[i]);
-    }
-
-    for (uint8_t i = 0; i < SPEED_TAB_SIZE - 1; i++) {
-        uint32_t delta = (uint32_t)(velocity_tab[i + 1] - velocity_tab[i]);
-        if (delta == 0) delta = 1;
-        inv_delta_velocity_q30[i] = Q30_SCALE / delta;
-    }
-    hall_low_speed_threshold = (uint32_t)(LOW_SPEED_RPM * HALL_VELOCITY_RATIO + 0.5f);
-
-    tables_initialized = 1;
-}
 
 static uint16_t interpolate_lead_base_from_hall_velocity(uint16_t hall_vel)
 {
@@ -502,14 +536,252 @@ static inline int32_t clamp32(int32_t val, int32_t min, int32_t max)
 }
 
 
+#if DIAG_BUILD
+// ---------------------------------------------------
+#if DIAG_FOC_ACT
+#include "foc_act.h"
+foc_act_t foc_act;                      // RAM, address from the map: what the hub reads and writes
+extern uint16_t ui16_motor_speed_erps;  // ebike_app.c
+extern uint16_t ui16_battery_voltage_filtered_x1000;
+typedef char foc_act_slew_check[(FOC_ACT_SLEW_START == LEAD_STEP_MAX_Q8_8) ? 1 : -1];
+typedef char foc_act_give_check[(FOC_ACT_GIVE_Q8_8 == FW_LEAD_STEP_Q8_8) ? 1 : -1];     // give-back at field weakening's step
+#if FOC_ACT_RIDE
+// the reg images' bounds are +-9 deg (M18e): what lead_trim_corridor() gives for 9 deg, and inside the total's own limit
+typedef char foc_act_ride_check[((FOC_ACT_HARD_HI_Q8_8 == 1638) && (FOC_ACT_HARD_LO_Q8_8 == -1638)
+                                 && (FOC_ACT_HARD_HI_DEG == 9) && (FOC_ACT_HARD_LO_DEG == -9)) ? 1 : -1];
+// M19f: the start rule (foc_act.c) compares the status bits of RSTSTAT only
+typedef char foc_act_rststat_check[(FOC_ACT_START_RSTSTAT_MASK == SCU_RESET_RSTSTAT_RSTSTAT_Msk) ? 1 : -1];
+// the regulator page's "at the ceiling" (M19c) is field weakening's own condition for "more"
+#include "foc_page.h"
+typedef char foc_page_ceil_check[((FOC_PAGE_CEIL_DUTY == FW_DUTY_TARGET) && (FOC_PAGE_CEIL_MARGIN == FW_ENABLE_CURRENT_MARGIN_ADC)) ? 1 : -1];
+#endif
+foc_poll_t foc_poll;                    // RAM, address from the map: one row per 200 Hz pass for the hub's fast poll (foc_act.h)
+// ---- the regulator's record (foc_rec.h, M17 item 1; the cells and counters: stand variant only): observe only
+#include "foc_rec.h"
+#include "phase_trip.h"
+// the record's cause tables cover the cause numbers exactly (M19f, review B3: a cause beyond is lost or counted as 13)
+typedef char foc_rec_causes_check[((FOC_REC_EXITS == FOC_ACT_WHY_LATCHED + 1u) && (FOC_REC_HOLDS == FOC_ACT_HOLD_SPEED + 1u)) ? 1 : -1];
+#if FOC_ACT_RIDE
+typedef char foc_page_causes_check[((FOC_PAGE_EXITS == FOC_ACT_WHY_LATCHED + 1u) && (FOC_PAGE_HOLDS == FOC_ACT_HOLD_SPEED + 1u)) ? 1 : -1];
+typedef char foc_act_cut_fast_check[(FOC_ACT_TRIP_CUT_FAST == (FOC_REC_CUT_PHASE_RMS | FOC_REC_CUT_MOTOR_RMS | FOC_REC_CUT_BATT_SLOW
+                                                              | FOC_REC_CUT_OVERSHOOT)) ? 1 : -1];
+#endif
+#if DIAG_FOC_REC
+foc_rec_t foc_rec;                      // RAM, address from the map: the hub reads it and writes its cmd byte
+// the stand probes of M19d (foc_rec.h). ACT ON THE DRIVE. (Its name places it: the linker lays the stand image's bytes out
+// by section name, and "probe_rel" falls into the 3-byte hole behind lead_trim_pinned - the image has no other RAM.)
+rel_probe_t probe_rel;
+typedef char rel_probe_check[((REL_PROBE_RAMP_MIN == PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN) && (REL_PROBE_RAMP_MAX == PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT)
+                              && (REL_PROBE_DUTY_MIN == FW_DUTY_LOW)) ? 1 : -1];
+#endif
+// what took the duty down lately (FOC_REC_CUT_*): noted by update_duty_cycle() every millisecond (one byte, ORed);
+// taken out of that byte once per millisecond below and kept (a) since the last 200 Hz pass, for the poll row,
+// (b) for 128 ... 256 ms in two halves, so that a trip finds what came before it
+static uint8_t foc_cut_acc, foc_cut_pass, foc_cut_half, foc_cut_prev;
+#if FOC_ACT_RIDE
+static uint8_t foc_cut_trip, foc_cut_trips_seen;    // reg images (M19b): the flags at the last trip, for the regulator's record
+#endif
+static void foc_rec_cut(uint8_t flags)
+{
+    foc_cut_acc |= flags;
+}
+static void foc_rec_tick(void)
+{
+    uint8_t now = foc_cut_acc;
+    foc_cut_acc = 0;
+    foc_cut_pass |= now;
+    foc_cut_half |= now;
+#if DIAG_FOC_REC
+    static uint8_t trips_seen = 0;
+    uint8_t trips = phase_trip.count;
+    if (trips != trips_seen) {
+        trips_seen = trips;
+        foc_rec_trip(&foc_rec, (uint32_t) foc_cut_half | foc_cut_prev, foc_act.state);
+    }
+#endif
+#if FOC_ACT_RIDE
+    if (phase_trip.count != foc_cut_trips_seen) {   // (the same moment and the same flags as the stand image's record)
+        foc_cut_trips_seen = phase_trip.count;
+        foc_cut_trip = foc_cut_half | foc_cut_prev;
+    }
+#endif
+    if ((ui32_ms_counter & 127u) == 0u) {
+        foc_cut_prev = foc_cut_half;
+        foc_cut_half = 0;
+    }
+}
+#endif
+#if DIAG_BUILD && defined(__arm__)   // (the host harnesses have a stub of diag_ride.h)
+typedef char diag_ride_duty_stop_check[(DIAG_RIDE_DUTY_STOP == LEAD_TRIM_DUTY_PIN_DEFAULT) ? 1 : -1];   // one value, two headers
+#endif
+// Corrected lead trim (lead_trim.h): mode, envelope, rotation of the means.
+// Runs once per 200 Hz pass, in SysTick context only.
+// ---------------------------------------------------
+// in .data in every variant (a start value of 0 would otherwise go to .bss), so that the
+// byte and everything else in RAM have the same addresses in the ride, stand and trim builds
+#if defined(__arm__)
+__attribute__((section(".data.lead_trim_mode")))
+#endif
+volatile uint8_t lead_trim_mode = LEAD_TRIM_MODE_DEFAULT;
+// the battery limit of mode 2 (lead_trim.h); pinned right behind the mode byte
+#if defined(__arm__)
+__attribute__((section(".data.lead_trim_mode_b")))
+#endif
+volatile uint8_t lead_trim_battery_max = LEAD_TRIM_BATTERY_DEFAULT;
+// modes 3 and 4 (lead_trim.h); pinned right behind the two bytes above
+#if defined(__arm__)
+__attribute__((section(".data.lead_trim_mode_c")))
+#endif
+volatile lead_trim_cfg_t lead_trim_cfg = LEAD_TRIM_CFG_DEFAULT;
+// (LEAD_TRIM_STEP_DEFAULT must equal LEAD_STEP_MAX_Q8_8: tools/lead_sim/trim_proof checks it - mode 3 set
+// as mode 2 is bit-identical to mode 2)
+lead_trim_obs_t lead_trim_obs;
+extern uint16_t hall_pattern_error_counter;
+
+// a limit of the corridor at this speed, 65536 = 360 deg: linear between the five points
+static int32_t lead_trim_corridor(const volatile int8_t *deg, int32_t velocity, int32_t deg_min, int32_t deg_max)
+{
+    static const uint16_t erps[LEAD_TRIM_CORRIDOR_POINTS] = LEAD_TRIM_CORRIDOR_ERPS;
+    int32_t d[LEAD_TRIM_CORRIDOR_POINTS];
+    for (uint32_t i = 0; i < LEAD_TRIM_CORRIDOR_POINTS; i++) d[i] = clamp32(deg[i], deg_min, deg_max);
+    uint32_t i = 0;
+    while ((i < (LEAD_TRIM_CORRIDOR_POINTS - 2u)) && (velocity >= ((int32_t) erps[i + 1u] * LEAD_TRIM_VEL_PER_ERPS))) i++;
+    int32_t v0 = (int32_t) erps[i] * LEAD_TRIM_VEL_PER_ERPS, v1 = (int32_t) erps[i + 1u] * LEAD_TRIM_VEL_PER_ERPS;
+    velocity = clamp32(velocity, v0, v1);
+    // degrees x (v1 - v0), then x 65536 / 360 (182.04) / (v1 - v0); 7 deg gives 1274 as MAX_LEAD_CORR_Q8_8
+    return ((d[i] * (v1 - velocity) + d[i + 1u] * (velocity - v0)) * 18204) / (100 * (v1 - v0));
+}
+
+// a phase channel was at a rail since the last pass (the peak-hold table counts them, diag_peak.h)
+#if defined(__arm__)
+static uint8_t lead_trim_rail_seen(void)
+{
+    static uint32_t seen = 0;
+    uint32_t n = diag_peak.rail_count[0] + diag_peak.rail_count[1] + diag_peak.rail_count[2];
+    uint8_t r = (n != seen);
+    seen = n;
+    return r;
+}
+#else
+extern uint8_t lead_trim_host_rail;     // set by the host harness
+static uint8_t lead_trim_rail_seen(void) { return lead_trim_host_rail; }
+#endif
+
+// *id / *iq: the fresh 64-cycle means in the firmware frame (fresh = 0: no new mean this
+// pass, both are 0). In mode 2 inside the envelope they are replaced by the means in the
+// corrected frame. Returns non-zero when the correction has to ramp to zero this pass
+// instead of following Id: 1 = mode 1 (always), 2 = modes 2, 3, 4 with a "why not" code
+// (not while field weakening holds the correction).
+static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_t velocity)
+{
+    static uint16_t hall_errors_seen = 0;
+    static uint8_t engaged = 0;         // speed hysteresis
+    static uint8_t latched = 0;         // LEAD_TRIM_WHY_HALL until the drive has been off
+    static uint8_t holdoff = LEAD_TRIM_HOLDOFF_PASSES;
+    static uint8_t battery_over = 0;    // above the battery limit, until LEAD_TRIM_BATTERY_HYST below it
+    lead_trim_obs_t *o = &lead_trim_obs;
+
+    uint8_t mode = lead_trim_mode;
+    if (mode > LEAD_TRIM_MODE_MANUAL) mode = LEAD_TRIM_MODE_OFF;
+#if DIAG_FOC_ACT
+    // the Id regulator (foc_act.h; stand and reg variants): while its angle is applied or on its way back to 0
+    // the trim is treated as mode 1 - its correction goes to 0 at the slew and stays there. After a session latch
+    // (reg images; M19a) it stays in mode 1 for the rest of the power-on: table + field weakening, no trim and so
+    // no trim correction frozen by field weakening at the voltage ceiling. (In the stand image latch is always 0.)
+    if (foc_act.hold_trim || foc_act.latch) mode = LEAD_TRIM_MODE_OFF;
+#endif
+
+    o->seq++;                           // odd: being written
+    if (fresh) {
+        // turn by delta, then by the small speed term eps: (Id + j Iq) * exp(-j (delta + eps))
+        int32_t d1 = ((*id * LEAD_TRIM_COS_DELTA_Q15) >> 15) + ((*iq * LEAD_TRIM_SIN_DELTA_Q15) >> 15);
+        int32_t q1 = ((*iq * LEAD_TRIM_COS_DELTA_Q15) >> 15) - ((*id * LEAD_TRIM_SIN_DELTA_Q15) >> 15);
+        int32_t eps = (velocity * LEAD_TRIM_EPS_MUL) >> LEAD_TRIM_EPS_SHIFT;
+        o->eps_q15 = (int16_t) eps;
+        o->id_corr = (int16_t) clamp32(d1 + ((q1 * eps) >> 15), -32767, 32767);
+        o->iq_corr = (int16_t) clamp32(q1 - ((d1 * eps) >> 15), -32767, 32767);
+    }
+    int32_t idc = o->id_corr, iqc = o->iq_corr;
+    int32_t abs_d = (idc < 0) ? -idc : idc, abs_q = (iqc < 0) ? -iqc : iqc;
+
+    // may the corrected trim act? First reason that says no.
+    uint8_t why = LEAD_TRIM_WHY_OK;
+    uint16_t hall_errors = hall_pattern_error_counter;
+    if (!ui8_motor_enabled) {
+        why = LEAD_TRIM_WHY_DRIVE_OFF;
+        latched = 0;                    // the run is over
+        engaged = 0;
+    } else if (fault_phase_current_peak || fault_idc_fast) {
+        why = LEAD_TRIM_WHY_FAULT;
+    } else if (ui8_brake_state) {
+        why = LEAD_TRIM_WHY_BRAKE;
+    } else if (ui8_controller_adc_battery_current_target == 0) {
+        why = LEAD_TRIM_WHY_NO_TARGET;
+    } else if (ui16_adc_voltage < ui16_adc_voltage_cut_off) {
+        why = LEAD_TRIM_WHY_VOLTAGE_LOW;
+    } else {
+        if (velocity >= (LEAD_TRIM_ERPS_ENGAGE * LEAD_TRIM_VEL_PER_ERPS)) engaged = 1;
+        else if (velocity < (LEAD_TRIM_ERPS_RELEASE * LEAD_TRIM_VEL_PER_ERPS)) engaged = 0;
+        if (hall_errors != hall_errors_seen) {
+            if (!latched) o->hall_latches++;
+            latched = LEAD_TRIM_WHY_HALL;
+        }
+        uint8_t battery = ui8_adc_battery_current_filtered, battery_max = lead_trim_battery_max;
+        if (battery > battery_max) battery_over = 1;
+        else if (((uint16_t) battery + LEAD_TRIM_BATTERY_HYST) <= battery_max) battery_over = 0;
+        // M5c (2026-12-04, stand results of build 17): no upper speed edge, no duty edge,
+        // no exit for a field-weakening offset, no "implausible" latch - lead_trim.h says why.
+        // Above 180 erps the corrected trim acts like the present one: same integrator,
+        // same stop, and the same freeze while field weakening holds the angle (below).
+        if (!engaged) why = LEAD_TRIM_WHY_SPEED_LOW;
+        else if (battery_over) why = LEAD_TRIM_WHY_BATTERY;
+        else if (latched) why = latched;
+        else if ((abs_d < LEAD_TRIM_I_MIN_15B) && (abs_q < LEAD_TRIM_I_MIN_15B)
+                 && ((uint32_t) (idc * idc + iqc * iqc) < (uint32_t) (LEAD_TRIM_I_MIN_15B * LEAD_TRIM_I_MIN_15B))) {
+            why = LEAD_TRIM_WHY_CURRENT_LOW;
+        } else if (iqc <= 0) {
+            why = LEAD_TRIM_WHY_GENERATING;
+        }
+    }
+    hall_errors_seen = hall_errors;
+#if DIAG_FOC_ACT
+    // the Id regulator (foc_act.h) has the trim in mode 1: the trim's hold-off starts when it is released
+    if ((why != LEAD_TRIM_WHY_OK) || foc_act.hold_trim) {
+#else
+    if (why != LEAD_TRIM_WHY_OK) {
+#endif
+        holdoff = LEAD_TRIM_HOLDOFF_PASSES;
+    } else if (holdoff) {
+        holdoff--;
+        why = LEAD_TRIM_WHY_HOLDOFF;
+    }
+
+    uint8_t ramp = 0, acting = 0;
+    if (mode >= LEAD_TRIM_MODE_CORRECTED) {     // 2, 3 and 4: the same envelope and exits
+        if (why != LEAD_TRIM_WHY_OK) {
+            ramp = 2;                   // unless field weakening holds the correction (update_lead_angle)
+        } else if (mode == LEAD_TRIM_MODE_MANUAL) {
+            acting = 1;                 // the correction goes to the value set over the link (update_lead_angle)
+        } else if (fresh) {
+            *id = idc;
+            *iq = iqc;
+            acting = 1;
+        }
+    } else if (mode == LEAD_TRIM_MODE_OFF) {
+        ramp = 1;
+    }
+    o->mode = mode;
+    o->why = why;
+    o->acting = ramp ? 2u : acting;
+    return ramp;
+}
+#endif /* DIAG_BUILD */
+
 // ---------------------------------------------------
 // Boucle systick 1kHz
 // ---------------------------------------------------
 void update_lead_angle(void)
 {
-    if (!tables_initialized)
-        init_lead_tables();
-
     tick_5ms++;
     if (tick_5ms < 5)
         return; // update à 200 Hz
@@ -541,6 +813,9 @@ void update_lead_angle(void)
     int32_t Iq_filt = 0;
     
     // Here we calculate Id and Iq filtered (based on process in ISR0 or ISR 1) that are used for optimisation of lead angle based on Id
+#if DIAG_BUILD
+    uint8_t lead_trim_fresh = (ui8_id_iq_counter == 0);
+#endif
     if ( ui8_id_iq_counter == 0 ){
         uint32_t primask = __get_PRIMASK();
         __disable_irq();
@@ -560,6 +835,123 @@ void update_lead_angle(void)
         ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter
         __set_PRIMASK(primask);
     }
+
+#if DIAG_BUILD
+    // corrected trim (lead_trim.h): in mode 2 the means below are the corrected-frame ones;
+    // mode 0 passes through untouched
+    uint8_t lead_trim_ramp = lead_trim_prepare(&Id_filt, &Iq_filt, lead_trim_fresh, pll_velocity_used);
+    // the limits of the correction in force this pass, and the pinned-duty state (modes 3, 4: lead_trim.h, M9)
+    int32_t lead_trim_lo = -(int32_t) MAX_LEAD_CORR_Q8_8, lead_trim_hi = (int32_t) MAX_LEAD_CORR_Q8_8;
+    static uint8_t lead_trim_pinned = 0;
+    if (lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRIDOR) {
+        lead_trim_hi = lead_trim_corridor(lead_trim_cfg.upper, pll_velocity_used, 0, LEAD_TRIM_UPPER_MAX_DEG);
+        lead_trim_lo = lead_trim_corridor(lead_trim_cfg.lower, pll_velocity_used, LEAD_TRIM_LOWER_MIN_DEG, 0);
+        uint8_t duty_now = (uint8_t) (ui16_g_duty_cycle >> 8), duty_pin = lead_trim_cfg.duty_pin;
+        if (!(lead_trim_cfg.opts & LEAD_TRIM_OPT_PINNED) || (lead_trim_obs.mode != LEAD_TRIM_MODE_CORRIDOR)) lead_trim_pinned = 0;
+        else if (duty_now >= duty_pin) lead_trim_pinned = 1;
+        else if (((uint16_t) duty_now + LEAD_TRIM_DUTY_PIN_RELEASE) < duty_pin) lead_trim_pinned = 0;
+    } else {
+        lead_trim_pinned = 0;
+    }
+    lead_trim_obs.hold = LEAD_TRIM_HOLD_NONE;
+#endif
+#if DIAG_FOC_ACT
+    {   // the Id regulator (foc_act.h; stand and reg variants): one pass
+        static uint32_t rails_seen = 0;
+        uint32_t rails = diag_peak.rail_count[0] + diag_peak.rail_count[1] + diag_peak.rail_count[2];
+        foc_act_in_t act_in;
+        act_in.id = lead_trim_obs.id_corr;
+        act_in.iq = lead_trim_obs.iq_corr;
+        act_in.erps = ui16_motor_speed_erps;
+        act_in.hall_errors = hall_pattern_error_counter;
+        // the corridor of the lead trim at this speed, its bytes limited to the regulator's compiled bounds
+#if FOC_ACT_RIDE
+        // reg variant (M18b): the regulator reads the trim's corridor bytes NO WIDER THAN THEIR COMPILED START VALUES,
+        // so that nothing written over the link widens it beyond the compiled mode (narrower is taken). The trim's
+        // own use of the bytes (above) is unchanged.
+        static const int8_t ride_upper[LEAD_TRIM_CORRIDOR_POINTS] = LEAD_TRIM_UPPER_DEFAULT, ride_lower[LEAD_TRIM_CORRIDOR_POINTS] = LEAD_TRIM_LOWER_DEFAULT;
+        volatile int8_t reg_upper[LEAD_TRIM_CORRIDOR_POINTS], reg_lower[LEAD_TRIM_CORRIDOR_POINTS];
+        for (uint32_t i = 0; i < LEAD_TRIM_CORRIDOR_POINTS; i++) {
+            int8_t u = lead_trim_cfg.upper[i], l = lead_trim_cfg.lower[i];
+            reg_upper[i] = (u < ride_upper[i]) ? u : ride_upper[i];
+            reg_lower[i] = (l > ride_lower[i]) ? l : ride_lower[i];
+        }
+        act_in.corr_lo = (int16_t) lead_trim_corridor(reg_lower, pll_velocity_used, FOC_ACT_HARD_LO_DEG, 0);
+        act_in.corr_hi = (int16_t) lead_trim_corridor(reg_upper, pll_velocity_used, 0, FOC_ACT_HARD_HI_DEG);
+#else
+        act_in.corr_lo = (int16_t) lead_trim_corridor(lead_trim_cfg.lower, pll_velocity_used, FOC_ACT_HARD_LO_DEG, 0);
+        act_in.corr_hi = (int16_t) lead_trim_corridor(lead_trim_cfg.upper, pll_velocity_used, 0, FOC_ACT_HARD_HI_DEG);
+#endif
+        act_in.fresh = lead_trim_fresh;
+        act_in.trim_why = lead_trim_obs.why;
+        act_in.battery = ui8_adc_battery_current_filtered;
+        act_in.duty = (uint8_t) (ui16_g_duty_cycle >> 8);
+        act_in.fw = (fw_lead_offset_q8_8 != 0);
+        // field weakening's "more" condition (further down): duty at its target band, the reading a margin under its
+        // target - WHETHER OR NOT field weakening is switched on at the display (M18b, review finding 2): the drive is
+        // at its voltage limit with current to spare, so a negative angle is given back; with field weakening off
+        // nothing else would take it back above the hold speed. The field-weakening offset itself grows as before.
+        act_in.fw_wants = (ui8_controller_adc_battery_current_target > 0)
+            && (act_in.duty >= FW_DUTY_TARGET)
+            && (((uint16_t) ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC) <= (uint16_t) ui8_controller_adc_battery_current_target);
+        act_in.trip_ready = (phase_trip.state == PHASE_TRIP_READY);
+        act_in.trip_count = phase_trip.count;
+        act_in.rail = (rails != rails_seen);
+        act_in.duty_pin = lead_trim_cfg.duty_pin;
+        // the filtered speed (the corridor's), for the taper, the speed edge and the speed hold; the pack voltage for the edge
+        act_in.erps_f = (uint16_t) clamp32(pll_velocity_used / LEAD_TRIM_VEL_PER_ERPS, 0, 65535);
+        act_in.volt_mv = ui16_battery_voltage_filtered_x1000;
+        rails_seen = rails;
+#if FOC_ACT_RIDE
+        {   // reg image (M18d): armed at power-on unless the brake is held when the controller starts (foc_act.h). The
+            // brake input is read every millisecond from the first tick on (above); it is looked at in the passes
+            // 0.5 s ... 1.0 s after the start, when the pin and the lever's sensor have long settled, and the regulator
+            // is off until then. A session started with the lever held stays off; so does one that began with a reset
+            // other than a power-on (M19f: a watchdog or lockup reset does not re-arm it). The rule: foc_act.c.
+            static uint8_t start_passes = 0, start_brake = 0;
+            act_in.start = (uint8_t) foc_act_start_rule(&start_passes, &start_brake, ui8_brake_state, diag_reset_reason);
+        }
+        act_in.trip_cut = foc_cut_trip;
+#else
+        act_in.start = FOC_ACT_START_NONE;
+        act_in.trip_cut = 0;
+#endif
+        act_in.trip_release = (phase_trip.last[0] & PHASE_TRIP_EV_RELEASE_BIT) ? 1u : 0u;
+#if DIAG_FOC_REC
+        uint32_t state_before = foc_act.state, abort_before = foc_act.abort;
+#endif
+        foc_act_step(&foc_act, &act_in);
+#if DIAG_FOC_REC
+        foc_rec_pass(&foc_rec, state_before, foc_act.state, foc_act.why, foc_act.hold, abort_before, foc_act.abort);
+#endif
+        // one row for the hub's fast poll (foc_poll_t, foc_act.h): observe only
+        foc_poll_t *fp = &foc_poll;
+        fp->seq++;                              // odd: being written
+        fp->erps = act_in.erps;
+        fp->erps_f = act_in.erps_f;
+        fp->id = act_in.id;
+        fp->iq = act_in.iq;
+        fp->delta = foc_act.delta_q8_8;
+        fp->wanted = foc_act.delta_wanted;
+        fp->trim_corr = (int16_t) lead_corr_q8_8;      // (as left by the pass before: this pass moves it further down)
+        fp->fw = (int16_t) fw_lead_offset_q8_8;
+        fp->duty = act_in.duty;
+        fp->reading = act_in.battery;
+        fp->target = ui8_controller_adc_battery_current_target;
+        fp->hold = foc_act.hold;
+        fp->flags = foc_act.flags;
+        fp->cut_now = foc_cut_pass;
+        fp->cut_recent = (uint8_t) (foc_cut_pass | foc_cut_half | foc_cut_prev);
+        fp->state = foc_act.state;
+        fp->why = foc_act.why;
+        fp->latch = foc_act.latch;
+        fp->mech_reversals = foc_act.mech_reversals;
+        fp->mech_max = foc_act.mech_max;
+        fp->hunt_max = foc_act.hunt_max;
+        foc_cut_pass = 0;
+        fp->seq++;                              // even: consistent
+    }
+#endif
 
     // ----------------------
     // Deadband adaptatif
@@ -582,18 +974,105 @@ void update_lead_angle(void)
 
     // Reset du correctif si vitesse trop basse
     if (pll_velocity_used < hall_low_speed_threshold) {
+#if DIAG_BUILD
+#if DIAG_FOC_ACT
+        if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch) {    // (the regulator has the trim in mode 1, or
+                                                // latched it there (M19a): no jump either)
+#else
+        if (lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) {
+#endif
+            // modes 2, 3 and 4 (M12, second independent review N4; mode 2 since M13): the
+            // correction can still be away from zero here - the ramp from the envelope's lower
+            // speed takes 0.44 s for 7 deg and 0.6 s for 10 deg, and the filtered speed falls
+            // through 50 ... 13 erps in 0.1 s when the speed reading drops to zero. It goes to
+            // zero at the slew, as everywhere else: a correction other than zero then exists
+            // at near-zero speed for 0.44 s at most (mode 2), 0.63 s (mode 3). Nothing reads
+            // "the correction is zero" as a condition: it enters the total lead (limited to
+            // 0 ... 45 deg below), the observation struct and the display's debug value only.
+            // Modes 0 and 1 keep the jump (mode 0 is the daily firmware, unchanged).
+            if (lead_corr_q8_8 > (int32_t) LEAD_STEP_MAX_Q8_8) lead_corr_q8_8 -= LEAD_STEP_MAX_Q8_8;
+            else if (lead_corr_q8_8 < -(int32_t) LEAD_STEP_MAX_Q8_8) lead_corr_q8_8 += LEAD_STEP_MAX_Q8_8;
+            else lead_corr_q8_8 = 0;
+        } else
+#endif
         lead_corr_q8_8 = 0;
         // FW never applies at low speed; also clears a stale offset across a
         // fault-disable/re-enable — motor_enable_pwm() does not touch it and
         // motor.c consumes the total unconditionally (2026-08-23 review fix)
         fw_lead_offset_q8_8 = 0;
+#if DIAG_BUILD
+    } else if ((lead_trim_ramp == 1u) || (lead_trim_ramp && (fw_lead_offset_q8_8 < FW_LEAD_FREEZE_MIN_Q8_8))) {
+        // no trim (mode 1), or the corrected trim outside its envelope: the correction goes
+        // to zero at the trim's own largest step - never a jump, and the present trim does
+        // not take over. In mode 2 the field-weakening freeze below comes first (M8b,
+        // independent review F3): at light load above 180 erps the "why" code flickers
+        // ("current low", "generating") and the correction would be ramped away from where
+        // field weakening found it, as it is NOT for the present trim.
+        if (lead_corr_q8_8 > (int32_t) LEAD_STEP_MAX_Q8_8) lead_corr_q8_8 -= LEAD_STEP_MAX_Q8_8;
+        else if (lead_corr_q8_8 < -(int32_t) LEAD_STEP_MAX_Q8_8) lead_corr_q8_8 += LEAD_STEP_MAX_Q8_8;
+        else lead_corr_q8_8 = 0;
+#endif
     } else if (fw_lead_offset_q8_8 >= FW_LEAD_FREEZE_MIN_Q8_8) {
+#if DIAG_BUILD
+        if (lead_trim_ramp) lead_trim_obs.acting = 0;   // held, not ramped
+#endif
         // freeze the integrator while field weakening holds the angle past the
         // Id null (2026-08-23 smoothness fix): "correcting" toward Id=0 during
         // FW just winds the correction to -7° against the FW offset (F3); hold
         // the pre-FW optimum instead — it resumes once the offset decays below
         // FW_LEAD_FREEZE_MIN_Q8_8 (a sub-threshold residual is absorbed by the
         // integrator like any other disturbance)
+#if DIAG_BUILD
+    } else if ((lead_corr_q8_8 > lead_trim_hi) || (lead_corr_q8_8 < lead_trim_lo)) {
+        // The correction is outside the limits in force: the corridor moved past it with the
+        // speed (modes 3, 4), or the mode was changed with the correction beyond +-7 deg.
+        // Brought in at the slew, never a step. Cannot happen while the mode stays 0, 1 or 2.
+        if (lead_corr_q8_8 > lead_trim_hi) {
+            lead_corr_q8_8 -= LEAD_STEP_MAX_Q8_8;
+            if (lead_corr_q8_8 < lead_trim_hi) lead_corr_q8_8 = lead_trim_hi;
+        } else {
+            lead_corr_q8_8 += LEAD_STEP_MAX_Q8_8;
+            if (lead_corr_q8_8 > lead_trim_lo) lead_corr_q8_8 = lead_trim_lo;
+        }
+        lead_trim_obs.hold = LEAD_TRIM_HOLD_OUTSIDE;
+    } else if (lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRIDOR) {
+        // modes 3 and 4 (lead_trim.h, M9): the correction lives inside the corridor of this speed
+        static uint8_t id_gt_iq_passes = 0;
+        uint8_t opts = lead_trim_cfg.opts, hold = LEAD_TRIM_HOLD_NONE;
+        if (lead_trim_fresh) {
+            if ((abs_Id > abs_Iq) && (ui8_adc_battery_current_filtered >= LEAD_TRIM_HOLD_BATT_STEPS)) {
+                if (id_gt_iq_passes < LEAD_TRIM_HOLD_PASSES) id_gt_iq_passes++;
+            } else {
+                id_gt_iq_passes = 0;
+            }
+        }
+        if ((opts & LEAD_TRIM_OPT_RAIL) && lead_trim_rail_seen()) hold = LEAD_TRIM_HOLD_RAIL;
+        else if ((opts & LEAD_TRIM_OPT_ID_GT_IQ) && (id_gt_iq_passes >= LEAD_TRIM_HOLD_PASSES)) hold = LEAD_TRIM_HOLD_ID_GT_IQ;
+        int32_t before = lead_corr_q8_8;
+        if (lead_trim_obs.mode == LEAD_TRIM_MODE_MANUAL) {
+            // manual: to the wanted value inside the corridor, at the slew
+            int32_t want = clamp32(((int32_t) lead_trim_cfg.manual_x10 * 18204) / 1000, lead_trim_lo, lead_trim_hi);
+            lead_corr_q8_8 = before + clamp32(want - before, -(int32_t) LEAD_STEP_MAX_Q8_8, (int32_t) LEAD_STEP_MAX_Q8_8);
+        } else if (hold == LEAD_TRIM_HOLD_NONE) {
+            if (Id_effective != 0) {
+                int32_t den = abs_Iq, floor_15b = (int32_t) lead_trim_cfg.iq_floor_x8 * 64;     // x 8 counts -> count x 8 units
+                if (den < floor_15b) den = floor_15b;
+                int32_t step_max = clamp32(lead_trim_cfg.step_max, LEAD_STEP_MIN_Q8_8, LEAD_TRIM_STEP_LIMIT);
+                int32_t step = (((abs(Id_effective) << 15) / den) * clamp32(lead_trim_cfg.step_gain, 0, LEAD_TRIM_STEP_LIMIT)) >> 15;
+                step = clamp32(step, LEAD_STEP_MIN_Q8_8, step_max);
+                if (Id_effective > 0) lead_corr_q8_8 += step;
+                else if (!lead_trim_pinned) lead_corr_q8_8 -= step;     // pinned duty: no negative-going step
+            }
+            // pinned duty: a correction below -7 deg comes up to it at the slew (that is this
+            // pass's whole movement, whatever the integrator wanted)
+            if (lead_trim_pinned && (before < -(int32_t) MAX_LEAD_CORR_Q8_8)) {
+                lead_corr_q8_8 = before + (int32_t) LEAD_STEP_MAX_Q8_8;
+                if (lead_corr_q8_8 > -(int32_t) MAX_LEAD_CORR_Q8_8) lead_corr_q8_8 = -(int32_t) MAX_LEAD_CORR_Q8_8;
+            }
+            lead_corr_q8_8 = clamp32(lead_corr_q8_8, lead_trim_lo, lead_trim_hi);
+        }
+        lead_trim_obs.hold = hold;
+#endif
     } else if (Id_effective != 0) {
         // Step adaptatif proportionnel à |Id/Iq|
         int32_t step_q15 = ( (abs(Id_effective) << 15) / abs_Iq ); // Q15 ratio
@@ -609,6 +1088,30 @@ void update_lead_angle(void)
     
     ui16_lead_corr_q8_8 = (uint16_t) lead_corr_q8_8; // two's-complement wrap intended:
     // the mode-14 export in ebike_app.c sign-decodes the high byte (>=128 branch)
+#if DIAG_BUILD
+    {   // observability (lead_trim.h); closes the write that lead_trim_prepare() opened
+        static uint8_t at_stop_passes = 0;
+        if ((lead_corr_q8_8 >= lead_trim_hi) || (lead_corr_q8_8 <= lead_trim_lo)) {
+            if (at_stop_passes < LEAD_TRIM_AT_STOP_PASSES) at_stop_passes++;
+        } else {
+            at_stop_passes = 0;
+        }
+        lead_trim_obs.at_stop = (at_stop_passes >= LEAD_TRIM_AT_STOP_PASSES);
+        lead_trim_obs.corr_q8_8 = (int16_t) lead_corr_q8_8;
+        lead_trim_obs.limit_lo = (int16_t) lead_trim_lo;
+        lead_trim_obs.limit_hi = (int16_t) lead_trim_hi;
+        lead_trim_obs.pinned = lead_trim_pinned;
+        lead_trim_obs.seq++;            // even: consistent
+#if defined(__arm__)    // not in the host harnesses, which compile this file whole
+        // ride summary (diag_ride.h): one observe-only step per 200 Hz pass
+        diag_ride_tick(lead_trim_fresh, (uint8_t) (
+              ((fw_lead_offset_q8_8 >= FW_LEAD_FREEZE_MIN_Q8_8) ? DIAG_RIDE_F_FW_FREEZE : 0)
+            | ((lead_corr_q8_8 >= lead_trim_hi) ? DIAG_RIDE_F_STOP_POS : 0)
+            | ((lead_corr_q8_8 <= lead_trim_lo) ? DIAG_RIDE_F_STOP_NEG : 0)
+            | (lead_trim_pinned ? DIAG_RIDE_F_PINNED : 0)));
+#endif
+    }
+#endif
 
     // Field weakening: target PWM at ~98% by adjusting lead angle beyond efficiency optimum
     // Arm flag (ebike_app.c, 25 ms) = the feature toggle alone since 2026-08-26
@@ -631,6 +1134,24 @@ void update_lead_angle(void)
     // Throttle is neither an arm blocker nor a disable trigger (Ivan 2026-08-26
     // field decision): under throttle the taper + current headroom + duty band
     // bound FW exactly as when pedaling.
+#if DIAG_FOC_REC
+    {   // stand probe (2) of M19d (foc_rec.h): a negative lead offset at full duty above 250 erps. ACTS ON THE DRIVE
+        int32_t want = probe_rel.lead_deg, off = probe_rel.lead_qd;
+        if (want > 0) want = 0;
+        if (want < REL_PROBE_LEAD_MIN_DEG) want = REL_PROBE_LEAD_MIN_DEG;
+        if (!(ui8_motor_enabled && (ui8_controller_adc_battery_current_target > 0) && !ui8_brake_state
+              && ((ui16_g_duty_cycle >> 8) >= REL_PROBE_DUTY_MIN)
+              && (pll_velocity_used >= (int32_t) (REL_PROBE_ERPS_MIN * LEAD_TRIM_VEL_PER_ERPS)))) want = 0;
+        probe_rel.lead_deg = (int8_t) want;
+        want *= 4;                                  // quarter degrees
+        if (!ui8_motor_enabled) off = 0;
+        else if ((ui32_ms_counter % 25u) < 5u) {    // one pass in five (the passes are 5 ms apart): a quarter degree per 25 ms
+            if (off > want) off--;
+            else if (off < want) off++;
+        }
+        probe_rel.lead_qd = (int8_t) off;
+    }
+#endif
     if (ui8_field_weakening_enabled && (ui8_controller_adc_battery_current_target > 0)) {
         int32_t fw_allowance_q8_8;
         if (pll_velocity_used <= FW_TAPER_VEL_LOW) {
@@ -655,6 +1176,13 @@ void update_lead_angle(void)
         } else if (duty >= FW_DUTY_TARGET
                 && (((uint16_t)ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC)
                     <= (uint16_t)ui8_controller_adc_battery_current_target)
+#if DIAG_FOC_ACT
+                // the Id regulator gives its negative angle back first (foc_act.h): no growth until it is at 0
+                && !(foc_act.flags & FOC_ACT_F_GIVING)
+#endif
+#if DIAG_FOC_REC
+                && (probe_rel.lead_qd >= 0)         // stand probe (2) of M19d: no growth while its offset is below 0
+#endif
                 && fw_lead_offset_q8_8 < fw_allowance_q8_8) {
             fw_lead_offset_q8_8 += FW_LEAD_STEP_Q8_8;
             // no overshoot past the allowance (2026-08-26 review fix): the step (9)
@@ -695,6 +1223,12 @@ void update_lead_angle(void)
     // value every cycle, so intermediate sums could be commutated with.
     int32_t i32_lead_total_q8_8 = (int32_t)ui16_lead_base_total_q8_8
         + lead_corr_q8_8 + fw_lead_offset_q8_8;
+#if DIAG_FOC_ACT
+    i32_lead_total_q8_8 += foc_act.delta_q8_8;      // the Id regulator (foc_act.h): -12 ... +10 deg at most (reg images: +-9 deg)
+#endif
+#if DIAG_FOC_REC
+    i32_lead_total_q8_8 += ((int32_t) probe_rel.lead_qd * 65536) / 1440;    // stand probe (2) of M19d: 0 ... -25 deg (quarter degrees)
+#endif
     if (i32_lead_total_q8_8 < 0)
         i32_lead_total_q8_8 = 0;
     if (i32_lead_total_q8_8 > (int32_t)LEAD_TOTAL_MAX_Q8_8)
@@ -837,6 +1371,10 @@ void update_duty_cycle(void){
     if(duty_limit_active) {
         ui16_g_duty_cycle -= ui16_g_duty_cycle >> 3 ; // reduce duty_cycle by 1/8
         debug_duty_limit_active_cnt++;
+#if DIAG_FOC_ACT
+        foc_rec_cut((uint8_t) ((fault_phase_rms ? FOC_REC_CUT_PHASE_RMS : 0u) | (fault_motor_rms ? FOC_REC_CUT_MOTOR_RMS : 0u)
+                               | (fault_Idc_slow ? FOC_REC_CUT_BATT_SLOW : 0u)));
+#endif
         return;
     }
 
@@ -858,6 +1396,9 @@ void update_duty_cycle(void){
                 > ((uint16_t) ui8_ref_cap + BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC))) {
         ui16_g_duty_cycle -= ui16_g_duty_cycle >> 3;
         debug_overshoot_cut_cnt++;
+#if DIAG_FOC_ACT
+        foc_rec_cut(FOC_REC_CUT_OVERSHOOT);
+#endif
     }
 
     if ((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8))                     // requested duty cycle is lower than actual
@@ -867,6 +1408,13 @@ void update_duty_cycle(void){
             || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
             || (ui8_brake_state)
             ) {                                                           // brake is ON
+#if DIAG_FOC_ACT
+        // for the regulator's record and the poll row (foc_rec.h): which of the conditions above is taking the duty down
+        foc_rec_cut((uint8_t) (((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8)) ? FOC_REC_CUT_DUTY_TARGET : 0u)
+            | ((ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered) ? FOC_REC_CUT_BATT_TARGET : 0u)
+            | (((ui16_adc_motor_phase_current > ui16_adc_motor_phase_current_max) || (ui16_adc_voltage < ui16_adc_voltage_cut_off)) ? FOC_REC_CUT_OTHER : 0u)
+            | (ui8_brake_state ? FOC_REC_CUT_BRAKE : 0u)));
+#endif
         // Old FW hall counter ramp-down — no longer used, FW is handled in update_lead_angle()
         // if (ui16_fw_hall_counter_offset > 0) {
         //     if(ui16_fw_hall_counter_offset > ui16_controller_duty_cycle_ramp_down_step){
@@ -875,8 +1423,22 @@ void update_duty_cycle(void){
         //         ui16_fw_hall_counter_offset = 0;
         //     }
         // } else {
-            if (ui16_g_duty_cycle > ui16_controller_duty_cycle_ramp_down_step) {
-                    ui16_g_duty_cycle  -= ui16_controller_duty_cycle_ramp_down_step;
+            uint16_t ui16_ramp_down_step = ui16_controller_duty_cycle_ramp_down_step;
+#if DIAG_FOC_REC
+            {   // stand probe (1) of M19d (foc_rec.h): for a falling target alone the ramp-down is no faster than its step
+                uint32_t inv = probe_rel.ramp_inv;
+                if (inv < REL_PROBE_RAMP_MIN) inv = REL_PROBE_RAMP_MIN;
+                if (inv > REL_PROBE_RAMP_MAX) inv = REL_PROBE_RAMP_MAX;
+                probe_rel.ramp_inv = (uint8_t) inv;
+                if ((inv > REL_PROBE_RAMP_MIN) && !(ui16_adc_motor_phase_current > ui16_adc_motor_phase_current_max)
+                        && !(ui16_adc_voltage < ui16_adc_voltage_cut_off) && !ui8_brake_state) {
+                    uint16_t probe = (uint16_t) (((((uint32_t) PWM_CYCLES_SECOND) / 1000) << 8) / inv);
+                    if (probe < ui16_ramp_down_step) ui16_ramp_down_step = probe;
+                }
+            }
+#endif
+            if (ui16_g_duty_cycle > ui16_ramp_down_step) {
+                    ui16_g_duty_cycle  -= ui16_ramp_down_step;
             } else {
                 ui16_g_duty_cycle = 0;
             }

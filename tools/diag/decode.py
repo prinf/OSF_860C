@@ -1,11 +1,22 @@
 #!/usr/bin/env python3
-"""Decode a diagnostics round-1 flash dump (branch diag_round1, 2026-11-16).
+"""Decode a diagnostics flash dump (branch diag_round1): header versions 1 and 2.
 
 Input: the saved region read at the laptop with the battery disconnected, e.g.
-    JLinkExe ...  savebin capture.bin 0x1000A000 0x4200
+    JLinkExe ...  savebin capture.bin 0x1000C000 0x5000     builds 111 / 112 / 114 and later
+    JLinkExe ...  savebin capture.bin 0x1000A000 0x5000     builds up to 107 / 108 / 110
+(0x4200 bytes for the two capture slots alone). The region moved up by 0x2000 with builds
+111 / 112 / 114 (M16); inside the region nothing moved, so a dump of either layout decodes
+the same way. The flash addresses printed are those of the layout the dump's newest build
+used (REGION_BASE_OLD / REGION_BASE_NEW below).
 Two slots of 33 pages (256 bytes): page 0 = header (layout = diag_header_fields_t in
 diag_analysis.h, CRC16 over header bytes 0..253 + the 8192 data bytes in bytes
 254..255), pages 1..32 = 1024 capture records of 8 bytes.
+
+Header version 2 (build id 3 and later) adds, in bytes 160..199 of the header page,
+the lead angle at every 64th record and pack voltage / battery current / lead trim at
+the end of the window, and puts the duty step ISR0 used into the 8 bits of each record
+that are 0 in version 1 (word 0 bit 15 = duty bit 7, word 1 bits 13-15 = duty bits
+4-6, word 2 bits 12-15 = duty bits 0-3). A version 1 dump decodes exactly as before.
 
 Per slot: header printout, validity, a CSV of the samples, and the page values
 recomputed from the samples with the firmware's own integer arithmetic
@@ -14,10 +25,23 @@ display showed). P2 is a live page (hall table, interrupt maxima, stack) and is 
 printed, not recomputed.
 
 Timing note: each record's angle (ui16_angle_for_id_prev_q8_8) is the angle ISR0
-computed in that PWM cycle; the current sampled at the start of ISR1 flowed under
+computed in that PWM cycle (and, in version 2, the duty step of that same ISR0 pass); the current sampled at the start of ISR1 flowed under
 the voltage set one PWM step earlier, so the stored angle is one PWM step (52.5 us)
 newer than the voltage behind the sampled current. The firmware's own Id/Iq use the
-same pairing; the on-board pages do too.
+same pairing; the on-board pages do too. With decimation N the records are N PWM
+steps apart, the lag is still one PWM step.
+
+Ride summary (diag_ride_t in diag_ride.h, 512 bytes, CRC16 over its bytes 0..509 in bytes
+510..511). Builds 31 / 32 / 34: one record at 0x1000E200 (version 1). Later builds: seven
+places of 512 bytes from 0x1000E200 to 0x1000EFFF (version 2, builds 35-46; these addresses
+are the old layout's: offset 0x4200 of the region); from build
+47 on four places of 768 bytes (version 3: FOC shadow cells, phase-peak totals for six
+bands). Each record carries its power-on session and a number that grows with every
+save; a session's newest record is the one that counts. All records found are listed,
+newest first, and the records of the newest session are marked. To have them in the dump read 0x5000 bytes
+from the start of the region (above).
+A 512- or 768-byte file is taken as a summary alone (e.g. read from RAM at the address of
+diag_ride; one read from RAM has no magic number and no CRC and is printed as it is).
 
 Plain Python 3, no numpy.
 usage: decode.py capture.bin [--out DIR] [--check] [--motor-c PATH]
@@ -35,7 +59,7 @@ SAMPLES = 1024
 MAGIC = 0x47414944
 CRC_OFFSET = 254
 PWM_HZ = 19048
-TRIGGERS = {0: "none", 1: "now", 2: "start", 3: "rest"}
+TRIGGERS = {0: "none", 1: "now", 2: "start", 3: "rest", 4: "release"}
 
 HDR_FMT = "<IHHBBBBHHHHHBBHHHHHHHBB6HHHI50h"
 HDR_FIELDS = ["magic", "version", "build_id", "trigger", "decimation", "slot", "result_gen",
@@ -44,7 +68,15 @@ HDR_FIELDS = ["magic", "version", "build_id", "trigger", "decimation", "slot", "
               "lead_start_q8_8", "lead_end_q8_8", "battery_voltage_x1000",
               "adc_battery_current", "hall_calib_state"]
 assert struct.calcsize(HDR_FMT) == 160
+HDR_V2_OFFSET = 160
+# lead_q8_8[16], battery_voltage_end_x1000, lead_corr_end_q8_8, adc_battery_current_end, 1 spare byte,
+# trig_aux (0 in builds 3 / 4): trigger 2 = ms between the motor start and record 0; trigger 4 = index
+# of the first record after the release trigger
+HDR_V2_FMT = "<16HHHBxH"
+LEAD_EVERY = 64
+assert HDR_V2_OFFSET + struct.calcsize(HDR_V2_FMT) == 200
 
+PAGE_NA = -32768        # DIAG_PAGE_NA (diag.h): the image has no on-board analysis
 PAGE_NAMES = [
     ["build id", "trigger", "decimation", "samples", "erps end", "duty end /256",
      "pack V x100", "battery A x100", "lead deg x10", "quality flags"],
@@ -113,6 +145,40 @@ def records(slot_bytes):
     for k in range(SAMPLES):
         w0, w1, w2, w3 = struct.unpack_from("<4H", data, 8 * k)
         yield (w0 & 0xFFF, w1 & 0xFFF, w2 & 0xFFF, (w0 >> 12) & 7, (w1 >> 12) & 1, w3)
+
+
+def record_duties(slot_bytes):
+    """version 2: the duty step (256 = 100 %) packed into the bits that are 0 in version 1."""
+    data = slot_bytes[PAGE:PAGE + DATA_PAGES * PAGE]
+    for k in range(SAMPLES):
+        w0, w1, w2 = struct.unpack_from("<3H", data, 8 * k)
+        yield ((w0 >> 8) & 0x80) | ((w1 >> 9) & 0x70) | (w2 >> 12)
+
+
+def parse_header(sb):
+    """header page -> dict (version 1 fields; version 2 fields too when present) and the stored pages."""
+    vals = struct.unpack_from(HDR_FMT, sb, 0)
+    h = dict(zip(HDR_FIELDS, vals[:len(HDR_FIELDS)]))
+    i = len(HDR_FIELDS)
+    h["sector_q8_8"] = list(vals[i:i + 6]); i += 6
+    h["hall_error_counter"], h["an_slice_max_us"], h["start_ms"] = vals[i:i + 3]; i += 3
+    pages = [list(vals[i + 10 * p:i + 10 * p + 10]) for p in range(5)]
+    if h["version"] >= 2:
+        v2 = struct.unpack_from(HDR_V2_FMT, sb, HDR_V2_OFFSET)
+        h["lead_q8_8"] = list(v2[:16])
+        h["battery_voltage_end_x1000"], h["lead_corr_end_q8_8"], h["adc_battery_current_end"], h["trig_aux"] = v2[16:20]
+    return h, pages
+
+
+def slot_bytes(region, s):
+    base = s * SLOT_PAGES * PAGE
+    return region[base:base + SLOT_PAGES * PAGE]
+
+
+def slot_valid(sb, h, s):
+    stored_crc = sb[CRC_OFFSET] | (sb[CRC_OFFSET + 1] << 8)
+    crc = crc16(sb[PAGE:], crc16(sb[:CRC_OFFSET]))
+    return (h["magic"] == MAGIC and h["version"] in (1, 2) and h["slot"] == s and crc == stored_crc), stored_crc, crc
 
 
 def recompute(h, recs, sin_table):
@@ -185,23 +251,622 @@ def recompute(h, recs, sin_table):
     return p0, p1, p3, p4
 
 
-def decode_slot(region, s, out, sin_table):
-    base = s * SLOT_PAGES * PAGE
-    sb = region[base:base + SLOT_PAGES * PAGE]
+SUM_OFFSET = 2 * SLOT_PAGES * PAGE       # 0x4200 into the region
+SUM_END = 0x5000                         # the end of the region
+# where the region starts in flash (diag_store.h): it moved up by 0x2000 with builds 111 / 112 / 114 (M16)
+REGION_BASE_OLD = 0x1000A000             # builds up to 107 / 108 / 110
+REGION_BASE_NEW = 0x1000C000
+REGION_MOVED_BUILD = 111
+SUM_MAGIC = 0x4D555352
+# record layouts by version (diag_ride.h): size, places in flash, and where the fields behind offset 312 are
+SUM_LAYOUT = {
+    1: dict(size=512, places=1, tail=480, ids=None, zero=None),
+    2: dict(size=512, places=7, tail=480, ids=488, zero=498),
+    3: dict(size=768, places=4, tail=672, ids=680, zero=690),
+}
+# ---- constants of the host's own arithmetic (M14 item 4, 2026-12-04)
+# Pack voltage per step of the 10-bit reading. 0.0852: the record of 2026-12-04 held 554-559 steps at rest
+# while the BMS showed 47.39 V (ebike-docs research/foc/ride-home-build78-2026-12-04). Up to build 90 this
+# file used 0.0875, typed in with the FOC shadow (2a4e03a) as "nominal scale of the firmware" - it is not
+# in the firmware: the firmware's own constant is 0.087 V per step (BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000
+# = 87, main.h, "verified with a cheap power meter"), and that one is what the shadow's feed-forward is
+# computed with on the controller (2.1 % above the BMS value).
+V_PER_STEP = 0.0852
+V_PER_STEP_FIRMWARE = 0.087
+# THE FACTOR (hub ruling 2026-12-04: 0.087 stays in the firmware, the shadow's shortfall is corrected here):
+# the controller turns volts into its c16 unit with F = 1680 x 16 / pack voltage, so every feed-forward term
+# it subtracted is FF_FACTOR times the true one, and I_f holds the missing (1 - FF_FACTOR) = 2.07 % of the
+# feed-forward. Corrected I_f = I_f - (1 - FF_FACTOR) x true feed-forward. The twelve cells carry no speed:
+# the middle of the speed band is used (SHADOW_BAND_ERPS; for "230 and above" a guess).
+FF_FACTOR = V_PER_STEP / V_PER_STEP_FIRMWARE
+SHADOW_BAND_ERPS = [85.0, 140.0, 200.0, 280.0]
+# motor constants as foc_shadow.h, for the terms printed beside the cells (not fitted here)
+PSI = 0.01526                            # flux linkage, Wb
+LD, LQ = 150e-6, 270e-6                  # H
+COUNTS_PER_AMP = 25.0                    # ASSUMED, not calibrated (enters the w L i terms only)
+R_V_PER_COUNT = 0.0027                   # resistance of the loop, volts per count (start value)
+V_DEAD = 2.0                             # dead-time voltage, a vector of this length along the current: ESTIMATE
+                                         # (fit of the ride of 2026-12-04: 1.93-1.98 V; analysis table: 2.2 V)
+KP_D_C16_PER_COUNT = 1998 * 8 / 8192.0   # the shadow's Kp on d, c16 per count of Id (its d reference is 0)
+EXT_OFFSET = 0x4E00                      # into the region: two extension pages (diag_store.h)
+EXT_MAGIC = 0x4D555358
+EXT_SPEED = ["230-259 erps", "260-289 erps", "290-329 erps", "330+ erps"]
+EXT_BATT = ["under 75 steps", "75+ steps (12 A)"]
+RESET_BITS = ["power-on", "master reset", "software", "lockup", "flash", "WATCHDOG", "clock loss", "RAM parity"]
+BATT_A_PER_STEP = 0.16                   # nominal; the ride is meant to check it
+PASS_S = 0.005
+SPEED_BANDS = ["60-109 erps", "110-169 erps", "170-229 erps", "230+ erps"]
+BATT_BANDS = ["under 31 steps (5 A)", "31-74 steps", "75+ steps (12 A)"]
+WHY = ["may act", "drive off", "fault", "brake", "no target", "voltage low", "speed low", "(speed high)",
+       "(duty)", "battery limit", "(field weakening)", "hall latched", "current low", "(implausible)",
+       "hold-off", "generating"]
+PEAK_BANDS = ["650-800", "800-1200", "1200-1400", "1400-1600", "1600-1800", "above 1800"]
+ZERO_STATUS = ["still measuring: zero 0", "measured zero in use", "REJECTED, above 6 steps: zero 0",
+               "REJECTED, readings unsteady: zero 0", "REJECTED, the drive came on first: zero 0"]
+
+
+def summary_id(sb):
+    """(valid, version, session, gen) of a record at the start of sb; valid None = no record there."""
+    if len(sb) < 8:
+        return None, 0, 0, 0
+    magic, version = struct.unpack_from("<IH", sb, 0)
+    if magic != SUM_MAGIC or version not in SUM_LAYOUT:
+        return None, 0, 0, 0
+    lay = SUM_LAYOUT[version]
+    if len(sb) < lay["size"]:
+        return None, 0, 0, 0
+    stored = struct.unpack_from("<H", sb, lay["size"] - 2)[0]
+    valid = crc16(sb[:lay["size"] - 2]) == stored
+    session, gen = struct.unpack_from("<II", sb, lay["ids"]) if lay["ids"] else (0, 0)
+    return valid, version, session, gen
+
+
+# The Id regulator's ride page (foc_page.h; reg images, from build 149 = M18 task 4). A reg image keeps its extension
+# page in extension place 0 and this page in place 1 (diag_store.h); the magic number tells the two page types apart.
+REGP_MAGIC = 0x4D554752
+REG_FIRST_BUILD = 149
+REGP_WHY = ["mode byte written to 0", "drive off", "fault", "brake", "no target", "voltage low", "below 50 erps", "above 450 erps", "trip counted",
+            "trip not ready", "(heartbeat: not in the ride variant)", "(hold-off)", "hall error, until the drive was off", "session latch"]
+REGP_HOLD = ["", "current low", "generating", "rail", "battery limit", "duty limit", "negative step blocked (pin, field weakening)", "giving back",
+             "negative step blocked (speed edge)", "above the hold speed"]
+REGP_LATCH = {0: "none", 1: "RUNAWAY", 6: "HUNTING", 7: "SECOND PHASE-CURRENT TRIP"}
+REGP_SPEED = ["under 110 erps", "110-169 erps", "170-229 erps", "230+ erps"]      # the ride record's grid (diag_ride.h); band 0 from 50 erps here
+REGP_BATT = ["under 31 steps (5 A)", "31-74 steps", "75+ steps (12 A)"]
+
+
+CUT_NAMES = [(0x01, "phase RMS cut"), (0x02, "motor RMS cut"), (0x04, "slow battery-current cut"), (0x08, "overshoot cutback"),
+             (0x10, "duty target"), (0x20, "battery-current target"), (0x40, "phase estimate / low voltage"), (0x80, "brake")]
+
+
+def cut_words(f):
+    """FOC_REC_CUT_* flags (foc_rec.h) in words"""
+    w = [n for b, n in CUT_NAMES if f & b]
+    return ("0x%02x = " % f) + (", ".join(w) if w else "nothing")
+
+
+def is_reg_build(build):
+    """reg images: the fourth variant, build numbers 4 k + 1 from 149 (diag.h)"""
+    return build >= REG_FIRST_BUILD and build % 4 == 1
+
+
+# the first reg build whose regulator page has these fields (foc_page.h; before: reserved bytes)
+REGP_MECH_FIRST = 157       # mech_reversals / mech_max (M18c)
+REGP_START_FIRST = 161      # start (M18d item A)
+REGP_M19_FIRST = 177        # trips_counted ... top_target_cut (M19b / M19c)
+
+
+def regp_absent(names, first, build, raw):
+    """a field a page of this build does not have (M19f, review D-1)"""
+    print("  regp_%s: not in build %d (from build %d)%s" % (names, build, first,
+          "" if not any(raw) else " - ITS BYTES ARE NOT 0 (%s): not a page of build %d as built?" % (raw.hex(), build)))
+
+
+def decode_regp(xb, title, newest_gen=None, ram=False):
+    """Print a regulator page (foc_page_t, foc_page.h). Returns True / False = valid.
+    newest_gen: the number of the newest record of the page's session in the dump, if it is known.
+    ram: a read of diag_regp from RAM (no magic number, session, number or checksum before the first save)."""
     print("=" * 72)
-    print("slot %d (flash 0x%08X)" % (s, 0x1000A000 + base))
+    print(title)
+    magic, session, gen, ptype, build = struct.unpack_from("<IIIHH", xb, 0)
+    valid = (magic == REGP_MAGIC) and crc16(xb[:254]) == struct.unpack_from("<H", xb, 254)[0]
+    stale = valid and newest_gen is not None and gen < newest_gen
+    if ram:
+        print("  regp_valid: a RAM read (no magic number and no checksum before the first save of a power-on) - shown as it is")
+        valid = True
+    else:
+        print("  regp_valid: %s" % ("YES" if valid else "NO (magic %08X) - shown as it is" % magic))
+    if stale:
+        # M18b, review finding 4: the page is written after the record and only at standstill; a save whose page
+        # was not written leaves the page of the save before
+        print("  *** THE REGULATOR'S PAGE IS FROM SAVE %d, THE RECORD FROM SAVE %d: what happened after save %d is NOT in this page -" % (gen, newest_gen, gen))
+        print("      a later latch, later reversals and later time are not in it. (The page is written after the record and only")
+        print("      at standstill; the bike moved, or the page's one page operation failed, in the saves after number %d.)" % gen)
+    print("  regp_session = %d" % session)
+    print("  regp_gen = %d" % gen)
+    print("  regp_type = %d" % ptype)
+    print("  regp_build_id = %d" % build)
+    if ptype != 1:
+        print("    -> a layout this decoder does not know (type %d): the values below are read as type 1" % ptype)
+    passes, armed, acting, pinned, giving, at_hi, at_lo = struct.unpack_from("<7I", xb, 16)
+    entries, hall_offs = struct.unpack_from("<HH", xb, 44)
+    exits = struct.unpack_from("<14H", xb, 48)
+    holds = struct.unpack_from("<10H", xb, 76)
+    for name, v in (("passes", passes), ("passes_armed", armed), ("passes_acting", acting), ("passes_pinned", pinned), ("passes_giving", giving),
+                    ("passes_at_hi", at_hi), ("passes_at_lo", at_lo), ("entries", entries), ("hall_offs", hall_offs)):
+        print("  regp_%s = %d" % (name, v))
+    print("    -> armed (mode byte 1 or 2) %.1f s of %.1f s; the angle applied %.1f s; of that: duty pinned %.1f s, giving back %.1f s,"
+          % (armed * PASS_S, passes * PASS_S, acting * PASS_S, pinned * PASS_S, giving * PASS_S))
+    print("       at the upper bound %.1f s (%.1f %%), at the lower bound %.1f s (%.1f %%)"
+          % (at_hi * PASS_S, 100.0 * at_hi / acting if acting else 0.0, at_lo * PASS_S, 100.0 * at_lo / acting if acting else 0.0))
+    print("  regp_exits = %s" % " ".join("%d" % v for v in exits))
+    print("    -> runs started %d; ended by: %s" % (entries, ", ".join("%s %d" % (REGP_WHY[i], v) for i, v in enumerate(exits) if v) or "none"))
+    print("  regp_holds = %s" % " ".join("%d" % v for v in holds))
+    print("    -> held: %s" % (", ".join("%s %.1f s%s" % (REGP_HOLD[i], v * PASS_S, " or more" if v == 65535 else "") for i, v in enumerate(holds) if v and i) or "never"))
+    for sp in range(4):
+        for b in range(3):
+            n, asum = struct.unpack_from("<Ii", xb, 96 + 8 * (3 * sp + b))
+            print("  regp_cell[%d][%d] = %d %d" % (sp, b, n, asum))
+            if n:
+                print("    -> %s, %s: acting %.1f s, mean applied angle %+.2f deg" % (REGP_SPEED[sp], REGP_BATT[b], n * PASS_S, asum / n * 360.0 / 65536.0))
+    amax, amin, reversals, hunt_max, trips = struct.unpack_from("<hhHBB", xb, 192)
+    print("  regp_angle_max = %d\n  regp_angle_min = %d" % (amax, amin))
+    print("    -> the applied angle stayed between %+.2f and %+.2f deg" % (amin * 360.0 / 65536.0, amax * 360.0 / 65536.0))
+    print("  regp_reversals = %d\n  regp_hunt_max = %d\n  regp_trips_acting = %d" % (reversals, hunt_max, trips))
+    mech_rev, mech_max = struct.unpack_from("<HB", xb, 216)
+    # M19f (review D-1): a field is printed only for the builds that have it; in a page of an earlier build its bytes were
+    # reserved (0 in .bss) - shown as "not in build N", and named if they are not 0
+    if build >= REGP_MECH_FIRST:
+        print("  regp_mech_reversals = %d\n  regp_mech_max = %d" % (mech_rev, mech_max))
+    else:
+        regp_absent("mech_reversals / mech_max", REGP_MECH_FIRST, build, xb[216:219])
+    if build >= 165:
+        # from build 165 (M18d item B): the two fields count GIVE-BACK TURNS - the angle raised by the give-back (2 deg of it)
+        # and pulled back 2 deg by the regulator; three inside 5 s are the hunting latch. Nothing else latches.
+        print("    -> reversals of the angle by 2 deg or more: %d, at most %d inside 5 s (any kind; counted, they latch nothing)."
+              % (reversals, hunt_max))
+        print("       GIVE-BACK TURNS (given back by 2 deg at the top of the duty, then pulled back 2 deg by the regulator): %d, at most %d"
+              % (mech_rev, mech_max))
+        print("       inside 5 s (3 = the hunting latch). Phase-current trips with the angle applied: %d" % trips)
+    elif build >= 157:
+        # builds 157 ... 164 (M18c): only the reversals with the pin, the give-back or a blocked / held step between them latch
+        print("    -> reversals of the angle by 2 deg or more: %d, at most %d inside 5 s (any kind: the load moving the angle counts here)."
+              % (reversals, hunt_max))
+        print("       Of the LATCHING KIND (pin in force, give-back, or a step blocked or held since the reversal before): %d, at most %d"
+              % (mech_rev, mech_max))
+        print("       inside 5 s (4 = the hunting latch). Phase-current trips with the angle applied: %d" % trips)
+    else:
+        print("    -> reversals of the angle by 2 deg or more: %d, at most %d inside 5 s (4 = the hunting latch); phase-current trips with the angle applied: %d"
+              % (reversals, hunt_max, trips))
+    # M19b / M19c (builds 177 / 181 on; reserved bytes, so 0, in pages of earlier builds)
+    t_counted, t_release, t_cut_last, t_cut_or = struct.unpack_from("<BBBB", xb, 220)
+    c_trim, c_reg, c_rest, c_def, c_cut = struct.unpack_from("<IIIII", xb, 224)
+    if build >= REGP_M19_FIRST:
+        print("  regp_trips_counted = %d\n  regp_trips_release = %d\n  regp_trip_cut_last = 0x%02x\n  regp_trip_cut_or = 0x%02x" % (t_counted, t_release, t_cut_last, t_cut_or))
+        print("  regp_ceil_trim_neg = %d\n  regp_ceil_reg_neg = %d\n  regp_ceil_rest = %d\n  regp_ceil_deficit = %d\n  regp_top_target_cut = %d"
+              % (c_trim, c_reg, c_rest, c_def, c_cut))
+    else:
+        regp_absent("trips_counted / trips_release / trip_cut_* / ceil_* / top_target_cut (M19)", REGP_M19_FIRST, build, xb[220:244])
+    if build >= REGP_M19_FIRST:
+        print("    -> phase-current trips: %d counted toward the session latch by rule T1 (not release: |angle| 2 deg or more; release after a fast cut: +2 deg or more),"
+              % t_counted)
+        print("       %d of the RELEASE CLASS (250 erps or more, duty under half of what the speed needs). What took the duty down before the"
+              % t_release)
+        print("       last trip: %s; before any trip: %s" % (cut_words(t_cut_last), cut_words(t_cut_or)))
+        ceil = c_trim + c_reg + c_rest
+        print("    -> AT THE VOLTAGE CEILING WITH CURRENT TO SPARE (duty 250+, reading 4+ steps under target): %s, of it trim correction below -1 deg"
+              % ("%d passes (%.1f s)" % (ceil, ceil * PASS_S)))
+        print("       %.1f s, regulator angle below -1 deg %.1f s, neither %.1f s; mean deficit %s steps. Duty 250+ with the target itself"
+              % (c_trim * PASS_S, c_reg * PASS_S, c_rest * PASS_S, ("%.1f" % (c_def / ceil)) if ceil else "-"))
+        print("       more than 4 steps under the battery limit (taper, watt limit, assist): %.1f s" % (c_cut * PASS_S))
+    latch, l_duty, l_reading, mode, l_pass, l_erps, l_id, l_iq, l_angle = struct.unpack_from("<BBBBIHhhh", xb, 200)
+    print("  regp_latch = %d" % latch)
+    print("  regp_latch_pass = %d\n  regp_latch_erps = %d\n  regp_latch_duty = %d\n  regp_latch_reading = %d\n  regp_latch_id = %d\n  regp_latch_iq = %d\n  regp_latch_angle = %d"
+          % (l_pass, l_erps, l_duty, l_reading, l_id, l_iq, l_angle))
+    if latch:
+        print("    -> SESSION LATCH: %s, %.1f s into this page's time: %d erps, duty %d, battery reading %d, Id %.0f / Iq %.0f counts, angle %+.2f deg."
+              % (REGP_LATCH.get(latch, "cause %d" % latch), l_pass * PASS_S, l_erps, l_duty, l_reading, l_id / 8.0, l_iq / 8.0, l_angle * 360.0 / 65536.0))
+        print("       The regulator was off from then until power-off; %s drove."
+              % ("the table and field weakening (lead trim in mode 1, M19a)" if build >= 177 else "the lead trim (mode 2)"))
+    elif stale:
+        print("    -> no session latch UP TO SAVE %d; the record is from save %d: a later latch is not in this page" % (gen, newest_gen))
+    else:
+        print("    -> no session latch")
+    start = xb[219]
+    if build >= REGP_START_FIRST:
+        print("  regp_start = %d" % start)
+    else:
+        regp_absent("start", REGP_START_FIRST, build, xb[219:220])
+    if build >= REGP_START_FIRST:
+        # from build 161 (M18d): a reg image is armed one second after the controller starts unless the brake is held then
+        print("    -> this power-on began: %s" % {0: "not decided yet (saved within its first second?)", 1: "ARMED BY DEFAULT (the brake was not held at the start)",
+                                              2: "OFF - the brake was held at the start", 3: "(armed or off by the start rule, then) the mode byte was WRITTEN OVER THE LINK",
+                                              4: "OFF - the controller started from a reset other than a power-on (watchdog, lockup, ...; builds 185 / 189 on)"}.get(start, "?"))
+    print("  regp_mode = %d" % mode)
+    print("    -> mode byte at the %s: %s" % ("last pass counted" if ram else "save",
+                                              "off" if mode == 0 else ("dry" if mode == 1 else ("ARMED" if mode == 2 else "off (%d is no mode)" % mode))))
+    return valid
+
+
+def decode_ext(xb, title, v_pack=None, raw=False):
+    """Print an extension page (diag_ext_t, diag_ride.h): the high-speed cells. Returns True / False = valid."""
+    magic, session, gen = struct.unpack_from("<III", xb, 0)
+    print("=" * 72)
+    print(title)
+    valid = (magic == EXT_MAGIC) and crc16(xb[:254]) == struct.unpack_from("<H", xb, 254)[0]
+    if not raw:
+        print("  ext_valid: %s" % ("YES" if valid else "NO (magic %08X) - shown as it is" % magic))
+        print("  ext_session = %d" % session)
+        print("  ext_gen = %d" % gen)
+    cells = struct.unpack_from("<" + "IIiiiiI" * 8, xb, 12)
+    duty = struct.unpack_from("<8H", xb, 236)
+    vp = v_pack if v_pack else 50.0
+    cv = vp / 1680.0                     # volts per compare count
+    for sp in range(4):
+        for b in range(2):
+            n, erps_sum, id_s, iq_s, vd_s, vq_s, fw_s = cells[7 * (2 * sp + b):7 * (2 * sp + b) + 7]
+            print("  ext[%d][%d] = %d %d %d %d %d %d %d" % (sp, b, n, erps_sum, id_s, iq_s, vd_s, vq_s, fw_s))
+            if not n:
+                continue
+            erps, i_d, i_q = erps_sum / n, id_s / n, iq_s / n
+            vd, vq, w = vd_s / n * cv, vq_s / n * cv, 2 * math.pi * erps_sum / n
+            ida, iqa = i_d / COUNTS_PER_AMP, i_q / COUNTS_PER_AMP
+            mag = math.hypot(i_d, i_q) or 1.0
+            md = R_V_PER_COUNT * i_d - w * LQ * iqa + V_DEAD * i_d / mag
+            mq = R_V_PER_COUNT * i_q + w * LD * ida + w * PSI + V_DEAD * i_q / mag
+            print("    -> %s, %s%s: %d samples, mean %.1f erps, Id %.1f / Iq %.1f counts, applied vector %.2f / %.2f V (d / q), field-weakening lead %.2f deg"
+                  % (EXT_SPEED[sp], EXT_BATT[b], " - AT ITS END, took no more samples" if n >= 0x7FFFF else "", n, erps, i_d, i_q, vd, vq, fw_s / n * 360.0 / 65536.0))
+            print("       model d: R i %.2f, -w Lq iq %.2f, dead time %.2f = %.2f V -> left over %.2f V"
+                  % (R_V_PER_COUNT * i_d, -w * LQ * iqa, V_DEAD * i_d / mag, md, vd - md))
+            print("       model q: R i %.2f, w Ld id %.2f, w psi %.2f, dead time %.2f = %.2f V -> left over %.2f V"
+                  % (R_V_PER_COUNT * i_q, w * LD * ida, w * PSI, V_DEAD * i_q / mag, mq, vq - mq))
+            vmax = 0.55 * vp
+            x = vmax * vmax - (w * LQ * iqa) ** 2
+            if x > 0:
+                id_vl = (math.sqrt(x) / w - PSI) / LD
+                print("       Id the voltage limit asks at full duty (0.55 x pack = %.1f V): %.1f A = %.0f counts; the drive ran %.0f"
+                      % (vmax, id_vl, id_vl * COUNTS_PER_AMP, i_d))
+    for sp in range(4):
+        print("  ext_duty_ms[%d] = %d %d" % (sp, duty[2 * sp], duty[2 * sp + 1]))
+        if duty[2 * sp]:
+            print("    -> %s: duty step 244 or above for %s%.1f s, 250 or above for %s%.1f s"
+                  % (EXT_SPEED[sp], "at least " if duty[2 * sp] == 65535 else "", duty[2 * sp] / 1000.0,
+                     "at least " if duty[2 * sp + 1] == 65535 else "", duty[2 * sp + 1] / 1000.0))
+    print("    -> volts use a pack voltage of %.1f V%s; currents in amps use %g counts per amp (assumed); R %.1f mV per count,"
+          % (vp, "" if v_pack else " (NO RECORD FOR THIS PAGE: 50 V assumed)", COUNTS_PER_AMP, R_V_PER_COUNT * 1e3))
+    print("       dead time %.1f V along the current (estimate), flux %.2f mWb, Ld %.0f / Lq %.0f uH - the sums are raw, any constant can be fitted from them"
+          % (V_DEAD, PSI * 1e3, LD * 1e6, LQ * 1e6))
+    return valid
+
+
+def decode_summary(sb, title="ride summary"):
+    """Print a ride summary (diag_ride_t, diag_ride.h). Returns None if there is none, else True / False = valid."""
+    magic, version, build_id = struct.unpack_from("<IHH", sb, 0)
+    print("=" * 72)
+    print(title)
+    if magic != SUM_MAGIC:
+        if sb == bytes(len(sb)) or sb == b"\xff" * len(sb):
+            print("  none saved")
+            return None
+        # a read from RAM: no magic number, the layout of the size that was read
+        version = 3 if len(sb) >= 768 else 2
+        print("  no magic number (%08X): not a saved summary - printed as it is (a RAM read looks like this; taken as version %d)"
+              % (magic, version))
+        valid = None
+    elif version not in SUM_LAYOUT:
+        print("  unknown record version %d" % version)
+        return False
+    lay = SUM_LAYOUT[version]
+    if len(sb) < lay["size"]:
+        print("  short: %d bytes of %d" % (len(sb), lay["size"]))
+        return False
+    if magic == SUM_MAGIC:
+        stored = struct.unpack_from("<H", sb, lay["size"] - 2)[0]
+        crc = crc16(sb[:lay["size"] - 2])
+        valid = crc == stored
+        print("  valid: %s (version %d, CRC stored %04X computed %04X)" % ("YES" if valid else "NO", version, stored, crc))
+    if lay["ids"]:
+        session, gen, reason = struct.unpack_from("<IIH", sb, lay["ids"])
+        print("  session = %d" % session)
+        print("  gen = %d" % gen)
+        print("  reset_reason = %d" % reason)
+        names = [RESET_BITS[i] for i in range(8) if reason & (1 << i)]
+        print("    -> this power-on started by: %s" % (", ".join(names) if names else "nothing recorded"))
+    (powered_ms, passes, passes_on, passes_still, batt_sum, batt_sum_on, batt_sum_still, batt_raw_sum, energy_sum,
+     volt_min, volt_max, erps_max, batt_max, duty_max, erps_high, duty_a, duty_b,
+     acting, stop_pos, stop_neg, fw_freeze) = struct.unpack_from("<IIIIIIIIQHHHBBIIIIIII", sb, 8)
+    why = struct.unpack_from("<16I", sb, 84)
+    cells = struct.unpack_from("<" + "iiI" * 12, sb, 148)
+    hall_errors, irq0, irq1, stack_free, trim_mode, state_or, faults_or, saves = struct.unpack_from("<HHHHBBBB", sb, 292)
+    peak_all = struct.unpack_from("<3H", sb, 304)
+    corr_sum = struct.unpack_from("<q", sb, lay["tail"])[0]
+
+    def t(n):
+        return "%.1f s = %.2f min" % (n * PASS_S, n * PASS_S / 60.0)
+
+    a_step = BATT_A_PER_STEP
+    scale_text = "the nominal %.2f A per step" % BATT_A_PER_STEP
+    if version >= 3:
+        num, den = struct.unpack_from("<BB", sb, 705)
+        print("  batt_scale = %d %d" % (num, den))
+        if num and den:
+            a_step = BATT_A_PER_STEP * num / den
+            scale_text = "%.4f A per step (0.16 x %d / %d)" % (a_step, num, den)
+            print("    -> real amps = steps x 0.16 x %d / %d" % (num, den))
+        else:
+            print("    -> none recorded: 0.16 A per step nominal")
+    print("  build_id = %d" % build_id)
+    print("  powered_ms = %d" % powered_ms)
+    print("  passes = %d" % passes)
+    print("    -> %s counted (5 ms per pass; not counted while the record is being written)" % t(passes))
+    print("  passes_on = %d" % passes_on)
+    print("    -> drive on %s" % t(passes_on))
+    print("  passes_still = %d" % passes_still)
+    print("    -> at standstill %s" % t(passes_still))
+    print("  batt_sum = %d" % batt_sum)
+    print("    -> %.4f Ah at %s%s" % (batt_sum * PASS_S * a_step / 3600.0, scale_text,
+          " (the zero in use, below, is already subtracted)" if lay["zero"] else ", zero level not removed"))
+    if lay["zero"]:
+        zero_15b, zero_mean_15b, zero_status, cell_saturated = struct.unpack_from("<HHBB", sb, lay["zero"])
+        print("  batt_raw_sum = %d" % batt_raw_sum)
+        if passes:
+            print("    -> mean reading without the zero subtracted %.3f steps (with: %.3f)" % (batt_raw_sum / passes, batt_sum / passes))
+        print("  batt_zero_15b = %d" % zero_15b)
+        print("    -> zero in use %.2f steps = %.2f A" % (zero_15b / 32.0, zero_15b / 32.0 * a_step))
+        print("  batt_zero_mean_15b = %d" % zero_mean_15b)
+        print("  batt_zero_status = %d" % zero_status)
+        print("    -> %s" % (ZERO_STATUS[zero_status] if zero_status < 5 else "?"))
+        if cell_saturated:
+            print("  cell_saturated = 1")
+            print("    -> a cell's Id / Iq sum reached the end of 32 bits and stopped (with its count: the mean is still right)")
+    print("  batt_sum_on = %d" % batt_sum_on)
+    if passes_on:
+        print("    -> mean reading with the drive on %.2f steps" % (batt_sum_on / passes_on))
+    print("  batt_sum_still = %d" % batt_sum_still)
+    if passes_still:
+        print("    -> %.3f steps mean reading at standstill%s" % (batt_sum_still / passes_still,
+              " (what is left of the zero level)" if lay["zero"] else " (the channel's zero level)"))
+    print("  energy_sum = %d" % energy_sum)
+    print("    -> sum of reading x pack voltage reading (10-bit ADC); x 5 ms x the two scales = energy")
+    print("  volt_min = %d" % volt_min)
+    print("  volt_max = %d" % volt_max)
+    print("  erps_max = %d" % erps_max)
+    print("  batt_max = %d" % batt_max)
+    print("    -> %.1f A" % (batt_max * a_step))
+    print("  duty_max = %d" % duty_max)
+    print("  passes_erps_high = %d" % erps_high)
+    print("    -> above 180 erps %s" % t(erps_high))
+    print("  passes_duty_a = %d" % duty_a)
+    print("    -> duty above 200 %s" % t(duty_a))
+    print("  passes_duty_b = %d" % duty_b)
+    print("    -> duty above 250 %s" % t(duty_b))
+    print("  trim_acting = %d" % acting)
+    print("    -> corrected trim acting %s" % t(acting))
+    print("  trim_stop_pos = %d" % stop_pos)
+    print("    -> correction at +7 deg %s" % t(stop_pos))
+    print("  trim_stop_neg = %d" % stop_neg)
+    print("    -> correction at -7 deg %s" % t(stop_neg))
+    print("  fw_freeze = %d" % fw_freeze)
+    print("    -> correction held by field weakening %s" % t(fw_freeze))
+    print("  corr_sum = %d" % corr_sum)
+    if passes_on:
+        print("    -> mean correction with the drive on %.2f deg" % (corr_sum / passes_on * 360.0 / 65536.0))
+    for i, n in enumerate(why):
+        print("  why[%d] = %d" % (i, n))
+        if n:
+            print("    -> %s: %s" % (WHY[i], t(n)))
+    for s in range(4):
+        for b in range(3):
+            i_d, i_q, n = cells[3 * (3 * s + b):3 * (3 * s + b) + 3]
+            print("  cell[%d][%d] = %d %d %d" % (s, b, i_d, i_q, n))
+            if n:
+                print("    -> %s, %s: mean Id_corr %.1f, Iq_corr %.1f counts over %d means"
+                      % (SPEED_BANDS[s], BATT_BANDS[b], i_d / n, i_q / n, n))
+    print("  hall_errors = %d" % hall_errors)
+    print("  irq0_max = %d" % irq0)
+    print("  irq1_max = %d" % irq1)
+    if version >= 3:
+        u0, u1 = struct.unpack_from("<BB", sb, 734)
+        if not (u0 or u1):
+            u0, u1 = 90, 56         # builds before 63 (counted from their images)
+        print("    -> time the handlers really occupy: ISR0 %.1f us, ISR1 %.1f us (the maxima + %.1f / %.1f us they do not see)"
+              % (irq0 + u0 / 32.0, irq1 + u1 / 32.0, u0 / 32.0, u1 / 32.0))
+    print("  stack_free = %d" % stack_free)
+    print("  trim_mode = %d" % trim_mode)
+    print("  system_state_or = %d" % state_or)
+    print("  faults_or = %d" % faults_or)
+    print("  saves = %d" % saves)
+    print("  peak_all = %d %d %d" % peak_all)
+    print("    -> largest |raw - zero| per channel since power-on")
+    if version >= 3:
+        ringed, updated = struct.unpack_from("<II", sb, 312)
+        count = struct.unpack_from("<6I", sb, 320)
+        pair = struct.unpack_from("<6I", sb, 344)
+        rail_count, rail_pair = struct.unpack_from("<II", sb, 368)
+        print("  peak_zero = %d %d %d" % struct.unpack_from("<3H", sb, 376))
+        print("  peak_ringed = %d" % ringed)
+        print("  peak_updated = %d" % updated)
+        if ringed:
+            print("    -> %d of %d samples that mattered are in the counters (2 per ms at most)" % (updated, ringed))
+        print("  peak_count = %d %d %d %d %d %d" % count)
+        print("  peak_pair = %d %d %d %d %d %d" % pair)
+        print("    -> all three channels together, by band of |raw - zero| in counts: %s" % " / ".join(PEAK_BANDS))
+        for lv, name in enumerate(["650", "800", "1200", "1400", "1600", "1800"]):
+            if sum(count[lv:]):
+                print("    -> above %s counts: %d samples, %d times two in a row" % (name, sum(count[lv:]), sum(pair[lv:])))
+        print("  peak_rail_count = %d" % rail_count)
+        print("  peak_rail_pair = %d" % rail_pair)
+        # from build 79 (M14): the band above 1200 up to 1400 counts split at 1300 (0 in older records)
+        c_split, = struct.unpack_from("<H", sb, 310)
+        p_split, = struct.unpack_from("<H", sb, 382)
+        print("  peak_count_split = %d" % c_split)
+        print("  peak_pair_split = %d" % p_split)
+        if count[2] or c_split:
+            print("    -> of the %d samples above 1200 up to 1400 counts: %d up to 1300, %s%d above 1300 (two in a row: %d up to 1300 or mixed, %s%d above 1300)"
+                  % (count[2], count[2] - c_split, "at least " if c_split == 65535 else "", c_split,
+                     pair[2] - p_split, "at least " if p_split == 65535 else "", p_split))
+        # FOC shadow (foc_shadow.h): forced integrator value per cell, c16 = compare counts x 16
+        # Format 0 (builds 47-66): 32-bit sums in c16, which WRAP unnoticed (a mean of 2000 c16 after
+        # 18 minutes in one cell). Format 1 (from build 67): 40-bit sums, deviation sums in units of 16 c16,
+        # a cell at its end stops and is named in shadow_full.
+        sh_format, sh_full = struct.unpack_from("<BH", sb, 737)
+        sh = struct.unpack_from("<" + "IIIIIHbb" * 12, sb, 384)
+        v_mid = (volt_min + volt_max) / 2 * V_PER_STEP if volt_max else 50.0   # 10-bit reading -> volts (see V_PER_STEP)
+        cellv = struct.unpack_from("<" + "iiI" * 12, sb, 148)
+        for s in range(4):
+            for b in range(3):
+                n, sd, sq, dd, dq, hits, hd, hq = sh[8 * (3 * s + b):8 * (3 * s + b) + 8]
+                if sh_format == 0:
+                    sd -= (sd & 0x80000000) << 1
+                    sq -= (sq & 0x80000000) << 1
+                    dev_unit = 1
+                else:
+                    sd += hd << 32
+                    sq += hq << 32
+                    dev_unit = 16
+                print("  shadow[%d][%d] = %d %d %d %d %d %d" % (s, b, n, sd, sq, dd, dq, hits))
+                if n:
+                    f = 1680.0 * 16 / v_mid
+                    print("    -> %s, %s: I_f mean %.2f / %.2f V (d / q), mean deviation %.2f / %.2f V, past the limit in %s%d of %d samples"
+                          % (SPEED_BANDS[s], BATT_BANDS[b], sd / n / f, sq / n / f, dd * dev_unit / n / f, dq * dev_unit / n / f,
+                             "at least " if hits == 65535 else "", hits, n))
+                    # the terms the shadow does not carry, from the cell's mean currents (as cells.py of the analysis of
+                    # 2026-12-04): Kp x mean Id (its d reference is 0), resistance (inside I_f up to format 1), dead time
+                    c_id, c_iq, c_n = cellv[3 * (3 * s + b):3 * (3 * s + b) + 3]
+                    if c_n:
+                        i_d, i_q = c_id / c_n, c_iq / c_n
+                        mag = math.hypot(i_d, i_q) or 1.0
+                        kp = KP_D_C16_PER_COUNT * i_d / f
+                        r_d, r_q = (R_V_PER_COUNT * i_d, R_V_PER_COUNT * i_q) if sh_format < 2 else (0.0, 0.0)
+                        dt_d, dt_q = V_DEAD * i_d / mag, V_DEAD * i_q / mag
+                        # the feed-forward the controller computed is FF_FACTOR of the true one: the rest is in I_f
+                        w = 2 * math.pi * SHADOW_BAND_ERPS[s]
+                        r_in = 1.0 if sh_format >= 2 else 0.0      # the resistance term is part of the feed-forward from format 2
+                        ff_d = r_in * R_V_PER_COUNT * i_d - w * LQ * i_q / COUNTS_PER_AMP
+                        ff_q = r_in * R_V_PER_COUNT * i_q + w * LD * i_d / COUNTS_PER_AMP + w * PSI
+                        pv_d, pv_q = (1 - FF_FACTOR) * ff_d, (1 - FF_FACTOR) * ff_q
+                        print("       known terms d: Kp x Id %.2f, R i %s, dead time %.2f, pack-voltage scale %.2f V -> left over %.2f V;  q: R i %s, dead time %.2f, pack-voltage scale %.2f V -> left over %.2f V"
+                              % (kp, ("%.2f" % r_d) if sh_format < 2 else "in the shadow", dt_d, pv_d, sd / n / f - kp - r_d - dt_d - pv_d,
+                                 ("%.2f" % r_q) if sh_format < 2 else "in the shadow", dt_q, pv_q, sq / n / f - r_q - dt_q - pv_q))
+                    if sh_format == 0 and n > 65536:
+                        print("    -> CAUTION: format 0, %d samples: a sum of this cell may have wrapped (possible from 65 537 samples; "
+                              "certain when the mean it shows times the count is beyond +-2147483647 c16)" % n)
+                    if sh_full & (1 << (3 * s + b)):
+                        print("    -> this cell was at its end and took no more samples; its means are those of the %d it holds" % n)
+        print("  shadow_format = %d" % sh_format)
+        if sh_format >= 2:
+            print("    -> format 2: the cells as format 1; the shadow's feed-forward has the resistance term (2.7 mV per count), so I_f no longer contains R i")
+        print("  shadow_full = 0x%03x" % sh_full)
+        samples, skipped, enable = struct.unpack_from("<IIB", sb, 696)
+        print("  shadow_samples = %d" % samples)
+        print("  shadow_skipped = %d" % skipped)
+        print("  shadow_enable = %d" % enable)
+        wdt_gap, wdt_page = struct.unpack_from("<HH", sb, 740)
+        print("  wdt_gap_max = %d" % wdt_gap)
+        print("  wdt_gap_page_max = %d" % wdt_page)
+        if wdt_gap or wdt_page:
+            print("    -> longest gap between two watchdog services %.2f ms, longest with a flash page in it %.2f ms (pages of earlier"
+                  % (wdt_gap / 32.768, wdt_page / 32.768))
+            print("       saves of this power-on); the watchdog resets at 500 cycles = %.2f ms: margin %.2f ms"
+                  % (500 / 32.768, (500 - max(wdt_gap, wdt_page)) / 32.768))
+        failed = sb[736]
+        print("  store_failed = 0x%x" % failed)
+        if failed:
+            print("    -> record place(s) %s could not be written (a flash page failed) and have not been written since"
+                  % ", ".join(str(p) for p in range(4) if failed & (1 << p)))
+        mp = struct.unpack_from("<5I", sb, 708)
+        pinned_n, latches = struct.unpack_from("<IH", sb, 728)
+        print("  mode_passes = %d %d %d %d %d" % mp)
+        print("    -> lead-trim mode 0 present / 1 none / 2 corrected / 3 corridor / 4 manual: %s" % ", ".join("%.1f s" % (x * PASS_S) for x in mp))
+        print("  trim_pinned = %d" % pinned_n)
+        print("    -> pinned-duty rule in force %s" % t(pinned_n))
+        print("  hall_latches = %d" % latches)
+        print("    -> times the trim's hall latch was set (time latched: why[11] above)")
+        # the time at the lower stop in three parts (from build 83, M14 item 2; 0 in older records)
+        f_lo, p_lo, f_hi, p_hi = struct.unpack_from("<HHBB", sb, 760)
+        frozen, pinned_stop = f_lo | (f_hi << 16), p_lo | (p_hi << 16)
+        print("  stop_frozen = %d" % frozen)
+        print("  stop_pinned = %d" % pinned_stop)
+        if build_id >= 83 and stop_neg:
+            rest = stop_neg - frozen - pinned_stop
+            print("    -> of the %s at the lower stop: %s held there by the field-weakening freeze, %s at duty 244 or above without the freeze, %s neither"
+                  % (t(stop_neg), t(frozen), t(pinned_stop), t(rest)))
+        # phase-current trips (phase_trip.h; from build 79, 0 in older records)
+        trips = sb[707]
+        print("  trip_count = %d" % trips)
+        for name, off in (("trip_first", 744), ("trip_last", 752)):
+            w0, w1 = struct.unpack_from("<II", sb, off)
+            print("  %s = 0x%08x 0x%08x" % (name, w0, w1))
+            if trips and (w0 or w1):
+                dev = [(w1 >> sh) & 0x3FF for sh in (0, 10, 20)]
+                dev = [4 * (d - 1024 if d & 0x200 else d) for d in dev]
+                print("    -> %s phase-current trip: %d erps, duty %d of 255, battery reading %d steps, raw - zero %d / %d / %d counts (steps of 4)%s%s%s"
+                      % ("first" if off == 744 else "last", w0 & 0x3FF, (w0 >> 10) & 0xFF, (w0 >> 18) & 0xFF, dev[0], dev[1], dev[2],
+                         ", a channel at a rail in both cycles" if w1 & (1 << 30) else "",
+                         ", LATCHED the fault (E07)" if w1 & (1 << 31) else "",
+                         # bit 26 (phase_trip.h): the release class, from builds 175 ... 181 (M19b); not classed before
+                         ("; RELEASE CLASS" if w0 & (1 << 26) else "; not of the release class") if build_id >= 175 else ""))
+        if trips:
+            print("    -> %s%d phase-current trip(s) in this power-on: PWM cut, 0.5 s without re-enabling (faults_or bit 2);"
+                  " latched only on the third within 60 s or at a rail (faults_or bit 0)" % ("at least " if trips == 255 else "", trips))
+        print("    -> volts above use a pack voltage of %.1f V (middle of the record's lowest and highest reading at %.4f V per step, the BMS-checked" % (v_mid, V_PER_STEP))
+        print("       value; 0.0875 up to build 90's decoder). The shadow's own feed-forward is computed on the controller with %.3f V per step, %.1f %% above that:"
+              % (V_PER_STEP_FIRMWARE, (V_PER_STEP_FIRMWARE / V_PER_STEP - 1) * 100))
+        print("       every feed-forward term it subtracted is %.4f of the true one, the missing %.2f %% is inside I_f. \"pack-voltage scale\" above is that part,"
+              % (FF_FACTOR, (1 - FF_FACTOR) * 100))
+        print("       computed with the middle speed of the band (%s erps; the last one a guess) - about +0.2 V in q at 100 erps, +0.6 V at 300 erps"
+              % " / ".join("%.0f" % x for x in SHADOW_BAND_ERPS))
+        print("       limit hits and the deviation sums: a sample counts when the shadow's output would be past the table's largest vector - at pinned")
+        print("       duty the daily vector is 0.8 % below it, so they measure PINNED DUTY, not misfit")
+    else:
+        pk = sb[312:480]
+        # diag_peak_t of builds 31-46: ringed 24, updated 28, peak 32, zero 38, count 44, pair 92, rail_count 140, rail_pair 152
+        ringed, updated = struct.unpack_from("<II", pk, 24)
+        print("  peak_table.peak = %d %d %d" % struct.unpack_from("<3H", pk, 32))
+        print("  peak_table.zero = %d %d %d" % struct.unpack_from("<3H", pk, 38))
+        print("  peak_table.ringed = %d" % ringed)
+        print("  peak_table.updated = %d" % updated)
+        count = struct.unpack_from("<12I", pk, 44)
+        pair = struct.unpack_from("<12I", pk, 92)
+        for c in range(3):
+            print("  peak_table.count[%d] = %d %d %d %d" % ((c,) + count[4 * c:4 * c + 4]))
+            print("  peak_table.pair[%d] = %d %d %d %d" % ((c,) + pair[4 * c:4 * c + 4]))
+        print("    -> per channel: bookkeeping, then samples above 650 up to 800 / above 800 up to 1200 / above 1200 counts")
+        print("  peak_table.rail_count = %d %d %d" % struct.unpack_from("<3I", pk, 140))
+        print("  peak_table.rail_pair = %d %d %d" % struct.unpack_from("<3I", pk, 152))
+    return valid
+
+
+def region_base(region):
+    """(flash address of the region's first byte, the newest build that left something valid in the dump or None).
+    Decided by that build's number; a dump with nothing valid in it is taken as the present layout."""
+    builds = []
+    for s in (0, 1):
+        sb = slot_bytes(region, s)
+        if len(sb) == SLOT_PAGES * PAGE:
+            h, _ = parse_header(sb)
+            if slot_valid(sb, h, s)[0]:
+                builds.append(h["build_id"])
+    area = region[SUM_OFFSET:SUM_END]
+    for version, lay in SUM_LAYOUT.items():
+        for pl in range(lay["places"]):
+            sb = area[pl * lay["size"]:(pl + 1) * lay["size"]]
+            valid, ver, _, _ = summary_id(sb)
+            if valid and ver == version:
+                builds.append(struct.unpack_from("<H", sb, 6)[0])
+    newest = max(builds, default=None)
+    return (REGION_BASE_OLD if (newest is not None and newest < REGION_MOVED_BUILD) else REGION_BASE_NEW), newest
+
+
+def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW):
+    base = s * SLOT_PAGES * PAGE
+    sb = slot_bytes(region, s)
+    print("=" * 72)
+    print("slot %d (flash 0x%08X)" % (s, flash_base + base))
     if len(sb) < SLOT_PAGES * PAGE:
         print("  short dump: %d bytes" % len(sb))
         return False, 0
-    vals = struct.unpack_from(HDR_FMT, sb, 0)
-    h = dict(zip(HDR_FIELDS, vals[:len(HDR_FIELDS)]))
-    i = len(HDR_FIELDS)
-    h["sector_q8_8"] = list(vals[i:i + 6]); i += 6
-    h["hall_error_counter"], h["an_slice_max_us"], h["start_ms"] = vals[i:i + 3]; i += 3
-    pages = [list(vals[i + 10 * p:i + 10 * p + 10]) for p in range(5)]
-    stored_crc = sb[CRC_OFFSET] | (sb[CRC_OFFSET + 1] << 8)
-    crc = crc16(sb[PAGE:], crc16(sb[:CRC_OFFSET]))
-    valid = h["magic"] == MAGIC and h["version"] == 1 and h["slot"] == s and crc == stored_crc
+    h, pages = parse_header(sb)
+    valid, stored_crc, crc = slot_valid(sb, h, s)
     print("  valid: %s (magic %08X, version %d, slot field %d, CRC stored %04X computed %04X)"
           % ("YES" if valid else "NO", h["magic"], h["version"], h["slot"], stored_crc, crc))
     if h["magic"] != MAGIC:
@@ -224,17 +889,34 @@ def decode_slot(region, s, out, sin_table):
     print("  note: each angle is one PWM step (52.5 us) newer than the voltage behind its current sample")
 
     recs = list(records(sb))
+    v2 = h["version"] >= 2
+    if v2:
+        duties = list(record_duties(sb))[:h["samples"]]
+        print("  v2: pack %.2f V  battery %.2f A (ADC10 %d)  lead trim %.2f deg, all at the end of the window"
+              % (h["battery_voltage_end_x1000"] / 1000, h["adc_battery_current_end"] * 0.16,
+                 h["adc_battery_current_end"], s16(h["lead_corr_end_q8_8"]) * 360 / 65536))
+        print("  v2: lead at records 0, 64 ... 960 (deg): "
+              + " ".join("%.2f" % (s16(v) * 360 / 65536) for v in h["lead_q8_8"]))
+        if h["trigger"] == 4:
+            print("  v2: release trigger: the duty began to fall at record %d (%.1f ms into the window); "
+                  "header 'start' values were taken then" % (h["trig_aux"], h["trig_aux"] * h["decimation"] * 1000 / PWM_HZ))
+        elif h["trigger"] == 2 and h["trig_aux"]:
+            print("  v2: delayed start: record 0 is %d ms after the motor start" % h["trig_aux"])
+        if duties:
+            print("  v2: duty step per record (/256): first %d  last %d  min %d  max %d"
+                  % (duties[0], duties[-1], min(duties), max(duties)))
     if out:
         os.makedirs(out, exist_ok=True)
         path = os.path.join(out, "slot%d_samples.csv" % s)
         with open(path, "w") as f:
             f.write("k,t_ms,raw_u,raw_v,raw_w,hall,drive_enabled,angle_q8_8,theta_q8_8,"
-                    "iu_counts,iv_counts,iw_counts\n")
+                    "iu_counts,iv_counts,iw_counts%s\n" % (",duty_step" if v2 else ""))
             for k, (r1, r2, r3, hall, en, angle) in enumerate(recs[:h["samples"]]):
-                f.write("%d,%.4f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n" % (
+                f.write("%d,%.4f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%s\n" % (
                     k, k * h["decimation"] * 1000 / PWM_HZ, r1, r2, r3, hall, en, angle,
                     (angle + (h["cordic_offset"] << 8)) & 0xFFFF,
-                    r1 - h["bias_u"], r2 - h["bias_v"], r3 - h["bias_w"]))
+                    r1 - h["bias_u"], r2 - h["bias_v"], r3 - h["bias_w"],
+                    (",%d" % duties[k]) if v2 else ""))
         print("  samples -> %s" % path)
 
     p0, p1, p3, p4 = recompute(h, recs, sin_table)
@@ -250,6 +932,9 @@ def decode_slot(region, s, out, sin_table):
             if re is not None:
                 if p == 3 and h["trigger"] != 3:
                     mark = "  (P3 of the last REST, not of this capture)"
+                elif st[v] == PAGE_NA:
+                    # a stand image from build 119 on has no on-board analysis (diag.h, DIAG_STAND_LEAN)
+                    mark = "  not computed on board; from the samples: %d" % re[v]
                 elif st[v] != re[v]:
                     mark = "  MISMATCH %d" % re[v]
                     mismatch += 1
@@ -267,15 +952,166 @@ def main():
     ap.add_argument("--motor-c", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "motor.c"))
     a = ap.parse_args()
     region = open(a.dump, "rb").read()
-    print("%s: %d bytes (expected %d = 0x4200)" % (a.dump, len(region), 2 * SLOT_PAGES * PAGE))
+    if len(region) == 256:              # an extension page alone (a RAM read of diag_ext has no magic number), or a regulator page
+        r_magic, r_type, r_build = struct.unpack_from("<I", region, 0)[0], *struct.unpack_from("<HH", region, 12)
+        if r_magic == REGP_MAGIC:
+            v = decode_regp(region, "regulator page (foc_page.h)")
+        elif r_magic == 0 and r_type == 1 and is_reg_build(r_build):
+            # diag_regp read from RAM before the first save of a power-on: type and build are there, the magic number is not
+            v = decode_regp(region, "regulator page (foc_page.h), read from RAM of build %d" % r_build, ram=True)
+        else:
+            v = decode_ext(region, "extension page: high-speed cells")
+        print("=" * 72)
+        return 0 if (v or not a.check) else 1
+    if len(region) in (512, 768):       # a ride summary alone (512: builds 31-46, 768: later)
+        v = decode_summary(region)
+        print("=" * 72)
+        if a.check:
+            print("check: %s" % ("OK" if v else "FAILED"))
+            return 0 if v else 1
+        return 0
+    print("%s: %d bytes (expected %d = 0x4200, or %d = 0x5000 with the ride summary places)"
+          % (a.dump, len(region), SUM_OFFSET, SUM_END))
+    flash_base, newest_build = region_base(region)
+    if newest_build is None:
+        print("nothing valid in this dump: flash addresses are shown for the layout of builds %d and later (region from 0x%08X)"
+              % (REGION_MOVED_BUILD, flash_base))
+    else:
+        print("newest build in this dump: %d -> %s layout, the region starts at flash 0x%08X"
+              % (newest_build, "old" if flash_base == REGION_BASE_OLD else "present", flash_base))
     sin_table = load_sin_table(a.motor_c)
     bad = 0
     for s in (0, 1):
-        r = decode_slot(region, s, a.out, sin_table)
+        r = decode_slot(region, s, a.out, sin_table, flash_base)
         if r is None:       # never saved / no header: not an error, a slot may be unused
             continue
         valid, mismatch = r
         bad += (not valid) + mismatch
+    # ride summary places: records of every known version at their own place size, newest first
+    area = region[SUM_OFFSET:SUM_END]
+    places = []
+    for version, lay in SUM_LAYOUT.items():
+        for pl in range(lay["places"]):
+            off = pl * lay["size"]
+            sb = area[off:off + lay["size"]]
+            valid, ver, session, gen = summary_id(sb)
+            if valid is not None and ver == version:
+                places.append((pl, sb, valid, ver, session, gen, flash_base + SUM_OFFSET + off))
+    if area:
+        records = [x for x in places if x[2]]
+        newest_session = max([x[4] for x in records if x[3] == max(y[3] for y in records)], default=0)
+        newest_version = max([x[3] for x in records], default=0)
+        print("=" * 72)
+        print("ride summary places in this dump: %d, valid records: %d" % (len(area) // SUM_LAYOUT[newest_version or 3]["size"], len(records)))
+        order = sorted(records, key=lambda x: (-x[3], -x[5]))
+        seen = set()
+        for pl, sb, valid, version, session, gen, addr in order:
+            passes_on = struct.unpack_from("<I", sb, 16)[0]
+            mark = ""
+            if version >= 2:
+                mark = "newest of its session" if (version, session) not in seen else "superseded by a later save"
+                if session == newest_session and version == newest_version:
+                    mark += " - LATEST POWER-ON THAT SAVED"
+                seen.add((version, session))
+            print("  place %d (0x%08X): version %d, session %d, save number %d, drive on %.1f s  %s"
+                  % (pl, addr, version, session, gen, passes_on * PASS_S, mark))
+        for pl, sb, valid, version, session, gen, addr in order:
+            decode_summary(sb, "ride summary, place %d (flash 0x%08X)" % (pl, addr))
+        # extension pages (from build 91): the high-speed cells, each with the record it was saved with
+        ext_sessions = set()
+        regp_sessions = set()
+        build_of = lambda x: struct.unpack_from("<H", x[1], 6)[0]
+        # the layout of the two extension places is the newest record's build's: a reg image (build 149 and later, numbers
+        # 4 k + 1) keeps its extension page in place 0 and the regulator's page (foc_page.h) in place 1
+        latest = max(records, key=lambda x: (x[3], x[5]), default=None)
+        reg_layout = latest is not None and latest[3] >= 3 and is_reg_build(build_of(latest))
+        if reg_layout:
+            print("=" * 72)
+            print("the newest record is of build %d, a REG image: extension place 0 = its extension page, place 1 = the regulator's page" % build_of(latest))
+        for xp in (0, 1):
+            xb = region[EXT_OFFSET + 256 * xp:EXT_OFFSET + 256 * xp + 256]
+            if len(xb) < 256 or xb == bytes(256) or xb == b"\xff" * 256:
+                continue                # blank: never written
+            x_magic = struct.unpack_from("<I", xb, 0)[0]
+            x_crc_ok = crc16(xb[:254]) == struct.unpack_from("<H", xb, 254)[0]
+            if x_magic == REGP_MAGIC:
+                x_addr = flash_base + EXT_OFFSET + 256 * xp
+                if not x_crc_ok:
+                    print("=" * 72)
+                    print("regulator page in extension place %d (flash 0x%08X): NOT VALID - its checksum fails" % (xp, x_addr))
+                    print("    -> power was lost during this page's one page operation. Only this page is lost: the ride record and the extension")
+                    print("       page of that save were complete before it was touched.")
+                    continue
+                x_session, x_gen = struct.unpack_from("<II", xb, 4)
+                regp_sessions.add(x_session)
+                mate = [x for x in records if x[3] >= 3 and x[4] == x_session]
+                note = "NO RECORD OF ITS SESSION IN THIS DUMP"
+                newest_gen = None
+                if mate:
+                    newest_gen = max(x[5] for x in mate)
+                    note = "saved with record number %d%s" % (x_gen, "" if any(x[5] == x_gen for x in mate) else " (that record is no longer in the dump)")
+                    if x_gen < newest_gen:
+                        note += " - OLDER THAN THE SESSION'S NEWEST RECORD (number %d)" % newest_gen
+                decode_regp(xb, "regulator page in extension place %d (flash 0x%08X): session %d, %s%s"
+                            % (xp, x_addr, x_session, note, "" if xp == 1 else " - IN PLACE 0, where no build writes it"), newest_gen)
+                continue
+            x_ok = x_magic == EXT_MAGIC and x_crc_ok
+            if x_ok and reg_layout and xp == 1:
+                # an extension page where a reg image keeps the regulator's page: a page of another type, not a broken one
+                x_session, x_gen = struct.unpack_from("<II", xb, 4)
+                print("=" * 72)
+                print("extension place 1 (flash 0x%08X): an EXTENSION PAGE of session %d (record number %d) - NOT THIS BUILD'S: left by an"
+                      % (flash_base + EXT_OFFSET + 256, x_session, x_gen))
+                print("    earlier build (or image without the regulator). A reg image writes the regulator's page here and erases an")
+                print("    extension page in this place before its first save; this dump was taken before that, or the save had no regulator page.")
+                ext_sessions.add(x_session)
+                decode_ext(xb, "  the old extension page in place 1: high-speed cells of session %d" % x_session, None)
+                continue
+            if not x_ok:
+                # the rule of diag_store.h (hub ruling 2026-12-04): the page is rewritten in place
+                print("=" * 72)
+                print("extension page %d (flash 0x%08X): NOT VALID - neither blank nor a page that checks (extension page or regulator page)" % (xp, flash_base + EXT_OFFSET + 256 * xp))
+                print("    -> power was lost during this page's one page operation (about 7 ms per save). The high-speed cells of the session")
+                print("       that was being saved are lost - ONLY those: its ride record was complete and read back before this page was touched.")
+                continue
+            x_session, x_gen = struct.unpack_from("<II", xb, 4)
+            ext_sessions.add(x_session)
+            mate = [x for x in records if x[3] >= 3 and x[4] == x_session]
+            v_pack, note = None, "NO RECORD OF ITS SESSION IN THIS DUMP"
+            if mate:
+                best = max(mate, key=lambda x: x[5])
+                vmin, vmax = struct.unpack_from("<HH", best[1], 48)
+                v_pack = (vmin + vmax) / 2 * V_PER_STEP if vmax else None
+                note = "saved with record number %d%s" % (x_gen, "" if any(x[5] == x_gen for x in mate)
+                                                         else " (that record is no longer in the dump; pack voltage from number %d)" % best[5])
+            decode_ext(xb, "extension page %d (flash 0x%08X): high-speed cells of session %d, %s" % (xp, flash_base + EXT_OFFSET + 256 * xp, x_session, note), v_pack)
+        # valid records of builds that write the page, without a valid page of their session
+        if len(region) >= EXT_OFFSET + 512:
+            latest_session = latest[4] if latest is not None else None
+            reg_sessions = set(x[4] for x in records if x[3] >= 3 and is_reg_build(build_of(x)))
+            for x_session in sorted(set(x[4] for x in records if x[3] >= 3 and struct.unpack_from("<H", x[1], 6)[0] >= 91) - ext_sessions):
+                print("=" * 72)
+                if x_session in reg_sessions and x_session != latest_session:
+                    # a reg image keeps one extension page: an older power-on's has been replaced, which is the rule, not a loss
+                    print("session %d (a reg image): its extension page has been replaced by a later power-on's (a reg image keeps one)." % x_session)
+                    continue
+                print("session %d: its ride record is valid, but there is NO VALID EXTENSION PAGE for it (no high-speed cells)." % x_session)
+                print("    -> one of: power lost during the page's one page operation (the page is rewritten in place; only this session's cells")
+                print("       are lost); the bike moved before the page was written; or two later power-ons have saved since (two pages are kept;")
+                print("       a reg image keeps one: there the next power-on's first save replaces it).")
+            for x in sorted((x for x in records if x[3] >= 3 and is_reg_build(build_of(x)) and x[4] not in regp_sessions), key=lambda x: (x[4], x[5])):
+                if any(y[4] == x[4] and y[5] > x[5] for y in records):
+                    continue            # one line per session: its newest record
+                print("=" * 72)
+                if x[4] != latest_session:
+                    print("session %d (a reg image, build %d): its regulator page has been replaced by a later power-on's (a reg image keeps one)." % (x[4], build_of(x)))
+                    continue
+                print("session %d: its ride record is of build %d (a reg image), but there is NO VALID REGULATOR PAGE for it." % (x[4], build_of(x)))
+                print("    -> one of: power lost during the page's one page operation; the bike moved before the page was written; or a later")
+                print("       power-on has saved since (a reg image keeps one regulator page).")
+        for pl, sb, valid, version, session, gen, addr in places:
+            if valid is False:
+                decode_summary(sb, "ride summary, place %d (flash 0x%08X) - NOT VALID (a save that was interrupted leaves this)" % (pl, addr))
     print("=" * 72)
     if a.check:
         print("check: %s" % ("OK" if bad == 0 else "FAILED (%d)" % bad))

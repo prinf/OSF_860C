@@ -48,6 +48,7 @@
 
 #define FEEL_SIM_NO_MAIN
 #include "harness.c"
+#include "battery_scale.h"       // the extracted control code clamps to its ceiling (M10)
 #include <unistd.h>
 #include <sys/wait.h>
 
@@ -74,6 +75,8 @@ static uint8_t ui8_speed_limit_high_exceeded = 0;
 int battery_current_moving_avg_index = 0;
 int battery_current_moving_avg_sum = 0;
 int battery_current_moving_avg_buffer[64] = {0};
+// zero level of the battery-current channel (battery_zero.h, 2026-12-04): 0 here = the reading as it was
+volatile uint16_t ui16_adc_battery_current_zero_15b = 0;
 extern uint32_t debug_duty_limit_active_cnt;              // systick.c: ms the recoverable layer held the duty
 extern uint32_t debug_overshoot_cut_cnt;                  // systick.c: ms the overshoot cutback acted
 static int g_pwm_on = 1;

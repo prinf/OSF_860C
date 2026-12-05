@@ -1,3 +1,5 @@
 lead_sim
 fw_gate_extract.inc
 out/
+trim_proof
+mode_trace

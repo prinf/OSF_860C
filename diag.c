@@ -7,6 +7,14 @@
 #include "diag.h"
 
 #if DIAG_BUILD
+#include "diag_peak.h"
+#include "diag_ride.h"
+#include "diag_store.h"
+#include "battery_zero.h"
+#include "battery_scale.h"
+#include "foc_shadow.h"
+#include "lead_trim.h"
+#include "diag_trig.h"
 #include "cybsp.h"
 #include "xmc_flash.h"
 #include "motor.h"
@@ -16,12 +24,12 @@
 #include <string.h>
 
 // ---- motor.c / ebike_app.c state read here (not all of it is in a header) ----
-extern volatile uint16_t ADC_Bias_Iu, ADC_Bias_Iv, ADC_Bias_Iw;
-extern uint8_t cordic_offset;
+// (ADC_Bias_Iu / Iv / Iw, cordic_offset, irq1_max, ui16_angle_for_id_prev_q8_8, the battery readings and the
+// fault flags: motor.h, members of motor_isr since M11)
 extern uint16_t ui16_sector_angle_q8_8[6];
 extern uint8_t hall_calib_state;
 extern uint16_t hall_pattern_error_counter;
-extern uint16_t irq0_max, irq1_max;
+extern uint16_t irq0_max;
 extern uint16_t ui16_motor_speed_erps;
 extern uint16_t ui16_battery_voltage_filtered_x1000;
 
@@ -33,6 +41,81 @@ volatile uint8_t  diag_isr_dec_cnt = 0;
 volatile uint16_t diag_isr_idx = 0;
 volatile uint16_t diag_isr_duty_start = 0;
 volatile uint16_t diag_isr_duty_end = 0;
+volatile uint8_t  diag_isr0_duty = 0;
+// not volatile: ISR1 writes it only while a capture runs, the main loop reads it only
+// after ISR1 has switched itself off (diag_isr_mode == DIAG_ISR_OFF)
+uint16_t diag_isr_lead[DIAG_LEAD_SAMPLES];
+// ring capture (trigger 4) and delayed start: written here while ISR1 is off, then ISR1's
+volatile uint8_t  diag_isr_wrapped = 0;
+volatile uint16_t diag_isr_after = 0;
+uint16_t diag_isr_post = DIAG_TRIG_RELEASE_POST_DEFAULT;
+uint32_t diag_isr_delay_cycles = 0;
+uint32_t diag_isr_delay_cnt = 0;
+uint8_t  diag_isr_release_drop = DIAG_TRIG_RELEASE_DROP_DEFAULT;
+uint8_t  diag_isr_release_min_duty = DIAG_TRIG_RELEASE_MIN_DUTY_DEFAULT;
+diag_release_t diag_isr_release;
+
+// what ARM_START arms (diag.h); may be written over the debug link
+volatile diag_trig_cfg_t diag_trig_cfg = {
+    DIAG_TRIG_ARM_MODE_DEFAULT, DIAG_TRIG_DECIMATION_DEFAULT, DIAG_TRIG_START_DELAY_MS_DEFAULT,
+    DIAG_TRIG_RELEASE_DROP_DEFAULT, DIAG_TRIG_RELEASE_MIN_DUTY_DEFAULT, DIAG_TRIG_RELEASE_POST_DEFAULT
+};
+
+#define DIAG_STR2(x) #x
+#define DIAG_STR(x) DIAG_STR2(x)
+// read back by tools/diag/ident.py from a hex or elf; read once at boot through a
+// volatile pointer so that neither the compiler nor the linker drops it
+const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " variant=" DIAG_VARIANT_NAME
+#if DIAG_DERIVED_WHEEL_SPEED
+    " wheel_speed=derived-from-motor STAND-ONLY"
+#if DIAG_STAND_LEAN
+    " no-startup-boost no-onboard-analysis RELEASE-PROBES(ramp, lead)"
+#endif
+#else
+    " wheel_speed=sensor"
+#endif
+#if DIAG_REG_VARIANT && DIAG_REG_EDGE
+    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; SPEED-EDGE 4.7erps/V, no hold; T1; latch->trim mode 1)";
+#elif DIAG_REG_VARIANT
+    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)";
+#elif DIAG_TRIM_MODE_DEFAULT
+    " lead_trim=CORRECTED(mode 2)";
+#else
+    " lead_trim=present(mode 0)";
+#endif
+
+// phase-current peak-hold and counters, read by address over the debug link. Observe
+// only. ISR1 (diag_isr.h) tests each sample and rings the ones that matter; PendSV below
+// updates the struct.
+diag_peak_t diag_peak;
+volatile diag_peak_slot_t diag_peak_ring[DIAG_PEAK_RING];
+static uint32_t diag_peak_last_tick = 0;
+
+// Lowest exception priority, the same as SysTick: both PWM interrupts and the hall
+// interrupt preempt it, so it can not delay them. Pended by ISR1 for every sample that
+// is not quiet. Takes the ringed samples it has not seen yet, oldest first.
+#if DIAG_FOC_REC
+#include "foc_act.h"
+#include "foc_rec.h"
+extern foc_act_t foc_act;                   // systick.c
+extern foc_rec_t foc_rec;
+#endif
+void PendSV_Handler(void)
+{
+    uint32_t now = ui32_pwm_ticks;
+    for (uint32_t age = DIAG_PEAK_RING; age-- > 0u; ) {
+        uint32_t tick = now - age;
+        volatile diag_peak_slot_t *s = &diag_peak_ring[tick & (DIAG_PEAK_RING - 1u)];
+        if ((s->tick != tick) || ((int32_t) (tick - diag_peak_last_tick) <= 0)) continue;   // not ringed, or done
+        uint32_t raw01 = (uint32_t) s->raw[0] | ((uint32_t) s->raw[1] << 16);
+        uint32_t raw2 = s->raw[2];
+        if (s->tick != tick) continue;          // ISR1 reused the slot meanwhile: that sample is lost
+        // the sample before this one was quiet (not ringed) or lost: no pair across it
+        if ((tick - diag_peak_last_tick) != 1u) diag_peak_gap(&diag_peak);
+        diag_peak_last_tick = tick;
+        (void) diag_peak_update(&diag_peak, raw01, raw2 | ((uint32_t) (ui8_motor_enabled ? 1u : 0u) << 16));
+    }
+}
 
 // ---- states (status low nibble) and answers (high nibble) ----
 #define ST_NO_DATA      0u
@@ -59,16 +142,7 @@ volatile uint16_t diag_isr_duty_end = 0;
 
 #define DIAG_AN_SLICE   32u     // records per main-loop pass (analysis)
 
-// ---- flash region: two slots of 33 pages (header + 32 data pages) ----
-// The linker FLASH region ends at 0x1000A000 (LENGTH 0x9000), so code can never be
-// placed here; 0x1000F000 (unused config page) is outside the region.
-#define DIAG_FLASH_START    0x1000A000u
-#define DIAG_FLASH_END      0x1000E200u     // exclusive: 66 pages
-#define DIAG_PAGE_BYTES     256u
-#define DIAG_DATA_PAGES     32u             // 8192 bytes = diag_buf
-#define DIAG_SLOT_PAGES     (1u + DIAG_DATA_PAGES)
-#define DIAG_SLOT_BASE(s)   (DIAG_FLASH_START + (uint32_t) (s) * DIAG_SLOT_PAGES * DIAG_PAGE_BYTES)
-typedef char diag_region_check[(DIAG_SLOT_BASE(2) == DIAG_FLASH_END) ? 1 : -1];
+// ---- flash region: two capture slots and the ride summary places (diag_store.h) ----
 typedef char diag_buf_check[(sizeof(diag_buf) == DIAG_DATA_PAGES * DIAG_PAGE_BYTES) ? 1 : -1];
 
 #define DIAG_STACK_PATTERN  0xA5C3A5C3u
@@ -76,26 +150,257 @@ extern uint32_t __initial_sp;   // linker: top of the 1024-byte stack
 extern uint32_t stack_size;     // linker symbol whose address is the stack size
 
 static diag_header_t diag_hdr;  // header of the capture in diag_buf (also the slot header page)
+#if !DIAG_STAND_LEAN
 static diag_an_t diag_an;
+#endif
 // P0, P1, P4 of the last result; P3 of the last REST (kept apart: only a REST writes it);
 // row 2 unused (P2 is live)
 static int16_t diag_res[DIAG_PAGES][DIAG_PAGE_VALUES];
 
 static uint8_t diag_state = ST_NO_DATA;
 static uint8_t diag_answer = ANS_ACCEPTED;
-static uint8_t diag_stored_seq = 0;
 static uint8_t diag_gen = 0;
 static uint8_t diag_state_before_arm = ST_NO_DATA;
-static uint8_t diag_slot_valid[2] = {0, 0};
-static uint8_t diag_save_slot = 0;
-static uint8_t diag_save_step = 0;
-static uint16_t diag_save_crc = 0;
-static uint32_t diag_save_last_ms = 0;
-// Between two flash pages (interrupts masked ~10 ms each) the main loop runs freely for
-// this many ms counts, so ebike_app_controller (every 26 counts) refreshes erps and wheel
-// speed at least once and the hall / wheel interrupts run: the standstill re-check before
-// each page then reads fresh values. A save takes 34 x ~62 ms ~ 2.1 s.
-#define DIAG_SAVE_PAGE_GAP_MS   52u
+static uint8_t diag_arm_release = 0;    // the armed capture is a ring capture (trigger 4)
+static uint8_t diag_rotating = 0;       // a finished ring capture is being put in chronological order
+static uint16_t diag_start_delay_ms = 0;
+static diag_rot_t diag_rot;
+#define DIAG_ROT_SLICE  64u     // record swaps per main-loop pass
+// diag_buf holds a finished capture (meaningful in the states 4, 6, 7; a Save without
+// one writes the ride summary only and also ends in state 6)
+static uint8_t diag_capture_held = 0;
+// Saving (diag_store.h): the ride summary first, then the capture. Between two flash
+// pages (interrupts masked for about 7 ms to erase, about 10 ms to program) the main loop runs freely for
+// DIAG_SAVE_PAGE_GAP_MS, so ebike_app_controller (every 26 counts) refreshes erps and
+// wheel speed at least once and the hall / wheel interrupts run: the standstill re-check
+// before each page then reads fresh values. A save of the summary takes about 0.2 s, a
+// capture about 2.1 s more.
+static diag_save_t diag_sv;
+static diag_seq_t diag_seq;
+static diag_auto_t diag_auto;
+static uint8_t diag_auto_fails = 0;     // automatic saves that failed on a page; 3 in a row: no more until power-off
+uint16_t diag_reset_reason = 0;         // SCU reset status found at start-up (diag.h; the reg images' start rule reads it)
+
+// Called by ISR1's capture hook (diag_isr.h) in every PWM cycle while a transient trigger
+// is armed or its window is being recorded - never in normal running, never during an
+// ordinary capture. Flash code on purpose.
+extern bool motor_just_starting;
+extern uint8_t ui8_curr_hall_pattern;
+void diag_isr_transient(uint8_t mode, uint16_t I1, uint16_t I2, uint16_t I3)
+{
+    if (mode == DIAG_ISR_START_DELAY) {
+        // trigger 2 with a delay: count PWM cycles from the start; a drive that stops
+        // meanwhile sends the trigger back to waiting for the next start
+        if (!ui8_motor_enabled || motor_just_starting) {
+            diag_isr_mode = DIAG_ISR_WAIT_START;
+            return;
+        }
+        uint32_t left = diag_isr_delay_cnt - 1u;
+        diag_isr_delay_cnt = left;
+        if (left == 0u) {
+            diag_isr_dec_cnt = 0;
+            diag_isr_mode = DIAG_ISR_RECORDING;     // record 0 in the next cycle
+        }
+        return;
+    }
+    // trigger 4: the ring records all the time; when the duty begins to fall the rest of
+    // the window is counted off
+    if ((mode == DIAG_ISR_RING)
+            && diag_release_step(&diag_isr_release, diag_isr0_duty, ui8_motor_enabled,
+                                 diag_isr_release_drop, diag_isr_release_min_duty)) {
+        mode = DIAG_ISR_RING_POST;
+        diag_isr_mode = mode;
+    }
+    uint8_t cnt = diag_isr_dec_cnt;
+    if (cnt) {
+        diag_isr_dec_cnt = cnt - 1u;
+        return;
+    }
+    diag_isr_dec_cnt = diag_isr_decimation - 1u;
+    uint16_t idx = diag_isr_idx;
+    if ((idx & (DIAG_LEAD_EVERY - 1u)) == 0u) diag_isr_lead[idx / DIAG_LEAD_EVERY] = ui16_lead_total_q8_8;
+    diag_rec_t *r = &diag_buf[idx];
+    uint16_t duty = diag_isr0_duty;                 // same packing as diag_isr_store()
+    r->i1_hall = (uint16_t) (I1 | ((uint16_t) ui8_curr_hall_pattern << 12) | ((duty & 0x80u) << 8));
+    r->i2_en = (uint16_t) (I2 | ((uint16_t) (ui8_motor_enabled & 1u) << 12) | ((duty & 0x70u) << 9));
+    r->i3 = (uint16_t) (I3 | ((duty & 0x0Fu) << 12));
+    r->angle = ui16_angle_for_id_prev_q8_8;
+    idx = (uint16_t) ((idx + 1u) & (DIAG_SAMPLES - 1u));
+    diag_isr_idx = idx;
+    if (idx == 0u) diag_isr_wrapped = 1;
+    if (mode == DIAG_ISR_RING_POST) {
+        // stop at a multiple of 64 records, so that the lead samples turn with the buffer
+        uint16_t after = diag_isr_after + 1u;
+        diag_isr_after = after;
+        if ((after >= diag_isr_post) && ((idx & (DIAG_LEAD_EVERY - 1u)) == 0u)) {
+            diag_isr_duty_end = ui16_g_duty_cycle;
+            diag_isr_mode = DIAG_ISR_OFF;
+        }
+    }
+}
+
+// =====================================================================================
+// ride summary (diag_ride.h): observe only. RAM address from the map file.
+// =====================================================================================
+diag_ride_t diag_ride;
+diag_wdt_t diag_wdt;                // watchdog margin (diag.h)
+diag_ext_t diag_ext;                // extension page: high-speed cells (diag_ride.h); saved after the record
+#if DIAG_REG_VARIANT
+#include "foc_act.h"
+#include "foc_page.h"
+extern foc_act_t foc_act;           // systick.c
+foc_page_t diag_regp;               // the Id regulator's ride page (foc_page.h); saved after the extension page
+static foc_page_prev_t diag_regp_prev;
+typedef char diag_regp_magic_check[(DIAG_REGP_MAGIC == FOC_PAGE_MAGIC) && (DIAG_REGP_CRC_OFFSET == FOC_PAGE_CRC_OFFSET) ? 1 : -1];
+#endif
+extern int32_t fw_lead_offset_q8_8; // systick.c: the field-weakening offset of the lead
+extern volatile uint16_t ui16_adc_voltage;
+extern batt_zero_t batt_zero;
+
+// one 200 Hz pass, called at the end of the lead-trim part of update_lead_angle()
+// (systick.c; the 1 kHz tick's context). While the summary is being written it stands
+// still, so that what is written is what the checksum was taken over.
+void diag_ride_tick(uint8_t fresh, uint8_t flags)
+{
+    if (diag_save_holds_ride(&diag_sv)) return;
+    diag_ride_in_t in;
+    in.adc_voltage = ui16_adc_voltage;
+    in.erps = ui16_motor_speed_erps;
+    in.id_corr = lead_trim_obs.id_corr;
+    in.iq_corr = lead_trim_obs.iq_corr;
+    in.corr_q8_8 = lead_trim_obs.corr_q8_8;
+    in.battery = ui8_adc_battery_current_filtered;
+    in.battery_raw = ui8_adc_battery_current_raw;
+    in.duty = (uint8_t) (ui16_g_duty_cycle >> 8);
+    in.enabled = ui8_motor_enabled;
+    in.standstill = diag_standstill();
+    in.fresh = fresh;
+    in.flags = flags;
+    in.why = lead_trim_obs.why;
+    in.acting = lead_trim_obs.acting;
+    in.mode = lead_trim_obs.mode;
+    in.system_state = ui8_m_system_state;
+    in.faults = (uint8_t) ((fault_phase_current_peak ? 1u : 0u) | (fault_idc_fast ? 2u : 0u) | (phase_trip.count ? 4u : 0u));
+    diag_ride_step(&diag_ride, &in);
+#if DIAG_REG_VARIANT
+    {   // the regulator's page: the pass update_lead_angle() has just made (foc_page.h)
+        foc_page_in_t pi;
+        pi.erps = in.erps;
+        pi.id = in.id_corr;
+        pi.iq = in.iq_corr;
+        pi.duty = in.duty;
+        pi.reading = in.battery;
+        pi.speed_band = diag_ride_speed_band(in.erps);
+        pi.batt_band = diag_ride_batt_band(in.battery);
+        pi.target = ui8_controller_adc_battery_current_target;
+        pi.batt_max = ui8_adc_battery_current_max;
+        pi.trim_corr = in.corr_q8_8;
+        pi.trips_counted = foc_act.trips_counted;
+        pi.trips_release = foc_act.trips_release;
+        pi.trip_cut_last = foc_act.trip_cut_last;
+        pi.trip_cut_or = foc_act.trip_cut_or;
+        foc_page_pass(&diag_regp, &diag_regp_prev, &foc_act, &pi);
+    }
+#endif
+}
+
+// the largest phase-current deviations survive the clears of the peak-hold table
+static void diag_ride_keep_peaks(void)
+{
+    for (uint8_t c = 0; c < 3u; c++) {
+        if (diag_peak.peak[c] > diag_ride.peak_all[c]) diag_ride.peak_all[c] = diag_peak.peak[c];
+    }
+}
+
+// =====================================================================================
+// FOC shadow (foc_shadow.h): observe only. Once per millisecond, in the 1 kHz tick, the
+// sample ISR1 latched is turned into the rotor frame with the daily vector and the forced
+// integrator value. foc_shadow (RAM, address from the map) is what the debug link reads;
+// foc_shadow.enable is THE SWITCH: 0 = off, and ISR1 then no longer fills the latch.
+// =====================================================================================
+foc_shadow_t foc_shadow;
+volatile diag_latch_t diag_latch;
+extern const int16_t * const diag_svm_table;        // motor.c: the table ISR0 builds the compare values from
+uint32_t pll_get_velocity(void);
+
+void foc_shadow_tick(void)
+{
+    foc_shadow_t *s = &foc_shadow;
+    uint8_t on = s->enable;
+    if (diag_latch.state != DIAG_LATCH_FULL) {
+        // nothing latched: off, just switched on, or ISR1 has not run since the last tick
+        if (on) {
+            if (diag_latch.state == DIAG_LATCH_OFF) diag_latch.state = DIAG_LATCH_WANTED;
+            s->skipped++;
+        }
+        s->state = on;
+        return;
+    }
+    // While a save is running the main loop has flash pages with the interrupts masked:
+    // the shadow waits (the latch stays full, ISR1 does not touch it).
+    static uint8_t latch_stale = 0;
+    if (diag_sv.phase != 0u) {
+        s->skipped++;
+        latch_stale = 1;
+        return;
+    }
+    if (latch_stale) {
+        // the sample that waited through the save is as old as the save took, the speed and the
+        // pack voltage it would be computed with are today's: dropped (M12, review N7)
+        latch_stale = 0;
+        s->skipped++;
+        s->state = on;
+        diag_latch.state = on ? DIAG_LATCH_WANTED : DIAG_LATCH_OFF;
+        return;
+    }
+    foc_shadow_in_t in;
+    foc_shadow_out_t out;
+    in.raw[0] = diag_latch.raw[0];
+    in.raw[1] = diag_latch.raw[1];
+    in.raw[2] = diag_latch.raw[2];
+    in.angle = diag_latch.angle;
+    in.lead = diag_latch.lead;
+    in.duty = diag_latch.duty;
+    in.cordic_offset = motor_isr.m_cordic_offset;
+    in.bias[0] = ADC_Bias_Iu;
+    in.bias[1] = ADC_Bias_Iv;
+    in.bias[2] = ADC_Bias_Iw;
+    in.vbat_mv = ui16_battery_voltage_filtered_x1000;
+    in.velocity = (int32_t) pll_get_velocity();
+    in.iq_mean = lead_trim_obs.iq_corr;
+    in.reserved = 0;
+    foc_shadow_sample(&in, diag_svm_table, &out);
+    foc_shadow_window_add(s, &in, &out);
+    uint32_t erps = ui16_motor_speed_erps;
+    if (ui8_motor_enabled && (erps >= DIAG_RIDE_ERPS_0)) {
+        uint8_t sb = diag_ride_speed_band(erps), bb = diag_ride_batt_band(ui8_adc_battery_current_filtered);
+        if (foc_shadow_cell_add(&diag_ride.shadow[sb][bb], &out)) {
+            diag_ride.shadow_full |= (uint16_t) (1u << (3u * sb + bb));     // the cell is at its end (foc_shadow.h)
+        }
+        diag_ext_add(&diag_ext, erps, ui8_adc_battery_current_filtered, in.duty, &out, (uint32_t) fw_lead_offset_q8_8);
+#if DIAG_FOC_REC
+        {   // the regulator's record (foc_rec.h; stand variant only): the same sample into its cell
+            foc_rec_in_t ri;
+            ri.erps = (uint16_t) erps;
+            ri.iq_mean = in.iq_mean;
+            ri.id = out.id;
+            ri.iq = out.iq;
+            ri.vd = out.vd;
+            ri.vq = out.vq;
+            ri.applied = foc_act.delta_q8_8;
+            ri.wanted = foc_act.delta_wanted;
+            ri.battery = ui8_adc_battery_current_filtered;
+            ri.duty = in.duty;
+            ri.at_bound = ((foc_act.flags & FOC_ACT_F_AT_BOUND) != 0u);
+            ri.acting = (foc_act.state == FOC_ACT_STATE_ACT);
+            foc_rec_sample(&foc_rec, &ri);
+        }
+#endif
+    }
+    // the next sample: wanted only while the switch is on
+    s->state = on;
+    diag_latch.state = on ? DIAG_LATCH_WANTED : DIAG_LATCH_OFF;
+}
 
 // HALL_SPEED_TIMER: 1 MHz (HALL_COUNTER_FREQ, main.h) — the unit of irq0_max / irq1_max too
 static uint16_t diag_timer_us(void)
@@ -113,6 +418,10 @@ static uint32_t *diag_stack_bottom(void)
 
 void diag_stack_fill(void)
 {
+    // PendSV (peak-hold update) must never preempt anything: lowest priority, before any
+    // interrupt is enabled (reset value is 0 = highest)
+    NVIC_SetPriority(PendSV_IRQn, 3U);
+    foc_shadow.enable = 1;              // the FOC shadow starts switched on (foc_shadow.h)
     // fill from the bottom of the stack up to 32 bytes below the current stack pointer
     uint32_t *p = diag_stack_bottom();
     uint32_t *sp = (uint32_t *) __get_MSP();
@@ -132,15 +441,19 @@ static uint16_t diag_stack_free(void)
 // flash: every write goes through diag_flash_page(), which refuses any address
 // outside the region
 // =====================================================================================
-static bool diag_flash_page(uint32_t addr, const uint32_t *src)
+bool diag_flash_page(uint32_t addr, const uint32_t *src)
 {
     if ((addr < DIAG_FLASH_START) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES)) || (addr & (DIAG_PAGE_BYTES - 1u))) {
         return false;
     }
     XMC_FLASH_ClearStatus();
+    // The watchdog's limit is about 15 ms (diag_store.h) and the page takes 7 to 10 with
+    // nothing serving it: served here, so that the page starts with the full time.
+    diag_wdt_service();
+    diag_wdt.after_page = 1;        // the next service closes a gap that holds this page
     // ISR0/ISR1 run from RAM but read tables in flash, SysTick runs from flash: it is
     // not confirmed that a flash read simply stalls while the NVM is busy, so the
-    // interrupts are masked for the page (~10 ms; the drive is off).
+    // interrupts are masked for the page (the drive is off).
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
     int32_t r = (src == 0) ? XMC_FLASH_ErasePage((uint32_t *) addr)
@@ -149,30 +462,31 @@ static bool diag_flash_page(uint32_t addr, const uint32_t *src)
     return r == (int32_t) NVM_PASS;
 }
 
-static uint16_t diag_crc(uint16_t crc, const uint8_t *p, uint16_t n)
+void diag_flash_read_begin(void)
 {
-    while (n--) crc16(*p++, &crc);
-    return crc;
+    XMC_FLASH_ClearStatus();
 }
 
-static bool diag_slot_check(uint8_t s)
+bool diag_flash_read_ok(void)
 {
-    const diag_header_t *h = (const diag_header_t *) DIAG_SLOT_BASE(s);
-    const uint8_t *data = (const uint8_t *) (DIAG_SLOT_BASE(s) + DIAG_PAGE_BYTES);
-    XMC_FLASH_ClearStatus();
-    if ((h->f.magic != DIAG_HEADER_MAGIC) || (h->f.version != DIAG_HEADER_VERSION) || (h->f.slot != s)) return false;
-    uint16_t crc = diag_crc(0xFFFF, h->b, DIAG_HEADER_CRC_OFFSET);
-    crc = diag_crc(crc, data, DIAG_DATA_PAGES * DIAG_PAGE_BYTES);
-    uint16_t stored = (uint16_t) h->b[DIAG_HEADER_CRC_OFFSET] | ((uint16_t) h->b[DIAG_HEADER_CRC_OFFSET + 1u] << 8);
-    // a double-bit ECC error while reading a half-written page is reported in NVMSTATUS
-    if (XMC_FLASH_GetStatus() & NVM_NVMSTATUS_ECC2READ_Msk) return false;
-    return crc == stored;
+    return (XMC_FLASH_GetStatus() & NVM_NVMSTATUS_ECC2READ_Msk) == 0u;
 }
 
 void diag_boot(void)
 {
-    diag_slot_valid[0] = diag_slot_check(0);
-    diag_slot_valid[1] = diag_slot_check(1);
+    const volatile char *ident = diag_ident;
+    if (*ident == 0) return;            // never true: keeps the identity string in the image
+    // why this start-up happened; cleared, so that the next reset shows its own cause
+    diag_reset_reason = (uint16_t) SCU_RESET->RSTSTAT;
+    SCU_RESET->RSTCLR = SCU_RESET_RSTCLR_RSCLR_Msk;
+    diag_ride.reset_reason = diag_reset_reason;
+    diag_save_scan(&diag_sv);           // capture slots and ride summary places (before the watchdog runs)
+    diag_sv.ext = &diag_ext;
+#if DIAG_REG_VARIANT
+    diag_regp.type = FOC_PAGE_TYPE;
+    diag_regp.build_id = DIAG_BUILD_ID;
+    diag_sv.regp = (uint32_t *) (void *) &diag_regp;
+#endif
     XMC_FLASH_ClearStatus();
 }
 
@@ -185,7 +499,7 @@ static void diag_snapshot_start(void)
     h->bias_u = ADC_Bias_Iu;
     h->bias_v = ADC_Bias_Iv;
     h->bias_w = ADC_Bias_Iw;
-    h->cordic_offset = cordic_offset;
+    h->cordic_offset = motor_isr.m_cordic_offset;
     h->hall_reference_angle = hall_reference_angle;
     h->erps_start = ui16_motor_speed_erps;
     h->lead_start_q8_8 = ui16_lead_total_q8_8;
@@ -212,6 +526,81 @@ static void diag_begin_header(uint8_t trigger, uint8_t decimation)
     diag_snapshot_start();
 }
 
+static uint8_t diag_decimation(uint8_t arg)
+{
+    return ((arg == 2u) || (arg == 4u) || (arg == 8u) || (arg == 16u)) ? arg : 1u;
+}
+
+// the peak-hold table starts again with every accepted REST / CAPTURE_NOW / ARM_START.
+// No interrupt is masked for it (diag_peak.h says why that is safe).
+static void diag_peak_restart(void)
+{
+    diag_ride_keep_peaks();
+    diag_peak_clear(&diag_peak, ui32_ms_counter);
+}
+
+// the values of the ride record that are taken at a save (session, number and checksum
+// follow in the save machine's first step)
+static void diag_ride_seal(void)
+{
+    diag_ride_t *r = &diag_ride;
+    r->build_id = DIAG_BUILD_ID;
+    r->powered_ms = ui32_ms_counter;
+    r->hall_errors = hall_pattern_error_counter;
+    r->irq0_max = irq0_max;
+    r->irq1_max = motor_isr.m_irq1_max;
+    r->stack_free = diag_stack_free();
+    r->reset_reason = diag_reset_reason;
+    r->hall_latches = lead_trim_obs.hall_latches;
+    r->irq0_unseen = ISR0_UNSEEN_CYCLES;
+    r->irq1_unseen = ISR1_UNSEEN_CYCLES;
+    r->batt_scale_num = BATTERY_SCALE_NUM;
+    r->batt_scale_den = BATTERY_SCALE_DEN;
+    r->batt_zero_15b = batt_zero.zero_15b;
+    r->batt_zero_mean_15b = batt_zero.mean_15b;
+    r->batt_zero_status = batt_zero.status;
+    diag_ride_keep_peaks();
+    // phase-current counters, summed over the three channels (the per-channel table stays in RAM).
+    // The update exception can cut in: the sums are taken again until the struct's sequence
+    // number is the same before and after (M12, review N7; diag_peak.h). At most 2 updates run
+    // per millisecond, so this ends.
+    const volatile uint32_t *peak_seq = &diag_peak.seq;
+    uint32_t seq0;
+    do {
+        seq0 = *peak_seq;
+        r->peak_ringed = diag_peak.ringed;
+        r->peak_updated = diag_peak.updated;
+        r->peak_rail_count = 0;
+        r->peak_rail_pair = 0;
+        for (uint8_t b = 0; b < DIAG_PEAK_LEVELS; b++) {
+            r->peak_count[b] = 0;
+            r->peak_pair[b] = 0;
+        }
+        for (uint8_t c = 0; c < 3u; c++) {
+            for (uint8_t b = 0; b < DIAG_PEAK_LEVELS; b++) {
+                r->peak_count[b] += diag_peak.count[c][b + 1u];
+                r->peak_pair[b] += diag_peak.pair[c][b + 1u];
+            }
+            r->peak_rail_count += diag_peak.rail_count[c];
+            r->peak_rail_pair += diag_peak.rail_pair[c];
+            r->peak_zero[c] = diag_peak.zero[c];
+        }
+        r->peak_count_split = diag_peak.count_split;
+        r->peak_pair_split = diag_peak.pair_split;
+    } while ((seq0 & 1u) || (seq0 != *peak_seq));
+    r->shadow_samples = foc_shadow.samples;
+    r->shadow_skipped = foc_shadow.skipped;
+    r->shadow_enable = foc_shadow.enable;
+    r->shadow_format = FOC_SH_CELL_FORMAT;
+    r->wdt_gap_max = diag_wdt.gap_max;
+    r->wdt_gap_page_max = diag_wdt.gap_page_max;
+    // phase-current trips (phase_trip.h). The 1 kHz tick can cut in between the words of one
+    // event: a save needs 5 s of standstill, a trip needs the drive on
+    r->trip_count = phase_trip.count;
+    memcpy(r->trip_first, phase_trip.first, 16u);
+}
+typedef char diag_ride_peak_check[(DIAG_PEAK_LEVELS == (sizeof(((diag_ride_t *) 0)->peak_count) / 4u)) ? 1 : -1];
+
 // trigger 1 / 3 start at once; trigger 2 only arms ISR1 — the previous capture and
 // its header stay intact until the motor really starts (CANCEL can go back to them)
 static void diag_start_capture(uint8_t trigger, uint8_t decimation)
@@ -220,8 +609,32 @@ static void diag_start_capture(uint8_t trigger, uint8_t decimation)
     diag_isr_idx = 0;
     diag_isr_dec_cnt = 0;
     diag_isr_decimation = decimation;
+    diag_isr_delay_cycles = 0;
+    diag_arm_release = 0;
+    diag_rotating = 0;
     if (trigger == TRIG_START) {
-        diag_isr_mode = DIAG_ISR_WAIT_START;
+        // what "armed" means comes from diag_trig_cfg (diag.h); with its defaults: the contract
+        uint8_t dec = diag_trig_cfg.decimation;
+        if (dec) diag_isr_decimation = diag_decimation(dec);
+        if (diag_trig_cfg.arm_mode == 1u) {
+            // throttle release: the ring starts now and overwrites the capture in RAM
+            uint16_t post = diag_trig_cfg.release_post;
+            diag_isr_post = (post < DIAG_LEAD_EVERY) ? DIAG_LEAD_EVERY : ((post > 960u) ? 960u : post);
+            uint8_t drop = diag_trig_cfg.release_drop;
+            diag_isr_release_drop = drop ? drop : 1u;
+            diag_isr_release_min_duty = diag_trig_cfg.release_min_duty;
+            diag_isr_release.ref_old = 0;
+            diag_isr_release.ref_new = 0;
+            diag_isr_release.cnt = 0;
+            diag_isr_after = 0;
+            diag_isr_wrapped = 0;
+            diag_arm_release = 1;
+            diag_isr_mode = DIAG_ISR_RING;
+        } else {
+            diag_start_delay_ms = diag_trig_cfg.start_delay_ms;
+            diag_isr_delay_cycles = ((uint32_t) diag_start_delay_ms * DIAG_PWM_HZ) / 1000u;
+            diag_isr_mode = DIAG_ISR_WAIT_START;
+        }
         diag_state = ST_ARMED;
     } else {
         diag_begin_header(trigger, decimation);
@@ -238,17 +651,14 @@ static void diag_discard(void)
     memset(diag_res[0], 0, sizeof(diag_res[0]));
     memset(diag_res[1], 0, sizeof(diag_res[1]));
     memset(diag_res[4], 0, sizeof(diag_res[4]));
+    diag_capture_held = 0;
     diag_state = ST_NO_DATA;
-}
-
-static uint8_t diag_decimation(uint8_t arg)
-{
-    return ((arg == 2u) || (arg == 4u) || (arg == 8u) || (arg == 16u)) ? arg : 1u;
 }
 
 static bool diag_busy(uint8_t st)
 {
-    return (st == ST_ARMED) || (st == ST_CAPTURING) || (st == ST_ANALYSING) || (st == ST_SAVING);
+    // an automatic save of the summary (0.2 s) is busy too: no capture while pages are written
+    return (st == ST_ARMED) || (st == ST_CAPTURING) || (st == ST_ANALYSING) || (st == ST_SAVING) || (diag_sv.phase != 0u);
 }
 
 // refusal order (contract): 4 unknown -> 2 busy -> 3 no capture -> 1 not at standstill
@@ -258,11 +668,13 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
     case CMD_REST:
         if (diag_busy(diag_state)) return ANS_BUSY;
         if (!diag_standstill()) return ANS_NOT_STILL;
+        diag_peak_restart();
         diag_start_capture(TRIG_REST, 1u);
         return ANS_ACCEPTED;
 
     case CMD_CAPTURE_NOW:
         if (diag_busy(diag_state)) return ANS_BUSY;
+        diag_peak_restart();
         diag_start_capture(TRIG_NOW, diag_decimation(arg));
         return ANS_ACCEPTED;
 
@@ -270,22 +682,36 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
         if (diag_busy(diag_state) && (diag_state != ST_ARMED)) return ANS_BUSY;  // state 1: re-arm
         if (!diag_standstill()) return ANS_NOT_STILL;
         if (diag_state != ST_ARMED) diag_state_before_arm = diag_state; // in state 1: re-arm
+        diag_peak_restart();
         diag_start_capture(TRIG_START, diag_decimation(arg));
+        if (diag_arm_release) {
+            // the ring is already writing over the capture in RAM: nothing to go back to
+            memset(diag_res[0], 0, sizeof(diag_res[0]));
+            memset(diag_res[1], 0, sizeof(diag_res[1]));
+            memset(diag_res[4], 0, sizeof(diag_res[4]));
+            diag_state_before_arm = ST_NO_DATA;
+        }
         return ANS_ACCEPTED;
 
-    case CMD_SAVE:
+    case CMD_SAVE: {
         if (diag_busy(diag_state)) return ANS_BUSY;
-        if (diag_state == ST_NO_DATA) return ANS_NO_CAPTURE;   // states 4/6/7 hold a capture
+        // The ride summary is written first, when this power-on has drive-on time worth a
+        // record; then the capture to slot `arg`, when diag_buf holds one. Neither: refused.
+        uint8_t do_sum = (diag_ride.passes_on >= DIAG_SUM_MIN_ON_PASSES);
+        uint8_t do_cap = ((diag_state != ST_NO_DATA) && diag_capture_held);
+        if (!do_sum && !do_cap) return ANS_NO_CAPTURE;
         if (!diag_standstill()) return ANS_NOT_STILL;
-        diag_save_slot = (arg == 1u) ? 1u : 0u;
-        diag_save_step = 0;
+        diag_ride_seal();
+        diag_save_start(&diag_sv, do_sum, do_cap, arg, 1u, ui32_ms_counter);
         diag_state = ST_SAVING;
         return ANS_ACCEPTED;
+    }
 
     case CMD_CANCEL:
         if (diag_state == ST_ARMED) {
             diag_isr_mode = DIAG_ISR_OFF;
-            if (diag_isr_idx != 0u) diag_discard(); // the motor started in this very pass: old capture overwritten
+            // the motor started in this very pass, or a ring was recording: old capture overwritten
+            if ((diag_isr_idx != 0u) || diag_arm_release) diag_discard();
             else diag_state = diag_state_before_arm;
         }
         return ANS_ACCEPTED;
@@ -303,7 +729,7 @@ static void diag_page_p2(int16_t v[DIAG_PAGE_VALUES])
     for (uint8_t i = 0; i < 6u; i++) v[i] = diag_angle_q8_8_to_deg_x10(ui16_sector_angle_q8_8[i]);
     v[6] = diag_sat16(hall_pattern_error_counter);
     v[7] = diag_sat16(irq0_max);
-    v[8] = diag_sat16(irq1_max);
+    v[8] = diag_sat16(motor_isr.m_irq1_max);
     v[9] = diag_sat16(diag_stack_free());
 }
 
@@ -319,9 +745,9 @@ static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])
         if (page == 0u) {
             // bits 0-2 belong to the capture; bits 3-5 are live
             v[9] = (int16_t) ((v[9] & 0x07)
-                | (diag_slot_valid[0] ? 0x08 : 0)
+                | (diag_sv.slot_valid[0] ? 0x08 : 0)
                 | ((hall_calib_state == HALL_CALIBRATED) ? 0x10 : 0)
-                | (diag_slot_valid[1] ? 0x20 : 0));
+                | (diag_sv.slot_valid[1] ? 0x20 : 0));
         }
         break;
     case 2:
@@ -339,112 +765,158 @@ static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])
 static void diag_finish(void)
 {
     diag_header_fields_t *h = &diag_hdr.f;
+#if DIAG_STAND_LEAN
+    // THE STAND IMAGE HAS NO ON-BOARD ANALYSIS (diag.h, M17): P0 and the header's part of P3 as always;
+    // every value the analysis would compute - all of P1 and P4, and P3.0 - P3.6 after a REST - is
+    // DIAG_PAGE_NA (-32768). tools/diag/decode.py computes them from the saved capture. A REST during
+    // which the drive came on is not dropped here: decode.py sees the "drive enabled" bit of each record.
+    // (diag_results() with an analysis of no records: P0 and P3.7 - P3.9 from the header, zeros elsewhere)
+    static const diag_an_t no_analysis;
+    diag_results(h, &no_analysis, diag_res[0], diag_res[1], diag_res[3], diag_res[4]);
+    for (uint8_t i = 0; i < DIAG_PAGE_VALUES; i++) {
+        diag_res[1][i] = DIAG_PAGE_NA;
+        diag_res[4][i] = DIAG_PAGE_NA;
+        if ((h->trigger == TRIG_REST) && (i < 7u)) diag_res[3][i] = DIAG_PAGE_NA;
+    }
+#else
     if ((h->trigger == TRIG_REST) && diag_an.enabled_seen) {
         // the drive was enabled in the REST window: dropped, P3 keeps its values
         diag_discard();
         return;
     }
     diag_results(h, &diag_an, diag_res[0], diag_res[1], diag_res[3], diag_res[4]);
+#endif
 
     diag_gen = (diag_gen == 255u) ? 1u : (uint8_t) (diag_gen + 1u);
     h->result_gen = diag_gen;
     for (uint8_t pg = 0; pg < DIAG_PAGES; pg++) diag_page(pg, h->page[pg]);
+    diag_capture_held = 1;
     diag_state = ST_RESULT;
 }
 
-// the slot's valid flag is cleared at step 0 right before its header page is erased, so
-// a save stopped before that leaves a valid slot valid
-static void diag_save_fail(void)
+// one main-loop pass of a running save (diag_store.h). A Save from the display ends in
+// state 6 when everything it set out to write is written, else in 7. An automatic save
+// of the summary leaves the display's state alone.
+static void diag_save_poll(void)
 {
-    diag_state = ST_SAVE_FAILED;
-}
-
-static void diag_save_run(void)
-{
-    uint32_t base = DIAG_SLOT_BASE(diag_save_slot);
-    if ((diag_save_step != 0u) && ((uint32_t) (ui32_ms_counter - diag_save_last_ms) < DIAG_SAVE_PAGE_GAP_MS)) return;
-    diag_save_last_ms = ui32_ms_counter;
-    if (!diag_standstill()) {           // re-checked before every page
-        diag_save_fail();
-        return;
+    uint8_t manual = diag_sv.manual;
+    uint8_t r = diag_save_run(&diag_sv, ui32_ms_counter, diag_standstill(), &diag_ride, &diag_hdr, (const uint8_t *) diag_buf);
+    if (!(r & DIAG_SAVE_DONE)) return;
+    if (r & DIAG_SAVE_R_SUM_OK) {
+        diag_auto.saved_on_passes = diag_ride.passes_on;
+        diag_auto_fails = 0;
     }
-    if (diag_save_step == 0u) {
-        // header page erased first: a half-written slot is never valid
-        diag_slot_valid[diag_save_slot] = 0;
-        diag_hdr.f.slot = diag_save_slot;
-        diag_save_crc = diag_crc(0xFFFF, diag_hdr.b, DIAG_HEADER_CRC_OFFSET);
-        if (!diag_flash_page(base, 0)) { diag_save_fail(); return; }
-    } else if (diag_save_step <= DIAG_DATA_PAGES) {
-        const uint8_t *src = (const uint8_t *) diag_buf + (uint32_t) (diag_save_step - 1u) * DIAG_PAGE_BYTES;
-        diag_save_crc = diag_crc(diag_save_crc, src, DIAG_PAGE_BYTES);
-        if (!diag_flash_page(base + (uint32_t) diag_save_step * DIAG_PAGE_BYTES, (const uint32_t *) src)) {
-            diag_save_fail();
-            return;
-        }
-    } else if (diag_save_step == (DIAG_DATA_PAGES + 1u)) {
-        // header with the CRC over header + data last: the commit marker
-        diag_hdr.b[DIAG_HEADER_CRC_OFFSET] = (uint8_t) (diag_save_crc & 0xFFu);
-        diag_hdr.b[DIAG_HEADER_CRC_OFFSET + 1u] = (uint8_t) (diag_save_crc >> 8);
-        if (!diag_flash_page(base, diag_hdr.w)) { diag_save_fail(); return; }
-    } else {
-        // read the slot back from flash and compare before reporting "saved"
-        const uint32_t *fl = (const uint32_t *) base;
-        const uint32_t *data = (const uint32_t *) diag_buf;
-        XMC_FLASH_ClearStatus();
-        for (uint16_t i = 0; i < (DIAG_PAGE_BYTES / 4u); i++) {
-            if (fl[i] != diag_hdr.w[i]) { diag_save_fail(); return; }
-        }
-        for (uint16_t i = 0; i < (DIAG_DATA_PAGES * DIAG_PAGE_BYTES / 4u); i++) {
-            if (fl[(DIAG_PAGE_BYTES / 4u) + i] != data[i]) { diag_save_fail(); return; }
-        }
-        if (XMC_FLASH_GetStatus() & NVM_NVMSTATUS_ECC2READ_Msk) { diag_save_fail(); return; }
-        diag_slot_valid[diag_save_slot] = 1;
-        diag_state = ST_SAVED;
-        return;
+    if (manual) {
+        diag_state = (r & (DIAG_SAVE_R_SUM_FAIL | DIAG_SAVE_R_CAP_FAIL)) ? ST_SAVE_FAILED : ST_SAVED;
+    } else if ((r & DIAG_SAVE_R_SUM_FAIL) && diag_standstill()) {
+        if (diag_auto_fails < 3u) diag_auto_fails++;    // a page failed (not: the rider started)
     }
-    diag_save_step++;
 }
 
 void diag_task(void)
 {
     diag_header_fields_t *h = &diag_hdr.f;
+    // peak-hold: follow the firmware's zero levels (they move only while the drive is off)
+    uint16_t zu = ADC_Bias_Iu, zv = ADC_Bias_Iv, zw = ADC_Bias_Iw;
+    if ((zu != diag_peak.zero[0]) || (zv != diag_peak.zero[1]) || (zw != diag_peak.zero[2])) {
+        diag_peak_set_zero(&diag_peak, zu, zv, zw);
+    }
+    // The statistics stay off (no ring, no PendSV) until the firmware has left "not
+    // initialised": the zero levels have then been filtered for a second at least and the
+    // drive could not run before. Until then ISR1 only counts in `ringed`; the clear
+    // removes that. (M1c: from reset the zero levels are 0 and every sample is "not quiet".)
+    if (!diag_peak.refill && !(ui8_m_system_state & ERROR_NOT_INIT)) {
+        diag_peak_restart();
+        diag_peak.refill = DIAG_PEAK_BUDGET;
+    }
     switch (diag_state) {
     case ST_ARMED:
-        if (diag_isr_idx != 0u) {
+        if (diag_arm_release) {
+            // ring capture: the header's "start" values are taken when the trigger is seen
+            // (up to one main-loop pass after it)
+            if (diag_isr_mode != DIAG_ISR_RING) {
+                diag_begin_header(TRIG_RELEASE, diag_isr_decimation);
+                diag_state = ST_CAPTURING;
+            }
+        } else if (diag_isr_idx != 0u) {
             // ISR1 saw the motor start and stored a record: the old capture is gone now
             diag_begin_header(TRIG_START, diag_isr_decimation);
+            h->trig_aux = diag_start_delay_ms;
             diag_state = ST_CAPTURING;
         }
         break;
 
     case ST_CAPTURING:
+        if (diag_rotating) {
+            // a finished ring capture: oldest record to index 0, a slice per pass
+            if (!diag_rot_step(&diag_rot, diag_buf, DIAG_ROT_SLICE)) break;
+            diag_rotating = 0;
+        } else if ((diag_isr_mode == DIAG_ISR_OFF) && diag_arm_release && diag_isr_wrapped && (diag_isr_idx != 0u)) {
+            // ISR1 stopped at a multiple of 64 records: the lead samples turn by whole entries
+            uint16_t first = diag_isr_idx;
+            uint16_t lead[DIAG_LEAD_SAMPLES];
+            for (uint8_t i = 0; i < DIAG_LEAD_SAMPLES; i++) {
+                lead[i] = diag_isr_lead[(i + first / DIAG_LEAD_EVERY) & (DIAG_LEAD_SAMPLES - 1u)];
+            }
+            memcpy(diag_isr_lead, lead, sizeof(lead));
+            diag_rot_start(&diag_rot, first, DIAG_SAMPLES);
+            diag_rotating = 1;
+            break;
+        }
         if (diag_isr_mode == DIAG_ISR_OFF) {    // ISR1 stored the last record
             h->samples = diag_isr_idx;
             h->duty_start = diag_isr_duty_start;
+            if (diag_arm_release) {
+                // ring: all 1024 once it went round, else what was stored; record 0 is the oldest
+                h->samples = diag_isr_wrapped ? DIAG_SAMPLES : diag_isr_idx;
+                h->duty_start = (uint16_t) ((uint16_t) DIAG_REC_DUTY(&diag_buf[0]) << 8);
+                h->trig_aux = h->samples - diag_isr_after;
+                diag_arm_release = 0;
+            }
             h->duty_end = diag_isr_duty_end;
             h->erps_end = ui16_motor_speed_erps;
             h->lead_end_q8_8 = ui16_lead_total_q8_8;
+            // header version 2: lead along the window, and the slow values again at its end
+            memcpy(h->lead_q8_8, diag_isr_lead, sizeof(h->lead_q8_8));
+            h->battery_voltage_end_x1000 = ui16_battery_voltage_filtered_x1000;
+            h->lead_corr_end_q8_8 = ui16_lead_corr_q8_8;
+            h->adc_battery_current_end = ui8_adc_battery_current_filtered;
+#if !DIAG_STAND_LEAN
             uint16_t bias[3] = { h->bias_u, h->bias_v, h->bias_w };
             diag_an_start(&diag_an, diag_buf, h->samples, bias, h->cordic_offset, h->trigger == TRIG_NOW);
+#endif
             diag_state = ST_ANALYSING;
         }
         break;
 
     case ST_ANALYSING: {
+#if DIAG_STAND_LEAN
+        diag_finish();      // nothing to analyse on board (diag.h): one pass in this state, then the result
+#else
         uint16_t t0 = diag_timer_us();
         uint8_t done = diag_an_step(&diag_an, DIAG_AN_SLICE);
         uint16_t dt = (uint16_t) (diag_timer_us() - t0);
         if (dt > h->an_slice_max_us) h->an_slice_max_us = dt;
         if (done) diag_finish();
+#endif
         break;
     }
 
-    case ST_SAVING:
-        diag_save_run();
-        break;
-
     default:
         break;
+    }
+    // saving: a running save goes on; else the summary saves itself at a stop
+    if (diag_sv.phase != 0u) {
+        diag_save_poll();
+    } else if ((diag_auto_fails < 3u) && !(ui8_m_system_state & ERROR_NOT_INIT)
+               // not while a capture is being recorded or analysed. While one is only ARMED
+               // the save does run (M8b, review N1: an armed capture that never triggers
+               // must not cost the ride its record); a ring capture then has a gap of one
+               // page time per page in what it recorded at standstill.
+               && (diag_state != ST_CAPTURING) && (diag_state != ST_ANALYSING) && (diag_state != ST_SAVING)
+               && diag_auto_due(&diag_auto, ui32_ms_counter, diag_standstill(), diag_ride.passes_on)) {
+        diag_ride_seal();
+        diag_save_start(&diag_sv, 1u, 0u, 0u, 0u, ui32_ms_counter);
     }
 }
 
@@ -460,10 +932,12 @@ uint8_t diag_frame(const volatile uint8_t *rx, uint8_t rx_len, volatile uint8_t 
         seq = rx[2];
         page = rx[3];
     }
-    if ((cmd != CMD_QUERY) && (seq != diag_stored_seq)) {
-        diag_stored_seq = seq;
-        diag_answer = diag_execute(cmd, arg);
-    }
+    // diag_store.h: nothing runs before the firmware is initialised, and a command the
+    // display was already repeating when it became ready (left over from before a reset)
+    // is answered "busy", not run
+    uint8_t fresh = diag_seq_check(&diag_seq, cmd != CMD_QUERY, seq, !(ui8_m_system_state & ERROR_NOT_INIT));
+    if (fresh == DIAG_SEQ_EXECUTE) diag_answer = diag_execute(cmd, arg);
+    else if (fresh == DIAG_SEQ_REFUSE) diag_answer = ANS_BUSY;
     int16_t v[DIAG_PAGE_VALUES];
     diag_page(page, v);
     tx[0] = seq;
@@ -479,11 +953,13 @@ uint8_t diag_frame(const volatile uint8_t *rx, uint8_t rx_len, volatile uint8_t 
 
 void diag_seq_reset(void)
 {
-    diag_stored_seq = 0;
+    diag_seq.stored_seq = 0;
 }
 
 bool diag_drive_locked(void)
 {
+    // a Save from the display. An automatic save does not lock the drive: it gives up
+    // before its next page when the rider starts (the page in progress, 7 to 10 ms, ends first)
     return diag_state == ST_SAVING;
 }
 #endif /* DIAG_BUILD */

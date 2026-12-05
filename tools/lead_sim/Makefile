@@ -16,7 +16,7 @@ CFLAGS := -O1 -g -Wall -Wno-unused-variable -Wno-unused-but-set-variable \
           -Wno-unused-function -I stubs -I $(REPO)
 OUT := out
 
-all: lead_sim
+all: lead_sim trim_proof
 
 fw_gate_extract.inc: $(REPO)/ebike_app.c
 	awk '/\/\/ field weakening enable/{f=1} f{print} f && /ui8_field_weakening_enabled = 0;/{getline; print; exit}' $< > $@
@@ -28,12 +28,22 @@ fw_gate_extract.inc: $(REPO)/ebike_app.c
 lead_sim: harness.c fw_gate.c fw_gate_extract.inc $(REPO)/systick.c $(REPO)/main.h $(REPO)/systick.h
 	$(CC) $(CFLAGS) -o $@ harness.c fw_gate.c $(REPO)/systick.c -lm
 
+# Host proof for the corrected lead trim (hub task M5, 2026-12-04; lead_trim.h): the real
+# systick.c again, driven with worst-case and random inputs in every trim mode.
+trim_proof: trim_proof.c harness.c fw_gate.c fw_gate_extract.inc $(REPO)/systick.c $(REPO)/lead_trim.h $(REPO)/main.h $(REPO)/systick.h
+	$(CC) $(CFLAGS) -o $@ trim_proof.c fw_gate.c $(REPO)/systick.c -lm
+
+# modes 0, 1, 2 across commits: prints checksums of one random ride per mode; build the same
+# file in a worktree of an older commit and compare the lines (mode_trace.c says how)
+mode_trace: mode_trace.c harness.c fw_gate.c fw_gate_extract.inc $(REPO)/systick.c $(REPO)/lead_trim.h $(REPO)/main.h $(REPO)/systick.h
+	$(CC) $(CFLAGS) -o $@ mode_trace.c fw_gate.c $(REPO)/systick.c -lm
+
 run: lead_sim
 	@mkdir -p $(OUT)
 	./lead_sim $(OUT)
 
 clean:
-	rm -f lead_sim fw_gate_extract.inc
+	rm -f lead_sim trim_proof fw_gate_extract.inc
 	rm -rf $(OUT)
 
 .PHONY: all run clean

@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include "main.h"
+#include "battery_scale.h"
 #include "common.h"
 #include "ebike_app.h"   // the ERROR_* bitmasks the enable gate tests
 
@@ -41,9 +42,9 @@ static uint8_t ui8_target_battery_max_power_div25 = 20;
 static uint8_t ui8_target_battery_max_power_div25_temp = 0;
 static uint16_t ui16_battery_voltage_x1000_at_power_max = 0;
 static uint8_t ui8_battery_current_max = 23;
-uint8_t ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
+uint8_t ui8_adc_battery_current_max = BATTERY_CURRENT_MAX_STEPS;
 volatile uint16_t ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
-static uint8_t ui8_adc_battery_overcurrent = ADC_10_BIT_BATTERY_CURRENT_MAX + ADC_10_BIT_BATTERY_EXTRACURRENT;
+static uint8_t ui8_adc_battery_overcurrent = BATTERY_OVERCURRENT_MAX_STEPS;
 
 #include "voltage_extract.inc"
 
@@ -62,13 +63,14 @@ static void reset_fw(void)
 {
     ui16_adc_voltage = 0; ui16_adc_battery_voltage_filtered = 0; ui16_battery_voltage_filtered_x1000 = 0;
     ui8_target_battery_max_power_div25_temp = 0; ui16_battery_voltage_x1000_at_power_max = 0;
-    ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
+    ui8_adc_battery_current_max = BATTERY_CURRENT_MAX_STEPS;
     ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
-    ui8_adc_battery_overcurrent = ADC_10_BIT_BATTERY_CURRENT_MAX + ADC_10_BIT_BATTERY_EXTRACURRENT;
+    ui8_adc_battery_overcurrent = BATTERY_OVERCURRENT_MAX_STEPS;
     g_conversions = 0;
 }
 
-static double adc_amps(int adc) { return adc * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100 / 100.0; }
+// real amps since M10 (battery_scale.h, 2026-12-04): steps x 0.16 x 25 / 27
+static double adc_amps(int adc) { return adc * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100 / 100.0 * BATTERY_SCALE_NUM / BATTERY_SCALE_DEN; }
 static double g_rnd(void) { return (double)rand() / RAND_MAX * 2.0 - 1.0; }
 
 #define R_PACK 0.15     // ohm, 13S pack + wiring: an assumption, not a measurement
@@ -116,7 +118,7 @@ static void run(int watts, int amps, int demand, double v_full, double v_end, do
         }
     }
     const char *dn[] = { "full demand", "pedal strokes", "3 s bursts" };
-    int over = cap_a_max > amps + 0.001 || ui8_adc_battery_current_max > ADC_10_BIT_BATTERY_CURRENT_MAX;
+    int over = cap_a_max > amps + 0.001 || ui8_adc_battery_current_max > BATTERY_CURRENT_MAX_STEPS;
     printf("  %4d W %2d A, %-13s %4.1f->%4.1f V: cap %4.1f..%4.1f A%s, step <= %.2f A, %4.1f conv/min, E07 thr <= %3d ADC (%4.1f A), phase max %u%s\n",
            watts, amps, dn[demand], v_full, v_end, cap_a_min, cap_a_max, over ? " ABOVE CONFIG" : "", step_max,
            g_conversions / minutes, ovc_max, adc_amps(ovc_max),
@@ -130,6 +132,7 @@ static void run(int watts, int amps, int demand, double v_full, double v_end, do
 volatile uint8_t ui8_motor_enabled = 0;
 uint8_t ui8_m_system_state = 0;
 volatile bool fault_phase_current_peak = false, fault_idc_fast = false;
+volatile uint8_t phase_trip_hold = 0;    // phase-current trip (phase_trip.h): ISR1 flag, 1 = no re-enable
 static uint8_t ui8_brake_state = 0, ui8_adc_battery_current_target = 0;
 static uint16_t ui16_motor_speed_erps = 0, ui16_g_duty_cycle = 0;
 static void motor_enable_pwm(void) { }

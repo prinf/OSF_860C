@@ -12,6 +12,7 @@
 #include "main.h"
 #include "motor.h"
 #include "common.h"
+#include "battery_scale.h"
 #include "adc.h"
 #include "systick.h"
 #include "diag.h"
@@ -74,7 +75,7 @@ static uint8_t ui8_field_weakening_feature_enabled = 0;
 uint8_t ui8_error_battery_overcurrent = 0;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
 static uint8_t ui8_battery_overcurrent_delay = 2;
-uint8_t ui8_adc_battery_overcurrent = (uint8_t)(ADC_10_BIT_BATTERY_CURRENT_MAX + ADC_10_BIT_BATTERY_EXTRACURRENT);
+uint8_t ui8_adc_battery_overcurrent = BATTERY_OVERCURRENT_MAX_STEPS;  // = min(149 + 50, 193), battery_scale.h
 static uint16_t ui16_adc_voltage_shutdown = 0;
 static uint8_t ui8_voltage_shutdown_flag = 0;
 
@@ -90,7 +91,7 @@ static uint8_t ui8_motor_current_filtered_x5 = 0;
 static uint8_t ui8_motor_stress_index = STRESS_INDEX_NOT_COMPUTED; // UI v2 tx[26]: 0-100 %, 255 = not computed
 static uint8_t ui8_motor_iq_current_x5 = 0; // UI v2 tx[25]: |Iq| x5 (0.2 A/LSB), same snapshot as the stress index
 static uint16_t ui16_adc_battery_voltage_filtered = 0;
-uint8_t ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
+uint8_t ui8_adc_battery_current_max = BATTERY_CURRENT_MAX_STEPS;  // battery_scale.h
 uint8_t ui8_adc_battery_current_target = 0;
 uint8_t ui8_duty_cycle_target = 0;
 volatile uint16_t ui16_adc_motor_phase_current_max = ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX;
@@ -184,7 +185,15 @@ static uint8_t ui8_walk_assist_duty_cycle_target = WALK_ASSIST_DUTY_CYCLE_MIN;
 static uint16_t ui16_walk_assist_erps_target = 0;
 static uint16_t ui16_walk_assist_erps_min = 0;
 static uint16_t ui16_walk_assist_erps_max = 0;
+#if DIAG_DERIVED_WHEEL_SPEED
+// same factor as the derived speed, so a walk target in km/h and the speed it is gated on agree
+#if (DIAG_WHEEL_SPEED_K_X256 < WALK_ASSIST_ERPS_SPEED_RATIO_MIN) || (DIAG_WHEEL_SPEED_K_X256 > WALK_ASSIST_ERPS_SPEED_RATIO_MAX)
+#error "DIAG_WHEEL_SPEED_K_X256 is outside the walk-assist ratio range"
+#endif
+static uint16_t ui16_walk_assist_erps_speed_ratio_x256 = DIAG_WHEEL_SPEED_K_X256;
+#else
 static uint16_t ui16_walk_assist_erps_speed_ratio_x256 = WALK_ASSIST_ERPS_SPEED_RATIO_DEFAULT;
+#endif
 static uint32_t ui32_walk_assist_last_wheel_ticks = 0;
 
 // chain-lubrication mode (Ivan's chain-lube request 2026-09-13; docs-agent safety framing)
@@ -204,11 +213,15 @@ static uint8_t ui8_chain_lube_duty_stop = 0;             // no-load duty + allow
 static uint8_t ui8_chain_lube_iq_stop_x5 = 0;            // no-load |Iq| x5 + allowed rise, set at settle
 
 // startup boost
+// NOT IN THE STAND IMAGE (DIAG_STAND_LEAN, diag.h; M17): its 240-byte table is RAM the stage-1 cells need.
+// A stand image never applies startup boost, whatever the display's setting says. Ride and trim: unchanged.
+#if !DIAG_STAND_LEAN
 static uint8_t ui8_startup_boost_enabled = 0;
 static uint8_t ui8_startup_boost_at_zero = 0;
 static uint8_t ui8_startup_boost_flag = 0;
 static uint16_t ui16_startup_boost_factor_array[120];
 static uint8_t ui8_startup_boost_cadence_step = 0;
+#endif
 
 // smooth start
 static uint8_t ui8_smooth_start_enabled = 1;
@@ -298,7 +311,9 @@ static void ebike_control_motor(void);
 static void check_system(void);
 
 static void set_motor_ramp(void);
+#if !DIAG_STAND_LEAN
 static void apply_startup_boost(void);
+#endif
 static void apply_smooth_start(void);
 
 static void apply_power_assist(void);
@@ -348,7 +363,8 @@ void ebike_app_controller(void) // is called every 25ms by main()
 	
     
     // Calculate filtered Battery Current (Ampx5)
-    ui8_battery_current_filtered_x5 = (uint8_t)(((uint16_t) ui8_adc_battery_current_filtered * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+    // real amps since M10 (battery_scale.h): steps x 0.16 x 25 / 27
+    ui8_battery_current_filtered_x5 = (uint8_t) battery_steps_to_amps_x5(ui8_adc_battery_current_filtered);
 	
 	// Calculate filtered Motor Current (Ampx5)
 	// ui16_adc_motor_phase_current is an unclamped estimate (Ibatt/duty, systick.c) that can
@@ -518,9 +534,10 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT;  //73
 		// set current target to the testing value and check with max
 		// clamp before narrowing to 8 bits: 41 A or more wrapped (41 A -> 0, 50 A -> ~9 A)
-		uint16_t ui16_adc_battery_current_target_testing = (uint16_t) ui8_battery_current_target_testing *100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-		if (ui16_adc_battery_current_target_testing > ADC_10_BIT_BATTERY_CURRENT_MAX)
-				ui16_adc_battery_current_target_testing = ADC_10_BIT_BATTERY_CURRENT_MAX;
+		// real amps since M10 (battery_scale.h)
+		uint16_t ui16_adc_battery_current_target_testing = (uint16_t) battery_amps_x100_to_steps((uint32_t) ui8_battery_current_target_testing * 100U);
+		if (ui16_adc_battery_current_target_testing > BATTERY_CURRENT_MAX_STEPS)
+				ui16_adc_battery_current_target_testing = BATTERY_CURRENT_MAX_STEPS;
 		ui8_adc_battery_current_target = (uint8_t) ui16_adc_battery_current_target_testing;
 		// in case of error, force current target to 0 to avoid that motor starts again (with code for motor enable)
 		// todo : added by mstrens change ui8_system_state because 860c uses another field
@@ -603,7 +620,8 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		// E07 line = max(cap + 50 as set with the cap, slewed cap + 50): after a cap drop it comes down with
 		// ui8_overshoot_ref_cap (systick.c) instead of at once (Ivan 2026-11-14). Keep the max(): the slewed
 		// cap is 0 at boot and takes up to 1 ms to follow a cap rise.
-		uint16_t ui16_e07_threshold = (uint16_t) ui8_overshoot_ref_cap + ADC_10_BIT_BATTERY_EXTRACURRENT;
+		// never above 193 steps (battery_scale.h, hub ruling 2026-12-04)
+		uint16_t ui16_e07_threshold = (uint16_t) battery_overcurrent_steps(ui8_overshoot_ref_cap, ADC_10_BIT_BATTERY_EXTRACURRENT);
 		if (ui16_e07_threshold < ui8_adc_battery_overcurrent) ui16_e07_threshold = ui8_adc_battery_overcurrent;
 		if ( ui8_adc_battery_current_filtered > ui16_e07_threshold){
 			ui8_error_battery_overcurrent_counter++;
@@ -648,8 +666,8 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     }
 	else { // motor can run (no safety issue)
         // limit max current if higher than configured hardware limit (safety)
-        if (ui8_adc_battery_current_max > ADC_10_BIT_BATTERY_CURRENT_MAX) {
-            ui8_adc_battery_current_max = ADC_10_BIT_BATTERY_CURRENT_MAX;
+        if (ui8_adc_battery_current_max > BATTERY_CURRENT_MAX_STEPS) {
+            ui8_adc_battery_current_max = BATTERY_CURRENT_MAX_STEPS;
         }
 
         // limit target current if higher than max value (safety)
@@ -707,6 +725,7 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			// an ISR1 hard trip landing after this pass folded the flags into the error state above disabled
 			// the motor without the error bit yet: read the latched trip flags here too
 			&& (!fault_phase_current_peak) && (!fault_idc_fast)
+			&& (!phase_trip_hold) // phase-current trip (phase_trip.h): 0.5 s without re-enabling
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
 			&& (ui8_adc_battery_current_target > 0U)
 #if DIAG_BUILD
@@ -773,6 +792,7 @@ static void set_motor_ramp(void)
 
 
 // calculate startup boost & new pedal torque delta
+#if !DIAG_STAND_LEAN
 static void apply_startup_boost(void)
 {
 	// startup boost mode
@@ -797,6 +817,7 @@ static void apply_startup_boost(void)
 		ui16_adc_pedal_torque_delta += (uint16_t) ui32_temp;
 	}
 }
+#endif
 
 
 // calculate smooth start & new pedal torque delta
@@ -834,9 +855,11 @@ static void apply_power_assist(void)
 	}
 
   	// startup boost
+#if !DIAG_STAND_LEAN
 	if (ui8_startup_boost_enabled) {
 		apply_startup_boost();
 	}
+#endif
 	
 	if ((ui8_pedal_cadence_RPM)||(ui8_startup_assist_adc_battery_current_target)) {
 		// calculate torque on pedals + torque startup boost
@@ -1490,7 +1513,12 @@ static void apply_cruise(void)
 {
 #define CRUISE_PID_KP							4
 #define CRUISE_PID_KD							6
-#define CRUISE_PID_KI 							0.6
+// KI = 0.6, written as the fraction 3 / 5 (M6, 2026-12-04): the constant 0.6 made the whole
+// sum double precision and linked the double library (about 3.4 KB) for this one line.
+// (3 * integral) / 5 with integral 0..1000 gives, after the two clamps below, the same
+// output as the double form for every reachable input: tools/diag/cruise_ki_check.c.
+#define CRUISE_PID_KI_NUM						3
+#define CRUISE_PID_KI_DEN						5
 #define CRUISE_PID_INTEGRAL_LIMIT				1000
 #define CRUISE_PID_OUTPUT_LIMIT					1000
 	static int16_t i16_error;
@@ -1548,7 +1576,7 @@ static void apply_cruise(void)
 
 		// calculate control output ( output =  P I D )
 		i16_control_output = (CRUISE_PID_KP * i16_error)
-							+ (CRUISE_PID_KI * i16_integral)
+							+ ((CRUISE_PID_KI_NUM * i16_integral) / CRUISE_PID_KI_DEN)
 							+ (CRUISE_PID_KD * i16_derivative);
 		
 		// limit control output to just positive values
@@ -1785,6 +1813,13 @@ static void calc_wheel_speed(void)
     if (ui8_wheel_speed_simulate > 0) {
         ui16_wheel_speed_x10 = ui8_wheel_speed_simulate * 10;
     }
+
+#if DIAG_DERIVED_WHEEL_SPEED
+    // diagnostic build, stand runs with the speed sensor unplugged (diag.h): the speed is
+    // the motor's, whatever the sensor says. Direct, not through the filter above: its
+    // decay would hold the speed above 0 after a stop and delay diag_standstill()
+    ui16_wheel_speed_x10 = diag_derived_speed_x10(ui16_motor_speed_erps, DIAG_WHEEL_SPEED_K_X256);
+#endif
 }
 
 static void calc_cadence(void)
@@ -2570,7 +2605,10 @@ static void check_system(void)
     static uint8_t ui8_motor_blocked_counter;
     
 	// if battery current is over the current threshold and the motor ERPS is below threshold start setting motor blocked error code
-	if ((ui8_battery_current_filtered_x5 > MOTOR_BLOCKED_BATTERY_CURRENT_THRESHOLD_X5)
+	// M12 (second independent review N1): compared in steps converted the OLD way (0.16 A per step), so that
+	// E04 acts from 20 steps as it did before the display value was scaled (M10) - with the scaled value it
+	// would have been 22 steps. In real amps: more than 2.96 A (battery_scale.h).
+	if ((battery_steps_to_amps_x5_nominal(ui8_adc_battery_current_filtered) > MOTOR_BLOCKED_BATTERY_CURRENT_THRESHOLD_X5)
 	  && (ui16_motor_speed_erps < MOTOR_BLOCKED_ERPS_THRESHOLD)) {
 		// increment motor blocked counter with 100 milliseconds
 		++ui8_motor_blocked_counter;
@@ -2959,30 +2997,39 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			// ui8_adc_battery_overcurrent = max + 50 wrap a uint8 and latch
 			// ERROR_BATTERY_OVERCURRENT at ~0.3 A. temp_2 reaches ~295 at 1200 W on a
 			// sagged ~25 V pack — unguarded it truncates to 39 steps ≈ 6 A. With both
-			// clamped to ADC_10_BIT_BATTERY_CURRENT_MAX (143), the stored max can never
-			// exceed the hardware limit and the overcurrent threshold tops out at 193.
-			uint16_t ui16_adc_battery_current_max_temp_1 = (uint16_t)(ui8_battery_current_max * (uint8_t)100)
-					/ (uint16_t)BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-			if (ui16_adc_battery_current_max_temp_1 > ADC_10_BIT_BATTERY_CURRENT_MAX) {
-				ui16_adc_battery_current_max_temp_1 = ADC_10_BIT_BATTERY_CURRENT_MAX;
+			// clamped to the firmware's ceiling, the stored max can never exceed it and the
+			// overcurrent threshold tops out at 193. (That ceiling was ADC_10_BIT_BATTERY_CURRENT_MAX,
+			// 143 steps, when this was written; it is BATTERY_CURRENT_MAX_STEPS, 149, since M10.)
+			// M10 (2026-12-04, battery_scale.h): the amps are real amps now - steps = amps x 27 / (0.16 x 25),
+			// ceiling 149 steps (22.0 A real); the overcurrent threshold is the limit + 50, at most 193.
+			// The *_nominal values are the same limits converted the old way (0.16 A per step, ceiling
+			// 143): the phase-current limit below is still derived from them, so it does not move.
+			uint32_t ui32_battery_current_limit_x100 = (uint32_t) ui8_battery_current_max * 100U;
+			uint32_t ui32_adc_battery_current_max_temp_1 = battery_amps_x100_to_steps(ui32_battery_current_limit_x100);
+			if (ui32_adc_battery_current_max_temp_1 > BATTERY_CURRENT_MAX_STEPS) {
+				ui32_adc_battery_current_max_temp_1 = BATTERY_CURRENT_MAX_STEPS;
 			}
-			uint8_t ui8_adc_battery_current_max_temp_1 = (uint8_t) ui16_adc_battery_current_max_temp_1;
+			uint8_t ui8_adc_battery_current_max_temp_1 = (uint8_t) ui32_adc_battery_current_max_temp_1;
+			uint32_t ui32_nominal_1 = battery_amps_x100_to_steps_nominal(ui32_battery_current_limit_x100);
+			if (ui32_nominal_1 > BATTERY_CURRENT_MAX_STEPS_NOMINAL) ui32_nominal_1 = BATTERY_CURRENT_MAX_STEPS_NOMINAL;
 
 			// calculate max battery current in ADC steps from the received power limit
 			uint32_t ui32_battery_current_max_x100 = ((uint32_t) ui8_target_battery_max_power_div25 * 2500000)
 					/ ui16_battery_voltage_filtered_x1000;
-			uint32_t ui32_adc_battery_current_max_temp_2 = ui32_battery_current_max_x100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
-			if (ui32_adc_battery_current_max_temp_2 > ADC_10_BIT_BATTERY_CURRENT_MAX) {
-				ui32_adc_battery_current_max_temp_2 = ADC_10_BIT_BATTERY_CURRENT_MAX;
+			uint32_t ui32_adc_battery_current_max_temp_2 = battery_amps_x100_to_steps(ui32_battery_current_max_x100);
+			if (ui32_adc_battery_current_max_temp_2 > BATTERY_CURRENT_MAX_STEPS) {
+				ui32_adc_battery_current_max_temp_2 = BATTERY_CURRENT_MAX_STEPS;
 			}
 			uint8_t ui8_adc_battery_current_max_temp_2 = (uint8_t) ui32_adc_battery_current_max_temp_2;
+			uint32_t ui32_nominal_2 = battery_amps_x100_to_steps_nominal(ui32_battery_current_max_x100);
+			if (ui32_nominal_2 > BATTERY_CURRENT_MAX_STEPS_NOMINAL) ui32_nominal_2 = BATTERY_CURRENT_MAX_STEPS_NOMINAL;
 
 			// set max battery current
 			ui8_adc_battery_current_max = ui8_min(ui8_adc_battery_current_max_temp_1, ui8_adc_battery_current_max_temp_2);
 			
-			// set max motor phase current
+			// set max motor phase current (from the limit converted the old way: unchanged by M10)
 			if (ui8_power_limit_configured) {
-				ui16_temp = (uint16_t)(ui8_adc_battery_current_max * ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX);
+				ui16_temp = (uint16_t)(((ui32_nominal_1 < ui32_nominal_2) ? ui32_nominal_1 : ui32_nominal_2) * ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX);
 				ui16_adc_motor_phase_current_max = (ui16_temp / ADC_10_BIT_BATTERY_CURRENT_MAX);
 				// limit max motor phase current if higher than configured hardware limit (safety)
 				if (ui16_adc_motor_phase_current_max > ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX) {
@@ -2990,7 +3037,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 				}
 			}
 			// set limit battery overcurrent
-			ui8_adc_battery_overcurrent = ui8_adc_battery_current_max + ADC_10_BIT_BATTERY_EXTRACURRENT;
+			ui8_adc_battery_overcurrent = (uint8_t) battery_overcurrent_steps(ui8_adc_battery_current_max, ADC_10_BIT_BATTERY_EXTRACURRENT);
 		}
 		
 		// walk assist parameter
@@ -3172,10 +3219,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// must never exceed the enforced one (pre-flash review 2026-08-23, finding 2)
 		{
 			uint8_t ui8_adc_limit = ui8_adc_battery_current_max;
-			if (ui8_adc_limit > ADC_10_BIT_BATTERY_CURRENT_MAX) {
-				ui8_adc_limit = ADC_10_BIT_BATTERY_CURRENT_MAX;
+			if (ui8_adc_limit > BATTERY_CURRENT_MAX_STEPS) {
+				ui8_adc_limit = BATTERY_CURRENT_MAX_STEPS;
 			}
-			ui8_tx_buffer[24] = (uint8_t)(((uint16_t) ui8_adc_limit * BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100) / 20);
+			ui8_tx_buffer[24] = (uint8_t) battery_steps_to_amps_x5(ui8_adc_limit);    // real amps (battery_scale.h)
 		}
 
 		// tx[25] = honest motor current x5 (0.2 A/LSB) — |Iq| measured in the FOC IRQ, not
@@ -3219,8 +3266,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_target_battery_max_power_div25_temp = 0;
 
 		ui8_temp = ui8_rx_buffer[8];
+#if !DIAG_STAND_LEAN
 		ui8_startup_boost_enabled = ui8_temp & 1;
 		ui8_startup_boost_at_zero = (ui8_temp & 2) >> 1;
+#endif
 		ui8_smooth_start_enabled = (ui8_temp & 4) >> 2;
 		ui8_torque_sensor_calibration_enabled = (ui8_temp & 8) >> 3;
 		ui8_assist_with_error_enabled = (ui8_temp & 16) >> 4;
@@ -3241,6 +3290,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		}
 		*/
 		// startup boost
+#if !DIAG_STAND_LEAN
 		ui16_startup_boost_factor_array[0] = (uint16_t) ui8_rx_buffer[10] << 1;
 		ui8_startup_boost_cadence_step = ui8_rx_buffer[11];
 
@@ -3251,6 +3301,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 				- ((uint32_t)(ui16_startup_boost_factor_array[ui8_i - 1]) * (uint32_t)ui8_startup_boost_cadence_step);
 			ui16_startup_boost_factor_array[ui8_i] = ui32_temp >> 8;
 		}
+#endif
 
 		// motor over temperature min value limit and throttle min
 		ui8_motor_temperature_min_value_to_limit = ui8_rx_buffer[12];

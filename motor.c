@@ -16,6 +16,20 @@
 #include <math.h>
 #include "systick.h"
 #include "diag_isr.h"
+#include "battery_zero.h"
+
+// two members of motor_isr (motor.h) under their old names, for this file only
+#define cordic_offset   motor_isr.m_cordic_offset
+#define irq1_max        motor_isr.m_irq1_max
+
+// M11 (2026-12-04, ebike-docs research/isr-time-2026-12-04): stores in the two PWM interrupts
+// that nothing in the firmware reads (they were for a debugger / uC-Probe session; no display
+// debug mode, no diagnostics page and no hub tool uses them). 1 = compile them again.
+#define MOTOR_DEBUG_STORES 0
+
+// static (M6, 2026-12-04; motor.h says why); defined below, inlined into ISR0
+static __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void);
+static __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t dt_us, uint16_t hall_phase_q8_8, uint16_t ui16_angle_between_2_hall_fronts_q8_8,bool seq_ok);
 
 #include "cy_retarget_io.h"
 //#include "cy_utils.h"
@@ -174,6 +188,12 @@ static const int16_t i16_LUT_SINUS[256] = {
 };
 */
 
+#if DIAG_BUILD
+// the table above for the FOC shadow (foc_shadow.h), which rebuilds the vector ISR0 applied:
+// a pointer in flash, so that the table itself and ISR0 stay exactly as they are
+const int16_t * const diag_svm_table = i16_LUT_SINUS;
+#endif
+
 // this table says which phases are best read by ADC to have a larger window at mid point
 // 1 = phase U and V ; 2 = phase U and W ; 3 = phase V and W
 // this table is specific for lut sinus with sin(x) + 1/6 sin(3x)
@@ -196,6 +216,17 @@ static const uint8_t ui8_LUT_SECTOR_CASE[256] = {
     2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2
 };
 
+#if DIAG_BUILD
+// Defaults = THIS motor's measured table (hub task 2026-12-04): sector widths
+// 62.8 58.0 61.1 61.0 56.1 61.0 deg as calibrated at run time on the second controller
+// on 2026-12-04 (within 1.2 deg of the first controller's values of 2026-11-16). Used
+// only until the run-time calibration has completed after a power-on; that calibration
+// is unchanged and still overwrites both tables. First sector starts at 24/256 turn,
+// as the calibration places it. ([6], not [NB_SECTORS]: tools/feel_sim extracts the
+// generic table below by its declaration line.)
+uint16_t ui16_base_sector_q8_8[6] = { 6144, 17576, 28135, 39258, 50363, 60576 };
+uint16_t ui16_sector_angle_q8_8[6] = { 11432, 10559, 11123, 11105, 10213, 11104 };
+#else
 uint16_t ui16_base_sector_q8_8[NB_SECTORS]   = { // values are ovewritten at the end of hall calibration
     24<<8,  // 1 -> 24 * 360 / 256 degré
     66<<8,  // 3 -> 66 * 360 / 256 degré
@@ -212,7 +243,7 @@ uint16_t ui16_sector_angle_q8_8[NB_SECTORS] = {  // values are ovewritten at the
     (235-195)<<8, // 5 -> 235 * 360 / 256 degré
     (24+256-235)<<8, // 6 -> 152 * 360 / 256 degré
 };
-
+#endif
 
 
 // use in hall irq to capture pattern and timestamp
@@ -258,15 +289,85 @@ uint8_t hall_reference_angle = 0 ; // !! Is not in Q8_8 but only in uint8 ;This 
 //uint8_t ui8_hall_counter_offset = 60;  !! currently not used in PLL interpol !!!!!!!!!!!!!
 
 // to calculate Id and optimise lead angle
-uint16_t ui16_angle_for_id_prev_q8_8; // position; saved at begin of ISR 0 to match with current iu,Iv,iw measured at begin of ISR 1
-volatile uint16_t ADC_Bias_Iu = 1 << 11; // ADC is 12 bits, 0 = mid point 
-volatile uint16_t ADC_Bias_Iv = 1 << 11; // ADC is 12 bits, 0 = mid point 
-volatile uint16_t ADC_Bias_Iw = 1 << 11; // ADC is 12 bits, 0 = mid point 
+// M11: the variables ISR1 works on are members of motor_isr (motor.h says why; the names used
+// below are macros for them). Start values as the separate variables had:
+//   ui16_angle_for_id_prev_q8_8 - position; saved at begin of ISR 0 to match with current iu,Iv,iw measured at begin of ISR 1
+//   ADC_Bias_Iu / Iv / Iw = 1 << 11 - ADC is 12 bits, 0 = mid point
+//   ui8_id_iq_counter = ID_IQ_COUNTER (64) - used to filter id & iq ; pwm at 19kHz and systick at 200Hz => 95 measurements
+//   cordic_offset = 128; everything else 0 / false
+motor_isr_t motor_isr = {
+    .m_cordic_offset = 128,
+    .m_id_iq_counter = ID_IQ_COUNTER,
+    .m_bias_u = 1 << 11, .m_bias_v = 1 << 11, .m_bias_w = 1 << 11,
+    .m_trip_level2 = (uint32_t) PHASE_TRIP_LEVEL_MAX * PHASE_TRIP_LEVEL_MAX,
+    // not 0: the cycle counter is 1 in the first cycle after a reset, and "one more than the last cycle
+    // above the level" must not be true there (found by executing the handler, M14). The same
+    // coincidence remains for the one cycle that is 2^31 (first time) or 2^32 cycles after the last
+    // one above the level: 31 / 63 hours of power-on.
+    .m_trip_tick = 0x80000000u,
+};
+typedef char motor_isr_size_check[(sizeof(motor_isr_t) == 64) ? 1 : -1];
+
+// Phase-current trip (phase_trip.h): what the debug link reads; lower_by is THE SETTING.
+extern uint16_t ui16_motor_speed_erps;
+phase_trip_t phase_trip;
+// ISR1's two cycles of a trip ([0] the cycle before the cut, [1] the cut): raw - zero of the
+// three channels, x 8
+volatile int16_t phase_trip_sample[2][3];
+
+// ISR1, only in a cycle with a current above the level (ordinary flash code, so that the
+// interrupt code in RAM stays small and the cycles below the level cost nothing more).
+// "Two consecutive cycles" by the PWM cycle counter: a cycle below the level stores nothing.
+// The arguments: the three currents after the common-mode step and that step, raw counts
+// x 8; a cycle is kept as raw - zero (x 8), the step put back.
+__attribute__((noinline)) static void phase_trip_cut(int32_t du, int32_t dv, int32_t dw)
+{
+    motor_disable_pwm();
+    ui8_motor_enabled = 0;
+    phase_trip_hold = 1;
+    phase_trip_sample[1][0] = (int16_t) du;     // [1]: the cycle of the cut
+    phase_trip_sample[1][1] = (int16_t) dv;
+    phase_trip_sample[1][2] = (int16_t) dw;
+}
+__attribute__((noinline)) static void phase_trip_above(int32_t iu, int32_t iv, int32_t iw, int32_t avg)
+{
+    uint32_t tick = ui32_pwm_ticks;
+    uint32_t gap = tick - motor_isr.m_trip_tick;
+    motor_isr.m_trip_tick = tick;
+    iu += avg;
+    iv += avg;
+    iw += avg;
+    if ((gap == 1u) && ui8_motor_enabled) {
+        phase_trip_cut(iu, iv, iw);
+        return;
+    }
+    if (phase_trip_hold) return;                // the service has not read the two cycles yet: keep them
+    phase_trip_sample[0][0] = (int16_t) iu;     // [0]: the cycle before a cut
+    phase_trip_sample[0][1] = (int16_t) iv;
+    phase_trip_sample[0][2] = (int16_t) iw;
+}
+
+// once per millisecond, from the 1 kHz tick (systick.c)
+void phase_trip_service(int32_t pll_velocity)
+{
+    phase_trip_t *t = &phase_trip;
+    uint8_t out = phase_trip_step(t, ui32_ms_counter, phase_trip_hold);
+    motor_isr.m_trip_level2 = (uint32_t) t->level * t->level;
+    if (out & PHASE_TRIP_OUT_NEW) {
+        uint32_t erps = ui16_motor_speed_erps, duty = ui16_g_duty_cycle >> 8;
+        uint32_t where = (erps > 1023u) ? 1023u : erps;
+        where |= (duty << 10) | ((uint32_t) ui8_adc_battery_current_filtered << 18);
+        // the release class (phase_trip.h, M19b): observe only - it acts on nothing here
+        where |= phase_trip_release(erps, (pll_velocity > 0) ? ((uint32_t) pll_velocity / PHASE_TRIP_VEL_PER_ERPS) : 0u, duty);
+        out = phase_trip_event(t, where, &phase_trip_sample[0][0], &motor_isr.m_bias_u);
+    }
+    if (out & PHASE_TRIP_OUT_LATCH) fault_phase_current_peak = true;
+    if (out & PHASE_TRIP_OUT_RELEASE) phase_trip_hold = 0;
+}
 
 // used in systick to optimise lead angle based on average Id, Iq
-volatile int32_t i32_id_sum = 0;     // accumulate Id to use an average in systick based on 64 values
-volatile int32_t i32_iq_sum = 0;     // idem for Iq
-volatile uint8_t ui8_id_iq_counter = ID_IQ_COUNTER; // 64 ; used to filter id & iq ; pwm at 19kHz and systick at 200Hz => 19000/200 = 95 measurements
+// (i32_id_sum, i32_iq_sum - accumulate Id / Iq to use an average in systick based on 64 values - and
+// ui8_id_iq_counter: in motor_isr)
 
 // to debug or used with cordic
 int16_t I_u; // to check current in each phase
@@ -277,23 +378,24 @@ int16_t I_t;
 
 
 // for current calculation
-uint32_t ui32_adc_battery_current_15b = 0; // value from adc
-volatile uint8_t ui8_adc_battery_current_filtered = 0; // current in adc10 bits units (= moving average on 64 PWM cycles)
+// (ui32_adc_battery_current_15b - value from adc - and ui8_adc_battery_current_filtered - current in adc10
+// bits units, moving average on 64 PWM cycles: in motor_isr)
+// Zero level of the battery-current channel (battery_zero.h, M8 2026-12-04). ISR1 subtracts
+// ui16_adc_battery_current_zero_15b from the reading; it is 0 until the one measurement at
+// power-on has been accepted. ui8_adc_battery_current_raw is the filtered reading without
+// the subtraction (what ui8_adc_battery_current_filtered was before), for observation only.
+// (both in motor_isr)
+batt_zero_t batt_zero;
 
 //uint32_t ui32_adc_battery_current_15b_moving_average = 0;
-int battery_current_moving_avg_index = 0;
-int battery_current_moving_avg_sum = 0;
+// (battery_current_moving_avg_index and _sum: in motor_isr)
 int battery_current_moving_avg_buffer[64] = {0};
 
 // for security checks ; shared with systick.c
-volatile uint32_t ui32_Iu_rms_2_filt = 0;
-volatile uint32_t ui32_Iv_rms_2_filt = 0;
-volatile uint32_t ui32_Iw_rms_2_filt = 0;
-volatile uint32_t ui32_Imotor_rms_2_filt = 0;
+// (ui32_Iu / Iv / Iw_rms_2_filt and ui32_Imotor_rms_2_filt: in motor_isr)
 
 // For security checks : Flags fault shared with ebike.c
-volatile bool fault_phase_current_peak = false;
-volatile bool fault_idc_fast = false;
+// (fault_phase_current_peak and fault_idc_fast: in motor_isr)
 
 // check which permutation are valid
 uint8_t debug_permutation = 0; // this field was used to test (with ucProbe) different permutation of I1,I2,I3 with IU, Iv,IW
@@ -307,10 +409,8 @@ volatile uint16_t debug_time_ccu8_irq0 = 0;
 //volatile uint16_t debug_time_ccu8_irq1d = 0;
 //volatile uint16_t debug_time_ccu8_irq1e = 0;
 
-uint16_t irq0_min = 0xFFFF;
 uint16_t irq0_max = 0;
-uint16_t irq1_min = 0xFFFF;
-uint16_t irq1_max = 0;
+// (irq1_max: in motor_isr)
 
 volatile int32_t debug_id = 0;
 volatile int32_t debug_iq = 0;
@@ -327,7 +427,7 @@ int32_t volatile debug_angle;
 int32_t volatile debug_va ; // to debug
 int32_t volatile debug_vb ; // to debug
 int32_t volatile debug_vc ;  // to debug
-uint8_t cordic_offset =128;
+// (cordic_offset = 128: in motor_isr)
 int32_t debug_id_accum = 0;
 int32_t debug_iq_accum = 0;
 uint8_t debug_id_filter = 6;
@@ -399,7 +499,14 @@ static inline __attribute__((always_inline))  void collect_wheel_cadence_data(){
 
     ui32_pwm_ticks++;
     // --- wheel sensor (with debounce blanking) ---
-    uint8_t ui8_wheel_state = (uint8_t) XMC_GPIO_GetInput(IN_SPEED_PORT, IN_SPEED_PIN);
+    // M11: the speed sensor and the two cadence inputs are on one port (P0.4, P0.5, P0.13): it is
+    // read once per cycle instead of three times. The three are then sampled at the same
+    // instant; before, the cadence pins were read about half a microsecond after the speed pin.
+    #if (IN_SPEED_PORT_NUM != IN_PAS1_PORT_NUM) || (IN_SPEED_PORT_NUM != IN_PAS2_PORT_NUM)
+    #error "speed sensor and cadence inputs are no longer on one port: read them separately"
+    #endif
+    uint32_t ui32_port_in = IN_SPEED_PORT->IN;
+    uint8_t ui8_wheel_state = (uint8_t) ((ui32_port_in >> IN_SPEED_PIN) & 1U);
     if (ui16_wheel_blanking > 0) {
         ui16_wheel_blanking--;
     } else if (!ui8_prev_wheel_state && ui8_wheel_state) {
@@ -409,8 +516,8 @@ static inline __attribute__((always_inline))  void collect_wheel_cadence_data(){
     ui8_prev_wheel_state = ui8_wheel_state;
 
     // --- cadence sensor  (2 bits) ---
-    uint8_t ui8_cadence_state = (uint8_t) (XMC_GPIO_GetInput(IN_PAS1_PORT, IN_PAS1_PIN ) | 
-                                    ( XMC_GPIO_GetInput(IN_PAS2_PORT, IN_PAS2_PIN ) <<1 ));
+    uint8_t ui8_cadence_state = (uint8_t) (((ui32_port_in >> IN_PAS1_PIN) & 1U) |
+                                    (((ui32_port_in >> IN_PAS2_PIN) & 1U) << 1));
     if ( ui8_cadence_state != ui8_prev_cadence_state) {
         uint8_t ui8_cadence_idx = ((ui8_prev_cadence_state << 2) | ui8_cadence_state) & 0x0F;
         uint8_t ui8_cadence_code = ui8_cadence_transpose[ui8_cadence_idx];
@@ -579,6 +686,11 @@ void capture_3_phase_current_offset(){  // called by main
     static uint32_t ui32_ADC_Bias_Iu = 1<<(11+ADC_BIAS_SHIFT); // variable are shifted to increase accuracy
     static uint32_t ui32_ADC_Bias_Iv = 1<<(11+ADC_BIAS_SHIFT);
     static uint32_t ui32_ADC_Bias_Iw = 1<<(11+ADC_BIAS_SHIFT);
+    // battery-current channel: its zero level, once per power-on (battery_zero.h). While it
+    // is being measured the zero in use is 0, so ui32_adc_battery_current_15b is the raw reading.
+    if (batt_zero_step(&batt_zero, ui32_adc_battery_current_15b, ui8_motor_enabled == 0)) {
+        ui16_adc_battery_current_zero_15b = batt_zero.zero_15b;
+    }
     // first when motor is not running, update adc bias
     if (ui8_motor_enabled == 0) {
             //ADC sequences - Iw -> Iv -> Iu  = default sequence set in ISR0
@@ -686,7 +798,9 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // get now timestamp
     uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
     
+    #if MOTOR_DEBUG_STORES
     debug_isr0_timer_start = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+    #endif
 
     //uint16_t curr_ticks = (uint16_t)(XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW));
     //uint8_t curr_pattern = ui8_curr_hall_pattern;
@@ -742,8 +856,10 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         valid_prev_hall_ticks = true; // flag that says that we have a valid ticks
         
         // for debug
+        #if MOTOR_DEBUG_STORES
         debug_us_2_fronts = ui16_us_between_2_hall_fronts;
         debug_angle_2_fronts = (((uint32_t)ui16_angle_between_2_hall_fronts) * 360 ) >> 16;
+        #endif
         // check if hall calibration is required
         if (!seq_ok) {
             if (hall_calib_state == HALL_CALIBRATING) hall_calib_state = HALL_TO_CALIBRATE;
@@ -809,6 +925,9 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     
     // fill the PWM parameters; 
     uint16_t temp_duty_cycle = (ui16_g_duty_cycle + 0x80) >> 8; // rounding
+    #if DIAG_BUILD
+    diag_isr0_duty = (uint8_t) temp_duty_cycle; // diagnostics capture v2: a store, read only by the capture hook
+    #endif
     uint8_t ui8_lut_index_A = (ui8_lut_index + 171) & 0xFF; // -120° = 256*2/3 ≈ 171
     int16_t svm_A = i16_LUT_SINUS[ui8_lut_index_A];
     PHASE_U_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_A * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256;
@@ -826,11 +945,13 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 
     #define DEBUG_IRQO_TIME (1) // 1 = calculate the time spent in irq0
     #if (DEBUG_IRQO_TIME == (1))
+    #if MOTOR_DEBUG_STORES
     debug_isr0_timer_end = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+    #endif
     if (hall_calib_state == HALL_CALIBRATED) {  // we measure only when hall are calibrated to get more realistic values
         uint16_t temp  = XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) ;
         temp = temp - ui16_curr_ISR0_ticks;
-        if (irq0_min > temp) irq0_min = temp; // store the in enlapsed time in the irq
+        // (irq0_min is no longer kept, M11: nothing read it)
         if (irq0_max < temp) irq0_max = temp; // store the max enlapsed time in the irq
     }
     #endif
@@ -852,7 +973,8 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
 #define DEBUG_IRQ1_TIME (1) // 1 = calculate time spent in irq1
 
 __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 counting DOWN (= about 5 usec after mid point = adc conversion)    
-// this function takes between 12 and 16 usec; so it ends before end of pwm cycle  (5+16 < 26)   
+// this function took between 12 and 16 usec when this was written; measured maximum on controller 2 with the
+// diagnostics hooks: 14 to 18 usec (2026-12-04), so it ends about 2 usec before ISR0 is due (5 + 18 < 26)
     #if (DEBUG_IRQ1_TIME == (1))
     // to debug max time in this iSR
     uint16_t start_ticks  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
@@ -885,6 +1007,8 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     uint16_t I3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG]&0X0FFF; // third conversion = G1 ch 1
     #if DIAG_BUILD
     diag_isr_store(I1, I2, I3); // diagnostics capture: store or not, nothing else
+    diag_isr_peak(I1, I2, I3);  // phase-current peak-hold and counters: observe only, nothing acts on them
+    diag_isr_latch(I1, I2, I3); // FOC shadow: one sample per millisecond for the 1 kHz consumer, observe only
     #endif
     
     // take care that result registers from ADC could contains different phase currents depending on rotor position (alias being used)
@@ -962,9 +1086,11 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     i32_Iw -= i_avg;
     // here we have the 3 phase currents without offset in 15 bits
 
+    #if MOTOR_DEBUG_STORES
     debug_i32_Iu1 = i32_Iu;
     debug_i32_Iv1 = i32_Iv;
     debug_i32_Iw1 = i32_Iw;
+    #endif
     //debug_i_avg = i_avg;
 
 // measure IDC
@@ -980,13 +1106,19 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
         // use measurement from the 2 groups
     // changed when using infineon init for vadc (result in 12bits and in ch 1)
     uint32_t ui32_temp_adc_battery_current_15b = (XMC_VADC_GROUP_GetResult(vadc_0_group_0_HW , VADC_I4_RESULT_REG ) & 0xFFFF) <<3; // change from 12 to 15 digits 
-    ui32_adc_battery_current_15b = ui32_temp_adc_battery_current_15b;
+    // M8 (2026-12-04, battery_zero.h): the channel's zero level is taken off both readings,
+    // never below 0. The moving average itself runs on the raw reading as before.
+    uint32_t ui32_battery_zero_15b = ui16_adc_battery_current_zero_15b;
+    ui32_adc_battery_current_15b = (ui32_temp_adc_battery_current_15b > ui32_battery_zero_15b)
+                                   ? (ui32_temp_adc_battery_current_15b - ui32_battery_zero_15b) : 0;
 
     uint32_t ui32_adc_battery_current_15b_moving_average = update_moving_average(ui32_temp_adc_battery_current_15b);
     if (ui32_adc_battery_current_15b_moving_average > (255 << 5)) { // clamp for safety ; << 5 because in TSDZ2 current is in ADC10 bits and max is 255
         ui32_adc_battery_current_15b_moving_average = 255 << 5;
     }  
-    ui8_adc_battery_current_filtered = ui32_adc_battery_current_15b_moving_average  >> 5;
+    ui8_adc_battery_current_raw = ui32_adc_battery_current_15b_moving_average >> 5;
+    ui8_adc_battery_current_filtered = (ui32_adc_battery_current_15b_moving_average > ui32_battery_zero_15b)
+                                       ? ((ui32_adc_battery_current_15b_moving_average - ui32_battery_zero_15b) >> 5) : 0;
 
 // perform security checks
     //security checks: could be moved after calculating Id, IQ if cordic is used
@@ -998,25 +1130,32 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     uint32_t i32_Iw2 = (i32_Iw >> 3) * (i32_Iw >> 3);
 
     #ifndef DISABLE_PHASE_CURRENT_PEAK_PROTECTION
-    // Phase current Peak protection
-    if(i32_Iu2 > PHASE_PEAK_TRIP2 || i32_Iv2 > PHASE_PEAK_TRIP2 || i32_Iw2 > PHASE_PEAK_TRIP2) {
-        fault_phase_current_peak = true;
-        motor_disable_pwm();
-        ui8_motor_enabled = 0;
+    // Phase-current trip (M14, phase_trip.h): a current above the level in two consecutive
+    // cycles with the drive enabled cuts the PWM. Not latched here: the 1 kHz service
+    // (phase_trip_service) counts it, blocks re-enabling for 0.5 s and latches the old fault
+    // on the third trip in 60 s or with a channel at a rail. The level is a RAM word that
+    // only the service writes; it took the place of PHASE_PEAK_TRIP2 (2240 counts squared,
+    // which no measurement could reach). The two cycles are kept for the service.
+    uint32_t ui32_trip_level2 = motor_isr.m_trip_level2;
+    if(__builtin_expect(i32_Iu2 > ui32_trip_level2 || i32_Iv2 > ui32_trip_level2 || i32_Iw2 > ui32_trip_level2, 0)) {
+        phase_trip_above(i32_Iu, i32_Iv, i32_Iw, i_avg);    // ordinary flash code, as motor_disable_pwm()
     }
     #endif
 
     // RMS IIR phase (assembleur-like)
-    int32_t diff;
-    diff = (int32_t)i32_Iu2 - (int32_t)ui32_Iu_rms_2_filt;
-    ui32_Iu_rms_2_filt += diff >> PHASE_RMS_ALPHA;
-    diff = (int32_t)i32_Iv2 - (int32_t)ui32_Iv_rms_2_filt;
-    ui32_Iv_rms_2_filt += diff >> PHASE_RMS_ALPHA;
-    diff = (int32_t)i32_Iw2 - (int32_t)ui32_Iw_rms_2_filt;
-    ui32_Iw_rms_2_filt += diff >> PHASE_RMS_ALPHA;
+    // M11: each filter is read once into a local, stepped and stored once (the variables are
+    // volatile, so the old form loaded each one three times). Same arithmetic, same values:
+    // new = old + ((square - old) >> ALPHA); the sum is of the three new values, as before.
+    uint32_t ui32_rms_u = ui32_Iu_rms_2_filt, ui32_rms_v = ui32_Iv_rms_2_filt, ui32_rms_w = ui32_Iw_rms_2_filt;
+    ui32_rms_u += ((int32_t)i32_Iu2 - (int32_t)ui32_rms_u) >> PHASE_RMS_ALPHA;
+    ui32_rms_v += ((int32_t)i32_Iv2 - (int32_t)ui32_rms_v) >> PHASE_RMS_ALPHA;
+    ui32_rms_w += ((int32_t)i32_Iw2 - (int32_t)ui32_rms_w) >> PHASE_RMS_ALPHA;
+    ui32_Iu_rms_2_filt = ui32_rms_u;
+    ui32_Iv_rms_2_filt = ui32_rms_v;
+    ui32_Iw_rms_2_filt = ui32_rms_w;
 
     // RMS moteur (somme carrés)
-    ui32_Imotor_rms_2_filt = ui32_Iu_rms_2_filt + ui32_Iv_rms_2_filt + ui32_Iw_rms_2_filt; 
+    ui32_Imotor_rms_2_filt = ui32_rms_u + ui32_rms_v + ui32_rms_w; 
 
     #ifndef DISABLE_IDC_FAST_PROTECTION
     // Idc fast protection
@@ -1059,12 +1198,21 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     // 1) using table sinus
     // here we keep phases currents in 15 bits (it could be different for Cordic)
     // take care to use cordic_offset according to the used permutation (here 128 to be *256 for Q8_8) 
+    // M11: Id / Iq are used for nothing but the two sums below, so the transform runs only while
+    // the averaging window is open (64 of about 95 cycles between two 200 Hz passes). The sums
+    // and the counter get exactly what they got before.
+    #if MOTOR_DEBUG_STORES
+    int16_t i16_id = 0;
+    int16_t i16_iq = 0;
+    #endif
+    if (ui8_id_iq_counter){ //used to filter id & iq ; pwm at 19kHz and systick at 200Hz => 19000/200 = 95 measurements; here we take 64 measurements
     uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + (((uint16_t)cordic_offset) <<8);
+    #if !MOTOR_DEBUG_STORES
     int16_t i16_id;
     int16_t i16_iq;
+    #endif
     // get Id, Iq with table
     park_transform_q15((int16_t) I_Alpha_1Q31, (int16_t) I_Beta_1Q31, ui16_angle, &i16_id, &i16_iq);
-    if (ui8_id_iq_counter){ //used to filter id & iq ; pwm at 19kHz and systick at 200Hz => 19000/200 = 95 measurements; here we take 64 measurements
         i32_id_sum += i16_id;
         i32_iq_sum += i16_iq;
         ui8_id_iq_counter--;
@@ -1078,8 +1226,10 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     //debug_Ialpha = (I_Alpha_1Q31 );  debug_Ibeta = (I_Beta_1Q31 ) ;
     //debug_id += ((i16_id - debug_id) + ((i16_id - debug_id > 0) ? 1 : (i16_id - debug_id < 0 ? -1 : 0))) >> 4;
     //debug_iq += ((i16_iq - debug_iq) + ((i16_iq - debug_iq > 0) ? 1 : (i16_iq - debug_iq < 0 ? -1 : 0))) >> 4;
+    #if MOTOR_DEBUG_STORES
     debug_angle = (int32_t) ui16_angle_for_id_prev_q8_8 ;
-    debug_raw_id = i16_id; debug_raw_iq = i16_iq; // in 15 bits
+    debug_raw_id = i16_id; debug_raw_iq = i16_iq; // in 15 bits (0 outside the averaging window)
+    #endif
 
     /*
     // With cordic ; !!!!!!!!!! code has to be checked ; there are some schanges required
@@ -1129,10 +1279,12 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     #if (DEBUG_IRQ1_TIME == (1))
     uint16_t temp1  =  XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW);
     temp1 = temp1 - start_ticks;
-    if (irq1_min > temp1) irq1_min = temp1; // store the min enlapsed time in the irq
-    if (irq1_max < temp1) irq1_max = temp1; // store the min enlapsed time in the irq
+    // (irq1_min is no longer kept, M11: nothing read it)
+    if (irq1_max < temp1) irq1_max = temp1; // store the max enlapsed time in the irq
     #endif
+    #if MOTOR_DEBUG_STORES
     debug_isr1_timer_end = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+    #endif
 }  // end of CCU8_1_IRQ
 
 
@@ -1296,7 +1448,7 @@ void pll_init(void)
 // clamp to a max value (usualy nex hall position + some margin e.g. 70° because hall interval is normally 60°)
 // avoid moving position backward (pll step must be positive and in case on big error we freeze)
 // Store position in Q8.8 in g_pll_phase_q8_8 used for updating PWM timers
-__RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
+static __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
 {
     pll.pwm_counter++;
 
@@ -1393,7 +1545,7 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_pwm_tick(void)
 //             exceeding part will be managed by freezing (no change of phase as long as the exceeding part has not been consumed by pll_step)
 //       When error is within the limits, PLL is used based on the whole error
 
-__RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t dt_us, uint16_t hall_phase_q8_8, uint16_t ui16_angle_between_2_hall_fronts_q8_8,bool seq_ok)
+static __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t dt_us, uint16_t hall_phase_q8_8, uint16_t ui16_angle_between_2_hall_fronts_q8_8,bool seq_ok)
 {
     // calculate measured speed based on previous sector using math.div
     if (dt_us < DT_US_MAX_SPEED) { 
@@ -1510,6 +1662,12 @@ __RAM_FUNC __attribute__((always_inline)) inline void pll_on_hall_event(uint16_t
 
 
     // get result of division
+    #if defined(__arm__)
+    // M11: the divide was started further up and until now simply had enough instructions behind
+    // it (72 cycles or more by count). The handler got shorter around it, so the divider is
+    // asked whether it has finished. (XMCLib's own divide wrapper reads QUOT at once, without this.)
+    while (MATH->DIVST & MATH_DIVST_BSY_Msk) { }
+    #endif
     uint32_t inverse_dt_us_q16 = ((uint32_t) MATH->QUOT);
     uint32_t ui32_hall_step_q8_24 = ((uint32_t) ui16_angle_between_2_hall_fronts_q8_8) * inverse_dt_us_q16 ; // q24 to keep precision during cumul at low speed
     

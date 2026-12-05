@@ -79,7 +79,7 @@ static int16_t diag_mult_q15(int16_t a, int16_t b)
 }
 
 // as park_transform_q15() in motor.c
-static void diag_park(int16_t al, int16_t be, uint16_t angle, int16_t *id, int16_t *iq)
+void diag_park(int16_t al, int16_t be, uint16_t angle, int16_t *id, int16_t *iq)
 {
     uint16_t index = (angle >> 8) & 255u;
     uint16_t cos_index = (index + 64u) & 255u;
@@ -148,6 +148,21 @@ uint8_t diag_an_step(diag_an_t *a, uint16_t max_count)
     return (a->k >= a->n) ? 1u : 0u;
 }
 
+// v / n for 0 < n < 65536 with 32-bit divisions only (M14, 2026-12-04): this was the image's one
+// 64-bit division, and it pulled in the library's 64-bit divider (456 bytes of flash). Long division
+// in three steps of 16 bits; the remainder carried is below n, so each step fits 32 bits. Equal to
+// v / n for every v (host: 200 million values, ebike-docs research/m14-build-2026-12-04/div_check.c).
+static uint64_t diag_div64_16(uint64_t v, uint32_t n)
+{
+    uint32_t hi = (uint32_t) (v >> 32), lo = (uint32_t) v;
+    uint32_t q2 = hi / n, r = hi % n;
+    uint32_t t = (r << 16) | (lo >> 16);
+    uint32_t q1 = t / n;
+    r = t % n;
+    t = (r << 16) | (lo & 0xFFFFu);
+    return ((uint64_t) q2 << 32) | ((uint64_t) q1 << 16) | (t / n);
+}
+
 // mean, rounded to nearest (n > 0)
 static int32_t diag_mean(int32_t sum, uint16_t n)
 {
@@ -181,7 +196,7 @@ void diag_an_finish(const diag_an_t *a, int16_t p1[10], int16_t p4[10], int16_t 
     }
     for (uint8_t c = 0; c < 3; c++) {
         // RMS of (raw - bias) in 1/8 count: sqrt(64 * sq / n)
-        p4[c] = diag_sat16((int32_t) diag_isqrt64((a->sq_dev[c] * 64u + n / 2u) / n));
+        p4[c] = diag_sat16((int32_t) diag_isqrt64(diag_div64_16(a->sq_dev[c] * 64u + n / 2u, n)));
         p4[3 + c] = (int16_t) a->mn[c];
         p4[6 + c] = (int16_t) a->mx[c];
         // REST: mean raw in 1/8 count, peak-to-peak in raw counts
@@ -237,5 +252,42 @@ void diag_results(const diag_header_fields_t *h, const diag_an_t *a,
         p3[8] = (int16_t) (((uint16_t) h->hall_reference_angle * 3600u + 128u) / 256u); // 0.1 deg el.
         p3[9] = 0;
     }
+}
+
+// ---- ring capture -> chronological order: rotate left by `first` with three reversals
+// (0..first-1, first..n-1, then the whole buffer), a few swaps per main-loop pass
+static void diag_rot_phase(diag_rot_t *r)
+{
+    switch (r->phase) {
+    case 0:  r->lo = 0;        r->hi = r->first; break;
+    case 1:  r->lo = r->first; r->hi = r->n;     break;
+    default: r->lo = 0;        r->hi = r->n;     break;
+    }
+}
+
+void diag_rot_start(diag_rot_t *r, uint16_t first, uint16_t n)
+{
+    r->first = first;
+    r->n = n;
+    r->phase = ((first == 0u) || (first >= n)) ? 3u : 0u;    // nothing to do
+    diag_rot_phase(r);
+}
+
+uint8_t diag_rot_step(diag_rot_t *r, diag_rec_t *rec, uint16_t max_swaps)
+{
+    while (r->phase < 3u) {
+        while ((uint16_t) (r->lo + 1u) < r->hi) {
+            if (max_swaps == 0u) return 0;
+            max_swaps--;
+            r->hi--;
+            diag_rec_t t = rec[r->lo];
+            rec[r->lo] = rec[r->hi];
+            rec[r->hi] = t;
+            r->lo++;
+        }
+        r->phase++;
+        diag_rot_phase(r);
+    }
+    return 1;
 }
 #endif /* DIAG_HOST || DIAG_BUILD */

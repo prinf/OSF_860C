@@ -758,6 +758,66 @@ const XMC_WDT_CONFIG_t wdt_0_config =
     .run_in_debug_mode = 0U,
 };
 
+// M16 (2026-12-04): XMC_UART_CH_InitEx() of the library (xmc_uart.c, release-v4.4.0) without its
+// "set the baud rate" branch. This file calls it with init_brg = false and writes the fractional
+// divider and the baud-rate divider itself (below), so that branch never ran - but being in the
+// library it linked both baud-rate calculators (XMC_USIC_CH_SetBaudrate, XMC_USIC_CH_SetBaudrateEx)
+// and a clock helper: 456 bytes of flash. Everything else is the library's text, unchanged: the same
+// register writes in the same order. If the device configurator regenerates this file the call
+// below goes back to XMC_UART_CH_InitEx(..., false): same behaviour, 456 bytes more.
+static void uart_ch_init_no_brg(XMC_USIC_CH_t *channel, const XMC_UART_CH_CONFIG_t *const config)
+{
+  uint32_t oversampling = 16UL;    /* XMC_UART_CH_OVERSAMPLING of xmc_uart.c */
+
+  /* USIC channel switched on*/
+  XMC_USIC_CH_Enable(channel);
+
+  if (config->oversampling != 0U)
+  {
+    oversampling = (uint32_t)config->oversampling;
+  }
+
+  /* Configure frame format
+   * Configure the number of stop bits
+   * Pulse length is set to 0 to have standard UART signaling,
+   * i.e. the 0 level is signaled during the complete bit time
+   * Sampling point set equal to the half of the oversampling period
+   * Enable Sample Majority Decision
+   * Enable Transfer Status BUSY
+   */
+  channel->PCR_ASCMode = (uint32_t)(((config->stop_bits - 1UL) << USIC_CH_PCR_ASCMode_STPB_Pos) |
+                                    (((oversampling >> 1UL) + 1UL) << USIC_CH_PCR_ASCMode_SP_Pos) |
+                                    USIC_CH_PCR_ASCMode_SMD_Msk |
+                                    USIC_CH_PCR_ASCMode_RSTEN_Msk | USIC_CH_PCR_ASCMode_TSTEN_Msk);
+
+  /* Set passive data level, high
+     Set word length. Data bits - 1
+     If frame length is > 0, frame_lemgth-1; else, FLE = WLE (Data bits - 1)
+     Transmission Mode: The shift control signal is considered active if it
+     is at 1-level. This is the setting to be programmed to allow data transfers */
+  channel->SCTR = (uint32_t)((((uint32_t)config->data_bits - 1UL) << USIC_CH_SCTR_WLE_Pos) |
+                             ((0x1UL << USIC_CH_SCTR_TRM_Pos) | USIC_CH_SCTR_PDL_Msk));
+
+  if (config->frame_length != 0U)
+  {
+    channel->SCTR |= (uint32_t)(((uint32_t)config->frame_length - 1UL) << USIC_CH_SCTR_FLE_Pos);
+  }
+  else
+  {
+    channel->SCTR |= (uint32_t)(((uint32_t)config->data_bits - 1UL) << USIC_CH_SCTR_FLE_Pos);
+  }
+
+  /* Enable transfer buffer */
+  channel->TCSR = (0x1UL << USIC_CH_TCSR_TDEN_Pos) |
+                  USIC_CH_TCSR_TDSSM_Msk;
+
+  /* Clear protocol status */
+  channel->PSCR = 0xFFFFFFFFUL;
+
+  /* Set parity settings */
+  channel->CCR = (uint32_t)config->parity_mode;
+}
+
 void init_cycfg_peripherals(void)
 {
     XMC_CCU4_Init(ccu4_0_HW, XMC_CCU4_SLICE_MCMS_ACTION_TRANSFER_PR_CR);
@@ -901,7 +961,7 @@ void init_cycfg_peripherals(void)
     XMC_POSIF_SetInterruptNode(HALL_POSIF_HW, XMC_POSIF_IRQ_EVENT_HALL_INPUT, XMC_POSIF_SR_ID_0);
     XMC_POSIF_EnableEvent(HALL_POSIF_HW, XMC_POSIF_IRQ_EVENT_HALL_INPUT);
 
-    XMC_UART_CH_InitEx(CYBSP_DEBUG_UART_HW, &CYBSP_DEBUG_UART_config, false);
+    uart_ch_init_no_brg(CYBSP_DEBUG_UART_HW, &CYBSP_DEBUG_UART_config); // M16: was XMC_UART_CH_InitEx(..., false)
     XMC_UART_CH_SetInputSource(CYBSP_DEBUG_UART_HW, (XMC_UART_CH_INPUT_t)XMC_USIC_CH_INPUT_DX0, CYBSP_DEBUG_UART_DX0_INPUT);
     XMC_UART_CH_SetSamplePoint(CYBSP_DEBUG_UART_HW, 8U);
     XMC_USIC_CH_SetFractionalDivider(CYBSP_DEBUG_UART_HW, XMC_USIC_CH_BRG_CLOCK_DIVIDER_MODE_FRACTIONAL, 579U);

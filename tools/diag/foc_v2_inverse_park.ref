@@ -1,0 +1,41 @@
+__RAM_FUNC static __attribute__((always_inline)) inline void inverse_park_q15(
+    int16_t Vd, int16_t Vq, uint16_t angle_q8_8,
+    int16_t *Valpha, int16_t *Vbeta)
+{
+    uint16_t index = (angle_q8_8 >> ANGLE_TO_INDEX_SHIFT) & (SIN_TABLE_SIZE - 1);
+    uint16_t cos_index = (index + (SIN_TABLE_SIZE / 4)) & (SIN_TABLE_SIZE - 1);
+    int16_t sin_t = sin_table[index];
+    int16_t cos_t = sin_table[cos_index];
+    *Valpha = mult_q15(Vd, cos_t) - mult_q15(Vq, sin_t);
+    *Vbeta  = mult_q15(Vd, sin_t) + mult_q15(Vq, cos_t);
+}
+
+#define SQRT3_OVER_2_Q15  28378  // sqrt(3)/2 * 32768 = 28377.7
+
+__RAM_FUNC static __attribute__((always_inline)) inline void svpwm_center_clamp(
+    int16_t Valpha, int16_t Vbeta,
+    uint32_t *pwm_u, uint32_t *pwm_v, uint32_t *pwm_w)
+{
+    int32_t Va = (int32_t)Valpha;
+    int32_t sqrt3_half_vbeta = ((int32_t)Vbeta * SQRT3_OVER_2_Q15 + 16384) >> 15;
+    int32_t Vb = -(Va >> 1) + sqrt3_half_vbeta;
+    int32_t Vc = -(Va >> 1) - sqrt3_half_vbeta;
+
+    int32_t vmin = Va;
+    if (Vb < vmin) vmin = Vb;
+    if (Vc < vmin) vmin = Vc;
+    int32_t vmax = Va;
+    if (Vb > vmax) vmax = Vb;
+    if (Vc > vmax) vmax = Vc;
+    int32_t offset = MIDDLE_SVM_TABLE - ((vmax + vmin) >> 1);
+
+    int32_t u = Va + offset;
+    int32_t v = Vb + offset;
+    int32_t w = Vc + offset;
+    if (u < 0) u = 0; else if (u > PWM_COUNTER_MAX) u = PWM_COUNTER_MAX;
+    if (v < 0) v = 0; else if (v > PWM_COUNTER_MAX) v = PWM_COUNTER_MAX;
+    if (w < 0) w = 0; else if (w > PWM_COUNTER_MAX) w = PWM_COUNTER_MAX;
+    *pwm_u = (uint32_t)u;
+    *pwm_v = (uint32_t)v;
+    *pwm_w = (uint32_t)w;
+}

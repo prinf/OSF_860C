@@ -53,6 +53,9 @@ volatile int32_t debug_id = 0, debug_iq = 0;
 volatile uint32_t ui32_Iu_rms_2_filt = 0, ui32_Iv_rms_2_filt = 0,
                   ui32_Iw_rms_2_filt = 0, ui32_Imotor_rms_2_filt = 0;
 volatile bool fault_phase_current_peak = false, fault_idc_fast = false;
+uint16_t hall_pattern_error_counter = 0;        // motor.c; read by the lead-trim envelope (lead_trim.h, 2026-12-04)
+uint8_t lead_trim_host_rail = 0;       // modes 3 / 4 of the lead trim: "a phase channel was at a rail" (systick.c)
+volatile uint8_t ui8_motor_enabled = 1;         // ebike_app.c; the drive is on in every scenario of this sim
 uint32_t ui32_hall_velocity_q8_8X1024 = 0;
 
 // owned by ebike_app.c in the real build

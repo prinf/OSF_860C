@@ -79,7 +79,7 @@ voltage_extract.inc: $(REPO)/ebike_app.c Makefile
 	  (echo "ERROR: get_battery_voltage() extraction from ebike_app.c failed"; rm -f $@; exit 1)
 
 limit_extract.inc: $(REPO)/ebike_app.c Makefile
-	awk '/^\t\tuint8_t ui8_power_limit_configured = /{f=1} f{print} f&&/ui8_adc_battery_overcurrent = ui8_adc_battery_current_max \+ ADC_10_BIT_BATTERY_EXTRACURRENT;/{g=1;next} g&&/^\t\t}/{exit}' $< > $@
+	awk '/^\t\tuint8_t ui8_power_limit_configured = /{f=1} f{print} f&&/ui8_adc_battery_overcurrent = \(uint8_t\) battery_overcurrent_steps\(ui8_adc_battery_current_max, ADC_10_BIT_BATTERY_EXTRACURRENT\);/{g=1;next} g&&/^\t\t}/{exit}' $< > $@
 	@grep -q "ui16_battery_voltage_x1000_at_power_max + 1000U" $@ && [ $$(wc -l < $@) -lt 80 ] || \
 	  (echo "ERROR: power-limit block extraction from ebike_app.c failed"; rm -f $@; exit 1)
 
@@ -127,7 +127,7 @@ ctrl_extract.inc: $(REPO)/ebike_app.c Makefile
 idc_extract.inc: $(REPO)/motor.c Makefile
 	awk '/^static __attribute__\(\(always_inline\)\) uint32_t update_moving_average/{f=1} f{print} f&&/^}/{exit}' $< > $@
 	@echo 'static void isr0_battery_current(void) {' >> $@
-	awk '/^    uint32_t ui32_temp_adc_battery_current_15b = /{f=1} f{print} f&&/ui8_adc_battery_current_filtered = ui32_adc_battery_current_15b_moving_average/{exit}' $< >> $@
+	awk '/^    uint32_t ui32_temp_adc_battery_current_15b = /{f=1} f{print} f&&/ui32_adc_battery_current_15b_moving_average - ui32_battery_zero_15b\) >> 5\) : 0;/{exit}' $< >> $@
 	awk '/^    #ifndef DISABLE_IDC_FAST_PROTECTION/{f=1} f{print} f&&/^    #endif/{exit}' $< >> $@
 	@echo '}' >> $@
 	@grep -q "return (battery_current_moving_avg_sum + 32) >> 6;" $@ && grep -q "ui32_adc_battery_current_15b > IDC_FAST_TRIP" $@ && \

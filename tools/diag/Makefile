@@ -9,7 +9,196 @@ REPO := ../..
 CC   := gcc
 CFLAGS := -O2 -g -Wall -Wextra -Wno-unused-parameter -DDIAG_HOST -I $(REPO) -I .
 
-all: harness
+all: harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test
+
+# ---- M10 (battery-current scale): firmware file battery_scale.h; the lines of ebike_app.c that use it are
+# re-typed in the test, and the limits that must NOT move are checked by their text
+scale_test: scale_test.c $(REPO)/battery_scale.h $(REPO)/ebike_app.c $(REPO)/main.h $(REPO)/systick.h $(REPO)/systick.c Makefile
+	@grep -qF 'uint32_t ui32_adc_battery_current_max_temp_1 = battery_amps_x100_to_steps(ui32_battery_current_limit_x100);' $(REPO)/ebike_app.c && \
+	 grep -qF 'uint32_t ui32_adc_battery_current_max_temp_2 = battery_amps_x100_to_steps(ui32_battery_current_max_x100);' $(REPO)/ebike_app.c && \
+	 grep -qF 'ui16_temp = (uint16_t)(((ui32_nominal_1 < ui32_nominal_2) ? ui32_nominal_1 : ui32_nominal_2) * ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX);' $(REPO)/ebike_app.c && \
+	 grep -qF 'ui16_adc_motor_phase_current_max = (ui16_temp / ADC_10_BIT_BATTERY_CURRENT_MAX);' $(REPO)/ebike_app.c && \
+	 grep -qF 'ui8_battery_current_filtered_x5 = (uint8_t) battery_steps_to_amps_x5(ui8_adc_battery_current_filtered);' $(REPO)/ebike_app.c && \
+	 grep -qF 'if ((battery_steps_to_amps_x5_nominal(ui8_adc_battery_current_filtered) > MOTOR_BLOCKED_BATTERY_CURRENT_THRESHOLD_X5)' $(REPO)/ebike_app.c && \
+	 grep -qE '^#define MOTOR_BLOCKED_BATTERY_CURRENT_THRESHOLD_X10[[:space:]]+30[[:space:]]' $(REPO)/ebike_app.c && \
+	 grep -qF 'ui8_adc_battery_overcurrent = (uint8_t) battery_overcurrent_steps(ui8_adc_battery_current_max, ADC_10_BIT_BATTERY_EXTRACURRENT);' $(REPO)/ebike_app.c && \
+	 grep -qF 'uint16_t ui16_e07_threshold = (uint16_t) battery_overcurrent_steps(ui8_overshoot_ref_cap, ADC_10_BIT_BATTERY_EXTRACURRENT);' $(REPO)/ebike_app.c || \
+	 (echo "ERROR: the battery-limit lines of ebike_app.c changed - update scale_test.c"; exit 1)
+	@grep -qE '^#define ADC_10_BIT_BATTERY_EXTRACURRENT[[:space:]]+50[[:space:]]' $(REPO)/main.h && \
+	 grep -qE '^#define ADC_10_BIT_BATTERY_CURRENT_MAX[[:space:]]+143[[:space:]]' $(REPO)/main.h && \
+	 grep -qE '^#define ADC_10_BIT_MOTOR_PHASE_CURRENT_MAX[[:space:]]+187[[:space:]]' $(REPO)/main.h && \
+	 grep -qE '^#define BATTERY_CURRENT_OVERSHOOT_CUT_ADC[[:space:]]+25[[:space:]]' $(REPO)/main.h && \
+	 grep -qE '^#define BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC[[:space:]]+12[[:space:]]' $(REPO)/main.h && \
+	 grep -qE '^#define IDC_NOMINAL_AMPERE[[:space:]]+\(13\.0\)' $(REPO)/main.h && \
+	 grep -qE '^#define IDC_FAST_TRIP_RATIO[[:space:]]+\(3\.0\)' $(REPO)/main.h && \
+	 grep -qE '^#define IDC_SLOW_WARN_RATIO[[:space:]]+\(2\.0\)' $(REPO)/main.h && \
+	 grep -qF '#define IDC_FAST_TRIP         (((uint16_t)(IDC_NOMINAL_AMPERE * IDC_FAST_TRIP_RATIO * 100.0 / 16.0)) << 5)' $(REPO)/systick.h && \
+	 grep -qF '#define IDC_SLOW_WARN         (((uint16_t)(IDC_NOMINAL_AMPERE * IDC_SLOW_WARN_RATIO * 100.0 / 16.0)) << 5)' $(REPO)/systick.h && \
+	 grep -qF 'ui16_adc_motor_phase_current = (uint16_t)((uint16_t)(((uint16_t)ui8_adc_battery_current_raw) << 8)) / (ui16_g_duty_cycle >> 8);' $(REPO)/systick.c || \
+	 (echo "ERROR: a limit that M10 must not move is defined differently (main.h / systick.h / systick.c)"; exit 1)
+	$(CC) -O2 -g -Wall -Wextra -I $(REPO) -o $@ scale_test.c -lm
+
+# ---- M14 item 5 (first acting regulator step, stand variant only): firmware files foc_act.h / foc_act.c,
+# unchanged, on a plant model; the places where systick.c and diag.c use it are checked by their text
+# the regulator's record (M17 item 1): firmware files as they are; the stand image only (DIAG_FOC_REC)
+rec_test: rec_test.c $(REPO)/foc_rec.h $(REPO)/foc_rec.c $(REPO)/systick.c $(REPO)/diag.c Makefile
+	@grep -qF 'foc_rec_pass(&foc_rec, state_before, foc_act.state, foc_act.why,' $(REPO)/systick.c && \
+	 grep -qF 'foc_rec_trip(&foc_rec, (uint32_t) foc_cut_half | foc_cut_prev, foc_act.state);' $(REPO)/systick.c && \
+	 grep -qF 'foc_rec_sample(&foc_rec, &ri);' $(REPO)/diag.c && \
+	 [ $$(cat $(REPO)/motor.c $(REPO)/ebike_app.c $(REPO)/main.c $(REPO)/foc_act.c $(REPO)/foc_act.h | grep -c 'foc_rec') = 0 ] || \
+	 (echo "ERROR: the places that fill the regulator's record changed (systick.c / diag.c), or another file names it"; exit 1)
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -I $(REPO) -o $@ rec_test.c $(REPO)/foc_rec.c -lm
+
+act_test: act_test.c act_test_e.h act_test_f.h act_test_g.h act_test_h.h act_test_i.h act_test_j.h act_test_k.h act_test_l.h $(wildcard hunt_vectors/*.csv) trace7a.h ref135/ref135.c ref135/ref135.h ref135/foc_act.c ref135/foc_act.h ref107/ref107.c ref107/ref107.h ref107/foc_act.c ref107/foc_act.h ref131/ref131.c ref131/ref131.h ref131/foc_act.c ref131/foc_act.h $(REPO)/foc_act.h $(REPO)/foc_act.c $(REPO)/systick.c $(REPO)/diag.c $(REPO)/diag.h Makefile
+	@grep -qF 'i32_lead_total_q8_8 += foc_act.delta_q8_8;' $(REPO)/systick.c && \
+	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act\.delta_q8_8') = 3 ] && grep -qF 'fp->delta = foc_act.delta_q8_8;' $(REPO)/systick.c && \
+	 grep -qF 'ri.applied = foc_act.delta_q8_8;' $(REPO)/diag.c && \
+	 grep -qF 'if (foc_act.hold_trim || foc_act.latch) mode = LEAD_TRIM_MODE_OFF;' $(REPO)/systick.c && \
+	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act\.latch') = 3 ] && \
+	 grep -qF 'act_in.trip_release = (phase_trip.last[0] & PHASE_TRIP_EV_RELEASE_BIT) ? 1u : 0u;' $(REPO)/systick.c && \
+	 grep -qF 'act_in.trip_cut = foc_cut_trip;' $(REPO)/systick.c && grep -qF 'foc_cut_trip = foc_cut_half | foc_cut_prev;' $(REPO)/systick.c && \
+	 grep -qF 'if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch) {' $(REPO)/systick.c && \
+	 grep -qF 'if ((why != LEAD_TRIM_WHY_OK) || foc_act.hold_trim) {' $(REPO)/systick.c && \
+	 [ $$(grep -c 'foc_act\.hold_trim' $(REPO)/systick.c) = 3 ] && \
+	 grep -qF '&& !(foc_act.flags & FOC_ACT_F_GIVING)' $(REPO)/systick.c && \
+	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act\.flags') = 3 ] && grep -qF 'fp->flags = foc_act.flags;' $(REPO)/systick.c && \
+	 grep -qF 'act_in.trip_ready = (phase_trip.state == PHASE_TRIP_READY);' $(REPO)/systick.c && \
+	 grep -qF 'act_in.corr_lo = (int16_t) lead_trim_corridor(lead_trim_cfg.lower, pll_velocity_used, FOC_ACT_HARD_LO_DEG, 0);' $(REPO)/systick.c && \
+	 grep -qF 'act_in.corr_hi = (int16_t) lead_trim_corridor(lead_trim_cfg.upper, pll_velocity_used, 0, FOC_ACT_HARD_HI_DEG);' $(REPO)/systick.c && \
+	 grep -qF 'act_in.corr_lo = (int16_t) lead_trim_corridor(reg_lower, pll_velocity_used, FOC_ACT_HARD_LO_DEG, 0);' $(REPO)/systick.c && \
+	 grep -qF 'act_in.corr_hi = (int16_t) lead_trim_corridor(reg_upper, pll_velocity_used, 0, FOC_ACT_HARD_HI_DEG);' $(REPO)/systick.c && \
+	 grep -qF 'reg_upper[i] = (u < ride_upper[i]) ? u : ride_upper[i];' $(REPO)/systick.c && grep -qF 'reg_lower[i] = (l > ride_lower[i]) ? l : ride_lower[i];' $(REPO)/systick.c && \
+	 grep -qF 'static uint8_t start_passes = 0, start_brake = 0;' $(REPO)/systick.c && \
+	 grep -qF 'act_in.start = (uint8_t) foc_act_start_rule(&start_passes, &start_brake, ui8_brake_state, diag_reset_reason);' $(REPO)/systick.c && \
+	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act_start_rule(') = 2 ] && \
+	 grep -qF 'diag_reset_reason = (uint16_t) SCU_RESET->RSTSTAT;' $(REPO)/diag.c && [ $$(cat $(REPO)/*.c | grep -c 'diag_reset_reason =') = 2 ] && \
+	 grep -qF 'typedef char foc_act_slew_check[(FOC_ACT_SLEW_START == LEAD_STEP_MAX_Q8_8) ? 1 : -1];' $(REPO)/systick.c && \
+	 grep -qF 'typedef char foc_act_give_check[(FOC_ACT_GIVE_Q8_8 == FW_LEAD_STEP_Q8_8) ? 1 : -1];' $(REPO)/systick.c && \
+	 [ $$(cat $(REPO)/motor.c $(REPO)/ebike_app.c $(REPO)/main.c | grep -c 'foc_act') = 0 ] && \
+	 grep -qF '#error "the Id regulator is for the stand and reg variants only"' $(REPO)/diag.h && grep -qF '#define DIAG_FOC_ACT            (DIAG_BUILD && (DIAG_DERIVED_WHEEL_SPEED || DIAG_REG_VARIANT))' $(REPO)/diag.h && grep -qF '#define FOC_ACT_RIDE            DIAG_REG_VARIANT' $(REPO)/diag.h || \
+	 (echo "ERROR: the places that use the acting step changed (systick.c / diag.c / diag.h), or another file names it"; exit 1)
+	@[ $$(cat $(REPO)/foc_act.h $(REPO)/foc_act.c | grep -cE 'ui16_g_duty_cycle|ui16_lead_total_q8_8|CR1S|GCSS|motor_disable_pwm|ui8_motor_enabled|lead_corr_q8_8|fw_lead_offset') = 0 ] || \
+	 (echo "ERROR: the acting step's files name a drive variable"; exit 1)
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -Dfoc_act_step=foc_act_step_107 -c -o ref107_a.o ref107/foc_act.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -Dfoc_act_step=foc_act_step_107 -c -o ref107_b.o ref107/ref107.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -Dfoc_act_step=foc_act_step_131 -c -o ref131_a.o ref131/foc_act.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -Dfoc_act_step=foc_act_step_131 -c -o ref131_b.o ref131/ref131.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -Dfoc_act_step=foc_act_step_135 -c -o ref135_a.o ref135/foc_act.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -Dfoc_act_step=foc_act_step_135 -c -o ref135_b.o ref135/ref135.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -DFOC_ACT_RIDE=1 -Dfoc_act_step=foc_act_step_ride -Dfoc_act_hunt=foc_act_hunt_ride -Dfoc_act_start_rule=foc_act_start_rule_ride -I $(REPO) -c -o foc_act_ride.o $(REPO)/foc_act.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -DFOC_ACT_RIDE=1 -DFOC_ACT_RIDE_EDGE=1 -Dfoc_act_step=foc_act_step_edge -Dfoc_act_hunt=foc_act_hunt_edge -Dfoc_act_start_rule=foc_act_start_rule_edge -I $(REPO) -c -o foc_act_edge.o $(REPO)/foc_act.c
+	$(CC) -O2 -g -Wall -Wextra -Wno-parentheses -DDIAG_HOST -I $(REPO) -o $@ act_test.c $(REPO)/foc_act.c ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o foc_act_edge.o -lm
+
+# ---- M19f item 6 (review of 2026-12-05, T-3 / T-4 / T-5): systick.c compiled WHOLE on the host with the reg-hold
+# image's regulator (as tools/lead_sim compiles it, with its hardware stubs) and foc_act.c's ride objects: the fast-cut
+# window of foc_rec_tick, M19a (a session latch puts the lead trim in mode 1), the act_in glue and the start rule's caller,
+# executed. No grep guards here: nothing is re-typed, and a mutant this target kills is killed by behaviour.
+GLUE_CFLAGS := -O1 -g -Wall -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-function -DDIAG_HOST
+glue_test: glue_test.c $(REPO)/systick.c $(REPO)/systick.h $(REPO)/main.h $(REPO)/lead_trim.h $(REPO)/foc_act.h $(REPO)/foc_act.c $(REPO)/foc_rec.h $(REPO)/foc_page.h $(REPO)/phase_trip.h $(REPO)/diag_peak.h $(wildcard ../lead_sim/stubs/*.h) Makefile
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -DFOC_ACT_RIDE=1 -Dfoc_act_step=foc_act_step_ride -Dfoc_act_hunt=foc_act_hunt_ride -Dfoc_act_start_rule=foc_act_start_rule_ride -I $(REPO) -c -o glue_ride.o $(REPO)/foc_act.c
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -DFOC_ACT_RIDE=1 -DFOC_ACT_RIDE_EDGE=1 -Dfoc_act_step=foc_act_step_edge -Dfoc_act_hunt=foc_act_hunt_edge -Dfoc_act_start_rule=foc_act_start_rule_edge -I $(REPO) -c -o glue_edge.o $(REPO)/foc_act.c
+	$(CC) $(GLUE_CFLAGS) -I ../lead_sim/stubs -I $(REPO) -o $@ glue_test.c glue_ride.o glue_edge.o -lm
+
+# ---- M14 item 1 (phase-current trip): firmware files phase_trip.h / phase_trip.c, unchanged; ISR1's lines and
+# the service's glue (motor.c) and the re-enable gate (ebike_app.c) are re-typed in the test / checked by their text
+trip_test: trip_test.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c $(REPO)/motor.c $(REPO)/ebike_app.c $(REPO)/systick.c Makefile
+	@grep -qF 'if(__builtin_expect(i32_Iu2 > ui32_trip_level2 || i32_Iv2 > ui32_trip_level2 || i32_Iw2 > ui32_trip_level2, 0)) {' $(REPO)/motor.c && \
+	 grep -qF 'phase_trip_above(i32_Iu, i32_Iv, i32_Iw, i_avg);' $(REPO)/motor.c && \
+	 grep -qF 'uint32_t ui32_trip_level2 = motor_isr.m_trip_level2;' $(REPO)/motor.c && \
+	 grep -qF 'uint32_t gap = tick - motor_isr.m_trip_tick;' $(REPO)/motor.c && \
+	 grep -qF 'if ((gap == 1u) && ui8_motor_enabled) {' $(REPO)/motor.c && \
+	 grep -qF 'if (phase_trip_hold) return;' $(REPO)/motor.c && \
+	 grep -qF 'motor_isr.m_trip_level2 = (uint32_t) t->level * t->level;' $(REPO)/motor.c && \
+	 grep -qF 'out = phase_trip_event(t, where, &phase_trip_sample[0][0], &motor_isr.m_bias_u);' $(REPO)/motor.c && \
+	 grep -qF 'if (out & PHASE_TRIP_OUT_LATCH) fault_phase_current_peak = true;' $(REPO)/motor.c && \
+	 grep -qF 'if (out & PHASE_TRIP_OUT_RELEASE) phase_trip_hold = 0;' $(REPO)/motor.c && \
+	 grep -qF '.m_trip_level2 = (uint32_t) PHASE_TRIP_LEVEL_MAX * PHASE_TRIP_LEVEL_MAX,' $(REPO)/motor.c && \
+	 grep -qF '.m_trip_tick = 0x80000000u,' $(REPO)/motor.c && \
+	 [ $$(cat $(REPO)/*.c | grep -c 'm_trip_level2 *=') = 2 ] || \
+	 (echo "ERROR: the phase-trip lines of motor.c changed (or the level is written somewhere else) - update trip_test.c"; exit 1)
+	@grep -qF '&& (!phase_trip_hold) // phase-current trip' $(REPO)/ebike_app.c && \
+	 grep -qF 'phase_trip_service(i32_pll_velocity_filt_q8_8X1024);' $(REPO)/systick.c && \
+	 grep -qF 'where |= phase_trip_release(erps, (pll_velocity > 0) ? ((uint32_t) pll_velocity / PHASE_TRIP_VEL_PER_ERPS) : 0u, duty);' $(REPO)/motor.c && \
+	 grep -qE '^#define PHASE_TRIP_LEVEL_MAX[[:space:]]+1400u' $(REPO)/phase_trip.h && \
+	 grep -qE '^#define PHASE_TRIP_BLOCK_MS[[:space:]]+500u' $(REPO)/phase_trip.h && \
+	 grep -qE '^#define PHASE_TRIP_WINDOW_MS[[:space:]]+60000u' $(REPO)/phase_trip.h || \
+	 (echo "ERROR: the re-enable gate, the service call or a trip value changed"; exit 1)
+	$(CC) -O2 -g -Wall -Wextra -I $(REPO) -o $@ trip_test.c $(REPO)/phase_trip.c
+
+# ---- M2 (FOC shadow): firmware files foc_shadow.h / foc_shadow.c, unchanged, against floating point
+shadow_test: shadow_test.c sin_table_extract.inc svm_table_extract.inc $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c $(REPO)/lead_trim.h $(REPO)/diag_analysis.c $(REPO)/diag_analysis.h
+	$(CC) $(CFLAGS) -o $@ shadow_test.c $(REPO)/foc_shadow.c $(REPO)/diag_analysis.c -lm
+	@! grep -nE 'ui16_g_duty_cycle|ui16_lead_total_q8_8|CR1S|GCSS|motor_disable_pwm|ui8_motor_enabled|fault_|lead_corr_q8_8|fw_lead_offset' $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c || \
+	 (echo "ERROR: the shadow files name a drive variable"; rm -f $@; exit 1)
+
+# ---- M8 (battery-current zero): firmware file battery_zero.h; ISR1's two lines are re-typed in the test
+zero_test: zero_test.c $(REPO)/battery_zero.h $(REPO)/motor.c Makefile
+	@grep -qF '? (ui32_temp_adc_battery_current_15b - ui32_battery_zero_15b) : 0;' $(REPO)/motor.c && \
+	 grep -qF '? ((ui32_adc_battery_current_15b_moving_average - ui32_battery_zero_15b) >> 5) : 0;' $(REPO)/motor.c && \
+	 grep -qF 'if (ui32_adc_battery_current_15b_moving_average > (255 << 5)) {' $(REPO)/motor.c || \
+	 (echo "ERROR: motor.c battery-current lines changed - update zero_test.c"; exit 1)
+	@grep -qF 'ui16_adc_motor_phase_current = (uint16_t)((uint16_t)(((uint16_t)ui8_adc_battery_current_raw) << 8)) / (ui16_g_duty_cycle >> 8);' $(REPO)/systick.c && \
+	 grep -qF 'ui16_adc_motor_phase_current = (uint16_t)ui8_adc_battery_current_raw;' $(REPO)/systick.c && \
+	 ! grep -qE 'ui16_adc_motor_phase_current = .*ui8_adc_battery_current_filtered' $(REPO)/systick.c || \
+	 (echo "ERROR: the phase-current estimate of systick.c must use the reading without the zero (ui8_adc_battery_current_raw)"; exit 1)
+	$(CC) -O2 -g -Wall -Wextra -I $(REPO) -o $@ zero_test.c
+
+# ---- M7b (flash store): firmware files diag_store.h / diag_store.c, unchanged, on a simulated flash
+store_test: store_test.c crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h
+	$(CC) $(CFLAGS) -o $@ store_test.c $(REPO)/diag_store.c -lm
+
+# the same test on the store as the reg image has it (M18 task 4): every part that does not depend on the two
+# alternating extension places, and the regulator's page (store_test_regp.h)
+store_test_reg: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+
+# ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged
+ride_test: ride_test.c ride_test_page.h $(REPO)/foc_page.h $(REPO)/foc_page.c $(REPO)/foc_act.h crc16_extract.inc sin_table_extract.inc $(REPO)/diag_ride.h $(REPO)/diag_ride.c $(REPO)/diag_peak.h $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c
+	$(CC) $(CFLAGS) -o $@ ride_test.c $(REPO)/diag_ride.c $(REPO)/foc_shadow.c $(REPO)/diag_analysis.c $(REPO)/phase_trip.c $(REPO)/foc_page.c -lm
+	@! grep -nE 'ui16_g_duty_cycle|ui16_lead_total_q8_8|cordic_offset|CR1S|GCSS|motor_disable_pwm|ui8_motor_enabled|fault_' $(REPO)/diag_ride.h $(REPO)/diag_ride.c || \
+	 (echo "ERROR: the ride summary files name a drive variable"; rm -f $@; exit 1)
+
+# ---- M6 (flash room): the two edits that removed the float libraries, checked on the host
+# cruise_ki_check.c re-types the old and the new line of apply_cruise(): fail if ebike_app.c differs
+cruise_ki_check: cruise_ki_check.c $(REPO)/ebike_app.c Makefile
+	@grep -qE '^#define CRUISE_PID_KP[[:space:]]+4$$' $(REPO)/ebike_app.c && \
+	 grep -qE '^#define CRUISE_PID_KD[[:space:]]+6$$' $(REPO)/ebike_app.c && \
+	 grep -qE '^#define CRUISE_PID_KI_NUM[[:space:]]+3$$' $(REPO)/ebike_app.c && \
+	 grep -qE '^#define CRUISE_PID_KI_DEN[[:space:]]+5$$' $(REPO)/ebike_app.c && \
+	 grep -qF '+ ((CRUISE_PID_KI_NUM * i16_integral) / CRUISE_PID_KI_DEN)' $(REPO)/ebike_app.c && \
+	 grep -qE '^#define CRUISE_PID_INTEGRAL_LIMIT[[:space:]]+1000$$' $(REPO)/ebike_app.c && \
+	 grep -qE '^#define CRUISE_PID_OUTPUT_LIMIT[[:space:]]+1000$$' $(REPO)/ebike_app.c || \
+	 (echo "ERROR: apply_cruise() in ebike_app.c changed - update cruise_ki_check.c"; exit 1)
+	$(CC) -O2 -g -Wall -Wextra -o $@ cruise_ki_check.c
+
+# the constant lead tables and the defines they are built from, verbatim from systick.c
+lead_tables_extract.inc: $(REPO)/systick.c Makefile
+	grep -E '^#define (Q30_SCALE|DEG_TO_Q8_8\(x\)|HALL_VELOCITY_RATIO|LOW_SPEED_RPM) ' $(REPO)/systick.c > $@
+	awk '/^#define LEAD_TAB_VEL\(rpm\)/{f=1} f{print} /^#define hall_low_speed_threshold /{exit}' $(REPO)/systick.c >> $@
+	@[ $$(grep -c "^#define" $@) -eq 8 ] && grep -q "inv_delta_velocity_q30" $@ || (echo "ERROR: extraction of the lead tables from systick.c failed"; rm -f $@; exit 1)
+
+lead_tables_check: lead_tables_check.c lead_tables_extract.inc
+	$(CC) -O2 -g -Wall -Wextra -o $@ lead_tables_check.c
+
+# observe-only logic of the peak-hold (M1) and the transient triggers (M3): firmware files, unchanged
+# the interrupt-side code of the transient triggers (diag.c) and the mode numbers (diag.h), verbatim
+transient_extract.inc: $(REPO)/diag.c $(REPO)/diag.h Makefile
+	grep -E '^#define DIAG_ISR_[A-Z_]+ +[0-9]+u' $(REPO)/diag.h > $@
+	awk '/^void diag_isr_transient\(uint8_t mode, uint16_t I1, uint16_t I2, uint16_t I3\)$$/{f=1} f{print} f && /^\}/{exit}' $(REPO)/diag.c >> $@
+	@grep -q "DIAG_ISR_RING_POST" $@ && grep -q "diag_isr_after = after;" $@ || (echo "ERROR: extraction of diag_isr_transient from diag.c failed"; rm -f $@; exit 1)
+
+# the peak-hold's ring slot (diag.h) and its update exception (diag.c), verbatim
+pendsv_extract.inc: $(REPO)/diag.c $(REPO)/diag.h Makefile
+	awk '/^typedef struct \{$$/{buf=""; f=1} f{buf=buf $$0 "\n"} f && /^\} diag_peak_slot_t;$$/{printf "%s", buf; f=0} /^#define DIAG_PEAK_RING /{print}' $(REPO)/diag.h > pendsv_types_extract.inc
+	awk '/^void PendSV_Handler\(void\)$$/{f=1} f{print} f && /^\}/{exit}' $(REPO)/diag.c > $@
+	@grep -q "diag_peak_slot_t;" pendsv_types_extract.inc && grep -q "DIAG_PEAK_RING" pendsv_types_extract.inc && grep -q "diag_peak_gap(&diag_peak);" $@ || (echo "ERROR: extraction of PendSV_Handler from diag.c failed"; rm -f $@; exit 1)
+
+peak_test: transient_extract.inc pendsv_extract.inc peak_test.c $(REPO)/diag_peak.h $(REPO)/diag_peak.c $(REPO)/diag_trig.h $(REPO)/diag_analysis.c $(REPO)/diag_analysis.h $(REPO)/systick.c
+	$(CC) $(CFLAGS) -o $@ peak_test.c $(REPO)/diag_peak.c $(REPO)/diag_analysis.c -lm
+	@awk '/^    diag_peak.budget = diag_peak.refill;$$/{f=1; next} f && /^} \/\/ end systick_handler/{ok=1; exit} f && !/^[[:space:]]*(#endif)?[[:space:]]*$$/{exit} END{exit !ok}' $(REPO)/systick.c || \
+	 (echo "ERROR: the peak budget's refill is not the last statement of SysTick_Handler (systick.c) - peak_test.c models it there"; rm -f $@; exit 1)
+	@! grep -nE 'ui16_g_duty_cycle|ui16_lead_total_q8_8|cordic_offset|CR1S|GCSS|motor_disable_pwm|ui8_motor_enabled|fault_' $(REPO)/diag_peak.h $(REPO)/diag_peak.c $(REPO)/diag_trig.h || \
+	 (echo "ERROR: the observe-only files name a drive variable"; rm -f $@; exit 1)
 
 sin_table_extract.inc: $(REPO)/motor.c Makefile
 	awk '/^__attribute__.*const int16_t sin_table\[SIN_TABLE_SIZE\] = \{/{f=1; print "const int16_t sin_table[256] = {"; next} f{print} f && /^\};/{exit}' $< > $@
@@ -18,6 +207,10 @@ sin_table_extract.inc: $(REPO)/motor.c Makefile
 crc16_extract.inc: $(REPO)/common.c Makefile
 	awk '/^void crc16\(uint8_t ui8_data, uint16_t \*ui16_crc\) \{/{f=1} f{print} f && /^\}/{exit}' $< > $@
 	@grep -q "0xA001" $@ || (echo "ERROR: crc16 extraction from common.c failed"; rm -f $@; exit 1)
+
+# the derived-wheel-speed factor the firmware is built with (diag.h is not host-includable)
+speed_k_extract.inc: $(REPO)/diag.h Makefile
+	grep -E '^#define DIAG_WHEEL_SPEED_K_X256 ' $< > $@ || (echo "ERROR: DIAG_WHEEL_SPEED_K_X256 not found in diag.h"; rm -f $@; exit 1)
 
 # diag_analysis.c re-types motor.c's Clarke/Park (they are inlined RAM code of ISR1 and
 # cannot be shared without touching the drive build): fail if motor.c's lines change
@@ -35,15 +228,166 @@ park_guard.ok: $(REPO)/motor.c Makefile
 	 (echo "ERROR: motor.c Clarke/Park changed - update diag_analysis.c, harness.c and decode.py"; exit 1)
 	@touch $@
 
-harness: harness.c sin_table_extract.inc crc16_extract.inc park_guard.ok $(REPO)/diag_analysis.c $(REPO)/diag_analysis.h
+# ---- output-stage host test (outstage.c): the code under test is extracted verbatim.
+# mult_q15 / park_transform_q15 come from this branch's motor.c and must be the same text
+# on foc_v2; inverse_park_q15 / svpwm_center_clamp exist only on branch foc_v2.
+# M19f (review T-9): the two extracts of foc_v2 are also kept here (foc_v2_park.ref, foc_v2_inverse_park.ref, taken
+# from foc_v2 at 16a159c, untouched since 2026-07-11), so that `make test` runs where git or the branch is missing
+# (a `git archive` export): there the vendored text is used and the run says so. Where the branch exists it is read
+# as before, and a vendored copy that no longer matches it is named (refresh it with `make foc_v2_refs`).
+FOC_BRANCH := foc_v2
+PARK_AWK := '/inline int16_t mult_q15\(int16_t a, int16_t b\)/{f=1} f{print} f&&/^}/{n++} n==2{exit}'
+INVPARK_AWK := '/inline void inverse_park_q15\(/{f=1} f{print} f&&/^}/{n++} n==2{exit}'
+HAVE_FOC_BRANCH := $(shell git -C $(REPO) rev-parse -q --verify $(FOC_BRANCH)^{commit} >/dev/null 2>&1 && echo yes)
+
+svm_table_extract.inc: $(REPO)/motor.c Makefile
+	awk '/^static const int16_t i16_LUT_SINUS\[256\] = \{/{f=1} f{print} f && /^\};/{exit}' $< > $@
+	@[ $$(grep -c "," $@) -ge 16 ] || (echo "ERROR: i16_LUT_SINUS extraction from motor.c failed"; rm -f $@; exit 1)
+
+ifeq ($(HAVE_FOC_BRANCH),yes)
+park_extract.inc: $(REPO)/motor.c foc_v2_park.ref Makefile
+	awk $(PARK_AWK) $< > $@
+	@grep -q "int16_t Iq_tmp = mult_q15(Ibeta, cos_t) - mult_q15(Ialpha, sin_t);" $@ || (echo "ERROR: Park extraction from motor.c failed"; rm -f $@; exit 1)
+	@git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(PARK_AWK) | cmp -s - $@ || (echo "ERROR: mult_q15 / park_transform_q15 differ between this branch and $(FOC_BRANCH)"; rm -f $@; exit 1)
+	@cmp -s foc_v2_park.ref $@ || echo "WARNING: foc_v2_park.ref is not $(FOC_BRANCH)'s text any more - refresh it with make foc_v2_refs"
+
+foc_v2_extract.inc: foc_v2_inverse_park.ref Makefile
+	git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(INVPARK_AWK) > $@
+	@grep -q "svpwm_center_clamp" $@ && grep -q "define SQRT3_OVER_2_Q15" $@ || (echo "ERROR: extraction from $(FOC_BRANCH):motor.c failed"; rm -f $@; exit 1)
+	@cmp -s foc_v2_inverse_park.ref $@ || echo "WARNING: foc_v2_inverse_park.ref is not $(FOC_BRANCH)'s text any more - refresh it with make foc_v2_refs"
+
+foc_v2_refs:
+	git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(PARK_AWK) > foc_v2_park.ref
+	git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(INVPARK_AWK) > foc_v2_inverse_park.ref
+else
+# no git here, or no branch foc_v2 (a `git archive` export): the vendored extracts of foc_v2
+park_extract.inc: $(REPO)/motor.c foc_v2_park.ref Makefile
+	awk $(PARK_AWK) $< > $@
+	@grep -q "int16_t Iq_tmp = mult_q15(Ibeta, cos_t) - mult_q15(Ialpha, sin_t);" $@ || (echo "ERROR: Park extraction from motor.c failed"; rm -f $@; exit 1)
+	@echo "NOTE: no git repository or no branch $(FOC_BRANCH) here (an export?): mult_q15 / park_transform_q15 compared with the vendored foc_v2_park.ref"
+	@cmp -s foc_v2_park.ref $@ || (echo "ERROR: mult_q15 / park_transform_q15 differ between this branch and $(FOC_BRANCH) (the vendored foc_v2_park.ref)"; rm -f $@; exit 1)
+
+foc_v2_extract.inc: foc_v2_inverse_park.ref Makefile
+	@echo "NOTE: no git repository or no branch $(FOC_BRANCH) here (an export?): outstage uses the vendored foc_v2_inverse_park.ref"
+	cp foc_v2_inverse_park.ref $@
+	@grep -q "svpwm_center_clamp" $@ && grep -q "define SQRT3_OVER_2_Q15" $@ || (echo "ERROR: the vendored foc_v2_inverse_park.ref is not the extract"; rm -f $@; exit 1)
+endif
+
+outstage_defs_extract.inc: $(REPO)/main.h Makefile
+	grep -E '^#define (PWM_COUNTER_MAX|MIDDLE_SVM_TABLE)[[:space:]]' $< > $@
+	@[ $$(wc -l < $@) -eq 2 ] || (echo "ERROR: PWM_COUNTER_MAX / MIDDLE_SVM_TABLE not found in main.h"; rm -f $@; exit 1)
+
+# the test re-types the three compare-value lines of ISR0: fail if motor.c changes them
+outstage_guard.ok: $(REPO)/motor.c Makefile
+	@grep -qF 'uint8_t ui8_lut_index = (uint8_t)(ui16_SVM_table_index_q8_8 >> 8);' $< && \
+	 grep -qF 'uint8_t ui8_lut_index_A = (ui8_lut_index + 171) & 0xFF;' $< && \
+	 grep -qF 'PHASE_U_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_A * temp_duty_cycle)>>8));' $< && \
+	 grep -qF 'uint8_t ui8_lut_index_B = ui8_lut_index ;' $< && \
+	 grep -qF 'PHASE_V_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_B * temp_duty_cycle)>>8));' $< && \
+	 grep -qF 'uint8_t ui8_lut_index_C = (ui8_lut_index + 85) & 0xFF;' $< && \
+	 grep -qF 'PHASE_W_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8));' $< && \
+	 grep -qF '.m_cordic_offset = 128,' $< || \
+	 (echo "ERROR: motor.c compare-value lines or cordic_offset changed - update outstage.c and balance.py"; exit 1)
+	@touch $@
+
+outstage: outstage.c sin_table_extract.inc svm_table_extract.inc park_extract.inc foc_v2_extract.inc outstage_defs_extract.inc outstage_guard.ok
+	$(CC) -O2 -g -Wall -Wextra -o $@ outstage.c -lm
+
+harness: harness.c sin_table_extract.inc crc16_extract.inc speed_k_extract.inc park_guard.ok $(REPO)/diag_analysis.c $(REPO)/diag_analysis.h
 	$(CC) $(CFLAGS) -o $@ harness.c $(REPO)/diag_analysis.c -lm
 
-test: harness
-	./harness region.bin
-	python3 decode.py region.bin --out decoded --check
+# both dump formats: the format 2 image (build id 3) and a format 1 image (builds 1, 2)
+# must decode with every page matching; the duty column of the format 2 CSV must be
+# what the harness packed; the format 2 header extras must come back as written
+test: harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test
+	./trip_test
+	./act_test
+	./glue_test
+	./rec_test
+	python3 foc_rec.py rec_dump.bin --pack 46.0 > decoded_rec.txt || (cat decoded_rec.txt; exit 1)
+	@grep -qF "cell[2][0] = 2000 100 500 2000 548000 -300000 80000 -600000 1600000 18000 -1602000 -1820000" decoded_rec.txt && \
+	 grep -qF "260-289 erps, Iq under 100: 2000 samples, mean 274.0 erps, Id -150.0 / Iq 40.0 counts" decoded_rec.txt && \
+	 grep -qF "angle applied -4.40 deg, wanted -5.00 deg; at a bound 5.0 %, duty 244+ 25.0 %, acting 100.0 %" decoded_rec.txt && \
+	 grep -qF "runs started 1; ended by cause: 4:1" decoded_rec.txt && grep -qF "passes held by cause: 2:1" decoded_rec.txt && \
+	 grep -qF "phase-current trips 1; before the last: duty target below the duty, battery reading above target" decoded_rec.txt && \
+	 echo "foc_rec.py: prints the record as rec_test wrote it" || (echo "ERROR: foc_rec.py"; cat decoded_rec.txt; exit 1)
+	./scale_test
+	./shadow_test
+	./zero_test
+	./store_test
+	./store_test_reg
+	python3 decode.py region_regp.bin > decoded_regp_region.txt; python3 decode.py region_regp_old.bin > decoded_regp_old.txt; true
+	@grep -q "the newest record is of build 149, a REG image" decoded_regp_region.txt && \
+	 grep -q "^extension page 0 .*high-speed cells of session 3, saved with record number 9" decoded_regp_region.txt && \
+	 grep -q "^regulator page in extension place 1 .*: session 3, saved with record number 9" decoded_regp_region.txt && \
+	 grep -q "regp_valid: YES" decoded_regp_region.txt && \
+	 [ $$(grep -c "NOT VALID\|NO VALID\|NOT THIS BUILD" decoded_regp_region.txt) = 0 ] && \
+	 grep -q "an EXTENSION PAGE of session 9 (record number 9) - NOT THIS BUILD'S" decoded_regp_old.txt && \
+	 grep -q "NO VALID REGULATOR PAGE" decoded_regp_old.txt && \
+	 [ $$(grep -c "regulator page in extension place .*NOT VALID" decoded_regp_old.txt) = 0 ] && \
+	 echo "decode.py: the reg image's two pages, and an old extension page in the regulator page's place, OK" || \
+	 (echo "ERROR: decode.py does not read the reg image's extension places as store_test_reg left them"; exit 1)
+	python3 decode.py region_regp_stale.bin > decoded_regp_stale.txt; true
+	@grep -q "THE REGULATOR'S PAGE IS FROM SAVE 1, THE RECORD FROM SAVE 2" decoded_regp_stale.txt && \
+	 grep -q "no session latch UP TO SAVE 1; the record is from save 2: a later latch is not in this page" decoded_regp_stale.txt && \
+	 [ $$(grep -c -x "    -> no session latch" decoded_regp_stale.txt) = 0 ] && \
+	 [ $$(grep -c "THE REGULATOR'S PAGE IS FROM SAVE" decoded_regp_region.txt) = 0 ] && \
+	 echo "decode.py: a regulator page older than its session's newest record is named as such, OK" || \
+	 (echo "ERROR: decode.py does not name a regulator page that is older than the record"; exit 1)
+	python3 decode.py region_store.bin > decoded_store.txt || (cat decoded_store.txt; exit 1)
+	@grep -q "ride summary places in this dump: 4, valid records: 4" decoded_store.txt && \
+	 [ $$(grep -c "newest of its session - LATEST POWER-ON THAT SAVED" decoded_store.txt) -eq 1 ] && \
+	 echo "decode.py: four ride summary places, the latest session marked" || \
+	 (echo "ERROR: decode.py does not list the ride summary places as store_test left them"; grep "place " decoded_store.txt; exit 1)
+	python3 decode.py region_moved.bin > decoded_moved.txt || (cat decoded_moved.txt; exit 1)
+	@grep -q "newest build in this dump: 112 -> present layout, the region starts at flash 0x1000C000" decoded_moved.txt && \
+	 grep -q "^slot 1 (flash 0x1000E100)" decoded_moved.txt && grep -q "place 0 (0x10010200): version 3, session 1, save number 1" decoded_moved.txt && \
+	 grep -q "^extension page 0 (flash 0x10010E00)" decoded_moved.txt && \
+	 echo "decode.py: a dump of a build from 111 on is shown at the new addresses (region from 0x1000C000)" || \
+	 (echo "ERROR: decode.py does not show the moved region at its addresses"; grep "flash\|place " decoded_moved.txt; exit 1)
+	./outstage
+	./peak_test
+	./cruise_ki_check
+	./lead_tables_check
+	./ride_test
+	python3 decode.py regp_page.bin --check > decoded_regp.txt || (cat decoded_regp.txt; exit 1)
+	@[ $$(grep -c -F -x -f regp_expected.txt decoded_regp.txt) -eq $$(wc -l < regp_expected.txt) ] && echo "decode.py: regulator page OK" || \
+	 (echo "ERROR: decode.py does not print the regulator page as written"; grep -v -F -x -f decoded_regp.txt regp_expected.txt; exit 1)
+	@# M19f (review D-1 / D-2): the same page as builds 169 and 153 wrote it - no value of a field those builds do not have
+	python3 decode.py regp_page_169.bin --check > decoded_regp_169.txt || (cat decoded_regp_169.txt; exit 1)
+	python3 decode.py regp_page_153.bin --check > decoded_regp_153.txt || (cat decoded_regp_153.txt; exit 1)
+	@[ $$(grep -c -F -x -f regp_expected_169.txt decoded_regp_169.txt) -eq $$(wc -l < regp_expected_169.txt) ] && \
+	 [ $$(grep -c -F -x -f regp_expected_153.txt decoded_regp_153.txt) -eq $$(wc -l < regp_expected_153.txt) ] && \
+	 [ $$(grep -c -E 'regp_(trips_counted|trips_release|trip_cut_last|trip_cut_or|ceil_[a-z_]+|top_target_cut) =|AT THE VOLTAGE CEILING|counted toward the session latch|lead trim in mode 1' decoded_regp_169.txt decoded_regp_153.txt | awk -F: '{n += $$2} END {print n}') = 0 ] && \
+	 [ $$(grep -c -E 'regp_(mech_reversals|mech_max|start) =|this power-on began|GIVE-BACK TURNS|LATCHING KIND' decoded_regp_153.txt) = 0 ] && \
+	 echo "decode.py: regulator pages of builds 169 and 153 (no M19 / mech / start values where the build has none) OK" || \
+	 (echo "ERROR: decode.py prints a field of the regulator page for a build that does not have it"; grep -v -F -x -f decoded_regp_169.txt regp_expected_169.txt; grep -v -F -x -f decoded_regp_153.txt regp_expected_153.txt; exit 1)
+	python3 decode.py summary_zero.bin --check > decoded_summary_zero.txt || (cat decoded_summary_zero.txt; exit 1)
+	python3 decode.py region_sum.bin --check > decoded_summary.txt || (cat decoded_summary.txt; exit 1)
+	@[ $$(grep -c -F -x -f summary_expected.txt decoded_summary.txt) -eq $$(wc -l < summary_expected.txt) ] || \
+	 (echo "ERROR: decode.py does not print the synthetic ride summary as written"; grep -v -F -x -f decoded_summary.txt summary_expected.txt; exit 1)
+	@grep -q "passes = 0" decoded_summary_zero.txt && grep -q "valid: YES" decoded_summary_zero.txt && echo "decode.py: ride summary (all-zero and synthetic) OK"
+	./harness region.bin region_v1.bin expected_duty.csv
+	python3 decode.py region.bin --out decoded --check > decoded_v2.txt || (cat decoded_v2.txt; exit 1)
+	python3 decode.py region_v1.bin --out decoded_v1 --check > decoded_v1.txt || (cat decoded_v1.txt; exit 1)
+	@tail -1 decoded_v2.txt; tail -1 decoded_v1.txt
+	tail -n +2 decoded/slot0_samples.csv | cut -d, -f1,13 | cmp - expected_duty.csv
+	@grep -q "v2: lead at records 0, 64 ... 960 (deg): 6.59 6.81 7.03" decoded_v2.txt && \
+	 grep -q "v2: pack 52.19 V  battery 6.88 A (ADC10 43)  lead trim -3.85 deg" decoded_v2.txt || \
+	 (echo "ERROR: format 2 header extras not decoded as written"; grep "v2:" decoded_v2.txt; exit 1)
+	@! grep -q "v2:" decoded_v1.txt || (echo "ERROR: format 1 image decoded as format 2"; exit 1)
+	@head -1 decoded_v1/slot0_samples.csv | grep -qv duty_step || (echo "ERROR: format 1 CSV changed"; exit 1)
+	@echo "decode.py: format 1 and format 2 images OK"
+	python3 na_pages.py region.bin region_na.bin
+	python3 decode.py region_na.bin --check > decoded_na.txt || (cat decoded_na.txt; exit 1)
+	@! grep -q MISMATCH decoded_na.txt && grep -q "not computed on board; from the samples:" decoded_na.txt && \
+	 echo "decode.py: captures of an image without the on-board analysis (-32768 in P1, P4, P3.0-6): valid, $$(grep -c 'not computed on board' decoded_na.txt) page values computed from the samples" || \
+	 (echo "ERROR: decode.py and the pages of an image without the on-board analysis"; exit 1)
+	@python3 balance.py synthetic=region.bin:0 > balance_v2.txt || (echo "ERROR: balance.py cannot read a format 2 slot"; cat balance_v2.txt; exit 1)
+	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -f harness *.inc region.bin park_guard.ok
-	rm -rf decoded
+	rm -f harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf decoded decoded_v1
 
-.PHONY: all test clean
+.PHONY: all test clean foc_v2_refs

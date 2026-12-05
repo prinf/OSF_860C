@@ -88,7 +88,7 @@ extern volatile uint16_t debug_time_ccu8_irq1c; // to debug time in irq0 CCU8 (s
 extern volatile uint16_t debug_time_ccu8_irq1d; // to debug time in irq0 CCU8 (should be less than 25usec; 1 = 4 usec )
 extern volatile uint16_t debug_time_ccu8_irq1e; // to debug time in irq0 CCU8 (should be less than 25usec; 1 = 4 usec )
 
-extern volatile uint8_t ui8_adc_battery_current_filtered;
+// (ui8_adc_battery_current_filtered: motor.h)
 extern uint8_t ui8_battery_current_filtered_x10;
 extern uint16_t ui16_display_data_factor; 
 extern volatile uint8_t ui8_g_foc_angle;
@@ -126,10 +126,8 @@ extern uint16_t error_ticks_value;
 extern uint16_t error_ticks_prev;
 extern uint16_t interval_ticks_min; 
 extern uint16_t interval_ticks_max; 
-extern uint16_t irq0_min ;
 extern uint16_t irq0_max ;
-extern uint16_t irq1_min ;
-extern uint16_t irq1_max ;
+// (irq1_max: motor.h)
 
 
 #define CHANNEL_NUMBER_PIN_2_2              (7U) // Torque
@@ -371,7 +369,13 @@ int main(void)
     while (1) // main loop
     {     
 	    // avoid a reset
-        XMC_WDT_Service(); // reset if we do not run here within the 0,5 sec
+        #if DIAG_BUILD
+        diag_wdt_service(); // the service, and the longest gap between services is kept (diag.h, M13)
+        #else
+        XMC_WDT_Service();
+        #endif
+                           // reset if we do not run here in time: about 15 ms, NOT 0,5 sec - the bound is 500
+                           // cycles of the 32.768 kHz watchdog clock (cycfg_peripherals.c; found 2026-12-04, see diag_store.h)
     
         // when there is no frame waiting for process (ui8_received_package_flag == 0), try to get incoming data from UART but do not process them
         // When frame is full, data are processed in ebike_app.c once every 100 msec
@@ -380,7 +384,11 @@ int main(void)
         }
        
         // avoid a reset
-        XMC_WDT_Service(); // reset if we do not run here within the 0,5 sec
+        #if DIAG_BUILD
+        diag_wdt_service(); // about 15 ms, see above
+        #else
+        XMC_WDT_Service();
+        #endif
         #if (USE_SPIDER_LOGIC_FOR_TORQUE > (0)) 
         if (ui8_pas_new_transition) {
             new_torque_sample();
@@ -455,14 +463,13 @@ int main(void)
            //RTT_LOG(" ib=", NULL, debug_Ibeta);        
            //RTT_LOG(" id=", NULL, debug_id_max);
            //RTT_LOG(" iq=", NULL, debug_iq_max);
-           RTT_LOG(" an=", NULL, debug_angle);
 
 
            //RTT_LOG(" iw=", NULL, abs(debug_Iw));
             RTT_LOG(" irq0=", NULL, irq0_max);
-            RTT_LOG(" irq1=", "\r\n", irq1_max);
+            RTT_LOG(" irq1=", "\r\n", motor_isr.m_irq1_max);
             irq0_max = 0;
-            irq1_max = 0;
+            motor_isr.m_irq1_max = 0;
             debug_id_max = 0;
             debug_iq_max = 0;
              
