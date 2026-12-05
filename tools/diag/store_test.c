@@ -40,6 +40,11 @@ static uint32_t rnd(void) { rng = rng * 1664525u + 1013904223u; return rng >> 8;
 
 // ---- simulated flash -------------------------------------------------------------------
 uint8_t diag_host_flash[DIAG_FLASH_END - DIAG_FLASH_START];
+uint8_t diag_host_low[DIAG_FLASH_START - DIAG_LOW_BASE];       // M19g: the four pages below the region (reg images)
+static long ops_low = 0;        // operations below the region (must stay 0 in the other images)
+#if !DIAG_REG_VARIANT
+typedef char low_refused_check[(DIAG_WRITE_LOW == DIAG_FLASH_START) ? 1 : -1];
+#endif
 static long ops = 0;            // page operations since the last arm()
 static long fail_at = -1;       // this operation returns "failed" and changes nothing
 static long loss_at = -1;       // power is lost in the middle of this operation
@@ -51,14 +56,19 @@ static long ops_bad = 0;
 
 static void arm(long fail, long loss) { ops = 0; fail_at = fail; loss_at = loss; }
 
+static uint8_t *host_page(uint32_t addr)
+{
+    if (addr < DIAG_FLASH_START) { ops_low++; return &diag_host_low[addr - DIAG_LOW_BASE]; }
+    return &diag_host_flash[addr - DIAG_FLASH_START];
+}
 bool diag_flash_page(uint32_t addr, const uint32_t *src)
 {
-    if ((addr < DIAG_FLASH_START) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES)) || (addr & (DIAG_PAGE_BYTES - 1u))) {
+    if ((addr < DIAG_WRITE_LOW) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES)) || (addr & (DIAG_PAGE_BYTES - 1u))) {
         CHECK(0, "page operation outside the region: %08X", (unsigned) addr);
         return false;
     }
     long n = ops++;
-    uint8_t *page = &diag_host_flash[addr - DIAG_FLASH_START];
+    uint8_t *page = host_page(addr);
     if ((addr >= DIAG_SUM_BASE) && (addr < DIAG_SUM_ADDR(DIAG_SUM_PLACES))) {
         unsigned bit = 1u << ((addr - DIAG_SUM_BASE) / DIAG_RIDE_BYTES);
         if ((bad_fail | bad_wrong) & bit) ops_bad++;
@@ -78,6 +88,30 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
     if (src) memcpy(page, src, DIAG_PAGE_BYTES);
     else memset(page, 0xFF, DIAG_PAGE_BYTES);
     return true;
+}
+// M19g: blocks into an erased page. Flash programming only clears bits: a block written over a byte that is not
+// erased gives old AND new, and the verify reports it (as the NVM's VERR would)
+bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks)
+{
+    if ((addr < DIAG_WRITE_LOW) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES))
+#if FOC_REL_ON
+        || (addr & 15u) || (blocks == 0u) || (((addr & (DIAG_PAGE_BYTES - 1u)) + blocks * 16u) > DIAG_PAGE_BYTES)) {    // as diag.c (M22)
+#else
+        || (addr & (DIAG_PAGE_BYTES - 1u)) || (blocks == 0u) || (blocks > DIAG_PAGE_BYTES / 16u)) {
+#endif
+        CHECK(0, "block operation outside the region: %08X %u", (unsigned) addr, (unsigned) blocks);
+        return false;
+    }
+    long n = ops++;
+    uint8_t *page = host_page(addr);
+    const uint8_t *s = (const uint8_t *) src;
+    if (n == fail_at) return false;
+    if (n == loss_at) {
+        for (unsigned i = 0; i < blocks * 16u; i++) if (rnd() & 1u) page[i] &= s[i];    // some bytes programmed
+        longjmp(power_lost, 1);
+    }
+    for (unsigned i = 0; i < blocks * 16u; i++) page[i] &= s[i];
+    return memcmp(page, s, blocks * 16u) == 0;
 }
 void diag_flash_read_begin(void) { }
 bool diag_flash_read_ok(void) { return true; }
@@ -744,9 +778,12 @@ int main(void)
 #if DIAG_REG_VARIANT
     printf("THIS IS THE STORE AS THE REG IMAGE HAS IT (-DDIAG_REG_VARIANT=1): everything above ran on it unchanged.\n");
     test_regp();
+    test_low();
 #else
     test_ext();
     moved_region();
+    CHECK(ops_low == 0, "%ld operations below the region in a non-reg image", ops_low);
+    printf("non-reg image: no operation below the region (%ld); its flash routines refuse it (DIAG_WRITE_LOW = the region's start)\n", ops_low);
 #endif
     CHECK(passes_both == 0, "%ld passes of the save machine did a page operation AND a checksum", passes_both);
     printf("watchdog rule: no pass of the save machine does a page operation and a checksum (%ld such passes)\n", passes_both);

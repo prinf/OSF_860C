@@ -76,7 +76,8 @@ static void part_j(void)
     for (int p = 0; p < 300; p++) { int t = W.trip_count; good(); W.trip_count = t; W.erps = 150; W.start = FOC_ACT_START_ARMED; plant(); step(); if (p == 280) W.trip_count = 2; }
     for (int p = 0; p < 2000; p++) { good(); W.trip_count = 2; W.erps = 150; W.start = FOC_ACT_START_ARMED; plant(); step(); }
     CHECK(a.latch == FOC_ACT_ABORT_TRIP2 && a.mode == 0 && a.start == FOC_ACT_START_ARMED && a.state == 0, "latch after a default start: latch %u mode %u start %u", a.latch, a.mode, a.start);
-    // the next power-on (RAM cleared - also by a watchdog reset or a brown-out): the rule decides again
+    // the next power-on (RAM cleared; a brown-out shows as a power-on reset): the rule decides again (a watchdog
+    // reset leaves it off from 185 / 189: below)
     power_on_run(600, brake_never, -1);
     CHECK(a.latch == 0 && a.mode == 2 && a.start == FOC_ACT_START_ARMED && a.state == 2, "the power-on after a latch: latch %u mode %u state %u", a.latch, a.mode, a.state);
     // M19f: the window starts at pass 101 exactly (review T-1): the lever held from the start to pass 189 (89 passes in

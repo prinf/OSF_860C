@@ -124,11 +124,24 @@
 //   111 / 112 / 114 as 107 / 108 / 110 with THE DIAGNOSTICS FLASH REGION 0x2000 HIGHER (M16): code may now
 //   reach 0x1000C000 (8 192 bytes more), the region is 0x1000C000 ... 0x10010FFF (diag_store.h). What an
 //   older build saved is not found by these builds; read-out address 0x1000C000, 0x5000 bytes.
+//   209 (M22): REG-REL, THE RELEASE REGIME R (foc_rel.h): reg-hold 201 plus R - above 250 erps a falling target is met by
+//   taking the lead down with the duty held at a floor; off after a brake-held or restart start, which runs trim mode 1.
+//   201 / 205 (M21, records only): THE REG IMAGES' REGULATOR PAGE COUNTS THE SIZE OF THE MEAN CURRENT VECTOR (foc_page.h,
+//   bytes 244-253, formerly reserved: passes with it at 800 / 900 / 1000 counts or more, its largest value and where) below
+//   230 erps with the drive on. 201 = reg-hold, 205 = reg-edge (reg images keep 4 k + 1: decode.py's is_reg_build). Stand,
+//   ride and trim are unchanged (191 / 192 / 194).
+//   191 / 192 / 193 / 194 and 197 (M19g, records only): THE REG IMAGES (193 reg-hold, 197 reg-edge) KEEP A TRIP LOG
+//   (trip_log.h: the last 8 phase-current trips of a power-on, saved with the ride record into a trip page) AND THE
+//   REGULATOR PAGE OF THE LAST THREE POWER-ONS; both in four pages below the region, 0x1000BC00 ... 0x1000BFFF, taken
+//   from the code (linker.ld: every image's code now ends below 0x1000BC00). Read-out: also 0x1000BC00, 0x400 bytes
+//   (decode.py --low). diag_wdt.blocks_max has the block write's time (RAM only: read it at the stand; not in the record). 191 / 192 / 194 are
+//   183 / 184 / 186 with another number and the smaller code region (same code). 195, 196: not used.
 //   183 / 184 / 185 / 186 and 189 (M19f, the day review of 2026-12-05): REG IMAGES (185 reg-hold, 189 reg-edge) ARM ONLY
 //   AFTER A POWER-ON RESET (any other reset: off for that power-on, start code 4); a release trip after a fast cut
 //   counts toward the latch only at +2 deg or more (the hub's narrowed ruling); after a latch the trim's correction also
 //   ramps below the low-speed threshold; the start rule is in foc_act.c. Otherwise as 175 ... 181 (comments, compile-time
-//   checks; the bounds derived from their degrees, same values). 183 / 184 / 186 are 175 / 176 / 178 with another number.
+//   checks; the bounds derived from their degrees, same values). 184 / 186 are 176 / 178 with another number; 183 is 175 with another number and the latch
+//   test in the low-speed trim reset (no effect: the stand firmware never sets the latch).
 //   180, 187, 188: not used.
 //   175 / 176 / 177 / 178 and 181 (M19): EVERY IMAGE CLASSES ITS PHASE-CURRENT TRIPS (phase_trip.h, observe only): bit 26
 //   of the trip's first word = "release class" (250 erps or more and the duty under half of what the speed needs at
@@ -205,16 +218,18 @@
 //   116 / 118 with another build number.
 //   115 / 116 / 118 as 111 / 112 / 114 with the serial-port start-up no longer linking the library's two
 //   baud-rate calculators (cycfg_peripherals.c; same register writes, 456 bytes of flash freed in every variant)
-#if DIAG_REG_VARIANT && DIAG_REG_EDGE
-#define DIAG_BUILD_ID           189
+#if DIAG_REG_VARIANT && DIAG_REG_REL
+#define DIAG_BUILD_ID           209
+#elif DIAG_REG_VARIANT && DIAG_REG_EDGE
+#define DIAG_BUILD_ID           205
 #elif DIAG_REG_VARIANT
-#define DIAG_BUILD_ID           185
+#define DIAG_BUILD_ID           201
 #elif DIAG_TRIM_MODE_DEFAULT
-#define DIAG_BUILD_ID           186
+#define DIAG_BUILD_ID           194
 #elif DIAG_DERIVED_WHEEL_SPEED
-#define DIAG_BUILD_ID           183
+#define DIAG_BUILD_ID           191
 #else
-#define DIAG_BUILD_ID           184
+#define DIAG_BUILD_ID           192
 #endif
 // The stand image is never ridden and needs RAM for the regulator's record (M17): it is built WITHOUT the
 // startup boost (a rider feature of power mode; the stand work uses the throttle) and WITHOUT the on-board
@@ -236,6 +251,14 @@
 #define FOC_ACT_RIDE_EDGE       DIAG_REG_EDGE                               // the reg-edge image
 #if DIAG_REG_EDGE && !DIAG_REG_VARIANT
 #error "DIAG_REG_EDGE is an option of the reg variant"
+#endif
+// M22: the release regime R (foc_rel.h), reg-hold plus R. (diag_variant.h of an older make has no DIAG_REG_REL: 0)
+#ifndef DIAG_REG_REL
+#define DIAG_REG_REL            0
+#endif
+#define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)       // (the same definition in diag_store.h)
+#if DIAG_REG_REL && (!DIAG_REG_VARIANT || DIAG_REG_EDGE)
+#error "DIAG_REG_REL is an option of the reg-hold variant"
 #endif
 #if DIAG_FOC_ACT && !DIAG_DERIVED_WHEEL_SPEED && !DIAG_REG_VARIANT
 #error "the Id regulator is for the stand and reg variants only"
@@ -316,8 +339,10 @@ extern const char diag_ident[];
 typedef struct {
     uint16_t gap_max;           // 0: longest gap between two services, watchdog clock cycles (30.5 us each)
     uint16_t gap_page_max;      // 2: longest gap that contained a flash page
-    uint8_t  after_page;        // 4: state - a page has run since the last service
-    uint8_t  reserved[3];
+    uint8_t  after_page;        // 4: state - a page has run since the last service (from M19g also the trip page's blocks)
+    uint8_t  reserved;          // 5
+    uint16_t blocks_max;        // 6: M19g (builds 193 / 197): longest trip-page block write, from its own service to its end
+                                //    (diag_flash_blocks), watchdog clock cycles; the gap around it is in gap_page_max. RAM only
 } diag_wdt_t;                   // 8 bytes
 extern diag_wdt_t diag_wdt;
 #define DIAG_WDT_BOUND_CYCLES   500u    // window_upper_bound of wdt_0_config (cycfg_peripherals.c)

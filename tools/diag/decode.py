@@ -43,8 +43,14 @@ from the start of the region (above).
 A 512- or 768-byte file is taken as a summary alone (e.g. read from RAM at the address of
 diag_ride; one read from RAM has no magic number and no CRC and is printed as it is).
 
+M19g (reg images, from builds 193 / 197): four pages BELOW the region, 0x1000BC00 ... 0x1000BFFF: trip page places
+0 / 1 (the trip log of a power-on, trip_log.h) and regulator page places 1 / 2 (place 0 is extension place 1). Read
+them with  JLinkExe ...  savebin low.bin 0x1000BC00 0x400  and give the file with --low (or alone: 1024 bytes).
+A 128-byte file is the trip log read from RAM (trip_log, address from the map); a 256-byte file with the trip
+page's magic number is one trip page.
+
 Plain Python 3, no numpy.
-usage: decode.py capture.bin [--out DIR] [--check] [--motor-c PATH]
+usage: decode.py capture.bin [--low low.bin] [--out DIR] [--check] [--motor-c PATH]
 """
 import argparse
 import math
@@ -344,6 +350,96 @@ def cut_words(f):
     return ("0x%02x = " % f) + (", ".join(w) if w else "nothing")
 
 
+# ---- M19g: the trip log (trip_log.h) and the four pages below the region (diag_store.h)
+TRIP_MAGIC = 0x50495254
+TRIP_BYTES = 128
+TRIP_N = 8
+TRIP_FIRST_BUILD = 193          # reg-hold 193, reg-edge 197
+LOW_BASE = 0x1000BC00
+REGP_STATE = ["idle", "dry", "ACT", "OUT"]
+
+
+def decode_trip(tb, title, ram=False):
+    """one trip log (trip_log_t). Returns True when it checks (a RAM read: always, shown as it is)."""
+    print("=" * 72)
+    print(title)
+    magic, session, gen, count, head, crc = struct.unpack_from("<IIIBBH", tb, 0)
+    valid = magic == TRIP_MAGIC and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES])) == crc     # (all bytes but the checksum's)
+    # M22 (reg-rel, build 209 on): a 9th block at +128 (foc_rel.h), its record (+132 ... +139) in the checksum, continued
+    rel = (not ram and not valid and len(tb) >= 144 and magic == TRIP_MAGIC
+           and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:140])) == crc)
+    valid = valid or rel
+    if ram:
+        print("  trip_valid: a RAM read (magic number, session and checksum are those of the last save, or 0) - shown as it is")
+    else:
+        print("  trip_valid: %s" % ("YES" if valid else "NO (magic %08X) - shown as it is" % magic))
+    print("  trip_session = %d\n  trip_gen = %d\n  trip_count = %d\n  trip_head = %d" % (session, gen, count, head))
+    n = min(count, TRIP_N)
+    first = head % TRIP_N if count >= TRIP_N else 0
+    print("    -> phase-current trips in this power-on: %d%s; the last %d below, OLDEST FIRST" % (count, " or more" if count == 255 else "", n))
+    if n:
+        print("       (THROTTLE is the lever's reading with the optional ADC set to the throttle; a display throttle does not show in it)")
+    for k in range(n):
+        i = (first + k) % TRIP_N
+        ms_lo, ms_hi, ef, duty, batt, target, t_before, throttle, cut, aqd, peak = struct.unpack_from("<HHHBBBBBBbB", tb, 16 + 14 * i)
+        ms = ms_lo | (ms_hi << 16)
+        erps = ef & 0x3FF
+        print("  trip_e[%d] = %d %d %d %d %d %d %d %d %d %d" % (i, ms, ef, duty, batt, target, t_before, throttle, cut, aqd, peak))
+        print("    -> #%d at %.3f s: %d erps (smaller of hall and PLL), duty %d (%.0f %%), reading %d, %s class%s"
+              % (count - n + k + 1, ms / 1000.0, erps, duty, duty * 100.0 / 254, batt,
+                 "RELEASE" if ef & (1 << 10) else "motoring", ", a channel at a rail" if ef & (1 << 15) else ""))
+        print("       TARGET %d at the trip, %d 129-256 ms before (%s); THROTTLE reading %d (8 bits: compare with the throttle min); pedals %s"
+              % (target, t_before, "dropped" if target < t_before else "rose" if target > t_before else "unchanged", throttle,
+                 "TURNING" if ef & (1 << 12) else "still"))
+        print("       regulator %s at %+.2f deg; largest phase value %d counts%s; cut flags 2-256 ms before it: %s"
+              % (REGP_STATE[(ef >> 13) & 3], aqd / 4.0, peak * 8, " or more" if peak == 255 else "", cut_words(cut)))
+    if rel:
+        r, flags, hold, r_min, passes, events, g_min, g_time, left = struct.unpack_from("<hBBhHBBBB", tb, 128)
+        print("  rel_r = %d\n  rel_flags = 0x%02x\n  rel_r_min = %d\n  rel_passes = %d\n  rel_events = %d\n  rel_gave_up_min = %d\n  rel_gave_up_time = %d\n  rel_left_zone = %d"
+              % (r, flags, r_min, passes, events, g_min, g_time, left))
+        print("    -> RELEASE REGIME (reg-rel): lead taken down to %.1f deg at most, %.1f s with it below 0; %d events past -1 deg; given up %d times at -25 deg"
+              % (r_min * 360.0 / 65536, passes * PASS_S, events, g_min))
+        print("       and %d times by the 1 s limit; %d events left the zone (under 250 erps) with the lead still down%s"
+              % (g_time, left, "; R OFF FOR THIS POWER-ON (brake-held or restart start)" if flags & 0x40 else ""))
+    return valid or ram
+
+
+def decode_low(lb, records=None):
+    """the four pages below the region: trip places 0 / 1, regulator places 1 / 2. Returns the sessions found."""
+    trip_sessions, regp_sessions = set(), set()
+    for p in range(4):
+        pb = lb[256 * p:256 * p + 256]
+        addr = LOW_BASE + 256 * p
+        what = ("trip page place %d" % p) if p < 2 else ("regulator page place %d" % (p - 1))
+        if len(pb) < 256 or pb == b"\xff" * 256 or pb == bytes(256):     # (erased flash: 0xFF or 0x00, either is blank)
+            print("=" * 72)
+            print("%s (flash 0x%08X): blank (never written, or erased and not written: the bike moved or power was lost)" % (what, addr))
+            continue
+        magic, session, gen = struct.unpack_from("<III", pb, 0)
+        mate = [x for x in (records or []) if x[3] >= 3 and x[4] == session]
+        note = "NO RECORD OF ITS SESSION IN THIS DUMP" if records is not None and not mate else (
+            "saved with record number %d" % gen if records is not None else "record number %d" % gen)
+        if p < 2:
+            if magic != TRIP_MAGIC:
+                print("=" * 72)
+                print("%s (flash 0x%08X): NOT A TRIP PAGE (magic %08X): power lost while it was written, or not ours" % (what, addr, magic))
+                continue
+            if decode_trip(pb, "%s (flash 0x%08X): session %d, %s" % (what, addr, session, note)):
+                trip_sessions.add(session)
+            else:
+                print("    -> NOT VALID: its checksum fails - power was lost during its block write (only this page is lost)")
+        else:
+            if magic != REGP_MAGIC:
+                print("=" * 72)
+                print("%s (flash 0x%08X): NOT A REGULATOR PAGE (magic %08X): power lost while it was written, or not ours" % (what, addr, magic))
+                continue
+            newest_gen = max(x[5] for x in mate) if mate else None
+            decode_regp(pb, "%s (flash 0x%08X): session %d, %s" % (what, addr, session, note), newest_gen)
+            if crc16(pb[:254]) == struct.unpack_from("<H", pb, 254)[0]:
+                regp_sessions.add(session)
+    return trip_sessions, regp_sessions
+
+
 def is_reg_build(build):
     """reg images: the fourth variant, build numbers 4 k + 1 from 149 (diag.h)"""
     return build >= REG_FIRST_BUILD and build % 4 == 1
@@ -353,6 +449,7 @@ def is_reg_build(build):
 REGP_MECH_FIRST = 157       # mech_reversals / mech_max (M18c)
 REGP_START_FIRST = 161      # start (M18d item A)
 REGP_M19_FIRST = 177        # trips_counted ... top_target_cut (M19b / M19c)
+REGP_AMP_FIRST = 201        # amp_over / amp2_max / amp_max_erps / amp_max_duty (M21; 201 reg-hold, 205 reg-edge)
 
 
 def regp_absent(names, first, build, raw):
@@ -458,6 +555,15 @@ def decode_regp(xb, title, newest_gen=None, ram=False):
         print("       %.1f s, regulator angle below -1 deg %.1f s, neither %.1f s; mean deficit %s steps. Duty 250+ with the target itself"
               % (c_trim * PASS_S, c_reg * PASS_S, c_rest * PASS_S, ("%.1f" % (c_def / ceil)) if ceil else "-"))
         print("       more than 4 steps under the battery limit (taper, watt limit, assist): %.1f s" % (c_cut * PASS_S))
+    # M21 (builds 201 / 205 on; reserved bytes, so 0, before)
+    a1, a2_, a3, amax, a_erps, a_duty = struct.unpack_from("<HHHHBB", xb, 244)
+    if build >= REGP_AMP_FIRST:
+        print("  regp_amp_over = %d %d %d\n  regp_amp2_max = %d\n  regp_amp_max_erps = %d\n  regp_amp_max_duty = %d" % (a1, a2_, a3, amax, a_erps, a_duty))
+        print("    -> MEAN CURRENT VECTOR (corrected frame, drive on, under 230 erps): largest %s; at 800 / 900 / 1000 counts or more: %.1f / %.1f / %.1f s"
+              % (("about %.0f counts (%d erps, duty %d)" % (math.sqrt(amax * 65536.0) / 8.0, a_erps * 2, a_duty)) if amax else "under 32 counts or no pass",
+                 a1 * PASS_S, a2_ * PASS_S, a3 * PASS_S))
+    else:
+        regp_absent("amp_over / amp2_max / amp_max_* (M21)", REGP_AMP_FIRST, build, xb[244:254])
     latch, l_duty, l_reading, mode, l_pass, l_erps, l_id, l_iq, l_angle = struct.unpack_from("<BBBBIHhhh", xb, 200)
     print("  regp_latch = %d" % latch)
     print("  regp_latch_pass = %d\n  regp_latch_erps = %d\n  regp_latch_duty = %d\n  regp_latch_reading = %d\n  regp_latch_id = %d\n  regp_latch_iq = %d\n  regp_latch_angle = %d"
@@ -946,12 +1052,26 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dump")
+    ap.add_argument("--low", help="M19g: a dump of the four pages 0x1000BC00 ... 0x1000BFFF (1024 bytes)")
     ap.add_argument("--out", help="directory for the CSV files")
     ap.add_argument("--check", action="store_true",
                     help="exit 1 unless every slot is valid and every recomputed page matches")
     ap.add_argument("--motor-c", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "motor.c"))
     a = ap.parse_args()
     region = open(a.dump, "rb").read()
+    low = open(a.low, "rb").read() if a.low else None
+    if len(region) == TRIP_BYTES:       # the trip log read from RAM (M19g)
+        decode_trip(region, "trip log (trip_log.h), read from RAM", ram=True)
+        print("=" * 72)
+        return 0
+    if len(region) == 1024:             # the four pages below the region alone (M19g)
+        decode_low(region)
+        print("=" * 72)
+        return 0
+    if len(region) == 256 and struct.unpack_from("<I", region, 0)[0] == TRIP_MAGIC:
+        v = decode_trip(region, "trip page (trip_log.h)")
+        print("=" * 72)
+        return 0 if (v or not a.check) else 1
     if len(region) == 256:              # an extension page alone (a RAM read of diag_ext has no magic number), or a regulator page
         r_magic, r_type, r_build = struct.unpack_from("<I", region, 0)[0], *struct.unpack_from("<HH", region, 12)
         if r_magic == REGP_MAGIC:
@@ -1028,6 +1148,9 @@ def main():
         if reg_layout:
             print("=" * 72)
             print("the newest record is of build %d, a REG image: extension place 0 = its extension page, place 1 = the regulator's page" % build_of(latest))
+            if build_of(latest) >= TRIP_FIRST_BUILD:
+                print("    (from build %d also two more regulator places and the trip pages below the region: %s)"
+                      % (TRIP_FIRST_BUILD, "read with --low, below" if low is not None else "NOT IN THIS READ - give them with --low"))
         for xp in (0, 1):
             xb = region[EXT_OFFSET + 256 * xp:EXT_OFFSET + 256 * xp + 256]
             if len(xb) < 256 or xb == bytes(256) or xb == b"\xff" * 256:
@@ -1085,6 +1208,23 @@ def main():
                 note = "saved with record number %d%s" % (x_gen, "" if any(x[5] == x_gen for x in mate)
                                                          else " (that record is no longer in the dump; pack voltage from number %d)" % best[5])
             decode_ext(xb, "extension page %d (flash 0x%08X): high-speed cells of session %d, %s" % (xp, flash_base + EXT_OFFSET + 256 * xp, x_session, note), v_pack)
+        # M19g: the four pages below the region
+        trip_sessions = set()
+        if low is not None:
+            t_s, r_s = decode_low(low, records)
+            trip_sessions |= t_s
+            regp_sessions |= r_s
+            for x in sorted((x for x in records if x[3] >= 3 and build_of(x) >= TRIP_FIRST_BUILD and is_reg_build(build_of(x))
+                             and x[4] not in trip_sessions), key=lambda x: (x[4], x[5])):
+                if any(y[4] == x[4] and y[5] > x[5] for y in records):
+                    continue
+                if x[1][707] == 0:
+                    continue            # its record counts no phase-current trip: no page is written, nothing to say
+                print("=" * 72)
+                print("session %d (build %d): no trip page for it - normal when the power-on had no phase-current trip (the record's"
+                      % (x[4], build_of(x)))
+                print("    trip_count says: a page is written only with trips), or when two later power-ons with trips have saved since. With")
+                print("    trips and no later ones: the bike moved or power was lost during its two flash operations (only this page is lost).")
         # valid records of builds that write the page, without a valid page of their session
         if len(region) >= EXT_OFFSET + 512:
             latest_session = latest[4] if latest is not None else None
@@ -1104,7 +1244,9 @@ def main():
                     continue            # one line per session: its newest record
                 print("=" * 72)
                 if x[4] != latest_session:
-                    print("session %d (a reg image, build %d): its regulator page has been replaced by a later power-on's (a reg image keeps one)." % (x[4], build_of(x)))
+                    keeps = "three, from build %d" % TRIP_FIRST_BUILD if build_of(x) >= TRIP_FIRST_BUILD else "one up to build 189"
+                    print("session %d (a reg image, build %d): its regulator page has been replaced by a later power-on's (a reg image keeps %s)%s."
+                          % (x[4], build_of(x), keeps, "" if low is not None or build_of(x) < TRIP_FIRST_BUILD else "; or it is below the region, not in this read (--low)"))
                     continue
                 print("session %d: its ride record is of build %d (a reg image), but there is NO VALID REGULATOR PAGE for it." % (x[4], build_of(x)))
                 print("    -> one of: power lost during the page's one page operation; the bike moved before the page was written; or a later")

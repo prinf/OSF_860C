@@ -21,9 +21,10 @@
  *               UNLESS THE BRAKE IS HELD THEN (the lever held from before switching on until 2 s after: mode 0
  *               for this power-on, the ridden trim behaviour - the rider's way back that needs no tool). Until
  *               that moment the mode is 0. Afterwards the byte is the hub's to write (0 / 1 / 2) as before, and
- *               a session latch holds it at 0 until power-off. `start` says how this power-on began. A watchdog
- *               reset or a brown-out restart is a start like any other: RAM is cleared, so a session latch is
- *               gone and the same rule decides again one second later.
+ *               a session latch holds it at 0 until power-off. `start` says how this power-on began. A brown-out
+ *               shows as a power-on reset and arms as before (RAM is cleared, a session latch is gone). From
+ *               builds 185 / 189 (M19f) a watchdog, lockup, software or debugger reset leaves it OFF for that
+ *               power-on (start 4); the rider's off/on arms it again.
  *   dead-man:   mode 2 acts only while `heartbeat` is not 0. The firmware counts it down by one per
  *               pass (200 per second); the hub rewrites it over the debug link. Lost while acting =
  *               a latched abort.
@@ -220,7 +221,8 @@
 #define FOC_ACT_START_NONE          0u      // not decided yet (the first second), or the stand image
 #define FOC_ACT_START_ARMED         1u      // armed by default: the brake was not held at the start
 #define FOC_ACT_START_BRAKE         2u      // off for this power-on: the brake was held at the start
-#define FOC_ACT_START_HUB           3u      // (either of the two, and then) the mode byte was written over the link
+#define FOC_ACT_START_HUB           3u      // (after any of 1 / 2 / 4) the mode byte was written over the link (a start 4 is then
+                                            // seen only in the ride record's reset_reason)
 #define FOC_ACT_START_RESTART       4u      // off for this power-on: the controller started from a reset other than a power-on
                                             // (watchdog, lockup, software, ...: SCU RSTSTAT not exactly FOC_ACT_START_POR;
                                             // M19f). The rider's off/on is a power-on and arms as before
@@ -255,6 +257,8 @@
 #define FOC_ACT_WHY_HOLDOFF         11u
 #define FOC_ACT_WHY_ABORTED         12u     // latched: write mode 0 to re-arm (ride variant: hall error, until the drive has been off)
 #define FOC_ACT_WHY_LATCHED         13u     // ride variant: a session latch (`latch` says which), until power-off
+#define FOC_ACT_WHY_COUNT           14u     // the number of exit causes: keep it right after the list (the page's and the record's
+                                            // tables are checked against it, systick.c)
 
 // why the integrator stands still this pass (while running)
 #define FOC_ACT_HOLD_NONE           0u
@@ -267,6 +271,7 @@
 #define FOC_ACT_HOLD_GIVING         7u      // the angle is being given back
 #define FOC_ACT_HOLD_NEG_SPEED      8u      // a negative-going step was not taken: above the speed edge (neg_edge_x10)
 #define FOC_ACT_HOLD_SPEED          9u      // above hold_erps: no step either way
+#define FOC_ACT_HOLD_COUNT          10u     // the number of hold causes: keep it right after the list (as FOC_ACT_WHY_COUNT)
 
 #define FOC_ACT_ABORT_RUNAWAY       1u
 #define FOC_ACT_ABORT_ID_GT_IQ      2u
@@ -368,7 +373,7 @@ typedef struct {
     uint8_t  duty_pin;          // lead_trim_cfg.duty_pin
     uint16_t erps_f;            // the filtered speed (the PLL velocity the corridor is read with), erps
     uint16_t volt_mv;           // the filtered pack voltage, mV
-    uint8_t  start;             // reg image: 0 until the start is decided, then FOC_ACT_START_ARMED or FOC_ACT_START_BRAKE (systick.c)
+    uint8_t  start;             // reg image: 0 until the start is decided, then FOC_ACT_START_ARMED, _BRAKE or _RESTART (foc_act_start_rule)
     uint8_t  trip_release;      // (M19b) the last trip is of the release class (phase_trip.last[0] bit 26); read in the pass that sees the trip
     uint8_t  trip_cut;          // (M19b) FOC_REC_CUT_* of the 128 ... 256 ms before the last trip (reg images; 0 in the stand image)
 } foc_act_in_t;

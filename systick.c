@@ -543,6 +543,8 @@ static inline int32_t clamp32(int32_t val, int32_t min, int32_t max)
 foc_act_t foc_act;                      // RAM, address from the map: what the hub reads and writes
 extern uint16_t ui16_motor_speed_erps;  // ebike_app.c
 extern uint16_t ui16_battery_voltage_filtered_x1000;
+extern uint8_t ui8_pedal_cadence_RPM_previous;  // ebike_app.c (M19g trip log: read only)
+extern uint16_t ui16_adc_throttle;              // ebike_app.c (M19g trip log: read only)
 typedef char foc_act_slew_check[(FOC_ACT_SLEW_START == LEAD_STEP_MAX_Q8_8) ? 1 : -1];
 typedef char foc_act_give_check[(FOC_ACT_GIVE_Q8_8 == FW_LEAD_STEP_Q8_8) ? 1 : -1];     // give-back at field weakening's step
 #if FOC_ACT_RIDE
@@ -560,9 +562,10 @@ foc_poll_t foc_poll;                    // RAM, address from the map: one row pe
 #include "foc_rec.h"
 #include "phase_trip.h"
 // the record's cause tables cover the cause numbers exactly (M19f, review B3: a cause beyond is lost or counted as 13)
-typedef char foc_rec_causes_check[((FOC_REC_EXITS == FOC_ACT_WHY_LATCHED + 1u) && (FOC_REC_HOLDS == FOC_ACT_HOLD_SPEED + 1u)) ? 1 : -1];
+typedef char foc_rec_causes_check[((FOC_REC_EXITS == FOC_ACT_WHY_COUNT) && (FOC_REC_HOLDS == FOC_ACT_HOLD_COUNT)
+                                   && (FOC_ACT_WHY_COUNT == FOC_ACT_WHY_LATCHED + 1u) && (FOC_ACT_HOLD_COUNT == FOC_ACT_HOLD_SPEED + 1u)) ? 1 : -1];
 #if FOC_ACT_RIDE
-typedef char foc_page_causes_check[((FOC_PAGE_EXITS == FOC_ACT_WHY_LATCHED + 1u) && (FOC_PAGE_HOLDS == FOC_ACT_HOLD_SPEED + 1u)) ? 1 : -1];
+typedef char foc_page_causes_check[((FOC_PAGE_EXITS == FOC_ACT_WHY_COUNT) && (FOC_PAGE_HOLDS == FOC_ACT_HOLD_COUNT)) ? 1 : -1];
 typedef char foc_act_cut_fast_check[(FOC_ACT_TRIP_CUT_FAST == (FOC_REC_CUT_PHASE_RMS | FOC_REC_CUT_MOTOR_RMS | FOC_REC_CUT_BATT_SLOW
                                                               | FOC_REC_CUT_OVERSHOOT)) ? 1 : -1];
 #endif
@@ -580,6 +583,18 @@ typedef char rel_probe_check[((REL_PROBE_RAMP_MIN == PWM_DUTY_CYCLE_RAMP_DOWN_IN
 static uint8_t foc_cut_acc, foc_cut_pass, foc_cut_half, foc_cut_prev;
 #if FOC_ACT_RIDE
 static uint8_t foc_cut_trip, foc_cut_trips_seen;    // reg images (M19b): the flags at the last trip, for the regulator's record
+#include "trip_log.h"
+trip_log_t trip_log;                                // reg images (M19g): the last 8 trips, saved with the ride record. Observe only
+static uint8_t trip_target_last, trip_target_before;    // the target at the last two 128 ms boundaries (trip_log.h)
+#endif
+#if FOC_REL_ON
+// M22: the release regime R (foc_rel.h). One object; its address from the map (hub tools).
+#include "foc_rel.h"
+foc_rel_t foc_rel __attribute__((aligned(4)));     // (the trip page's 9th block is written from it: diag_store.c)
+typedef char foc_rel_const_check[((FOC_REL_FRAME_ERPS == FOC_ACT_FRAME_ERPS) && (FOC_REL_FRAME_MUL == FOC_ACT_FRAME_MUL)
+    && (FOC_REL_START_ARMED == FOC_ACT_START_ARMED) && (FOC_REL_START_BRAKE == FOC_ACT_START_BRAKE)
+    && (FOC_REL_START_HUB == FOC_ACT_START_HUB) && (FOC_REL_START_RESTART == FOC_ACT_START_RESTART)
+    && (FOC_REL_VEL_PER_ERPS == LEAD_TRIM_VEL_PER_ERPS)) ? 1 : -1];
 #endif
 static void foc_rec_cut(uint8_t flags)
 {
@@ -587,6 +602,9 @@ static void foc_rec_cut(uint8_t flags)
 }
 static void foc_rec_tick(void)
 {
+#if FOC_ACT_RIDE
+    uint8_t cut_before = (uint8_t) (foc_cut_half | foc_cut_prev);  // M19g: the window without this millisecond (trip_log.h)
+#endif
     uint8_t now = foc_cut_acc;
     foc_cut_acc = 0;
     foc_cut_pass |= now;
@@ -603,9 +621,19 @@ static void foc_rec_tick(void)
     if (phase_trip.count != foc_cut_trips_seen) {   // (the same moment and the same flags as the stand image's record)
         foc_cut_trips_seen = phase_trip.count;
         foc_cut_trip = foc_cut_half | foc_cut_prev;
+        // M19g: one entry of the trip log (trip_log.h); record only
+        int32_t v = i32_pll_velocity_filt_q8_8X1024;
+        trip_log_pack(trip_log_next(&trip_log), ui32_ms_counter, phase_trip.last[0], phase_trip.last[1],
+                      (v > 0) ? ((uint32_t) v / LEAD_TRIM_VEL_PER_ERPS) : 0u,
+                      ui8_controller_adc_battery_current_target, trip_target_before, ui16_adc_throttle, cut_before,
+                      ui8_pedal_cadence_RPM_previous != 0u, foc_act.state, foc_act.delta_q8_8);
     }
 #endif
     if ((ui32_ms_counter & 127u) == 0u) {
+#if FOC_ACT_RIDE
+        trip_target_before = trip_target_last;      // M19g: the target where the window foc_cut_prev covers began
+        trip_target_last = ui8_controller_adc_battery_current_target;
+#endif
         foc_cut_prev = foc_cut_half;
         foc_cut_half = 0;
     }
@@ -689,6 +717,10 @@ static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_
     // (reg images; M19a) it stays in mode 1 for the rest of the power-on: table + field weakening, no trim and so
     // no trim correction frozen by field weakening at the voltage ceiling. (In the stand image latch is always 0.)
     if (foc_act.hold_trim || foc_act.latch) mode = LEAD_TRIM_MODE_OFF;
+#if FOC_REL_ON && !defined(FOC_REL_PROOF_NO_TRIM1)     // (the switch only for proof (b1) of M22: never in a flashed image)
+    // reg-rel (M22): a brake-held start runs table + field weakening (trim mode 1), as after a session latch
+    if (foc_act.start == FOC_ACT_START_BRAKE) mode = LEAD_TRIM_MODE_OFF;
+#endif
 #endif
 
     o->seq++;                           // odd: being written
@@ -893,7 +925,11 @@ void update_lead_angle(void)
         // nothing else would take it back above the hold speed. The field-weakening offset itself grows as before.
         act_in.fw_wants = (ui8_controller_adc_battery_current_target > 0)
             && (act_in.duty >= FW_DUTY_TARGET)
-            && (((uint16_t) ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC) <= (uint16_t) ui8_controller_adc_battery_current_target);
+            && (((uint16_t) ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC) <= (uint16_t) ui8_controller_adc_battery_current_target)
+#if FOC_REL_ON
+            && (foc_rel.r_q8_8 == 0)            // reg-rel (M22): no give-back while R holds the angle down
+#endif
+            ;
         act_in.trip_ready = (phase_trip.state == PHASE_TRIP_READY);
         act_in.trip_count = phase_trip.count;
         act_in.rail = (rails != rails_seen);
@@ -976,7 +1012,11 @@ void update_lead_angle(void)
     if (pll_velocity_used < hall_low_speed_threshold) {
 #if DIAG_BUILD
 #if DIAG_FOC_ACT
-        if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch) {    // (the regulator has the trim in mode 1, or
+        if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch
+#if FOC_REL_ON && !defined(FOC_REL_PROOF_NO_TRIM1)
+                || (foc_act.start == FOC_ACT_START_BRAKE)   // reg-rel (M22): a brake-held start as after a session latch
+#endif
+                ) {                             // (the regulator has the trim in mode 1, or
                                                 // latched it there (M19a): no jump either)
 #else
         if (lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) {
@@ -1180,6 +1220,9 @@ void update_lead_angle(void)
                 // the Id regulator gives its negative angle back first (foc_act.h): no growth until it is at 0
                 && !(foc_act.flags & FOC_ACT_F_GIVING)
 #endif
+#if FOC_REL_ON
+                && (foc_rel.r_q8_8 >= 0)            // reg-rel (M22): no growth while R holds the angle down
+#endif
 #if DIAG_FOC_REC
                 && (probe_rel.lead_qd >= 0)         // stand probe (2) of M19d: no growth while its offset is below 0
 #endif
@@ -1216,6 +1259,21 @@ void update_lead_angle(void)
         if (fw_lead_offset_q8_8 < 0) fw_lead_offset_q8_8 = 0;
     }
 
+#if FOC_REL_ON
+    {   // reg-rel (M22): the release regime's 200 Hz pass (foc_rel.h), after field weakening
+        foc_rel_in_t rin;
+        rin.erps = ui16_motor_speed_erps;
+        rin.erps_f = (uint16_t) clamp32(pll_velocity_used / LEAD_TRIM_VEL_PER_ERPS, 0, 65535);    // as act_in.erps_f
+        rin.id = lead_trim_obs.id_corr;
+        rin.iq = lead_trim_obs.iq_corr;
+        rin.target = ui8_controller_adc_battery_current_target;
+        rin.reading = ui8_adc_battery_current_filtered;
+        rin.frame = foc_act.frame_x16;
+        rin.mode = (uint8_t) foc_rel_gate(&foc_rel, foc_act.start, ui8_motor_enabled, ui8_brake_state, ui8_controller_adc_battery_current_target,
+                                        phase_trip.state == PHASE_TRIP_READY, fault_phase_current_peak, fault_idc_fast, ui8_m_system_state);
+        foc_rel_step(&foc_rel, &rin);
+    }
+#endif
     // Total: build in int32 and publish with ONE store (2026-08-23 review fix).
     // The old uint16 sum wrapped when lead_corr_q8_8 was more negative than the
     // base angle (low speed, low current) and the cap then latched 45° of lead;
@@ -1225,6 +1283,9 @@ void update_lead_angle(void)
         + lead_corr_q8_8 + fw_lead_offset_q8_8;
 #if DIAG_FOC_ACT
     i32_lead_total_q8_8 += foc_act.delta_q8_8;      // the Id regulator (foc_act.h): -12 ... +10 deg at most (reg images: +-9 deg)
+#endif
+#if FOC_REL_ON
+    i32_lead_total_q8_8 += foc_rel.r_q8_8;          // reg-rel (M22): the release part, FOC_REL_MIN ... 0
 #endif
 #if DIAG_FOC_REC
     i32_lead_total_q8_8 += ((int32_t) probe_rel.lead_qd * 65536) / 1440;    // stand probe (2) of M19d: 0 ... -25 deg (quarter degrees)
@@ -1386,6 +1447,9 @@ void update_duty_cycle(void){
     // is above every target, which never exceeds the cap). The raw sample makes it fast enough, the
     // average keeps a lone noisy sample from cutting. Reference = the cap, not the target, so a throttle
     // release or pedal stop keeps today's ramp-down. No ramp-up block, no latch, no error.
+#if FOC_REL_ON
+    uint32_t rel_cut = 0;
+#endif
     uint8_t ui8_ref_cap = ui8_overshoot_ref_cap;   // one load of the volatile, one store
     if (ui8_adc_battery_current_max >= ui8_ref_cap) ui8_ref_cap = ui8_adc_battery_current_max;
     else ui8_ref_cap--;
@@ -1396,6 +1460,9 @@ void update_duty_cycle(void){
                 > ((uint16_t) ui8_ref_cap + BATTERY_CURRENT_OVERSHOOT_CONFIRM_ADC))) {
         ui16_g_duty_cycle -= ui16_g_duty_cycle >> 3;
         debug_overshoot_cut_cnt++;
+#if FOC_REL_ON
+        rel_cut = 1u;                       // reg-rel (M22): a fast cut in this ms - no floor
+#endif
 #if DIAG_FOC_ACT
         foc_rec_cut(FOC_REC_CUT_OVERSHOOT);
 #endif
@@ -1408,7 +1475,14 @@ void update_duty_cycle(void){
             || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
             || (ui8_brake_state)
             ) {                                                           // brake is ON
-#if DIAG_FOC_ACT
+#if FOC_REL_ON
+        // the reasons, once: for the record and for the release regime's floor (M22)
+        uint32_t cut_why = (((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8)) ? FOC_REC_CUT_DUTY_TARGET : 0u)
+            | ((ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered) ? FOC_REC_CUT_BATT_TARGET : 0u)
+            | (((ui16_adc_motor_phase_current > ui16_adc_motor_phase_current_max) || (ui16_adc_voltage < ui16_adc_voltage_cut_off)) ? FOC_REC_CUT_OTHER : 0u)
+            | (ui8_brake_state ? FOC_REC_CUT_BRAKE : 0u));
+        foc_rec_cut((uint8_t) cut_why);
+#elif DIAG_FOC_ACT
         // for the regulator's record and the poll row (foc_rec.h): which of the conditions above is taking the duty down
         foc_rec_cut((uint8_t) (((ui8_controller_duty_cycle_target < (ui16_g_duty_cycle >> 8)) ? FOC_REC_CUT_DUTY_TARGET : 0u)
             | ((ui8_controller_adc_battery_current_target < ui8_adc_battery_current_filtered) ? FOC_REC_CUT_BATT_TARGET : 0u)
@@ -1437,13 +1511,33 @@ void update_duty_cycle(void){
                 }
             }
 #endif
+#if FOC_REL_ON
+            if (!rel_cut && !(cut_why & (FOC_REC_CUT_OTHER | FOC_REC_CUT_BRAKE))
+                    && (!(cut_why & FOC_REC_CUT_DUTY_TARGET)
+                        || ((ui8_controller_duty_cycle_target == 0) && (ui8_controller_adc_battery_current_target == 0)))) {
+                // reg-rel (M22): a ramp-down for the battery target alone, or both targets 0 (M1: a duty-target mode -
+                // cruise, testing, calibration - ramps as before) - the step is capped at the release regime's floor
+                // (foc_rel.h): never under it, NEVER RAISING the duty
+                uint32_t fl = foc_rel_floor(&foc_rel, ui16_motor_speed_erps, i32_pll_velocity_filt_q8_8X1024,
+                                            ui16_battery_voltage_filtered_x1000);
+                if (fl) {
+                    uint32_t at_floor = 0;
+                    ui16_ramp_down_step = (uint16_t) foc_rel_cap_step(ui16_g_duty_cycle, ui16_ramp_down_step, fl, &at_floor);
+                    foc_rel.flags |= (uint8_t) (FOC_REL_F_FALL | (at_floor ? FOC_REL_F_FLOOR : 0u));
+                }
+            }
+#endif
             if (ui16_g_duty_cycle > ui16_ramp_down_step) {
                     ui16_g_duty_cycle  -= ui16_ramp_down_step;
             } else {
                 ui16_g_duty_cycle = 0;
             }
         // }
-    } else if(t_ramp_up_delay == 0) { // ramp up but only if not delayed due to a security check
+    } else if((t_ramp_up_delay == 0)
+#if FOC_REL_ON
+            && !(foc_rel.flags & FOC_REL_F_ACTIVE)      // reg-rel (M22): no ramp-up while R holds the angle down
+#endif
+            ) { // ramp up but only if not delayed due to a security check
         if ((ui8_controller_duty_cycle_target > (ui16_g_duty_cycle >> 8))                     // requested duty cycle is higher than actual
                 && (ui8_controller_adc_battery_current_target > ui8_adc_battery_current_filtered)) { //Requested current is higher than actual
             uint32_t temp_duty = ui16_g_duty_cycle + ui16_controller_duty_cycle_ramp_up_step;

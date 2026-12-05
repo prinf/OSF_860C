@@ -83,8 +83,11 @@ MEMORY
     /* diag_round1: code ends below 0x1000C000 (the build fails if it would not);
        0x1000C000-0x10010FFF, the end of the 64 KB of flash, is the diagnostics region
        (diag_store.h). Up to builds 107 / 108 / 110 the code ended below 0x1000A000 and the
-       region was 0x1000A000-0x1000EFFF (M16, 2026-12-04: the 8 KB behind it were unused). */
-    FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0xB000
+       region was 0x1000A000-0x1000EFFF (M16, 2026-12-04: the 8 KB behind it were unused).
+       M19g (from builds 191 ... 197): the code ends below 0x1000BC00; the four pages 0x1000BC00-0x1000BFFF are the
+       reg images' trip and regulator pages (diag_store.h). They share the 4 KB flash sector 0x1000B000-0x1000BFFF
+       with the code: an image that reaches past 0x1000B000 makes a sector-erasing flasher erase them. */
+    FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0xAC00
     SRAM(!RX) : ORIGIN = 0x20000000, LENGTH = 0x4000
 }
 

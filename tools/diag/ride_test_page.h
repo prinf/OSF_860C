@@ -21,7 +21,7 @@ static void test_foc_page(void)
     foc_act_t a;
     foc_page_in_t in;
     memset(&p, 0, sizeof(p)); memset(&prev, 0, sizeof(prev)); memset(&a, 0, sizeof(a)); memset(&in, 0, sizeof(in));
-    p.type = FOC_PAGE_TYPE; p.build_id = 185;      // the reg-hold image of 5f6ab2f (M19f): every field
+    p.type = FOC_PAGE_TYPE; p.build_id = 201;      // the reg-hold image of M21: every field
     in.erps = 120; in.duty = 150; in.reading = 20; in.speed_band = 1; in.batt_band = 0; in.id = -80; in.iq = 900;
 #define PASSES(n) for (int i_ = 0; i_ < (n); i_++) foc_page_pass(&p, &prev, &a, &in)
     PASSES(100);                                                            // off
@@ -65,7 +65,7 @@ static void test_foc_page(void)
     // an exit cause or a band that is none: counted at the end of the table / not counted, nothing written outside
     a.state = FOC_ACT_STATE_ACT; a.why = 0; in.speed_band = 9; PASSES(2);
     a.state = FOC_ACT_STATE_IDLE; a.why = 200; PASSES(1);
-    CHECK(p.exits[13] == 2 && p.crc == 0 && p.reserved[0] == 0, "page: a cause or band that is none");
+    CHECK(p.exits[13] == 2 && p.crc == 0 && p.amp2_max == 0, "page: a cause or band that is none");
     // ---- M19b / M19c (builds 177 / 181): the regulator's trip bytes are copied every pass; the passes at the voltage ceiling
     a.state = FOC_ACT_STATE_IDLE; a.why = 0; a.hold = 0; a.flags = 0; in.speed_band = 0;
     in.trips_counted = 1; in.trips_release = 2; in.trip_cut_last = 0x10; in.trip_cut_or = 0x31;
@@ -81,7 +81,35 @@ static void test_foc_page(void)
     CHECK(p.ceil_trim_neg == 12 && p.ceil_reg_neg == 7 && p.ceil_rest == 5 && p.ceil_deficit == 10 * 10 + 7 * 10 + 5 * 4 + 2 * 50
           && p.top_target_cut == 25, "page: ceiling %u / %u / %u, deficit %u, target cut %u",
           (unsigned) p.ceil_trim_neg, (unsigned) p.ceil_reg_neg, (unsigned) p.ceil_rest, (unsigned) p.ceil_deficit, (unsigned) p.top_target_cut);
-    CHECK(p.reserved[0] == 0 && p.reserved[9] == 0 && p.crc == 0, "page: nothing written past the new fields");
+    CHECK(p.amp_over[0] == 0 && p.amp2_max == 0 && p.crc == 0, "page: no amplitude pass with the drive off or no fresh mean");
+    // M21: the amplitude. Gate: drive on, fresh mean, under 230 erps; levels 800 / 900 / 1000 counts (x 8 units)
+    in.enabled = 1; in.fresh = 0; in.erps = 100; in.id = 0; in.iq = 8000; PASSES(5);           // not fresh
+    in.enabled = 0; in.fresh = 1; PASSES(5);                                                     // drive off
+    in.enabled = 1; in.erps = 230; PASSES(5);                                                    // at the speed limit: out
+    CHECK(p.amp_over[0] == 0 && p.amp2_max == 0, "page: amplitude gate");
+    in.erps = 229; in.duty = 77; in.id = -3840; in.iq = 5120; PASSES(3);                        // exactly 6400: level 1 only
+    CHECK(p.amp_over[0] == 3 && p.amp_over[1] == 0 && p.amp_over[2] == 0 && p.amp2_max == (6400u * 6400u) >> 16
+          && p.amp_max_erps == 114 && p.amp_max_duty == 77, "page: amplitude at level 1 edge: %u %u %u max %u erps %u duty %u",
+          p.amp_over[0], p.amp_over[1], p.amp_over[2], p.amp2_max, p.amp_max_erps, p.amp_max_duty);
+    in.id = 0; in.iq = 6399; PASSES(2);                                                          // just under
+    CHECK(p.amp_over[0] == 3, "page: amplitude just under level 1");
+    in.erps = 60; in.duty = 40; in.id = -7199; in.iq = 0; PASSES(1);                            // just under level 2
+    CHECK(p.amp_over[0] == 4 && p.amp_over[1] == 0, "page: amplitude just under level 2");
+    in.id = 0; in.iq = 7999; PASSES(1);                                                          // just under level 3
+    CHECK(p.amp_over[0] == 5 && p.amp_over[1] == 1 && p.amp_over[2] == 0, "page: amplitude just under level 3");
+    in.id = -7200; in.iq = 0; PASSES(2);                                                         // level 2 exactly
+    in.erps = 50; in.duty = 30; in.id = 0; in.iq = -8000; PASSES(2);                            // level 3 exactly: the new maximum
+    in.erps = 10; in.duty = 5; PASSES(1);                                                        // the same size again: where stays
+    CHECK(p.amp_over[0] == 10 && p.amp_over[1] == 6 && p.amp_over[2] == 3 && p.amp2_max == (8000u * 8000u) >> 16
+          && p.amp_max_erps == 30 && p.amp_max_duty == 40, "page: amplitude levels 2 / 3, the maximum and where (7999 and 8000 are one"
+          " step of a2 >> 16: the first, at 60 erps, is kept)");
+    in.id = -32768; in.iq = -32768; in.erps = 229; in.duty = 254; PASSES(1);                    // the largest possible: no overflow
+    CHECK(p.amp2_max == 0x8000u && p.amp_max_erps == 114 && p.amp_max_duty == 254, "page: amplitude at full scale %u", p.amp2_max);
+    p.amp_over[0] = 65534; PASSES(3);
+    CHECK(p.amp_over[0] == 65535 && p.amp_over[2] == 7, "page: amplitude count stops at 65535");
+    p.amp_over[0] = 10; p.amp2_max = (8000u * 8000u) >> 16; p.amp_max_erps = 30; p.amp_max_duty = 40; p.amp_over[1] = 6; p.amp_over[2] = 3;
+    in.enabled = 0; in.fresh = 0;
+    CHECK(p.crc == 0, "page: nothing written past the new fields");
 #undef PASSES
     // as the save machine seals it (diag_store.c)
     p.magic = FOC_PAGE_MAGIC; p.session = 12; p.gen = 57;
@@ -90,11 +118,12 @@ static void test_foc_page(void)
     regp_expect(&p, "regp_expected.txt", at);
     // M19f (review D-2): the same page from builds that do not have every field: 169 (no M19 fields; its latch, the
     // second trip, drove the trim in mode 2) and 153 (no mech, start and M19 fields)
-    CHECK(offsetof(foc_page_t, trips_counted) == 220 && offsetof(foc_page_t, top_target_cut) == 240 && offsetof(foc_page_t, reserved) == 244,
-          "regulator page: the M19 fields moved: update decode.py and the old-build pages here");
+    CHECK(offsetof(foc_page_t, trips_counted) == 220 && offsetof(foc_page_t, top_target_cut) == 240 && offsetof(foc_page_t, amp_over) == 244
+          && offsetof(foc_page_t, amp2_max) == 250 && offsetof(foc_page_t, amp_max_erps) == 252 && offsetof(foc_page_t, amp_max_duty) == 253,
+          "regulator page: the M19 / M21 fields moved: update decode.py and the old-build pages here");
     static foc_page_t q;
     q = p; q.build_id = 169; q.latch = FOC_ACT_ABORT_TRIP2;
-    memset((uint8_t *) &q + 220, 0, 24);
+    memset((uint8_t *) &q + 220, 0, 34);         // the M19 and M21 fields
     regp_seal(&q);
     if (write_file("regp_page_169.bin", &q, sizeof(q))) exit(2);
     regp_expect(&q, "regp_expected_169.txt", at);
@@ -105,7 +134,9 @@ static void test_foc_page(void)
     printf("regulator page (foc_page.c): passes armed and acting, runs started and ended by cause (once per run), passes held by cause, the cells\n"
            "  of the ride record's grid (passes acting, sum of the applied angle), passes pinned / giving back / at either bound, the angle's\n"
            "  extremes, the reversal counts, the hall switch-off; a session latch's moment is kept as first seen; 16-bit counts stop at 65535;\n"
-           "  written as build 185 (every field), and as builds 169 / 153 with the fields they do not have at 0 (M19f, decode.py's gating)\n");
+           "  written as build 201 (every field), and as builds 169 / 153 with the fields they do not have at 0 (M19f, decode.py's gating);\n"
+           "  M21: the mean current vector's size - gate (drive on, fresh, under 230 erps), the three levels at their edges, the maximum and\n"
+           "  where it was first reached, full scale without overflow, counts stop at 65535\n");
 }
 
 static void regp_seal(foc_page_t *p)
@@ -138,6 +169,11 @@ static void regp_expect(const foc_page_t *pp, const char *name, uint32_t at)
         fprintf(e, "  regp_ceil_trim_neg = 12\n  regp_ceil_reg_neg = 7\n  regp_ceil_rest = 5\n  regp_ceil_deficit = 290\n  regp_top_target_cut = 25\n");
     } else {
         fprintf(e, "  regp_trips_counted / trips_release / trip_cut_* / ceil_* / top_target_cut (M19): not in build %u (from build 177)\n", b);
+    }
+    if (b >= 201) {
+        fprintf(e, "  regp_amp_over = 10 6 3\n  regp_amp2_max = 976\n  regp_amp_max_erps = 30\n  regp_amp_max_duty = 40\n");
+    } else {
+        fprintf(e, "  regp_amp_over / amp2_max / amp_max_* (M21): not in build %u (from build 201)\n", b);
     }
     fprintf(e, "  regp_latch = %u\n  regp_latch_pass = %u\n  regp_latch_erps = 188\n  regp_latch_duty = 231\n  regp_latch_reading = 17\n  regp_latch_id = -333\n  regp_latch_iq = 444\n  regp_latch_angle = -485\n",
             q->latch, (unsigned) at);

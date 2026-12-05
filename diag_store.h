@@ -116,10 +116,56 @@
 #else
 #include "diag_variant.h"                   // DIAG_REG_VARIANT, as every file that sees diag_save_t must have it
 #endif
+// M22: the release regime (reg-rel), seen here as in diag.h (the same definition: diag_store.c does not include diag.h;
+// the host test sets DIAG_REG_REL itself)
+#ifndef DIAG_REG_REL
+#define DIAG_REG_REL            0
+#endif
+#define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)
 #ifndef DIAG_REG_VARIANT
 #error "DIAG_REG_VARIANT is not defined here: diag_save_t would differ between the files that use it"
 #endif
-#define DIAG_REGP_PLACE     1u              // extension place of the regulator's page
+#define DIAG_REGP_PLACE     1u              // extension place of the regulator's page (its place 0 from M19g, below)
+// ---- M19g (reg images, from builds 193 / 197): FOUR PAGES BELOW THE REGION, taken from the end of the linker's code
+// region (linker.ld: the code ends below 0x1000BC00). They share the 4 KB flash SECTOR 0x1000B000 ... 0x1000BFFF with
+// the end of the code: an image that ends below 0x1000B000 leaves them alone when flashed; one that reaches past it - 193
+// and 197 do (0x1000B040 / 0x1000B018) - can make the flasher erase them (J-Link may restore a partly covered sector, an
+// "erase" configuration or another flasher does not). READ 0x1000BC00, 0x400 BEFORE FLASHING. Only the reg images use
+// them, and diag_flash_page() / diag_flash_blocks() refuse them in the other images.
+// A page "of ours" has its magic number AND its checksum (crc16 over all its bytes but the checksum's two, diag_page_crc);
+// a torn page or one with a session after the running one counts as no page in the choice of a place.
+//   0x1000BC00, 0x1000BD00  trip page places 0 / 1 (trip_log.h): the trip log of a power-on, saved after its ride
+//                           record ONLY WHEN THE LOG HOLDS TRIPS and its count is not already in flash; place = the one
+//                           that holds this power-on's page, else one without a page (no magic number), else the older
+//                           power-on's. So the pages of the last two power-ons WITH TRIPS are kept.
+//   0x1000BE00, 0x1000BF00  regulator page places 1 / 2; place 0 is extension place 1 (as up to build 189). The
+//                           same rule over three places: the pages of this power-on and of the two before are kept.
+// Both are written in place for the running power-on, as the extension page is: power lost during that one page
+// operation loses the running power-on's page, nothing else; the ride record is complete and read back before.
+// The trip page is written as an ERASE (one pass) and then 8 BLOCKS of 16 bytes (the next pass), straight from the
+// RAM log, so no page buffer is needed: each pass still does one flash operation. A page left erased (the bike moved,
+// or power lost between the two) reads as no page; the place is taken again by the next save.
+#define DIAG_LOW_BASE       0x1000BC00u
+#define DIAG_TRIP_PLACES    2u
+#define DIAG_TRIP_ADDR(p)   (DIAG_LOW_BASE + (uint32_t) (p) * DIAG_PAGE_BYTES)
+#define DIAG_REGP_PLACES    3u
+#define DIAG_REGP_ADDR(p)   (((p) == 0u) ? DIAG_EXT_ADDR(DIAG_REGP_PLACE) \
+                                         : (DIAG_LOW_BASE + (DIAG_TRIP_PLACES + (uint32_t) (p) - 1u) * DIAG_PAGE_BYTES))
+#define DIAG_TRIP_MAGIC     0x50495254u     // = TRIP_LOG_MAGIC (trip_log.h; checked in diag.c)
+#define DIAG_TRIP_BLOCKS    8u              // 128 bytes (TRIP_LOG_BYTES)
+#define DIAG_TRIP_CRC_OFFSET 14u              // crc16 over bytes 0-13 and 16-127 (diag_page_crc)
+// M22, reg-rel only: a 9th block at page byte 128 from foc_rel (foc_rel.h: 12 bytes, then 4 the decoder ignores); its
+// record bytes (page 132 ... 139) are in the trip page's checksum, which continues over them after bytes 16-127
+#define DIAG_TRIP_REL_OFFSET 128u
+#define DIAG_TRIP_REC_OFFSET 132u              // = DIAG_TRIP_REL_OFFSET + FOC_REL_RECORD_OFFSET
+#define DIAG_TRIP_REC_BYTES  8u                // = FOC_REL_RECORD_BYTES
+#define DIAG_TRIP_COUNT_OFFSET 12u
+typedef char diag_low_check[(DIAG_LOW_BASE + (DIAG_TRIP_PLACES + DIAG_REGP_PLACES - 1u) * DIAG_PAGE_BYTES == DIAG_FLASH_START) ? 1 : -1];
+#if DIAG_REG_VARIANT
+#define DIAG_WRITE_LOW      DIAG_LOW_BASE   // the lowest address the flash routines accept
+#else
+#define DIAG_WRITE_LOW      DIAG_FLASH_START
+#endif
 #define DIAG_REGP_MAGIC     0x4D554752u     // = FOC_PAGE_MAGIC (foc_page.h; checked in diag.c)
 #define DIAG_REGP_CRC_OFFSET 254u
 typedef char diag_ext_region_check[((DIAG_SUM_ADDR(DIAG_SUM_PLACES) == DIAG_EXT_BASE) && (DIAG_EXT_ADDR(DIAG_EXT_PLACES) == DIAG_FLASH_END)) ? 1 : -1];
@@ -134,12 +180,17 @@ typedef char diag_sum_pages_check[(DIAG_SUM_PAGES * DIAG_PAGE_BYTES == DIAG_RIDE
 
 // ---- provided by diag.c on the controller and by the host test
 bool diag_flash_page(uint32_t addr, const uint32_t *src);      // src 0 = erase. Refuses addresses outside the region
+// M19g: program `blocks` 16-byte blocks of an ERASED page from `src` and verify them. Refuses what diag_flash_page refuses
+bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks);
+uint16_t diag_page_crc(const uint8_t *p, uint32_t crc_off, uint32_t len);     // reg images (diag_store.c)
 bool diag_flash_read_ok(void);                                  // no double-bit error since diag_flash_read_begin()
 void diag_flash_read_begin(void);
 void crc16(uint8_t ui8_data, uint16_t *ui16_crc);               // common.c
 #ifdef DIAG_HOST
 extern uint8_t diag_host_flash[DIAG_FLASH_END - DIAG_FLASH_START];
-#define DIAG_FLASH_PTR(addr)    ((const uint8_t *) &diag_host_flash[(addr) - DIAG_FLASH_START])
+extern uint8_t diag_host_low[DIAG_FLASH_START - DIAG_LOW_BASE];        // M19g: the four pages below the region
+#define DIAG_FLASH_PTR(addr)    ((const uint8_t *) (((addr) < DIAG_FLASH_START) ? &diag_host_low[(addr) - DIAG_LOW_BASE] \
+                                                                                : &diag_host_flash[(addr) - DIAG_FLASH_START]))
 #else
 #define DIAG_FLASH_PTR(addr)    ((const uint8_t *) (addr))
 #endif
@@ -191,6 +242,12 @@ typedef struct {
     uint32_t *regp;
     uint8_t  regp_saves;        // regulator pages written in this power-on (stops at 255)
     uint8_t  regp_checked;      // extension place 1 has been looked at in this power-on (below)
+    uint8_t  regp_place;        // M19g: place of the last regulator page write (0 ... DIAG_REGP_PLACES - 1)
+    uint8_t  trip_place;        // M19g: place of the last trip page write
+    uint8_t  trip_saves;        // M19g: trip pages written in this power-on (stops at 255)
+    uint8_t  trip_sealed;       // M19g: the log's trip count when it was sealed
+    uint8_t  trip_done;         // M19g: the count this power-on's trip page holds in flash (0: none written, or erased since)
+    uint32_t *trip;             // M19g: the trip log (trip_log.h), TRIP_LOG_BYTES: 0 = none
 #endif
 } diag_save_t;
 

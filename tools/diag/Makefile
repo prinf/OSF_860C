@@ -51,13 +51,14 @@ rec_test: rec_test.c $(REPO)/foc_rec.h $(REPO)/foc_rec.c $(REPO)/systick.c $(REP
 
 act_test: act_test.c act_test_e.h act_test_f.h act_test_g.h act_test_h.h act_test_i.h act_test_j.h act_test_k.h act_test_l.h $(wildcard hunt_vectors/*.csv) trace7a.h ref135/ref135.c ref135/ref135.h ref135/foc_act.c ref135/foc_act.h ref107/ref107.c ref107/ref107.h ref107/foc_act.c ref107/foc_act.h ref131/ref131.c ref131/ref131.h ref131/foc_act.c ref131/foc_act.h $(REPO)/foc_act.h $(REPO)/foc_act.c $(REPO)/systick.c $(REPO)/diag.c $(REPO)/diag.h Makefile
 	@grep -qF 'i32_lead_total_q8_8 += foc_act.delta_q8_8;' $(REPO)/systick.c && \
-	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act\.delta_q8_8') = 3 ] && grep -qF 'fp->delta = foc_act.delta_q8_8;' $(REPO)/systick.c && \
+	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act\.delta_q8_8') = 4 ] && grep -qF 'fp->delta = foc_act.delta_q8_8;' $(REPO)/systick.c && \
+	 grep -qF 'ui8_pedal_cadence_RPM_previous != 0u, foc_act.state, foc_act.delta_q8_8);' $(REPO)/systick.c && \
 	 grep -qF 'ri.applied = foc_act.delta_q8_8;' $(REPO)/diag.c && \
 	 grep -qF 'if (foc_act.hold_trim || foc_act.latch) mode = LEAD_TRIM_MODE_OFF;' $(REPO)/systick.c && \
 	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act\.latch') = 3 ] && \
 	 grep -qF 'act_in.trip_release = (phase_trip.last[0] & PHASE_TRIP_EV_RELEASE_BIT) ? 1u : 0u;' $(REPO)/systick.c && \
 	 grep -qF 'act_in.trip_cut = foc_cut_trip;' $(REPO)/systick.c && grep -qF 'foc_cut_trip = foc_cut_half | foc_cut_prev;' $(REPO)/systick.c && \
-	 grep -qF 'if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch) {' $(REPO)/systick.c && \
+	 grep -qF 'if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch' $(REPO)/systick.c && grep -qF '|| (foc_act.start == FOC_ACT_START_BRAKE)   // reg-rel (M22): a brake-held start as after a session latch' $(REPO)/systick.c && \
 	 grep -qF 'if ((why != LEAD_TRIM_WHY_OK) || foc_act.hold_trim) {' $(REPO)/systick.c && \
 	 [ $$(grep -c 'foc_act\.hold_trim' $(REPO)/systick.c) = 3 ] && \
 	 grep -qF '&& !(foc_act.flags & FOC_ACT_F_GIVING)' $(REPO)/systick.c && \
@@ -71,7 +72,7 @@ act_test: act_test.c act_test_e.h act_test_f.h act_test_g.h act_test_h.h act_tes
 	 grep -qF 'static uint8_t start_passes = 0, start_brake = 0;' $(REPO)/systick.c && \
 	 grep -qF 'act_in.start = (uint8_t) foc_act_start_rule(&start_passes, &start_brake, ui8_brake_state, diag_reset_reason);' $(REPO)/systick.c && \
 	 [ $$(cat $(REPO)/*.c | grep -c 'foc_act_start_rule(') = 2 ] && \
-	 grep -qF 'diag_reset_reason = (uint16_t) SCU_RESET->RSTSTAT;' $(REPO)/diag.c && [ $$(cat $(REPO)/*.c | grep -c 'diag_reset_reason =') = 2 ] && \
+	 grep -qF 'diag_reset_reason = (uint16_t) SCU_RESET->RSTSTAT;' $(REPO)/diag.c && [ $$(cat $(REPO)/*.c $(REPO)/*.h | grep -cE 'diag_reset_reason[[:space:]]*([-+|&^]|<<|>>)?=([^=]|$$)') = 2 ] && \
 	 grep -qF 'typedef char foc_act_slew_check[(FOC_ACT_SLEW_START == LEAD_STEP_MAX_Q8_8) ? 1 : -1];' $(REPO)/systick.c && \
 	 grep -qF 'typedef char foc_act_give_check[(FOC_ACT_GIVE_Q8_8 == FW_LEAD_STEP_Q8_8) ? 1 : -1];' $(REPO)/systick.c && \
 	 [ $$(cat $(REPO)/motor.c $(REPO)/ebike_app.c $(REPO)/main.c | grep -c 'foc_act') = 0 ] && \
@@ -94,13 +95,26 @@ act_test: act_test.c act_test_e.h act_test_f.h act_test_g.h act_test_h.h act_tes
 # window of foc_rec_tick, M19a (a session latch puts the lead trim in mode 1), the act_in glue and the start rule's caller,
 # executed. No grep guards here: nothing is re-typed, and a mutant this target kills is killed by behaviour.
 GLUE_CFLAGS := -O1 -g -Wall -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-function -DDIAG_HOST
-glue_test: glue_test.c $(REPO)/systick.c $(REPO)/systick.h $(REPO)/main.h $(REPO)/lead_trim.h $(REPO)/foc_act.h $(REPO)/foc_act.c $(REPO)/foc_rec.h $(REPO)/foc_page.h $(REPO)/phase_trip.h $(REPO)/diag_peak.h $(wildcard ../lead_sim/stubs/*.h) Makefile
+glue_test: glue_test.c $(REPO)/systick.c $(REPO)/systick.h $(REPO)/main.h $(REPO)/lead_trim.h $(REPO)/foc_act.h $(REPO)/foc_act.c $(REPO)/foc_rec.h $(REPO)/foc_page.h $(REPO)/phase_trip.h $(REPO)/diag_peak.h $(REPO)/trip_log.h $(wildcard ../lead_sim/stubs/*.h) Makefile
 	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -DFOC_ACT_RIDE=1 -Dfoc_act_step=foc_act_step_ride -Dfoc_act_hunt=foc_act_hunt_ride -Dfoc_act_start_rule=foc_act_start_rule_ride -I $(REPO) -c -o glue_ride.o $(REPO)/foc_act.c
 	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -DFOC_ACT_RIDE=1 -DFOC_ACT_RIDE_EDGE=1 -Dfoc_act_step=foc_act_step_edge -Dfoc_act_hunt=foc_act_hunt_edge -Dfoc_act_start_rule=foc_act_start_rule_edge -I $(REPO) -c -o glue_edge.o $(REPO)/foc_act.c
 	$(CC) $(GLUE_CFLAGS) -I ../lead_sim/stubs -I $(REPO) -o $@ glue_test.c glue_ride.o glue_edge.o -lm
 
 # ---- M14 item 1 (phase-current trip): firmware files phase_trip.h / phase_trip.c, unchanged; ISR1's lines and
 # the service's glue (motor.c) and the re-enable gate (ebike_app.c) are re-typed in the test / checked by their text
+# M22: every mutation of the release regime and its hooks killed by rel_test / glue_rel_test (on a copy of the sources)
+mutate_rel:
+	python3 mutate_rel.py
+.PHONY: mutate_rel
+
+# M22: proof (d) - update_duty_cycle of reg-rel executed (systick.c whole, FOC_REL_ON)
+glue_rel_test: glue_rel_test.c glue_test $(REPO)/systick.c $(REPO)/foc_rel.h $(REPO)/foc_act.h $(wildcard ../lead_sim/stubs/*.h) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+
+# M22: the release regime's rule (foc_rel.h), every row and random invariants
+rel_test: rel_test.c $(REPO)/foc_rel.h Makefile
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -I $(REPO) -o $@ rel_test.c
+
 trip_test: trip_test.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c $(REPO)/motor.c $(REPO)/ebike_app.c $(REPO)/systick.c Makefile
 	@grep -qF 'if(__builtin_expect(i32_Iu2 > ui32_trip_level2 || i32_Iv2 > ui32_trip_level2 || i32_Iw2 > ui32_trip_level2, 0)) {' $(REPO)/motor.c && \
 	 grep -qF 'phase_trip_above(i32_Iu, i32_Iv, i32_Iw, i_avg);' $(REPO)/motor.c && \
@@ -149,8 +163,12 @@ store_test: store_test.c crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_sto
 
 # the same test on the store as the reg image has it (M18 task 4): every part that does not depend on the two
 # alternating extension places, and the regulator's page (store_test_regp.h)
-store_test_reg: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h
+store_test_reg: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+
+# M22: the same store test with the release regime's 9th block (reg-rel); run in rel/ (its dumps stay apart)
+store_test_rel: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
 
 # ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged
 ride_test: ride_test.c ride_test_page.h $(REPO)/foc_page.h $(REPO)/foc_page.c $(REPO)/foc_act.h crc16_extract.inc sin_table_extract.inc $(REPO)/diag_ride.h $(REPO)/diag_ride.c $(REPO)/diag_peak.h $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c
@@ -299,7 +317,16 @@ harness: harness.c sin_table_extract.inc crc16_extract.inc speed_k_extract.inc p
 # both dump formats: the format 2 image (build id 3) and a format 1 image (builds 1, 2)
 # must decode with every page matching; the duty column of the format 2 CSV must be
 # what the harness packed; the format 2 header extras must come back as written
-test: harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test
+test: harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test store_test_rel glue_rel_test
+	./rel_test
+	./glue_rel_test
+	mkdir -p rel && cd rel && ../store_test_rel > store_test_rel.log 2>&1 || (cat store_test_rel.log; exit 1)
+	@grep -q 'ALL OK' rel/store_test_rel.log && echo 'store_test_rel: ALL OK'
+	python3 decode.py rel/region_trip.bin --low rel/low_trip.bin > rel/decoded_trip_rel.txt 2>&1 || (cat rel/decoded_trip_rel.txt; exit 1)
+	@grep -qx '  rel_r_min = -1820' rel/decoded_trip_rel.txt && grep -qx '  rel_passes = 400' rel/decoded_trip_rel.txt && grep -qx '  rel_events = 2' rel/decoded_trip_rel.txt \
+	  && grep -qx '  rel_gave_up_time = 1' rel/decoded_trip_rel.txt && grep -qx '  rel_left_zone = 1' rel/decoded_trip_rel.txt \
+	  && echo 'decode.py: the release record of a reg-rel trip page (9th block, checksum continued)' \
+	  || (echo 'ERROR: decode.py does not read the release record'; exit 1)
 	./trip_test
 	./act_test
 	./glue_test
@@ -316,12 +343,14 @@ test: harness outstage peak_test cruise_ki_check lead_tables_check ride_test sto
 	./zero_test
 	./store_test
 	./store_test_reg
-	python3 decode.py region_regp.bin > decoded_regp_region.txt; python3 decode.py region_regp_old.bin > decoded_regp_old.txt; true
-	@grep -q "the newest record is of build 149, a REG image" decoded_regp_region.txt && \
+	python3 decode.py region_regp.bin --low low_regp.bin > decoded_regp_region.txt; python3 decode.py region_regp_old.bin > decoded_regp_old.txt; true
+	@grep -q "the newest record is of build 193, a REG image" decoded_regp_region.txt && \
 	 grep -q "^extension page 0 .*high-speed cells of session 3, saved with record number 9" decoded_regp_region.txt && \
-	 grep -q "^regulator page in extension place 1 .*: session 3, saved with record number 9" decoded_regp_region.txt && \
-	 grep -q "regp_valid: YES" decoded_regp_region.txt && \
-	 [ $$(grep -c "NOT VALID\|NO VALID\|NOT THIS BUILD" decoded_regp_region.txt) = 0 ] && \
+	 grep -q "^regulator page in extension place 1 (flash 0x10010F00): session 1, saved with record number 3" decoded_regp_region.txt && \
+	 grep -q "^regulator page place 1 (flash 0x1000BE00): session 2, saved with record number 6" decoded_regp_region.txt && \
+	 grep -q "^regulator page place 2 (flash 0x1000BF00): session 3, saved with record number 9" decoded_regp_region.txt && \
+	 [ $$(grep -c "regp_valid: YES" decoded_regp_region.txt) = 3 ] && \
+	 [ $$(grep -c "NOT VALID\|NO VALID\|NOT THIS BUILD\|NOT A " decoded_regp_region.txt) = 0 ] && \
 	 grep -q "an EXTENSION PAGE of session 9 (record number 9) - NOT THIS BUILD'S" decoded_regp_old.txt && \
 	 grep -q "NO VALID REGULATOR PAGE" decoded_regp_old.txt && \
 	 [ $$(grep -c "regulator page in extension place .*NOT VALID" decoded_regp_old.txt) = 0 ] && \
@@ -334,6 +363,28 @@ test: harness outstage peak_test cruise_ki_check lead_tables_check ride_test sto
 	 [ $$(grep -c "THE REGULATOR'S PAGE IS FROM SAVE" decoded_regp_region.txt) = 0 ] && \
 	 echo "decode.py: a regulator page older than its session's newest record is named as such, OK" || \
 	 (echo "ERROR: decode.py does not name a regulator page that is older than the record"; exit 1)
+	python3 decode.py region_trip.bin --low low_trip.bin > decoded_trip.txt || (cat decoded_trip.txt; exit 1)
+	python3 decode.py trip_ram.bin > decoded_trip_ram.txt || (cat decoded_trip_ram.txt; exit 1)
+	python3 decode.py region_trip.bin --low low_trip0.bin > decoded_trip0.txt || (cat decoded_trip0.txt; exit 1)
+	@grep -v "blank (never written" decoded_trip.txt > decoded_trip_nb.txt; grep -v "blank (never written" decoded_trip0.txt > decoded_trip0_nb.txt; \
+	 cmp -s decoded_trip_nb.txt decoded_trip0_nb.txt && \
+	 [ $$(grep -c "blank (never written" decoded_trip0.txt) = $$(grep -c "blank (never written" decoded_trip.txt) ] && \
+	 echo "decode.py: blank pages read as 0x00 (XMC1 erased flash) are blank as 0xFF ones are" || \
+	 (echo "ERROR: decode.py reads a 0x00-erased page as something else"; exit 1)
+	@grep -q "^trip page place 0 (flash 0x1000BC00): session 1, saved with record number 1" decoded_trip.txt && \
+	 grep -q "^trip page place 1 (flash 0x1000BD00): session 2, saved with record number 2" decoded_trip.txt && \
+	 [ $$(grep -c "trip_valid: YES" decoded_trip.txt) = 2 ] && \
+	 grep -q "phase-current trips in this power-on: 11; the last 8 below, OLDEST FIRST" decoded_trip.txt && \
+	 [ $$(grep -c "no trip page for it" decoded_trip.txt) = 0 ] && \
+	 grep -qF "  trip_e[3] = 70111 29949 251 103 81 86 60 8 -1 2" decoded_trip.txt && \
+	 grep -qF "#11 at 70.370 s" decoded_trip.txt && [ $$(grep -c "^    -> #" decoded_trip.txt) = 13 ] && \
+	 grep -qF "TARGET 81 at the trip, 86 129-256 ms before (dropped); THROTTLE reading 60" decoded_trip.txt && \
+	 grep -qF "regulator OUT at +1.75 deg; largest phase value 2040 counts or more; cut flags 2-256 ms before it: 0x80 = brake" decoded_trip.txt && \
+	 grep -q "a channel at a rail" decoded_trip.txt && \
+	 [ $$(grep -c "NOT VALID\|NO VALID\|NOT A " decoded_trip.txt) = 0 ] && \
+	 grep -q "trip log (trip_log.h), read from RAM" decoded_trip_ram.txt && grep -qF "  trip_e[3] = 70111 29949 251 103 81 86 60 8 -1 2" decoded_trip_ram.txt && \
+	 echo "decode.py: the trip log (M19g) - both trip pages with their sessions, the last 8 of 11 trips oldest first, every field; a RAM read" || \
+	 (echo "ERROR: decode.py does not read the trip pages as store_test_reg left them"; exit 1)
 	python3 decode.py region_store.bin > decoded_store.txt || (cat decoded_store.txt; exit 1)
 	@grep -q "ride summary places in this dump: 4, valid records: 4" decoded_store.txt && \
 	 [ $$(grep -c "newest of its session - LATEST POWER-ON THAT SAVED" decoded_store.txt) -eq 1 ] && \
@@ -351,6 +402,7 @@ test: harness outstage peak_test cruise_ki_check lead_tables_check ride_test sto
 	./lead_tables_check
 	./ride_test
 	python3 decode.py regp_page.bin --check > decoded_regp.txt || (cat decoded_regp.txt; exit 1)
+	python3 -c "import sys; sys.argv = ['decode.py']; import decode; bad = [b for b in (149, 185, 193, 197, 201, 205, 209) if not decode.is_reg_build(b)] + [b for b in (191, 192, 194) if decode.is_reg_build(b)]; sys.exit('ERROR: is_reg_build does not know the reg builds: %s (diag.h DIAG_BUILD_ID: reg images 4 k + 1)' % bad if bad else 0)"
 	@[ $$(grep -c -F -x -f regp_expected.txt decoded_regp.txt) -eq $$(wc -l < regp_expected.txt) ] && echo "decode.py: regulator page OK" || \
 	 (echo "ERROR: decode.py does not print the regulator page as written"; grep -v -F -x -f decoded_regp.txt regp_expected.txt; exit 1)
 	@# M19f (review D-1 / D-2): the same page as builds 169 and 153 wrote it - no value of a field those builds do not have
@@ -387,7 +439,7 @@ test: harness outstage peak_test cruise_ki_check lead_tables_check ride_test sto
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -f harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf rel; rm -f rel_test store_test_rel glue_rel_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs

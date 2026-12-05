@@ -9,6 +9,8 @@
 //      mode byte written to 1, and against the same run without the latch; M19f item 3: the low-speed branch
 //   C. the act_in glue of update_lead_angle (T-4): volt_mv, erps_f, fw_wants, trip_ready / count / release / cut, and
 //      the start rule's caller (reset reason and brake passed, one call per 200 Hz pass)
+//   D. M19g: the trip log's glue in foc_rec_tick - the cut window strictly before the counting millisecond, the target
+//      at the boundary before the last, every field from where the image takes it
 // This target has no grep guards: what it kills, it kills by behaviour.
 
 #define DIAG_FOC_ACT                    1
@@ -59,6 +61,8 @@ uint8_t ui8_pwm_duty_cycle_max = PWM_DUTY_CYCLE_MAX;
 uint16_t ui16_cadence_ticks_count_min_speed_adj = 0;
 uint16_t ui16_motor_speed_erps = 0;
 uint16_t ui16_battery_voltage_filtered_x1000 = 0;
+uint8_t ui8_pedal_cadence_RPM_previous = 0;     // ebike_app.c (M19g)
+uint16_t ui16_adc_throttle = 0;                 // ebike_app.c (M19g)
 phase_trip_t phase_trip;
 static int32_t g_erps = 0;              // the PLL's speed
 uint32_t pll_get_velocity(void) { return (uint32_t) (g_erps * LEAD_TRIM_VEL_PER_ERPS); }
@@ -319,11 +323,73 @@ static void part_c(void)
     printf("   the caller passes the reset reason (watchdog 0x0020: start 4, off) and the brake (held 2 s from the start: start 2, off)\n");
 }
 
+// ======== D. M19g: the trip log's glue (systick.c foc_rec_tick)
+static const trip_log_entry_t *last_entry(void) { return &trip_log.e[(trip_log.head + TRIP_LOG_N - 1u) % TRIP_LOG_N]; }
+static void d_window(void)
+{
+    int cases = 0;
+    for (uint32_t t = 4096; t < 4096 + 128; t++) {
+        uint32_t L = ((t - 1u) / 128u) * 128u, reach = t - (L - 128u);
+        static const int ds[] = { 1, 2, 3, 64, 127, 128, 129, 255, 256, 257 };
+        for (unsigned k = 0; k < sizeof(ds) / sizeof(ds[0]); k++) {
+            memset(&trip_log, 0, sizeof trip_log);
+            uint8_t f; int seen_t1 = window_sees(t, t - (uint32_t) ds[k], &f);
+            const trip_log_entry_t *e = last_entry();
+            int seen = (e->cut & FOC_REC_CUT_OVERSHOOT) != 0;
+            CHECK(trip_log.count == 1u, "D: trip in ms %u: %u entries", (unsigned) t, trip_log.count);
+            CHECK(seen == ((ds[k] >= 2) && (ds[k] <= (int) reach)), "D: trip in ms %u: a cut %d ms before: in the log %d (reach %u)", (unsigned) t, ds[k], seen, (unsigned) reach);
+            CHECK(seen_t1 == (ds[k] <= (int) reach), "D: T1's window changed: trip ms %u, cut %d before", (unsigned) t, ds[k]);
+            CHECK(!(e->cut & FOC_REC_CUT_BRAKE), "D: the trip's own ms in the log");
+            cases++;
+        }
+    }
+    printf("D. M19g trip log: the cut flags in the log are those noted 2 ... reach ms before the counting ms (the 1 ms just before\n"
+           "   is left out: a cut there can follow the trip), at every phase of the roll-over (%d cases); T1's window is unchanged\n", cases);
+}
+static void d_fields(void)
+{
+    diag_reset_reason = FOC_ACT_START_POR;
+    world(240, 0);
+    foc_act.state = 2; foc_act.delta_q8_8 = -728;      // (as the 200 Hz pass before left them)
+    phase_trip.count = foc_cut_trips_seen = 0;
+    ui32_ms_counter = 70000u - 1u;
+    for (uint32_t m = 0; m < 600; m++) {
+        // the target falls by one step every 10 ms; the trip in the last ms
+        ui8_controller_adc_battery_current_target = (uint8_t) (120u - m / 10u);
+        ui32_ms_counter++;
+        if (m == 599u) {
+            phase_trip.count++;
+            phase_trip.last[0] = 300u | (250u << 10) | (77u << 18) | (1u << 26);
+            phase_trip.last[1] = 100u | ((uint32_t) (-300 & 0x3FF) << 10) | (1u << 30);
+            i32_pll_velocity_filt_q8_8X1024 = 280 * LEAD_TRIM_VEL_PER_ERPS;
+            ui16_adc_throttle = 600u; ui8_pedal_cadence_RPM_previous = 0;
+        }
+        foc_rec_tick();
+    }
+    const trip_log_entry_t *e = last_entry();
+    uint32_t ms = e->ms_lo | ((uint32_t) e->ms_hi << 16);
+    // the counting ms is 70599; the boundaries before it: 70528 (the last) and 70400 (the one before): m = 401
+    CHECK(trip_log.count == 1u && ms == 70599u && (e->erps_flags & 0x3FFu) == 280u && e->duty == 250u && e->batt == 77u
+          && e->target == 120u - 599u / 10u && e->target_before == 120u - 401u / 10u && e->throttle == 150u
+          && (e->erps_flags & TRIP_LOG_F_RELEASE) && (e->erps_flags & TRIP_LOG_F_RAIL) && !(e->erps_flags & TRIP_LOG_F_PEDALS)
+          && ((e->erps_flags >> TRIP_LOG_STATE_SHIFT) & 3u) == 2u && e->angle_qd == -16 && e->peak_x8 == 150u,
+          "D: fields: count %u ms %u erps %u duty %u batt %u target %u before %u throttle %u flags %04X angle %d peak %u", trip_log.count,
+          (unsigned) ms, e->erps_flags & 0x3FFu, e->duty, e->batt, e->target, e->target_before, e->throttle, e->erps_flags, e->angle_qd, e->peak_x8);
+    printf("   one trip at 70.599 s: the hall speed 300 / PLL 280 -> 280; duty, reading, release and rail from phase_trip.last; the target at\n"
+           "   the trip (61) and at the boundary before the last (70.400 s: 80); throttle 600 >> 2 = 150; state ACT, -4.00 deg; peak 1200\n");
+}
+static void part_d(void)
+{
+    in_child(d_window);
+    in_child(d_fields);
+}
+
 int main(void)
 {
     in_child(part_a);
     part_b();
     part_c();
+    part_d();
     if (fails) { printf("glue_test: %d FAILED\n", fails); return 1; }
     printf("glue_test: ALL OK\n");
     return 0;

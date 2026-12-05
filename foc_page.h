@@ -73,7 +73,8 @@ typedef struct {
                                 //      0 in pages of builds 149, 153) ...
     uint8_t  mech_max;          // 218: ... and the largest number of them inside 5 s (3 = the hunting latch; builds 157 / 161: 4)
     uint8_t  start;             // 219: (M18d; 0 in pages of earlier builds) how this power-on began: FOC_ACT_START_* - 1 armed by
-                                //      default, 2 off: the brake was held at the start, 3 the mode byte was written over the link since
+                                //      default, 2 off: the brake was held at the start, 4 off: a reset other than a power-on (from
+                                //      builds 185 / 189), 3 the mode byte was written over the link since
     // ---- M19b (builds 177 / 181; 0 in pages of earlier builds): the trips as the regulator saw them (foc_act.h)
     uint8_t  trips_counted;     // 220: trips counted toward the session latch by rule T1 (not of the release class: |angle| >= 2 deg; of
                                 //      the release class after a fast cut: angle >= +2 deg - such a trip is in both counts)
@@ -89,7 +90,13 @@ typedef struct {
     uint32_t ceil_deficit;      // 236: sum of (target - reading) over the three: the mean deficit = ceil_deficit / (their sum), steps
     uint32_t top_target_cut;    // 240: passes with duty step 250 or above and the target itself above 0 but under the battery limit by more
                                 //      than 4 steps (cut by the speed taper, a watt limit, the assist level, ...)
-    uint8_t  reserved[10];      // 244
+    // ---- M21 (builds 201 / 205; torque axis stage T0-min, ebike-docs research/foc/torque-axis-design-2026-12-05):
+    //      the size of the corrected-frame mean current vector, a2 = id^2 + iq^2 (raw count x 8 units, so 8 x counts),
+    //      over passes with the drive on, a fresh 64-cycle mean and a speed under FOC_PAGE_AMP_ERPS. Record only.
+    uint16_t amp_over[3];       // 244: such passes with a2 >= FOC_PAGE_AMP_1/2/3 squared (800 / 900 / 1000 counts); each stops at 65535
+    uint16_t amp2_max;          // 250: the largest a2 >> 16 (amplitude in counts = sqrt(amp2_max x 65536) / 8)
+    uint8_t  amp_max_erps;      // 252: ... where it was first reached: speed / 2 (erps; stops at 255)
+    uint8_t  amp_max_duty;      // 253: ... and the duty step
     uint16_t crc;               // 254
 } foc_page_t;
 typedef char foc_page_size_check[(sizeof(foc_page_t) == FOC_PAGE_BYTES) ? 1 : -1];
@@ -112,10 +119,18 @@ typedef struct {
     uint8_t  batt_max;          // the battery limit in force (ui8_adc_battery_current_max), steps
     int16_t  trim_corr;         // the lead trim's correction (lead_corr_q8_8), 65536 = 360 deg
     uint8_t  trips_counted, trips_release, trip_cut_last, trip_cut_or;     // foc_act's (reg images, foc_act.h)
+    // M21
+    uint8_t  enabled;           // the drive is on (ui8_motor_enabled)
+    uint8_t  fresh;             // id / iq are a new 64-cycle mean this pass
 } foc_page_in_t;
 #define FOC_PAGE_CEIL_DUTY      250u    // FW_DUTY_TARGET (systick.c checks they agree)
 #define FOC_PAGE_CEIL_MARGIN    4u      // FW_ENABLE_CURRENT_MARGIN_ADC (the same)
 #define FOC_PAGE_NEG_Q8_8       (-182)  // -1 deg
+// M21: the amplitude gate and levels (id / iq in raw count x 8)
+#define FOC_PAGE_AMP_ERPS       230u    // only passes under this speed
+#define FOC_PAGE_AMP_1          (800 * 8)
+#define FOC_PAGE_AMP_2          (900 * 8)
+#define FOC_PAGE_AMP_3          (1000 * 8)
 
 // one 200 Hz pass, after the regulator's own
 void foc_page_pass(foc_page_t *p, foc_page_prev_t *prev, const foc_act_t *a, const foc_page_in_t *in);

@@ -66,3 +66,12 @@ regp_expected_169.txt
 regp_expected_153.txt
 decoded_regp_169.txt
 decoded_regp_153.txt
+decoded_trip.txt
+decoded_trip_ram.txt
+decoded_trip0.txt
+decoded_trip_nb.txt
+decoded_trip0_nb.txt
+rel/
+rel_test
+store_test_rel
+glue_rel_test

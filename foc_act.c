@@ -24,13 +24,16 @@ static int32_t iabs(int32_t v)
 static uint32_t set8(const volatile uint8_t *p) { return *p; }
 static uint32_t set16(const volatile uint16_t *p) { return *p; }
 
-// this reversal and those before it inside the last FOC_ACT_HUNT_PASSES: 1 ... 4. gap[0]: passes since the reversal
-// before; the ring moves on. THE LIMITS ARE THE DEPTHS OF THESE TWO FUNCTIONS (4 here, 3 in cycle_count): the
-// constants name them and are checked against them (M19f, review B4); a change of either is a change of the code below
 // M19f (review B2): the bounds are now derived from their degrees; the values are those of builds 167 ... 181
 typedef char foc_act_hard_check[(FOC_ACT_RIDE ? ((FOC_ACT_HARD_LO_Q8_8 == -1638) && (FOC_ACT_HARD_HI_Q8_8 == 1638))
                                               : ((FOC_ACT_HARD_LO_Q8_8 == -2184) && (FOC_ACT_HARD_HI_Q8_8 == 1820))) ? 1 : -1];
+// M19f (review B4): the limits 4 (hunt_max) and 3 (the cycle) are the NESTING DEPTHS of hunt_count and cycle_count below,
+// not the constants. FOC_ACT_HUNT_TURNS only names the 4 (nothing reads it); FOC_ACT_CYCLE_TURNS is the latch's count.
+// This check pins both to the depths as written: a change of either constant needs a change of the function's code.
 typedef char foc_act_turns_check[((FOC_ACT_HUNT_TURNS == 4u) && (FOC_ACT_CYCLE_TURNS == 3u)) ? 1 : -1];
+
+// this reversal and those before it inside the last FOC_ACT_HUNT_PASSES: 1 ... 4. gap[0]: passes since the reversal
+// before; the ring moves on
 static uint32_t hunt_count(uint16_t *gap)
 {
     uint32_t n = 1, sum = gap[0];

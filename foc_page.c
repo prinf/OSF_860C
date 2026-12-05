@@ -38,7 +38,7 @@ void foc_page_pass(foc_page_t *p, foc_page_prev_t *prev, const foc_act_t *a, con
         if ((in->speed_band < FOC_PAGE_SPEED_BANDS) && (in->batt_band < FOC_PAGE_BATT_BANDS)) {
             foc_page_cell_t *c = &p->cell[in->speed_band][in->batt_band];
             c->n++;                         // (cannot wrap: 2^32 passes are 248 days)
-            c->angle_sum += delta;          // (at most 1638 per pass at the +-9 deg bound: wraps after ~1.31 M passes, ~109 min
+            c->angle_sum += delta;          // (at most 1638 per pass at the +-9 deg bound: overflows (signed) after ~1.31 M passes, ~109 min
                                             //  acting in one cell in one power-on)
         }
     }
@@ -74,6 +74,20 @@ void foc_page_pass(foc_page_t *p, foc_page_prev_t *prev, const foc_act_t *a, con
         p->latch_id = in->id;
         p->latch_iq = in->iq;
         p->latch_angle = (int16_t) delta;
+    }
+    // M21: the mean current vector's size (record only; no regulator input)
+    if (in->enabled && in->fresh && (in->erps < FOC_PAGE_AMP_ERPS)) {
+        int32_t d = in->id, q = in->iq;
+        uint32_t a2 = (uint32_t) (d * d) + (uint32_t) (q * q);     // (each square at most 2^30: no overflow)
+        if (a2 >= (uint32_t) FOC_PAGE_AMP_1 * FOC_PAGE_AMP_1) inc16(&p->amp_over[0]);
+        if (a2 >= (uint32_t) FOC_PAGE_AMP_2 * FOC_PAGE_AMP_2) inc16(&p->amp_over[1]);
+        if (a2 >= (uint32_t) FOC_PAGE_AMP_3 * FOC_PAGE_AMP_3) inc16(&p->amp_over[2]);
+        uint32_t m = a2 >> 16;
+        if (m > p->amp2_max) {
+            p->amp2_max = (uint16_t) m;                                 // (a2 <= 2^31: m <= 2^15; the firmware's means are clamped to +-32767)
+            p->amp_max_erps = (uint8_t) (in->erps / 2u);                // (erps < 230: under 115)
+            p->amp_max_duty = in->duty;
+        }
     }
     prev->state = (uint8_t) state;
     prev->abort = a->abort;

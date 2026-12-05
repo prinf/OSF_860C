@@ -74,7 +74,9 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #else
     " wheel_speed=sensor"
 #endif
-#if DIAG_REG_VARIANT && DIAG_REG_EDGE
+#if FOC_REL_ON
+    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg; off after a brake-held start: trim mode 1)";
+#elif DIAG_REG_VARIANT && DIAG_REG_EDGE
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; SPEED-EDGE 4.7erps/V, no hold; T1; latch->trim mode 1)";
 #elif DIAG_REG_VARIANT
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)";
@@ -252,6 +254,11 @@ extern foc_act_t foc_act;           // systick.c
 foc_page_t diag_regp;               // the Id regulator's ride page (foc_page.h); saved after the extension page
 static foc_page_prev_t diag_regp_prev;
 typedef char diag_regp_magic_check[(DIAG_REGP_MAGIC == FOC_PAGE_MAGIC) && (DIAG_REGP_CRC_OFFSET == FOC_PAGE_CRC_OFFSET) ? 1 : -1];
+#include "trip_log.h"               // M19g: the trip log (trip_log_t trip_log: systick.c), saved after the regulator's page
+#include <stddef.h>
+typedef char diag_trip_check[(DIAG_TRIP_MAGIC == TRIP_LOG_MAGIC) && (DIAG_TRIP_CRC_OFFSET == TRIP_LOG_CRC_OFFSET)
+                             && (DIAG_TRIP_CRC_OFFSET == offsetof(trip_log_t, crc)) && (DIAG_TRIP_COUNT_OFFSET == offsetof(trip_log_t, count))
+                             && (DIAG_TRIP_BLOCKS * 16u == TRIP_LOG_BYTES) ? 1 : -1];
 #endif
 extern int32_t fw_lead_offset_q8_8; // systick.c: the field-weakening offset of the lead
 extern volatile uint16_t ui16_adc_voltage;
@@ -299,6 +306,8 @@ void diag_ride_tick(uint8_t fresh, uint8_t flags)
         pi.trips_release = foc_act.trips_release;
         pi.trip_cut_last = foc_act.trip_cut_last;
         pi.trip_cut_or = foc_act.trip_cut_or;
+        pi.enabled = in.enabled;
+        pi.fresh = in.fresh;
         foc_page_pass(&diag_regp, &diag_regp_prev, &foc_act, &pi);
     }
 #endif
@@ -443,7 +452,7 @@ static uint16_t diag_stack_free(void)
 // =====================================================================================
 bool diag_flash_page(uint32_t addr, const uint32_t *src)
 {
-    if ((addr < DIAG_FLASH_START) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES)) || (addr & (DIAG_PAGE_BYTES - 1u))) {
+    if ((addr < DIAG_WRITE_LOW) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES)) || (addr & (DIAG_PAGE_BYTES - 1u))) {
         return false;
     }
     XMC_FLASH_ClearStatus();
@@ -461,6 +470,38 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
     __set_PRIMASK(primask);
     return r == (int32_t) NVM_PASS;
 }
+
+#if DIAG_REG_VARIANT
+// M19g: the trip page (diag_store.h). Programs `blocks` 16-byte blocks of a page the pass before erased, each with the
+// ROM's NvmProgVerifyBlock (as the page routines, the code that waits for the NVM runs from ROM, not from the flash
+// being programmed; critique M19g major 1): one flash operation, much shorter than a page (no erase) [est: not timed on
+// the controller - blocks_max records it]. The same watchdog service and interrupt mask as diag_flash_page.
+bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks)
+{
+    if ((addr < DIAG_WRITE_LOW) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES))
+#if FOC_REL_ON
+        // reg-rel (M22): also the trip page's 9th block at page +128 - block-aligned, and all inside one page
+        || (addr & 15u) || (blocks == 0u) || (((addr & (DIAG_PAGE_BYTES - 1u)) + blocks * 16u) > DIAG_PAGE_BYTES)) {
+#else
+        || (addr & (DIAG_PAGE_BYTES - 1u)) || (blocks == 0u) || (blocks > (DIAG_PAGE_BYTES / 16u))) {
+#endif
+        return false;
+    }
+    XMC_FLASH_ClearStatus();
+    diag_wdt_service();
+    diag_wdt.after_page = 1;        // the next service closes a gap that holds these blocks (gap_page_max)
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    int32_t r = (int32_t) NVM_PASS;
+    for (uint32_t b = 0; (b < blocks) && (r == (int32_t) NVM_PASS); b++) {
+        r = XMC1000_NvmProgVerifyBlock(src + 4u * b, (uint32_t *) (addr + 16u * b));
+    }
+    uint32_t t = XMC_WDT_GetCounter();          // since the service above: the write's own time (diag.h; a read only),
+    __set_PRIMASK(primask);                     // taken before the interrupts that waited run
+    if (t > diag_wdt.blocks_max) diag_wdt.blocks_max = (uint16_t) t;
+    return r == (int32_t) NVM_PASS;
+}
+#endif
 
 void diag_flash_read_begin(void)
 {
@@ -486,6 +527,7 @@ void diag_boot(void)
     diag_regp.type = FOC_PAGE_TYPE;
     diag_regp.build_id = DIAG_BUILD_ID;
     diag_sv.regp = (uint32_t *) (void *) &diag_regp;
+    diag_sv.trip = (uint32_t *) (void *) &trip_log;     // M19g (systick.c)
 #endif
     XMC_FLASH_ClearStatus();
 }
