@@ -83,7 +83,7 @@ typedef struct {
     int16_t  r_q8_8;        // 0: the release part of the lead, FOC_REL_MIN ... 0
     volatile uint8_t flags; // 2: FOC_REL_F_*
     uint8_t  hold_passes;   // 3: the hold counter (FOC_REL_HOLD_PASSES), < FOC_REL_HOLD_PASSES after every pass
-    // ---- the record of this power-on (observe only; also saved as the trip page's 9th block, diag_store.c)
+    // ---- the record of this power-on (observe only; also saved at byte 128 of the trip page, copied at the seal: diag_store.c, M25)
     int16_t  r_min;         // 4: the deepest r
     uint16_t passes;        // 6: passes with r < 0 (stops at 65535)
     uint8_t  events;        // 8: times r went below -1 deg (stops at 255)
@@ -138,7 +138,7 @@ static inline uint32_t foc_rel_cap_step(uint32_t duty, uint32_t step, uint32_t f
     return step;
 }
 
-extern foc_rel_t foc_rel;       // systick.c (reg-rel): 4-aligned - its first 16 bytes are the trip page's 9th block (ROM block write)
+extern foc_rel_t foc_rel;       // systick.c (reg-rel); copied into the trip page's RAM image at the seal (M25)
 #ifndef FOC_REL_DECL_ONLY
 // ---- the rule. Defined here (static), not in a .c file: included only by systick.c in the reg-rel image and by the
 // host test, so that the other images do not even link an empty object (that alone reorders the linker's veneers

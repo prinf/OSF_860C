@@ -170,8 +170,29 @@ static uint8_t ui8_throttle_virtual = 0;
 static uint8_t ui8_throttle_legal = 0;
 static uint8_t ui8_throttle_feature_enabled = 0;
 // added by mstrens to allow to change the limit with the display
+#if TQ_LIM_ON
+// M28 (reg-rel): the lever's settings are read by the torque throttle's mapping (systick.c, tq_lim.h, mode 3); read only there
+uint8_t ui8_throttle_min = ADC_THROTTLE_MIN_VALUE ;
+uint8_t ui8_throttle_max = ADC_THROTTLE_MAX_VALUE ;
+#else
 static uint8_t ui8_throttle_min = ADC_THROTTLE_MIN_VALUE ;
 static uint8_t ui8_throttle_max = ADC_THROTTLE_MAX_VALUE ;
+#endif
+#if TQ_LIM_ON
+// M28 (reg-rel): bit 0 = the ADC lever set the battery target in the last 25 ms cycle (the torque throttle, mode 3, is in
+// force only then: tq_lim.h); bit 1 = the cycle's working copy, set by apply_throttle(). Bit 0 changes only in the one
+// store after the optional-ADC dispatch, so the 200 Hz pass (it reads bit 0) never sees a half-made value. Defined in
+// systick.c, in the padding beside the torque law's other bytes (no RAM address moves)
+extern uint8_t tq_lim_thr_cmd;
+// M29: the stall rule (tq_lim.h, tq_stall_tick): its setting (seconds at 900 counts, a byte over the link at 0x20003E5A)
+// and its state are defined in systick.c; the setting is written at power-on by tq_lim_boot and read with its bounds,
+// so no byte is "off"
+#define TQ_LIM_DECL_ONLY
+#include "tq_lim.h"
+#include "lead_trim.h"
+extern uint8_t tq_lim_stall;
+extern tq_stall_t z_tq_stall;
+#endif
 
 // cruise control
 static uint8_t ui8_cruise_PID_initialize = 1;
@@ -219,8 +240,20 @@ static uint8_t ui8_chain_lube_iq_stop_x5 = 0;            // no-load |Iq| x5 + al
 static uint8_t ui8_startup_boost_enabled = 0;
 static uint8_t ui8_startup_boost_at_zero = 0;
 static uint8_t ui8_startup_boost_flag = 0;
-static uint16_t ui16_startup_boost_factor_array[120];
+// M23 item 1 (2026-12-06): the 120-entry factor table (240 bytes of RAM) is computed on demand from its first value and
+// the step, with the recurrence the config frame used to fill it; the same value for every index, start value and step
+// (tools/diag/boost_test.c, exhaustive). Before the first config frame the start value is 0, as the table was.
+static uint16_t ui16_startup_boost_factor_0 = 0;
 static uint8_t ui8_startup_boost_cadence_step = 0;
+#define STARTUP_BOOST_FACTORS 120u      // the table's length: index 0 ... 119
+static uint16_t startup_boost_factor(uint8_t ui8_index)
+{
+	uint32_t ui32_f = ui16_startup_boost_factor_0;
+	for (uint8_t ui8_i = 1; ui8_i <= ui8_index; ui8_i++) {
+		ui32_f = ((ui32_f << 8) - (ui32_f * (uint32_t) ui8_startup_boost_cadence_step)) >> 8;
+	}
+	return (uint16_t) ui32_f;
+}
 #endif
 
 // smooth start
@@ -561,6 +594,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	// run at all (virtual throttle released, function switched) the latch must
 	// not hold a stale nonzero forever (2026-08-26 throttle-disable fix)
 	ui8_throttle_assist_latched = 0;
+#if TQ_LIM_ON
+	tq_lim_thr_cmd &= 1u;               // M28: the working copy cleared, bit 0 kept
+#endif
     switch (ui8_optional_ADC_function) {   //  received from display
 		case THROTTLE_CONTROL:    // 2 = throttle
 			apply_throttle();
@@ -573,6 +609,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			if (ui8_throttle_virtual) {apply_throttle();}
 			break;
     }
+#if TQ_LIM_ON
+	tq_lim_thr_cmd = (uint8_t) (tq_lim_thr_cmd >> 1);     // M28: the cycle's result into bit 0, in one store
+#endif
 
     // speed limit :  reduce ui8_adc_battery_current_target progressively (up to 0) when close to speed limit (or exceed)
     apply_speed_limit();
@@ -812,8 +851,8 @@ static void apply_startup_boost(void)
 	// pedal torque delta & startup boost
 	if (ui8_startup_boost_flag) {
 		// cadence is clamped to 120 but the table ends at index 119: index 120 read the next variable
-		uint8_t ui8_boost_index = ui8_min(ui8_pedal_cadence_RPM, (sizeof(ui16_startup_boost_factor_array) / sizeof(ui16_startup_boost_factor_array[0])) - 1U);
-		uint32_t ui32_temp = ((uint32_t)(ui16_adc_pedal_torque_delta * ui16_startup_boost_factor_array[ui8_boost_index])) / 100;
+		uint8_t ui8_boost_index = ui8_min(ui8_pedal_cadence_RPM, STARTUP_BOOST_FACTORS - 1U);
+		uint32_t ui32_temp = ((uint32_t)(ui16_adc_pedal_torque_delta * startup_boost_factor(ui8_boost_index))) / 100;
 		ui16_adc_pedal_torque_delta += (uint16_t) ui32_temp;
 	}
 }
@@ -1705,6 +1744,9 @@ static void apply_throttle(void)
 
 				// set duty cycle target
 				ui8_duty_cycle_target = ui8_pwm_duty_cycle_max;
+#if TQ_LIM_ON
+				if (!ui8_throttle_virtual) tq_lim_thr_cmd |= 2u;  // M28: the ADC lever (not the virtual one) set the target
+#endif
 			}
 		}
 		ui8_adc_throttle_assist = 0;
@@ -2623,6 +2665,23 @@ static void check_system(void)
 		// current is below the threshold and/or motor ERPS is above the threshold so reset the counter
 		ui8_motor_blocked_counter = 0;
 	}
+#if TQ_LIM_ON
+	// M29 (reg-rel; the hub's ruling S1 of 2026-12-06): the stall rule, I^2 x t on the current's amplitude while the speed
+	// reads 0 (ui16_motor_speed_erps under the threshold above = under 20 erps or before the 10th hall edge), its own
+	// state; E04 set by it is cleared after 3 s with the command released (the app's battery target 0) and the motor off.
+	// NOT in the testing mode (review m29b m1): there the target is forced to 0 by any error bit, so it would read as
+	// released and the motor would restart hands-off every ~6 s at a held wheel - in the testing mode E04 stays until
+	// power-off, as before M29. (Calibration needs no exception: its target is the maximum in every cycle, never 0.)
+	// The battery rule above is today's, unchanged (tq_lim.h: tq_stall_tick)
+	{
+		uint32_t r = tq_stall_tick(&z_tq_stall, ui8_m_system_state & ERROR_MOTOR_BLOCKED,
+				ui16_motor_speed_erps < MOTOR_BLOCKED_ERPS_THRESHOLD, lead_trim_obs.id_corr, lead_trim_obs.iq_corr,
+				tq_lim_stall, (ui8_adc_battery_current_target == 0u) && (ui8_test_mode_flag == NORMAL_RUNNING_MODE),
+				!ui8_motor_enabled);
+		if (r == TQ_STALL_SET) ui8_m_system_state |= ERROR_MOTOR_BLOCKED;
+		else if (r == TQ_STALL_CLEAR) ui8_m_system_state &= (uint8_t) ~ERROR_MOTOR_BLOCKED;
+	}
+#endif
 	
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // E05 ERROR_THROTTLE
@@ -3291,16 +3350,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		*/
 		// startup boost
 #if !DIAG_STAND_LEAN
-		ui16_startup_boost_factor_array[0] = (uint16_t) ui8_rx_buffer[10] << 1;
+		// the table's start value and step (M23 item 1: the rest is computed on demand, startup_boost_factor())
+		ui16_startup_boost_factor_0 = (uint16_t) ui8_rx_buffer[10] << 1;
 		ui8_startup_boost_cadence_step = ui8_rx_buffer[11];
-
-		for (ui8_i = 1; ui8_i < 120; ui8_i++) {
-			//ui16_temp = (ui16_startup_boost_factor_array[ui8_i - 1] * (uint16_t)ui8_startup_boost_cadence_step) >> 8;
-			//ui16_startup_boost_factor_array[ui8_i] = ui16_startup_boost_factor_array[ui8_i - 1] - ui16_temp;	
-			uint32_t ui32_temp = (((uint32_t) ui16_startup_boost_factor_array[ui8_i - 1]) << 8)
-				- ((uint32_t)(ui16_startup_boost_factor_array[ui8_i - 1]) * (uint32_t)ui8_startup_boost_cadence_step);
-			ui16_startup_boost_factor_array[ui8_i] = ui32_temp >> 8;
-		}
 #endif
 
 		// motor over temperature min value limit and throttle min
@@ -3611,5 +3663,14 @@ void ebike_app_init(void)
 uint8_t diag_standstill(void)
 {
 	return (ui8_motor_enabled == 0u) && (ui16_motor_speed_erps == 0u) && (ui16_wheel_speed_x10 == 0u);
+}
+#endif
+
+#if TQ_LIM_ON
+// M26 (reg-rel): the riding mode for the torque law's gate (systick.c, tq_lim.h: in force in riding modes 1 ... 5 only).
+// Read only; the variable stays static here.
+uint8_t ebike_app_riding_mode(void)
+{
+	return ui8_riding_mode;
 }
 #endif

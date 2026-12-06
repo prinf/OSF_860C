@@ -379,13 +379,19 @@ void foc_shadow_tick(void)
     in.iq_mean = lead_trim_obs.iq_corr;
     in.reserved = 0;
     foc_shadow_sample(&in, diag_svm_table, &out);
+#if FOC_SHADOW_FULL
     foc_shadow_window_add(s, &in, &out);
+#else
+    s->samples++;                       // M29 item 1: no window in reg-rel (diag.h); the count as before
+#endif
     uint32_t erps = ui16_motor_speed_erps;
     if (ui8_motor_enabled && (erps >= DIAG_RIDE_ERPS_0)) {
+#if FOC_SHADOW_FULL
         uint8_t sb = diag_ride_speed_band(erps), bb = diag_ride_batt_band(ui8_adc_battery_current_filtered);
         if (foc_shadow_cell_add(&diag_ride.shadow[sb][bb], &out)) {
             diag_ride.shadow_full |= (uint16_t) (1u << (3u * sb + bb));     // the cell is at its end (foc_shadow.h)
         }
+#endif
         diag_ext_add(&diag_ext, erps, ui8_adc_battery_current_filtered, in.duty, &out, (uint32_t) fw_lead_offset_q8_8);
 #if DIAG_FOC_REC
         {   // the regulator's record (foc_rec.h; stand variant only): the same sample into its cell
@@ -471,37 +477,6 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
     return r == (int32_t) NVM_PASS;
 }
 
-#if DIAG_REG_VARIANT
-// M19g: the trip page (diag_store.h). Programs `blocks` 16-byte blocks of a page the pass before erased, each with the
-// ROM's NvmProgVerifyBlock (as the page routines, the code that waits for the NVM runs from ROM, not from the flash
-// being programmed; critique M19g major 1): one flash operation, much shorter than a page (no erase) [est: not timed on
-// the controller - blocks_max records it]. The same watchdog service and interrupt mask as diag_flash_page.
-bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks)
-{
-    if ((addr < DIAG_WRITE_LOW) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES))
-#if FOC_REL_ON
-        // reg-rel (M22): also the trip page's 9th block at page +128 - block-aligned, and all inside one page
-        || (addr & 15u) || (blocks == 0u) || (((addr & (DIAG_PAGE_BYTES - 1u)) + blocks * 16u) > DIAG_PAGE_BYTES)) {
-#else
-        || (addr & (DIAG_PAGE_BYTES - 1u)) || (blocks == 0u) || (blocks > (DIAG_PAGE_BYTES / 16u))) {
-#endif
-        return false;
-    }
-    XMC_FLASH_ClearStatus();
-    diag_wdt_service();
-    diag_wdt.after_page = 1;        // the next service closes a gap that holds these blocks (gap_page_max)
-    uint32_t primask = __get_PRIMASK();
-    __disable_irq();
-    int32_t r = (int32_t) NVM_PASS;
-    for (uint32_t b = 0; (b < blocks) && (r == (int32_t) NVM_PASS); b++) {
-        r = XMC1000_NvmProgVerifyBlock(src + 4u * b, (uint32_t *) (addr + 16u * b));
-    }
-    uint32_t t = XMC_WDT_GetCounter();          // since the service above: the write's own time (diag.h; a read only),
-    __set_PRIMASK(primask);                     // taken before the interrupts that waited run
-    if (t > diag_wdt.blocks_max) diag_wdt.blocks_max = (uint16_t) t;
-    return r == (int32_t) NVM_PASS;
-}
-#endif
 
 void diag_flash_read_begin(void)
 {
@@ -527,7 +502,12 @@ void diag_boot(void)
     diag_regp.type = FOC_PAGE_TYPE;
     diag_regp.build_id = DIAG_BUILD_ID;
     diag_sv.regp = (uint32_t *) (void *) &diag_regp;
-    diag_sv.trip = (uint32_t *) (void *) &trip_log;     // M19g (systick.c)
+    // M19g's trip page, written whole with the ROM's page routine since M25 (diag_store.h): the page image in RAM is the
+    // trip log and the 128 bytes after it (systick.c trip_page_ram). diag_wdt.rom_block is no longer set (reads 0)
+    diag_sv.trip = trip_page_ram.w;
+#endif
+#if TQ_LIM_ON
+    tq_lim_boot();                      // M26: the torque law's start values (systick.c; off, level 900, gain 21)
 #endif
     XMC_FLASH_ClearStatus();
 }
@@ -633,7 +613,11 @@ static void diag_ride_seal(void)
     r->shadow_samples = foc_shadow.samples;
     r->shadow_skipped = foc_shadow.skipped;
     r->shadow_enable = foc_shadow.enable;
+#if FOC_SHADOW_FULL
     r->shadow_format = FOC_SH_CELL_FORMAT;
+#else
+    r->shadow_format = FOC_SH_FORMAT_NONE;  // M29 item 1: the cells are not in this build (diag.h)
+#endif
     r->wdt_gap_max = diag_wdt.gap_max;
     r->wdt_gap_page_max = diag_wdt.gap_page_max;
     // phase-current trips (phase_trip.h). The 1 kHz tick can cut in between the words of one

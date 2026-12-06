@@ -24,6 +24,7 @@ region_sum.bin
 summary_expected.txt
 decoded_summary.txt
 decoded_summary_zero.txt
+decoded_summary_noshadow.txt
 store_test
 region_store.bin
 decoded_store.txt
@@ -75,3 +76,8 @@ rel/
 rel_test
 store_test_rel
 glue_rel_test
+rom_guard.ok
+boost_test
+tq_test
+glue_rel_off
+glue_rel_off.trace

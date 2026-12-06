@@ -359,7 +359,12 @@ LOW_BASE = 0x1000BC00
 REGP_STATE = ["idle", "dry", "ACT", "OUT"]
 
 
-def decode_trip(tb, title, ram=False):
+TQ_M28_BUILD = 257             # reg-rel 257 on: the record's bytes 28-31 / 39 / 42-43 are the lever's (tq_lim.h, M28); the
+                                # page says so itself (byte 190 = 0x28 in its checksum); --build only for a RAM read
+BUILD = None
+
+
+def decode_trip(tb, title, ram=False, build=None):
     """one trip log (trip_log_t). Returns True when it checks (a RAM read: always, shown as it is)."""
     print("=" * 72)
     print(title)
@@ -368,6 +373,24 @@ def decode_trip(tb, title, ram=False):
     # M22 (reg-rel, build 209 on): a 9th block at +128 (foc_rel.h), its record (+132 ... +139) in the checksum, continued
     rel = (not ram and not valid and len(tb) >= 144 and magic == TRIP_MAGIC
            and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:140])) == crc)
+    # M26 (reg-rel, build 233 on): the torque law's record (+140 ... +175, tq_lim.h) follows; the checksum continues over both
+    tq = (not ram and not valid and not rel and len(tb) >= 176 and magic == TRIP_MAGIC
+          and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:176])) == crc)
+    # M27 (reg-rel, build 245 on): the record is 50 bytes (+140 ... +189)
+    tq2 = (not ram and not valid and not rel and not tq and len(tb) >= 190 and magic == TRIP_MAGIC
+           and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:190])) == crc)
+    # M28 (reg-rel, build 257 on): the same 50 bytes in M28's form (some given to the lever), page byte 190 = 0x28 (the form)
+    # in the checksum (+132 ... +190)
+    tq3 = (not ram and not valid and not rel and not tq and not tq2 and len(tb) >= 191 and magic == TRIP_MAGIC and tb[190] == 0x28
+           and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:191])) == crc)
+    # M29 (reg-rel, build 269 on): form 0x29 - byte +31 of the record is mode 2's start value; the graded phase-estimate
+    # ramp-down's record (DRY) at +191 ... +199; the checksum over +132 ... +199
+    tq4 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and len(tb) >= 200 and magic == TRIP_MAGIC
+           and tb[190] == 0x29 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:200])) == crc)
+    tq3 = tq3 or tq4
+    tq2 = tq2 or tq3
+    tq = tq or tq2
+    rel = rel or tq
     valid = valid or rel
     if ram:
         print("  trip_valid: a RAM read (magic number, session and checksum are those of the last save, or 0) - shown as it is")
@@ -391,6 +414,10 @@ def decode_trip(tb, title, ram=False):
         print("       TARGET %d at the trip, %d 129-256 ms before (%s); THROTTLE reading %d (8 bits: compare with the throttle min); pedals %s"
               % (target, t_before, "dropped" if target < t_before else "rose" if target > t_before else "unchanged", throttle,
                  "TURNING" if ef & (1 << 12) else "still"))
+        if target == 0 and t_before != 0:
+            # (review of M19g + M21, minor: in about 1 trip in 25 the app cycle zeroes the target between the trip and the
+            # millisecond that counts it - the byte then reads 0 although the target was not 0)
+            print("       target 0 (unknown unless the cut flags show the battery target: the app cycle may have zeroed it after the trip)")
         print("       regulator %s at %+.2f deg; largest phase value %d counts%s; cut flags 2-256 ms before it: %s"
               % (REGP_STATE[(ef >> 13) & 3], aqd / 4.0, peak * 8, " or more" if peak == 255 else "", cut_words(cut)))
     if rel:
@@ -401,7 +428,99 @@ def decode_trip(tb, title, ram=False):
               % (r_min * 360.0 / 65536, passes * PASS_S, events, g_min))
         print("       and %d times by the 1 s limit; %d events left the zone (under 250 erps) with the lead still down%s"
               % (g_time, left, "; R OFF FOR THIS POWER-ON (brake-held or restart start)" if flags & 0x40 else ""))
+    if tq:
+        # the form: by the page's form byte when it checks; a RAM read (no checksum) by --build or the record's build
+        b = build if build is not None else BUILD
+        m28 = True if tq3 else (False if not ram else (None if (b is None or not tq2) else (b >= TQ_M28_BUILD)))
+        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29):
+            m28 = True
+        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] == 0x29)
+        decode_tq(tb, 140, tq2, m28, m29)
+        if m29:
+            decode_grade(tb, 191)
     return valid or ram
+
+
+TQ_OVER = (500, 700, 900)
+
+
+
+
+def decode_grade(b, off):
+    """M29 item 6: the graded phase-estimate ramp-down's record (tq_lim.h tq_grade_t bytes 0 ... 8, DRY)."""
+    ms_over, over_max, step_max, gain = struct.unpack_from("<IHHB", b, off)
+    print("  tq_grade_ms_over = %d\n  tq_grade_over_max = %d\n  tq_grade_step_max = %d\n  tq_grade_gain = %d"
+          % (ms_over, over_max, step_max, gain))
+    if not ms_over:
+        print("    -> GRADED PHASE-ESTIMATE RAMP-DOWN (DRY, build 269 on): the estimate never over its limit in a ramp-down"
+              " at 50 erps or more")
+        return
+    print("    -> GRADED PHASE-ESTIMATE RAMP-DOWN (DRY, build 269 on - it records, it does not act): %.3f s in the ramp-down at"
+          " 50 erps or more with the phase estimate over its limit; largest overage %d estimate steps" % (ms_over / 1000.0, over_max))
+    print("       largest step it would have taken %d / 65536 duty a ms (today's step 66 at the throttle's still wheel, 540 at"
+          " most); gain %d at the save (read as %d)" % (step_max, gain, min(gain, 16)))
+
+
+def decode_tq(b, off, m27=False, m28=False, m29=False):
+    """the torque law's record (tq_lim.h: tq_lim_t bytes 12 ... 47, 36 bytes, M26; from M27 bytes 12 ... 61, 50 bytes; from
+    M28 (build 257) the same 50 bytes with over[1] / q_max_duty / edge_out given to the lever: m28 None = the build is not
+    known, both readings are printed). q values are raw (count x 8)."""
+    (in_force, bind, down, o0, o1, o2, q_max, q_erps, q_duty, stale, edge_out, trips_bind, trips_in,
+     level_used) = struct.unpack_from("<IIIIIIHBBHHBBH", b, off)
+    if m28 is None:
+        print("  (the build that wrote this page is not known - no record of its session, no --build: bytes +16 ... +19, +27,"
+              " +30, +31 of the record are read below as 245's; from build %d on they are the lever's:)" % TQ_M28_BUILD)
+    if m28 or m28 is None:
+        thr_on, thr_dem = struct.unpack_from("<HH", b, off + 16)
+        thr_rise, thr_half, thr_start = b[off + 27], b[off + 30], b[off + 31]
+        px = "(if %d+) " % TQ_M28_BUILD if m28 is None else ""
+        for name, v in (("on", thr_on), ("dem", thr_dem), ("rise", thr_rise), ("half", thr_half)) + (() if m29 else (("start", thr_start),)):
+            print("  %stq_thr_%s = %d" % (px, name, v))
+        if m29:
+            print("  tq_start2 = %d" % thr_start)
+        print("    -> TORQUE THROTTLE (mode 3, build %d on): %.1f s with the lever in command; its demand at the save %.0f %%;"
+              " curve %.1f %% at half lever, rise %d / 256 a pass, %s"
+              % (TQ_M28_BUILD, thr_on * PASS_S, thr_dem * 100.0 / 256, thr_half * 100.0 / 256, thr_rise,
+                 ("mode 2's start value %d (build 269 on; read as at most 30, 0 = none)" % thr_start) if m29 else ("start value %d" % thr_start)))
+    if m28:
+        print("  tq_in_force = %d\n  tq_bind = %d\n  tq_down = %d\n  tq_over = %d - %d\n  tq_q_max = %d\n  tq_q_max_erps = %d\n"
+              "  tq_stale = %d\n  tq_trips_bind = %d\n  tq_trips_in = %d\n  tq_level_used = %d"
+              % (in_force, bind, down, o0, o2, q_max, q_erps, stale, trips_bind, trips_in, level_used))
+    else:
+        print("  tq_in_force = %d\n  tq_bind = %d\n  tq_down = %d\n  tq_over = %d %d %d\n  tq_q_max = %d\n  tq_q_max_erps = %d\n"
+              "  tq_q_max_duty = %d\n  tq_stale = %d\n  tq_edge_out = %d\n  tq_trips_bind = %d\n  tq_trips_in = %d\n  tq_level_used = %d"
+              % (in_force, bind, down, o0, o1, o2, q_max, q_erps, q_duty, stale, edge_out, trips_bind, trips_in, level_used))
+    if m27:
+        acted, ff_taken, ff_passes, fall_max, path, ff_k, ff_max = struct.unpack_from("<IIHBBBB", b, off + 36)
+        print("  tq_acted = %d\n  tq_ff_taken = %d\n  tq_ff_passes = %d\n  tq_fall_max = %d\n  tq_path = %d\n  tq_ff_k = %d\n  tq_ff_max = %d"
+              % (acted, ff_taken, ff_passes, fall_max, path, ff_k, ff_max))
+        print("    -> TORQUE LAW ACTED (mode 2) %.3f s: it set the duty's step (ramped down alone, or cut / stopped a ramp-up)"
+              % (acted / 1000.0))
+        print("       path at the save: %s; speed feed-forward took %.1f duty steps in %d passes (k %d = %.2f duty steps per erps,"
+              " at most %.2f a pass, as set at the save)" % ("2 (hook + speed feed-forward)" if path == 2 else "1 (the agreed hook)",
+                                                             ff_taken / 256.0, ff_passes, ff_k, ff_k / 256.0, min(ff_max, 32) / 8.0))
+        print("       largest fall of the filtered speed while it bound: %d erps in 5 ms (%.2f erps / ms; today's ramp-down"
+              " follows about 0.3)" % (fall_max, fall_max / 5.0))
+    if not in_force:
+        print("    -> TORQUE LAW (reg-rel, M26): never in force in this power-on (off, or never below 220 erps with the duty target at its top)")
+        return
+    print("    -> TORQUE LAW (reg-rel; DRY in build 233, acting in mode 2 from build 245): %.1f s in force (under 220 erps, duty target"
+          " at its top, no brake, not in R's zone)" % (in_force * PASS_S))
+    print("       at level %d counts it set or WOULD SET (dry) THE STEP %.1f s (%.0f %% of that time) and would ramp down %.1f s"
+          % (level_used, bind * PASS_S, bind * 100.0 / in_force, down * PASS_S))
+    ov = ((TQ_OVER[0], o0), (TQ_OVER[2], o2)) if m28 else tuple(zip(TQ_OVER, (o0, o1, o2)))
+    print("       time with the current at or above %s counts: %s"
+          % (" / ".join(str(x[0]) for x in ov), " / ".join("%.1f s (%.0f %%)" % (x[1] * PASS_S, x[1] * 100.0 / in_force) for x in ov)))
+    if m28:
+        print("       largest current %d counts (%.1f A at 25 counts per amp, assumed) at %d erps (mode 3: the level in force is the"
+              " scaled one)" % (q_max // 8, q_max / 8.0 / 25.0, q_erps))
+        print("       %d passes without a fresh mean; phase trips: %d in force, %d within 250 ms after a binding pass"
+              % (stale, trips_in, trips_bind))
+        return
+    print("       largest current %d counts (%.1f A at 25 counts per amp, assumed) at %d erps, duty %d (%.0f %%)"
+          % (q_max // 8, q_max / 8.0 / 25.0, q_erps, q_duty, q_duty * 100.0 / 254))
+    print("       %d passes without a fresh mean; %d exits through the 220 / 230 erps edge while it would bind; phase trips: %d in force,"
+          " %d within 250 ms after a binding pass" % (stale, edge_out, trips_in, trips_bind))
 
 
 def decode_low(lb, records=None):
@@ -424,10 +543,11 @@ def decode_low(lb, records=None):
                 print("=" * 72)
                 print("%s (flash 0x%08X): NOT A TRIP PAGE (magic %08X): power lost while it was written, or not ours" % (what, addr, magic))
                 continue
-            if decode_trip(pb, "%s (flash 0x%08X): session %d, %s" % (what, addr, session, note)):
+            if decode_trip(pb, "%s (flash 0x%08X): session %d, %s" % (what, addr, session, note),
+                           build=(struct.unpack_from("<H", max(mate, key=lambda x: x[5])[1], 6)[0] if mate else None)):
                 trip_sessions.add(session)
             else:
-                print("    -> NOT VALID: its checksum fails - power was lost during its block write (only this page is lost)")
+                print("    -> NOT VALID: its checksum fails - power was lost while it was written, or a page of 209 / 213 / 217 (their block write put only its first 16 bytes into flash); only this page is lost")
         else:
             if magic != REGP_MAGIC:
                 print("=" * 72)
@@ -818,7 +938,9 @@ def decode_summary(sb, title="ride summary"):
         sh = struct.unpack_from("<" + "IIIIIHbb" * 12, sb, 384)
         v_mid = (volt_min + volt_max) / 2 * V_PER_STEP if volt_max else 50.0   # 10-bit reading -> volts (see V_PER_STEP)
         cellv = struct.unpack_from("<" + "iiI" * 12, sb, 148)
-        for s in range(4):
+        if sh_format == 0xFF:   # M29 item 1 (reg-rel from build 269): the shadow's cells are not in this build
+            print("  shadow cells: not in this build (shadow_format 0xFF; the extension page still has the high-speed cells)")
+        for s in range(4 if sh_format != 0xFF else 0):
             for b in range(3):
                 n, sd, sq, dd, dq, hits, hd, hq = sh[8 * (3 * s + b):8 * (3 * s + b) + 8]
                 if sh_format == 0:
@@ -859,7 +981,7 @@ def decode_summary(sb, title="ride summary"):
                     if sh_full & (1 << (3 * s + b)):
                         print("    -> this cell was at its end and took no more samples; its means are those of the %d it holds" % n)
         print("  shadow_format = %d" % sh_format)
-        if sh_format >= 2:
+        if 2 <= sh_format < 0xFF:
             print("    -> format 2: the cells as format 1; the shadow's feed-forward has the resistance term (2.7 mV per count), so I_f no longer contains R i")
         print("  shadow_full = 0x%03x" % sh_full)
         samples, skipped, enable = struct.unpack_from("<IIB", sb, 696)
@@ -1056,8 +1178,11 @@ def main():
     ap.add_argument("--out", help="directory for the CSV files")
     ap.add_argument("--check", action="store_true",
                     help="exit 1 unless every slot is valid and every recomputed page matches")
+    ap.add_argument("--build", type=int, help="M28: the build of a trip page read from RAM (no checksum, no form byte yet)")
     ap.add_argument("--motor-c", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "motor.c"))
     a = ap.parse_args()
+    global BUILD
+    BUILD = a.build
     region = open(a.dump, "rb").read()
     low = open(a.low, "rb").read() if a.low else None
     if len(region) == TRIP_BYTES:       # the trip log read from RAM (M19g)

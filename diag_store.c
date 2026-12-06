@@ -18,6 +18,17 @@
 #include "foc_rel.h"      // M22: foc_rel (systick.c; the host test has its own) - no pointer in diag_sv: RAM is full
 #define DIAG_REL_BYTES ((const uint8_t *) &foc_rel)
 #endif
+#if TQ_LIM_ON
+#define TQ_LIM_DECL_ONLY
+#include "tq_lim.h"       // M26: tq_lim (systick.c; the host test has its own)
+extern tq_lim_t tq_lim;
+extern tq_grade_t z_tq_grade;                 // M29 item 6 (systick.c)
+#define DIAG_TQ_BYTES ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
+typedef char diag_tq_check[((DIAG_TRIP_TQ_OFFSET == DIAG_TRIP_REC_OFFSET + FOC_REL_RECORD_BYTES)
+    && (DIAG_TRIP_GRADE_OFFSET == DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1u)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES)
+    && (DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+#endif
 
 uint16_t diag_crc(uint16_t crc, const uint8_t *p, uint16_t n)
 {
@@ -187,7 +198,20 @@ uint16_t diag_page_crc(const uint8_t *p, uint32_t crc_off, uint32_t len)
 // without a valid page of ours (no magic number, a checksum that fails - a torn write - or a session after this one: a
 // page left from before the record places were wiped; all count as session 0), else the one of the oldest session
 #if FOC_REL_ON
-// M22 (reg-rel): the trip page's checksum continues over the release record (page bytes 132 ... 139)
+// A record written by the 200 Hz pass (an interrupt), copied at the seal until a read-back equals the source, so a pass
+// during the copy cannot leave a torn 2-byte field (M25 review m3; one pass a 5 ms, a copy ~1 us)
+static void diag_copy_stable(uint8_t *dst, const uint8_t *from, uint32_t n)
+{
+    const volatile uint8_t *src = (const volatile uint8_t *) from;
+    for (uint32_t k = 0; k < 4u; k++) {
+        uint32_t same = 1u;
+        for (uint32_t i = 0; i < n; i++) dst[i] = src[i];
+        for (uint32_t i = 0; i < n; i++) if (dst[i] != src[i]) same = 0u;
+        if (same) break;
+    }
+}
+// M22 (reg-rel): the trip page's checksum continues over the release record (page bytes 132 ... 139; M26: ... 175 with
+// the torque law's record)
 static uint16_t diag_trip_crc(const uint8_t *t, const uint8_t *rec)
 {
     return diag_crc(diag_page_crc(t, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u), rec, DIAG_TRIP_REC_BYTES);
@@ -318,7 +342,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
                 if (diag_flash_page(DIAG_REGP_ADDR(sv->regp_place), sv->regp) && (sv->regp_saves < 255u)) sv->regp_saves++;
                 sv->last_ms = now_ms;
             }
-            // the trip page follows in three more steps (M19g) - only with trips in the log, and only when this power-on's
+            // the trip page follows in two more steps (M19g; M25: seal, page) - only with trips in the log, and only when this power-on's
             // page does not already hold this count (hub, 2026-12-05): a power-on without trips keeps the earlier pages
             if (!sv->trip) return diag_save_next(sv);
             uint8_t count = ((const uint8_t *) sv->trip)[DIAG_TRIP_COUNT_OFFSET];
@@ -326,13 +350,20 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             // reg-rel (M22): also written when the release regime acted (its passes are not 0) - then at every save
             // (no "unchanged" test for it: that would cost RAM); without trips and without R the earlier pages are kept
             uint32_t rel_passes = foc_rel.passes;
+#if TQ_LIM_ON
+            // M26 (hub ruling): also when the torque law's record is not empty (it counted a pass in force), so a ride
+            // without trips and without R keeps it - then at every save, as R
+            rel_passes |= tq_lim.in_force;
+            rel_passes |= z_tq_grade.ms_over;           // M29 item 6: and when the graded ramp-down's record counted
+#endif
             if ((rel_passes == 0u) && ((count == 0u) || (count == sv->trip_done))) return diag_save_next(sv);
 #else
             if ((count == 0u) || (count == sv->trip_done)) return diag_save_next(sv);
 #endif
         } else if (step == 2u * DIAG_SUM_PAGES + 6u) {
-            // trip page, seal (no page): the place, the record's session and gen, the checksum. The drive is off at a
-            // save, so no trip is added meanwhile; if one were, the count tells and the seal is done again (below)
+            // trip page, seal (no page): the place, the record's session and gen, the page's last 128 bytes, the checksum.
+            // The drive is off at a save, so no trip is added meanwhile; if one were, the count tells and the seal is done
+            // again (below)
             static const uint32_t trip_addr[DIAG_TRIP_PLACES] = { DIAG_TRIP_ADDR(0u), DIAG_TRIP_ADDR(1u) };
             sv->trip_place = diag_page_pick(trip_addr, DIAG_TRIP_PLACES, DIAG_TRIP_MAGIC, ride->session, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u);
             uint8_t *t = (uint8_t *) sv->trip;
@@ -340,54 +371,44 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             sv->trip[1] = ride->session;
             sv->trip[2] = ride->gen;
             sv->trip_sealed = t[DIAG_TRIP_COUNT_OFFSET];
+            // M25: the page is written whole from RAM (sv->trip: DIAG_PAGE_BYTES, systick.c trip_page_ram): the log, then
+            // erased bytes - in reg-rel with the release record at byte 128, copied here at the seal (it was written from
+            // live RAM three passes later as a 9th block)
+            memset(t + DIAG_TRIP_BLOCKS * 16u, 0xFF, DIAG_PAGE_BYTES - DIAG_TRIP_BLOCKS * 16u);
 #if FOC_REL_ON
-            uint16_t crc = diag_trip_crc(t, DIAG_REL_BYTES + (DIAG_TRIP_REC_OFFSET - DIAG_TRIP_REL_OFFSET));
+            diag_copy_stable(t + DIAG_TRIP_REL_OFFSET, DIAG_REL_BYTES, sizeof(foc_rel_t));
+#if TQ_LIM_ON
+            diag_copy_stable(t + DIAG_TRIP_TQ_OFFSET, DIAG_TQ_BYTES, TQ_LIM_RECORD_BYTES);    // M26: the torque law's record
+            t[DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES] = DIAG_TRIP_TQ_FORM;      // M28: its form, in the checksum
+            diag_copy_stable(t + DIAG_TRIP_GRADE_OFFSET, (const uint8_t *) &z_tq_grade, TQ_GRADE_RECORD_BYTES);    // M29 item 6
+#endif
+            uint16_t crc = diag_trip_crc(t, t + DIAG_TRIP_REC_OFFSET);
 #else
             uint16_t crc = diag_page_crc(t, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u);
 #endif
             t[DIAG_TRIP_CRC_OFFSET] = (uint8_t) (crc & 0xFFu);
             t[DIAG_TRIP_CRC_OFFSET + 1u] = (uint8_t) (crc >> 8);
         } else if (step == 2u * DIAG_SUM_PAGES + 7u) {
-            // trip page, erase: the one page operation; if the bike moved the page is left for the next save
-            if (!still) return diag_save_next(sv);
-            sv->trip_done = 0;                      // from here this power-on's page is gone until the blocks are written
-            bool ok = diag_flash_page(DIAG_TRIP_ADDR(sv->trip_place), 0);
-            sv->last_ms = now_ms;
-            if (!ok) return diag_save_next(sv);     // the place holds what it held or nothing: the ride record is kept
-        } else if (step == 2u * DIAG_SUM_PAGES + 8u) {
-            // trip page, the 8 blocks into the erased page (one operation, no erase). Moved: left erased (no page)
+            // trip page, the one page operation (M25): the ROM's page routine erases and programs the page, as for the
+            // regulator's page. This controller's ROM block routine (0x114) refuses every block whose address has bit 4
+            // set, so the trip page is not written in blocks (until M25 only its first 16 bytes reached the flash)
             if (((const uint8_t *) sv->trip)[DIAG_TRIP_COUNT_OFFSET] != sv->trip_sealed) {
                 sv->step = (uint8_t) (2u * DIAG_SUM_PAGES + 6u);   // a trip came in after the seal: seal again
                 return 0;
             }
-#if FOC_REL_ON
-            // reg-rel (M22): the 8 blocks here; the release regime's 9th block in a pass of its own (next step), so that
-            // no pass does more than one flash operation. Failed or moved: left without the 9th block - its checksum fails
-            // and the place counts as empty (diag_page_pick), as a torn page
-            if (!still) return diag_save_next(sv);
-            bool ok8 = diag_flash_blocks(DIAG_TRIP_ADDR(sv->trip_place), sv->trip, DIAG_TRIP_BLOCKS);
-            sv->last_ms = now_ms;
-            if (!ok8) return diag_save_next(sv);
-        } else if (step == 2u * DIAG_SUM_PAGES + 9u) {
             if (still) {
-                if (diag_flash_blocks(DIAG_TRIP_ADDR(sv->trip_place) + DIAG_TRIP_REL_OFFSET,
-                                      (const uint32_t *) (const void *) DIAG_REL_BYTES, 1u)) {
+                sv->trip_done = 0;                  // from here this power-on's page is gone until the page is written
+                // done only if no trip came in between the count check above and the page (M25 review m1: the
+                // interrupts are masked only inside diag_flash_page; such a page has a stale checksum - left not done,
+                // so the next save writes it again)
+                if (diag_flash_page(DIAG_TRIP_ADDR(sv->trip_place), sv->trip)
+                        && (((const uint8_t *) sv->trip)[DIAG_TRIP_COUNT_OFFSET] == sv->trip_sealed)) {
                     sv->trip_done = sv->trip_sealed;
                     if (sv->trip_saves < 255u) sv->trip_saves++;
                 }
                 sv->last_ms = now_ms;
             }
             return diag_save_next(sv);
-#else
-            if (still) {
-                if (diag_flash_blocks(DIAG_TRIP_ADDR(sv->trip_place), sv->trip, DIAG_TRIP_BLOCKS)) {
-                    sv->trip_done = sv->trip_sealed;
-                    if (sv->trip_saves < 255u) sv->trip_saves++;
-                }
-                sv->last_ms = now_ms;
-            }
-            return diag_save_next(sv);
-#endif
 #else
             return diag_save_next(sv);
 #endif

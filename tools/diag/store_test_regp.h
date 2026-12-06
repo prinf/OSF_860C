@@ -5,11 +5,19 @@
 #include "../../foc_page.h"
 #include "../../trip_log.h"
 #include <math.h>
-trip_log_t trip_log;
+trip_page_t trip_page_ram;                          // M25: as systick.c
+extern trip_log_t trip_log __attribute__((alias("trip_page_ram")));
 #if FOC_REL_ON
 #define FOC_REL_DECL_ONLY
 #include "../../foc_rel.h"
 foc_rel_t foc_rel __attribute__((aligned(4)));     // M22: the release regime (systick.c in the image)
+#endif
+#if TQ_LIM_ON
+#define TQ_LIM_DECL_ONLY
+#include "../../tq_lim.h"
+tq_lim_t tq_lim __attribute__((aligned(4)));       // M26: the torque law (systick.c in the image)
+#define TQ_REC ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
+tq_grade_t z_tq_grade __attribute__((aligned(4)));  // M29 item 6: the graded ramp-down's record (systick.c in the image)
 #endif
 static void wipe(void)
 {
@@ -287,11 +295,7 @@ static void test_regp(void)
 
 // ===================================================================================================================
 // M19g: the trip log (trip_log.h, the image's own pack / add) and its page below the region (diag_store.h)
-#if FOC_REL_ON
-#define NPT (NPR + 3)           // reg-rel (M22): ... (erase, 8 blocks, the release regime's 9th block)
-#else
-#define NPT (NPR + 2)           // operations of one save with the regulator page and the trip page (erase, blocks)
-#endif
+#define NPT (NPR + 1)           // operations of one save with the regulator page and the trip page (M25: one page operation)
 
 // a valid trip page in trip place p: 1 (its session, gen, count), else 0
 static int trip_at(unsigned p, uint32_t *session, uint32_t *gen, uint8_t *count)
@@ -305,7 +309,11 @@ static int trip_at(unsigned p, uint32_t *session, uint32_t *gen, uint8_t *count)
     uint16_t c = 0xFFFF;
     for (unsigned i = 0; i < TRIP_LOG_BYTES; i++) if ((i != 14u) && (i != 15u)) crc16_real(b[i], &c);   // (re-typed, not diag_page_crc)
 #if FOC_REL_ON
+#if TQ_LIM_ON
+    for (unsigned i = 132u; i < 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES; i++) crc16_real(DIAG_FLASH_PTR(DIAG_TRIP_ADDR(p))[i], &c);   // M26-M29: ... the torque law's record, its form byte, the graded ramp-down's record
+#else
     for (unsigned i = 132u; i < 140u; i++) crc16_real(DIAG_FLASH_PTR(DIAG_TRIP_ADDR(p))[i], &c);         // M22: continued over the R record
+#endif
 #endif
     if (c != crc) return 0;
     if (session) *session = w[1];
@@ -329,7 +337,7 @@ static int trip_of(uint32_t session, uint8_t *count)
 static void boot_t(diag_save_t *sv)
 {
     boot(sv);
-    sv->trip = (uint32_t *) (void *) &trip_log;
+    sv->trip = trip_page_ram.w;                 // M25: the page image (diag.c)
 #if FOC_REL_ON
     memset(&foc_rel, 0, sizeof(foc_rel));       // M22: RAM (.bss) - 0 at every power-on
 #endif
@@ -338,9 +346,18 @@ static void boot_t(diag_save_t *sv)
 static void trips(unsigned n, uint32_t base)
 {
     memset(&trip_log, 0, sizeof(trip_log));
+    memset((uint8_t *) trip_page_ram.w + TRIP_LOG_BYTES, 0xA5, TRIP_PAGE_BYTES - TRIP_LOG_BYTES);   // M25: a stale tail: the seal must overwrite it
     for (unsigned i = 0; i < n; i++) {
         trip_log_pack(trip_log_next(&trip_log), base + 1000u * i, (300u + i) | (200u << 10) | (60u << 18), 0, 1000u, 40u + i, 50u, 400u, 0x08, 1, 2, 0);
     }
+}
+
+static int hook_fired = 0;
+static void hook_trip_on_trip_page(uint32_t addr)       // 5f: one trip, at the first write of a trip page place
+{
+    if (hook_fired || (addr < DIAG_LOW_BASE) || (addr >= DIAG_TRIP_ADDR(DIAG_TRIP_PLACES))) return;
+    hook_fired = 1;
+    trip_log_pack(trip_log_next(&trip_log), 9999u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
 static void test_low(void)
@@ -404,18 +421,27 @@ static void test_low(void)
                   "power-on %d save %u: trip page not in place %d with the record's numbers (count %u)", b, k, p, n);
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), &trip_log, TRIP_LOG_BYTES), "power-on %d save %u: the page is not the RAM log", b, k);
         #if FOC_REL_ON
-            CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + TRIP_LOG_BYTES, &foc_rel, sizeof(foc_rel))
-                  && DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p))[TRIP_LOG_BYTES + 16u] == 0xFF, "M22: the 9th block is not foc_rel, or the rest not erased");
+            CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + TRIP_LOG_BYTES, &foc_rel, sizeof(foc_rel)), "M22: the record at byte 128 is not foc_rel");
+#if TQ_LIM_ON
+            CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 140u, TQ_REC, TQ_LIM_RECORD_BYTES), "M26: the record at byte 140 is not the torque law's");
+            CHECK(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p))[190] == 0x29u, "M29: the form byte at 190");
+            CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES), "M29: the record at byte 191 is not the graded ramp-down's");
+            for (unsigned i = 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES; i < DIAG_PAGE_BYTES; i++)
 #else
-            CHECK(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p))[TRIP_LOG_BYTES] == 0xFF, "the rest of the trip page is not left erased");
+            for (unsigned i = TRIP_LOG_BYTES + sizeof(foc_rel); i < DIAG_PAGE_BYTES; i++)
+#endif
+                CHECK(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p))[i] == 0xFF, "M25: page byte %u is not erased", i);
+#else
+            for (unsigned i = TRIP_LOG_BYTES; i < DIAG_PAGE_BYTES; i++)
+                CHECK(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p))[i] == 0xFF, "M25: page byte %u is not erased", i);
 #endif
             if (b >= 1) CHECK(trip_of(sess[b - 1], &n) >= 0 && n == 3u * (uint32_t) (b - 1) + 2u, "power-on %d: the power-on before's trip page is gone", b);
             if (b >= 2) CHECK(trip_of(sess[b - 2], 0) < 0, "power-on %d: the trip page of two power-ons before is still there", b);
             CHECK(regp_of(sv.cur_session, 0) >= 0, "power-on %d: no regulator page", b);
         }
     }
-    printf("  four power-ons of two saves with the trip page: %ld operations per save (record %ld, extension, regulator, trip erase, trip\n"
-           "  blocks); the trip page goes to places 0, 1, 0, 1 - every save of a power-on to its own place, the power-on before's is kept,\n"
+    printf("  four power-ons of two saves with the trip page: %ld operations per save (record %ld, extension, regulator, the trip page\n"
+           "  (M25: one page operation)); the trip page goes to places 0, 1, 0, 1 - every save of a power-on to its own place, the power-on before's is kept,\n"
            "  the oldest is replaced; the page is the RAM log with the record's session and number, its last 128 bytes left erased\n", (long) NPT, (long) NP);
 
     // ---- 3. power lost in EVERY operation of the second save of a power-on, over the trip page of the power-on before
@@ -475,8 +501,10 @@ static void test_low(void)
             CHECK(r == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && sv.phase == 0 && newest_of(sv.cur_session) == 3005u && regp_of(sv.cur_session, 0) >= 0,
                   "mode %d at %ld: the record's result %02X", mode, at, r);
             CHECK(trip_of(s0.cur_session, &n) >= 0 && n == 5u, "mode %d at %ld: the power-on before's trip page", mode, at);
-            if (at == NPR) CHECK(trip_of(sv.cur_session, &n) >= 0 && n == 2u && ops == NPR + ((mode == 0) ? 1 : 0), "mode %d: erase not done: save 1's page should stay (%ld ops)", mode, ops);
-            else CHECK(trip_of(sv.cur_session, 0) < 0 && sv.trip_saves == 1u, "mode %d: blocks not written: the place reads as no page", mode);
+            // M25: the one page operation failing leaves the place as it was (the simulator's failure touches nothing), the
+            // bike moving before it touches nothing either: save 1's page stays, and the next save writes this one
+            CHECK(at == NPR && trip_of(sv.cur_session, &n) >= 0 && n == 2u && sv.trip_saves == 1u && sv.trip_done == ((mode == 0) ? 0u : 2u)
+                  && ops == NPR + ((mode == 0) ? 1 : 0), "mode %d: page not written: save 1's page should stay (%ld ops)", mode, ops);
             diag_save_t nx = sv;
             trips(7, 0);
             CHECK(regp_save(&nx, 3006, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && trip_of(nx.cur_session, &n) >= 0 && n == 7u
@@ -484,9 +512,8 @@ static void test_low(void)
             cases4++;
         }
     }
-    printf("  the trip page's erase or blocks failing, or the bike moving before either (%ld cases): the record and the regulator page\n"
-           "  of that save are valid, the power-on before's trip page stays; erase not done: the session's page of the save before\n"
-           "  stays; blocks not written: the place reads as no page; the next save writes it\n", cases4);
+    printf("  the trip page's operation failing, or the bike moving before it (%ld cases): the record and the regulator page of that\n"
+           "  save are valid, the power-on before's trip page stays, the session's page of the save before stays; the next save writes it\n", cases4);
 
     // ---- 5. a trip counted after the seal: the seal is done again, the page checks
     {
@@ -499,7 +526,7 @@ static void test_low(void)
         diag_save_start(&sv, 1, 0, 0, 0, now_ms);
         int added = 0;
         for (int guard = 0; guard < 100000; guard++) {
-            if (!added && (sv.step == 2u * DIAG_SUM_PAGES + 8u)) {
+            if (!added && (sv.step == 2u * DIAG_SUM_PAGES + 7u)) {
                 trip_log_pack(trip_log_next(&trip_log), 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); added = 1;
             }
             uint8_t r = diag_save_run(&sv, now_ms, 1, &ride, &hdr, buf);
@@ -507,8 +534,8 @@ static void test_low(void)
             if (r & DIAG_SAVE_DONE) break;
         }
         uint8_t n = 0;
-        CHECK(added && trip_of(sv.cur_session, &n) >= 0 && n == 4u && ops == NPT + 1, "a trip after the seal: added %d, count %u, %ld operations", added, n, ops);
-        printf("  a trip counted between the seal and the blocks: sealed again, the page checks with 4 trips (%ld operations: one erase more)\n", ops);
+        CHECK(added && trip_of(sv.cur_session, &n) >= 0 && n == 4u && ops == NPT, "a trip after the seal: added %d, count %u, %ld operations", added, n, ops);
+        printf("  a trip counted between the seal and the page: sealed again, the page checks with 4 trips (%ld operations)\n", ops);
     }
 
 #if FOC_REL_ON
@@ -527,23 +554,164 @@ static void test_low(void)
         CHECK(p >= 0 && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + DIAG_TRIP_REL_OFFSET, &foc_rel, sizeof(foc_rel)),
               "5d: the page with the R record (place %d)", p);
         CHECK(regp_save(&a, 5303, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT, "5d: R passes: written at every save (%ld)", ops);
-        // the 9th block fails: the page's checksum fails, it counts as none; the next save writes it whole
+        // the page operation fails (M25: the record goes with the page): the page of the save before stays; the next save writes it
         foc_rel.passes = 301;
-        CHECK(regp_save(&a, 5304, NPT - 1, -1, -1) & DIAG_SAVE_DONE, "5d: a save with the 9th block failing");
-        CHECK(trip_of(a.cur_session, 0) < 0, "5d: a page without its 9th block does not count");
+        CHECK(regp_save(&a, 5304, NPT - 1, -1, -1) & DIAG_SAVE_DONE, "5d: a save with the trip page's operation failing");
+        CHECK(trip_of(a.cur_session, 0) >= 0
+              && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0))) + DIAG_TRIP_REL_OFFSET + 6u, "\x2c\x01", 2),
+              "5d: after a failed page operation the save before's page (passes 300) stays");
         CHECK(regp_save(&a, 5305, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && trip_of(a.cur_session, 0) >= 0
               && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0))) + DIAG_TRIP_REL_OFFSET + 6u, "\x2d\x01", 2),
               "5d: written again at the next save, passes 301");
-        // a record byte changed in flash after the write (a torn 9th block): the checksum catches it
+        // a record byte changed in flash after the write (a torn page): the checksum catches it
         p = trip_of(a.cur_session, 0);
         if (p >= 0) {
             diag_host_low[DIAG_TRIP_ADDR((unsigned) p) - DIAG_LOW_BASE + DIAG_TRIP_REC_OFFSET + 2u] &= 0x0F;     // (passes low byte 0x2D -> 0x0D)
             CHECK(trip_of(a.cur_session, 0) < 0, "5d: a changed record byte fails the page's checksum");
         }
         memset(&foc_rel, 0, sizeof(foc_rel));
-        printf("  M22: the release record goes with the trip page (9th block, own pass, in the checksum); written with R passes alone\n");
+        printf("  M22: the release record goes with the trip page (byte 128, M25: copied at the seal, in the checksum); written with R passes alone\n");
     }
 #endif
+#if TQ_LIM_ON
+    // ---- 5g. M26: the torque law's record at page byte 140, in the checksum; the page also goes when the law counted a
+    // pass in force (hub ruling), without trips and without R
+    {
+        wipe();
+        diag_save_t a;
+        boot_t(&a); trips(0, 0);
+        memset(&foc_rel, 0, sizeof(foc_rel));
+        memset(&tq_lim, 0, sizeof(tq_lim));
+        memset(&z_tq_grade, 0, sizeof(z_tq_grade)); z_tq_grade.gain = 16;       // M29 (a gain set, nothing counted)
+        tq_lim.mode = 1; tq_lim.gain = 21; tq_lim.level = 900; tq_lim.step = 1234; tq_lim.q = 4321; tq_lim.flags = 0x0B;
+        CHECK(regp_save(&a, 5701, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR && trip_of(a.cur_session, 0) < 0,
+              "5g: the law switched on but nothing in force, no trips, no R: no trip page (%ld operations)", ops);
+        tq_lim.in_force = 70000; tq_lim.bind = 5000; tq_lim.down = 1200; tq_lim.over_0 = 9000; tq_lim.thr_on = 3000; tq_lim.thr_dem = 200; tq_lim.over_2 = 7;
+        tq_lim.q_max = 7333; tq_lim.q_max_erps = 88; tq_lim.thr_rise = 5; tq_lim.stale = 3; tq_lim.thr_half = 100; tq_lim.start2 = 20;
+        tq_lim.trips_bind = 1; tq_lim.trips_in = 1; tq_lim.level_used = 700;
+        tq_lim.acted = 60001; tq_lim.ff_taken = 123456; tq_lim.ff_passes = 77; tq_lim.fall_max = 9;    // M27
+        tq_lim.path = 2; tq_lim.ff_k = 220; tq_lim.ff_max = 16; tq_lim.ff_due = 0x5A5A;              // (ff_due: not saved)
+        CHECK(regp_save(&a, 5702, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT, "5g: the law's record alone: %ld operations", ops);
+        uint8_t n = 9;
+        int p = trip_of(a.cur_session, &n);
+        CHECK(p >= 0 && n == 0u, "5g: the page with the law's record alone (place %d, count %u)", p, n);
+        if (p >= 0) {
+            const uint8_t *pg = DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p));
+            CHECK(!memcmp(pg + 140u, TQ_REC, TQ_LIM_RECORD_BYTES), "5g: page bytes 140 ... 189 are not the law's record");
+            CHECK(!memcmp(pg + 128u, &foc_rel, sizeof(foc_rel)), "5g: page bytes 128 ... 139 are not the R record");
+            int tail = 1;
+            for (unsigned i = 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES; i < DIAG_PAGE_BYTES; i++) tail &= (pg[i] == 0xFF);
+            CHECK(tail && pg[190] == 0x29u, "5g: page byte 190 not the form (%02x) or bytes 200 ... 255 not erased", pg[190]);
+            CHECK(!memcmp(pg + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES), "5g: page bytes 191 ... 199 are not the graded ramp-down's record");
+            // every byte of the record is in the checksum: one changed byte (one bit cleared, as flash) fails the page
+            uint8_t keep[DIAG_PAGE_BYTES];
+            memcpy(keep, pg, sizeof(keep));
+            unsigned caught = 0;
+            for (unsigned i = 140u; i < 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES; i++) {     // (M28: and the form byte; M29: and 191 ... 199)
+                uint8_t *b = &diag_host_low[DIAG_TRIP_ADDR((unsigned) p) - DIAG_LOW_BASE + i];
+                uint8_t v = *b;
+                *b = (uint8_t) (v ^ ((v & 0x01u) ? 0x01u : 0x80u));
+                caught += (trip_of(a.cur_session, 0) < 0);
+                *b = v;
+            }
+            CHECK(caught == TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES, "5g: %u of %u changed record bytes caught by the checksum", caught, (unsigned) (TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES));
+            CHECK(trip_of(a.cur_session, 0) == p, "5g: the page after the bytes were put back");
+        }
+        tq_lim.in_force = 70001;
+        CHECK(regp_save(&a, 5703, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+              && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0))) + 140u, "\x71\x11\x01\x00", 4),
+              "5g: written again at the next save, in force 70001 (%ld operations)", ops);
+        memset(&tq_lim, 0, sizeof(tq_lim));
+        // M29 item 6: the graded ramp-down's record alone writes the page too (and not when nothing counted)
+        CHECK(regp_save(&a, 5704, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR,
+              "5g (M29): nothing counted, gain set: no trip page (%ld operations)", ops);
+        z_tq_grade.ms_over = 3; z_tq_grade.over_max = 40; z_tq_grade.step_max = 386;
+        CHECK(regp_save(&a, 5705, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+              && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0))) + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES),
+              "5g (M29): the graded ramp-down's record alone: the page (%ld operations)", ops);
+        memset(&z_tq_grade, 0, sizeof(z_tq_grade));
+        printf("  M26-M29: the torque law's record at page byte 140 (50 bytes), its form byte 0x29 at 190 and the graded ramp-down's\n"
+               "  record at 191 (9 bytes), in the checksum (each byte changed is caught), bytes 200 ... 255 erased; the page written\n"
+               "  for the law's record alone and for the graded record alone, at every save; not when nothing counted\n");
+    }
+#endif
+        // ---- 5e. M25: the trip page written whole with the page routine (the block routine of this controller's ROM refuses
+    // every odd 16-byte block: store_test.c's model, which made the M19g store fail as on the bike). One, eight and eleven
+    // trips (the log wrapped), with a stale tail in RAM that the seal must overwrite; in reg-rel the release record copied
+    // at the seal. The page in flash is byte for byte the expected image, and the block routine is never called
+    {
+        static const unsigned ntrips[3] = { 1u, 8u, 11u };
+        long calls0 = blocks_calls;
+        for (unsigned k = 0; k < 3u; k++) {
+            wipe();
+            diag_save_t a;
+            boot_t(&a);
+            trips(ntrips[k], 500u * k);
+#if FOC_REL_ON
+            foc_rel.r_q8_8 = (int16_t) -(100 + (int) k); foc_rel.flags = 0x41; foc_rel.hold_passes = 7;
+            foc_rel.r_min = (int16_t) -(1500 + (int) k); foc_rel.passes = 250u + k; foc_rel.events = 2u; foc_rel.gave_up_min = 1;
+            foc_rel.gave_up_time = 1; foc_rel.left_zone = (uint8_t) k;
+#endif
+#if TQ_LIM_ON
+            for (unsigned i = 0; i < sizeof(tq_lim); i++) ((uint8_t *) &tq_lim)[i] = (uint8_t) (0x31u + 7u * i + k);
+            tq_lim.in_force = 0;                                    // (with trips the page goes whatever the law counted)
+#endif
+            uint8_t r = regp_save(&a, 5501u + k, -1, -1, -1);
+            uint8_t n = 0;
+            int p = trip_of(a.cur_session, &n);
+            CHECK(r == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && p >= 0 && n == (uint8_t) ntrips[k] && a.trip_saves == 1u,
+                  "5e: %u trips: result %02X, %ld operations, place %d, count %u", ntrips[k], r, ops, p, n);
+            if (p < 0) continue;
+            uint8_t want[DIAG_PAGE_BYTES];
+            memcpy(want, &trip_log, TRIP_LOG_BYTES);                       // the sealed log (magic, session, gen, crc)
+            memset(want + TRIP_LOG_BYTES, 0xFF, DIAG_PAGE_BYTES - TRIP_LOG_BYTES);
+#if FOC_REL_ON
+            memcpy(want + DIAG_TRIP_REL_OFFSET, &foc_rel, sizeof(foc_rel));
+#endif
+#if TQ_LIM_ON
+            memcpy(want + 140u, TQ_REC, TQ_LIM_RECORD_BYTES);
+            want[190] = 0x29u;                                                  // M29: the record's form
+            memcpy(want + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES);           // M29: the graded ramp-down's record
+#endif
+            CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), want, DIAG_PAGE_BYTES), "5e: %u trips: the page is not the expected image", ntrips[k]);
+            CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), trip_page_ram.w, DIAG_PAGE_BYTES), "5e: %u trips: the page is not the RAM image", ntrips[k]);
+            uint32_t w[3]; memcpy(w, DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), sizeof(w));
+            CHECK(w[0] == TRIP_LOG_MAGIC && w[1] == a.cur_session && w[2] == a.next_gen - 1u, "5e: %u trips: magic / session / gen", ntrips[k]);
+        }
+        CHECK(blocks_calls == calls0, "5e: the block routine was called %ld times", blocks_calls - calls0);
+#if FOC_REL_ON
+        memset(&foc_rel, 0, sizeof(foc_rel));
+#endif
+#if TQ_LIM_ON
+        memset(&tq_lim, 0, sizeof(tq_lim));
+#endif
+        printf("  M25: the trip page written whole (one page operation) with 1, 8 and 11 trips%s: byte for byte the RAM image (log,\n"
+               "  then erased bytes), a stale tail in RAM overwritten at the seal; the block routine never called\n",
+               FOC_REL_ON ? " and the release record copied at the seal" : "");
+    }
+    // ---- 5f. M25 review m1: a trip counted after the store's last count check but before the page operation masks the
+    // interrupts goes into flash with a stale checksum. The save must not count that page as written (trip_done 0), so
+    // the next save writes it again, valid, with the new count
+    {
+        wipe();
+        diag_save_t a;
+        boot_t(&a);
+        trips(3, 0);
+        hook_fired = 0;
+        page_hook = hook_trip_on_trip_page;
+        uint8_t r = regp_save(&a, 5601u, -1, -1, -1);
+        page_hook = 0;
+        uint8_t n = 0;
+        CHECK(hook_fired == 1 && (r & DIAG_SAVE_DONE) && ops == NPT, "5f: result %02X, %ld operations, hook %d", r, ops, hook_fired);
+        CHECK(a.trip_done == 0u && a.trip_saves == 0u, "5f: the stale page counted as written: trip_done %u, trip_saves %u", a.trip_done, a.trip_saves);
+        CHECK(trip_of(a.cur_session, &n) < 0, "5f: the page with the stale checksum reads as valid (count %u)", n);
+        r = regp_save(&a, 5602u, -1, -1, -1);
+        int p = trip_of(a.cur_session, &n);
+        CHECK((r & DIAG_SAVE_DONE) && ops == NPT && p >= 0 && n == 4u && a.trip_done == 4u && a.trip_saves == 1u,
+              "5f: the next save: result %02X, %ld operations, place %d, count %u, trip_done %u", r, ops, p, n, a.trip_done);
+        printf("  M25 review m1: a trip between the last count check and the page: that page is not counted as written; the next\n"
+               "  save writes it again, valid, with 4 trips\n");
+    }
     // ---- 5b. (hub, 2026-12-05) a page only with trips, and only with a count not yet in flash: three power-ons with trips /
     // none / trips - the first one's page survives the second; and the same count again is not written twice
     {
@@ -562,18 +730,19 @@ static void test_low(void)
         boot_t(&c); trips(2, 0);
         CHECK(regp_save(&c, 5201, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT, "5b: power-on 3 (trips)");
         CHECK(trip_of(a.cur_session, &n) >= 0 && n == 4u && trip_of(c.cur_session, &n) >= 0 && n == 2u, "5b: the pages of power-ons 1 and 3 are not both kept");
-        // the blocks fail: the same count is written again at the next save (the place was erased)
+        // the page operation fails: the same count is written again at the next save (M25: the save before's page stays meanwhile)
         trips(3, 0);
-        CHECK(regp_save(&c, 5202, NPR + 1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && trip_of(c.cur_session, 0) < 0 && c.trip_done == 0u, "5b: blocks failed");
+        CHECK(regp_save(&c, 5202, NPR, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && trip_of(c.cur_session, &n) >= 0 && n == 2u && c.trip_done == 0u,
+              "5b: page operation failed");
         CHECK(regp_save(&c, 5203, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(c.cur_session, &n) >= 0 && n == 3u,
               "5b: the same count after a failed write is written again: %ld operations", ops);
-        // the bike moves before the erase: nothing touched, written at the next save
+        // the bike moves before the page operation: nothing touched, written at the next save
         trips(5, 0);
-        CHECK(regp_save(&c, 5204, -1, -1, NPR) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && trip_of(c.cur_session, &n) >= 0 && n == 3u, "5b: moved before the erase");
+        CHECK(regp_save(&c, 5204, -1, -1, NPR) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && trip_of(c.cur_session, &n) >= 0 && n == 3u, "5b: moved before the page operation");
         CHECK(regp_save(&c, 5205, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(c.cur_session, &n) >= 0 && n == 5u, "5b: written after the move");
         printf("  (hub) a trip page only with trips and only for a count not yet in flash: power-ons with trips / none / trips keep the\n"
                "  first and the third's pages (the one without trips writes none: %ld operations per save); a save with no new trip writes\n"
-               "  none; after a failed block write or a move before the erase the same power-on's next save writes it\n", (long) NPR);
+               "  none; after a failed page operation or a move before it the same power-on's next save writes it\n", (long) NPR);
     }
 
     // ---- 5c. (critique 4 / 5) a torn page and a stale page do not take the place of a good one
@@ -627,8 +796,22 @@ static void test_low(void)
     // M22: a release record for the decoder's check (Makefile): -10 deg deepest, 2.0 s, 2 events, 1 give-up by time, 1 left
     memset(&foc_rel, 0, sizeof(foc_rel));
     foc_rel.r_min = -1820; foc_rel.passes = 400; foc_rel.events = 2; foc_rel.gave_up_time = 1; foc_rel.left_zone = 1;
+#if TQ_LIM_ON
+    memset(&tq_lim, 0, sizeof(tq_lim));             // M26: the torque law's record for decode.py's check (Makefile)
+    tq_lim.in_force = 2400; tq_lim.bind = 600; tq_lim.down = 200; tq_lim.over_0 = 900; tq_lim.thr_on = 333; tq_lim.thr_dem = 128; tq_lim.over_2 = 45;    // M28
+    tq_lim.q_max = 7616; tq_lim.q_max_erps = 87; tq_lim.thr_rise = 4; tq_lim.stale = 3; tq_lim.thr_half = 96; tq_lim.start2 = 18;
+    tq_lim.trips_bind = 1; tq_lim.trips_in = 2; tq_lim.level_used = 700;
+    tq_lim.acted = 12345; tq_lim.ff_taken = 25600; tq_lim.ff_passes = 42; tq_lim.fall_max = 6;     // M27
+    tq_lim.path = 2; tq_lim.ff_k = 220; tq_lim.ff_max = 16;
+    memset(&z_tq_grade, 0, sizeof(z_tq_grade));     // M29: the graded ramp-down's record
+    z_tq_grade.ms_over = 1234; z_tq_grade.over_max = 37; z_tq_grade.step_max = 540; z_tq_grade.gain = 16;
+#endif
 #endif
     CHECK(regp_save(&s1, 4002, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK), "decode: power-on 2");
+#if TQ_LIM_ON
+    memset(&tq_lim, 0, sizeof(tq_lim));             // (a new power-on: the law's record starts at 0)
+    memset(&z_tq_grade, 0, sizeof(z_tq_grade));
+#endif
     diag_save_t s2;
     boot_t(&s2); trips(0, 0);
     CHECK(regp_save(&s2, 4003, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR, "decode: power-on 3, no trips");

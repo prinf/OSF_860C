@@ -53,7 +53,14 @@ uint32_t diag_isqrt64(uint64_t v)
 // floor(sqrt(v)) for 32-bit v: the per-record amplitude (al^2 + be^2 < 2^31); same
 // digit-by-digit method as diag_isqrt64, ~4x cheaper on the M0 (checked equal to it
 // over all 2^32 inputs, simplify review 2026-11-16)
+#ifndef DIAG_VARIANT_H_
+#include "diag_variant.h"     // M26: DIAG_REG_VARIANT, DIAG_REG_REL - the root's linkage below
+#endif
+#if DIAG_REG_VARIANT && DIAG_REG_REL
+uint32_t diag_isqrt32(uint32_t v)       // M26 (reg-rel): also the torque law's amplitude (tq_lim.h); not a copy
+#else
 static uint32_t diag_isqrt32(uint32_t v)
+#endif
 {
     uint32_t res = 0;
     uint32_t bit = (uint32_t) 1 << 30;

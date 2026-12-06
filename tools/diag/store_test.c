@@ -55,6 +55,9 @@ static unsigned bad_fail = 0, bad_wrong = 0;
 static long ops_bad = 0;
 
 static void arm(long fail, long loss) { ops = 0; fail_at = fail; loss_at = loss; }
+// M25 review m1: called at the start of a page operation that writes (before the copy), as an interrupt that comes
+// after the store's last count check but before diag_flash_page masks the interrupts
+static void (*page_hook)(uint32_t addr) = 0;
 
 static uint8_t *host_page(uint32_t addr)
 {
@@ -68,6 +71,7 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
         return false;
     }
     long n = ops++;
+    if (page_hook && src) page_hook(addr);
     uint8_t *page = host_page(addr);
     if ((addr >= DIAG_SUM_BASE) && (addr < DIAG_SUM_ADDR(DIAG_SUM_PLACES))) {
         unsigned bit = 1u << ((addr - DIAG_SUM_BASE) / DIAG_RIDE_BYTES);
@@ -89,6 +93,7 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
     else memset(page, 0xFF, DIAG_PAGE_BYTES);
     return true;
 }
+long blocks_calls = 0;          // M25: the trip page no longer uses the block routine - the tests check that it is never called
 // M19g: blocks into an erased page. Flash programming only clears bits: a block written over a byte that is not
 // erased gives old AND new, and the verify reports it (as the NVM's VERR would)
 bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks)
@@ -102,6 +107,7 @@ bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks)
         CHECK(0, "block operation outside the region: %08X %u", (unsigned) addr, (unsigned) blocks);
         return false;
     }
+    blocks_calls++;
     long n = ops++;
     uint8_t *page = host_page(addr);
     const uint8_t *s = (const uint8_t *) src;
@@ -110,8 +116,14 @@ bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks)
         for (unsigned i = 0; i < blocks * 16u; i++) if (rnd() & 1u) page[i] &= s[i];    // some bytes programmed
         longjmp(power_lost, 1);
     }
-    for (unsigned i = 0; i < blocks * 16u; i++) page[i] &= s[i];
-    return memcmp(page, s, blocks * 16u) == 0;
+    // M25: as diag.c's loop on this controller's ROM (0x114 -> 0x210, read 2026-12-06): one call per block, and the
+    // ROM refuses a destination with address bit 4 set (NVM_E_DST_ALIGNMENT) - the loop stops at the first refusal
+    for (unsigned b = 0; b < blocks; b++) {
+        if ((addr + 16u * b) & 16u) return false;
+        for (unsigned i = 16u * b; i < 16u * (b + 1u); i++) page[i] &= s[i];
+        if (memcmp(page + 16u * b, s + 16u * b, 16u) != 0) return false;
+    }
+    return true;
 }
 void diag_flash_read_begin(void) { }
 bool diag_flash_read_ok(void) { return true; }

@@ -312,6 +312,20 @@ int main(void)
         memcpy(region + 0x4F00, &x, sizeof(x));
     }
     if (write_file("region_sum.bin", region, sizeof(region))) return 2;
+    {   // M29 item 1: the same record as reg-rel (from build 269) saves it - no shadow cells, shadow_format 0xFF; the
+        // extension page as before
+        static diag_ride_t r2;
+        static uint8_t region2[0x5000];
+        r2 = r;
+        memset(r2.shadow, 0, sizeof(r2.shadow));
+        r2.shadow_full = 0; r2.shadow_format = FOC_SH_FORMAT_NONE;
+        uint16_t c = 0xFFFF;
+        for (unsigned i = 0; i < DIAG_RIDE_CRC_OFFSET; i++) crc16(((const uint8_t *) &r2)[i], &c);
+        r2.crc = c;
+        memcpy(region2, region, sizeof(region2));
+        memcpy(region2 + 0x4200, &r2, sizeof(r2));
+        if (write_file("region_sum_noshadow.bin", region2, sizeof(region2))) return 2;
+    }
     FILE *e = fopen("summary_expected.txt", "w");
     if (!e) return 2;
     fprintf(e, "  session = 12\n  gen = 57\n  reset_reason = 32\n    -> this power-on started by: WATCHDOG\n");

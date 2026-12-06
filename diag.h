@@ -124,6 +124,35 @@
 //   111 / 112 / 114 as 107 / 108 / 110 with THE DIAGNOSTICS FLASH REGION 0x2000 HIGHER (M16): code may now
 //   reach 0x1000C000 (8 192 bytes more), the region is 0x1000C000 ... 0x10010FFF (diag_store.h). What an
 //   older build saved is not found by these builds; read-out address 0x1000C000, 0x5000 bytes.
+//   269 (M29, reg-rel, built from M29's last commit; the commits before it are steps, not images): 257 with the FOC
+//   shadow's window and ride-record cells retired from reg-rel for room (item 1; the sample and the extension page
+//   stay; shadow_format 0xFF) and the review findings of M28 (see the log). 273 (reg-hold) / 277 (reg-edge): numbers only.
+//   257 (M28, reg-rel, STAND ONLY in mode 3): 245 with MODE 3, THE TORQUE THROTTLE (T2, tq_lim.h): the law acts as in
+//   mode 2 with the level scaled by the ADC lever (10-bit reading, the stored min as the bottom, a 1.6 % top dead zone,
+//   the curve proposal's quadratic with 37.5 % at half lever, the rise limited, the fall at once), in force only in a cycle
+//   in which the lever set the battery target (ebike_app.c's tq_lim_thr_cmd); start value 18 below 500 counts and none
+//   while the law sets the up-step. The record's q_max_duty / edge_out / over[1] give their bytes to the lever's counter,
+//   demand and three settings (same 64 bytes, same page bytes 140 ... 189). R's floor test written so that mode 0 is 233
+//   exactly (review m1 of M27). 261 (reg-hold) / 265 (reg-edge): numbers only, NOT BUILT.
+//   245 (M27, reg-rel): 233 with THE TORQUE LAW ACTING in mode 2 (tq_lim.h): the agreed hook in update_duty_cycle (the
+//   law alone ramps down at min(today's step, -step); the up-step min(today's, step)), field weakening's growth and the
+//   regulator's give-back held while it binds; path 2 (a link setting) adds the speed feed-forward (k x the filtered
+//   speed's fall, bounded per pass). Start values: mode 0, level 900, gain 21, path 1. The record is 50 bytes (page 140 ...
+//   189). 249 (reg-hold) / 253 (reg-edge): numbers only, NOT BUILT.
+//   233 (M26, reg-rel): 221 plus the M25 review's fixes (fb55005: a trip page with a stale checksum not counted as written,
+//   the release record's copy read back) and THE TORQUE LAW, DRY ONLY (tq_lim.h): computed and counted in the 200 Hz pass,
+//   off at power-on (mode byte 1 over the link: dry), its record saved in the trip page at byte 140 (checksum continued
+//   over it; the page also saved when the law counted). No hook in the duty controller or in field weakening. 237
+//   (reg-hold) / 241 (reg-edge) are 225 / 229 with the review's fix m1 - numbers only, NOT BUILT (image A stays 225).
+//   221 / 225 / 229 (M25): 209 / 213 / 217 WITH THE TRIP PAGE WRITTEN WHOLE by the ROM's page routine - this controller's
+//   block routine (0x114) refuses every odd 16-byte block, so 209 / 213 / 217 wrote only the page's first 16 bytes. The
+//   page's image in RAM is 256 bytes (systick.c trip_page_ram, the log first); diag_wdt.rom_block and .blocks_max are no
+//   longer set (read 0). Page format and decoder unchanged. With M23 item 1 (the startup-boost table computed on demand:
+//   240 bytes of RAM), which changes ride and trim too: 220 = ride, 222 = trim (192 / 194 plus M23 item 1). 221 = reg-rel
+//   (image B), 225 = reg-hold (image A), 229 = reg-edge.
+//   213 / 217 (review of M19g + M21, major finding): 201 / 205 WITH THE GUARD ON THE ROM'S BLOCK WRITE (diag_store.h
+//   diag_rom_block_ok): the trip page only when the ROM table entry at 0x114 is plausible; diag_wdt.rom_block says which
+//   (1 available, 2 not on this chip: no trip page). 213 = reg-hold (image A), 217 = reg-edge. 209 has the guard too.
 //   209 (M22): REG-REL, THE RELEASE REGIME R (foc_rel.h): reg-hold 201 plus R - above 250 erps a falling target is met by
 //   taking the lead down with the duty held at a floor; off after a brake-held or restart start, which runs trim mode 1.
 //   201 / 205 (M21, records only): THE REG IMAGES' REGULATOR PAGE COUNTS THE SIZE OF THE MEAN CURRENT VECTOR (foc_page.h,
@@ -134,7 +163,7 @@
 //   (trip_log.h: the last 8 phase-current trips of a power-on, saved with the ride record into a trip page) AND THE
 //   REGULATOR PAGE OF THE LAST THREE POWER-ONS; both in four pages below the region, 0x1000BC00 ... 0x1000BFFF, taken
 //   from the code (linker.ld: every image's code now ends below 0x1000BC00). Read-out: also 0x1000BC00, 0x400 bytes
-//   (decode.py --low). diag_wdt.blocks_max has the block write's time (RAM only: read it at the stand; not in the record). 191 / 192 / 194 are
+//   (decode.py --low). diag_wdt.blocks_max had the block write's time (RAM only; from M25 the block write is gone and it reads 0). 191 / 192 / 194 are
 //   183 / 184 / 186 with another number and the smaller code region (same code). 195, 196: not used.
 //   183 / 184 / 185 / 186 and 189 (M19f, the day review of 2026-12-05): REG IMAGES (185 reg-hold, 189 reg-edge) ARM ONLY
 //   AFTER A POWER-ON RESET (any other reset: off for that power-on, start code 4); a release trip after a fast cut
@@ -219,17 +248,17 @@
 //   115 / 116 / 118 as 111 / 112 / 114 with the serial-port start-up no longer linking the library's two
 //   baud-rate calculators (cycfg_peripherals.c; same register writes, 456 bytes of flash freed in every variant)
 #if DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           209
+#define DIAG_BUILD_ID           269
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
-#define DIAG_BUILD_ID           205
+#define DIAG_BUILD_ID           277
 #elif DIAG_REG_VARIANT
-#define DIAG_BUILD_ID           201
+#define DIAG_BUILD_ID           273
 #elif DIAG_TRIM_MODE_DEFAULT
-#define DIAG_BUILD_ID           194
+#define DIAG_BUILD_ID           222
 #elif DIAG_DERIVED_WHEEL_SPEED
 #define DIAG_BUILD_ID           191
 #else
-#define DIAG_BUILD_ID           192
+#define DIAG_BUILD_ID           220
 #endif
 // The stand image is never ridden and needs RAM for the regulator's record (M17): it is built WITHOUT the
 // startup boost (a rider feature of power mode; the stand work uses the throttle) and WITHOUT the on-board
@@ -257,6 +286,15 @@
 #define DIAG_REG_REL            0
 #endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)       // (the same definition in diag_store.h)
+#define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
+// M29 item 1 (room for the torque work): reg-rel keeps the FOC shadow's sample and the extension page it feeds (the
+// high-speed cells), but not the shadow's published window (foc_shadow.mean / if_min / if_max / last_in / last_out
+// stay 0) nor the ride record's shadow cells (diag_ride.shadow, shadow_full stay 0; shadow_format = FOC_SH_FORMAT_NONE).
+// foc_shadow keeps its address and its switch; samples / skipped count as before.
+#define FOC_SHADOW_FULL         (!FOC_REL_ON)
+#if TQ_LIM_ON
+void tq_lim_boot(void);                 // systick.c: the torque law's start values, from diag_boot()
+#endif
 #if DIAG_REG_REL && (!DIAG_REG_VARIANT || DIAG_REG_EDGE)
 #error "DIAG_REG_REL is an option of the reg-hold variant"
 #endif
@@ -339,10 +377,11 @@ extern const char diag_ident[];
 typedef struct {
     uint16_t gap_max;           // 0: longest gap between two services, watchdog clock cycles (30.5 us each)
     uint16_t gap_page_max;      // 2: longest gap that contained a flash page
-    uint8_t  after_page;        // 4: state - a page has run since the last service (from M19g also the trip page's blocks)
-    uint8_t  reserved;          // 5
-    uint16_t blocks_max;        // 6: M19g (builds 193 / 197): longest trip-page block write, from its own service to its end
-                                //    (diag_flash_blocks), watchdog clock cycles; the gap around it is in gap_page_max. RAM only
+    uint8_t  after_page;        // 4: state - a page has run since the last service
+    uint8_t  rom_block;         // 5: builds 209 / 213 / 217 only: the ROM's block write at 0x114 plausible (1) or not (2).
+                                //    From M25 (221 / 225 / 229) not set: reads 0 (the place is kept for the tools' addresses)
+    uint16_t blocks_max;        // 6: builds 193 ... 217 only: longest trip-page block write, watchdog clock cycles. From M25
+                                //    not set (no block write): reads 0
 } diag_wdt_t;                   // 8 bytes
 extern diag_wdt_t diag_wdt;
 #define DIAG_WDT_BOUND_CYCLES   500u    // window_upper_bound of wdt_0_config (cycfg_peripherals.c)

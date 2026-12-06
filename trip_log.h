@@ -4,7 +4,8 @@
  * (diag_store.h: two places, this power-on and the one before). Purpose (ebike-docs active/motor/tasks.md, M19g):
  * whether the top-speed trips are throttle eases or pedal-target drops, and what the duty and the target did.
  *
- * RAM: `trip_log` (systick.c; 128 bytes, address from the map). Filled in foc_rec_tick() (1 kHz) in the
+ * RAM: `trip_log` (systick.c; the log is 128 bytes, the first half of the trip page's RAM image `trip_page_ram`, M25 -
+ * the map lists the symbol with 256 bytes; address from the map). Filled in foc_rec_tick() (1 kHz) in the
  * millisecond the trip count moves - the same moment the regulator's cut flags are taken (foc_cut_trip). The
  * entry describes the trip's own millisecond except the regulator's state and angle (its 200 Hz pass before), the
  * pedals flag (the 25 ms application cycle before) and the cut flags (below). Nothing reads it back: observe only.
@@ -105,7 +106,12 @@ static inline void trip_log_pack(trip_log_entry_t *x, uint32_t ms, uint32_t w0, 
     x->peak_x8 = (uint8_t) ((peak > 255u) ? 255u : peak);
 }
 
-extern trip_log_t trip_log;     // systick.c (reg images)
+extern trip_log_t trip_log;     // systick.c (reg images): the first 128 bytes of trip_page_ram (M25)
+#define TRIP_PAGE_BYTES         256u            // M25: the trip page's image in RAM (one flash page), the log first
+// a union, so that the storage is aligned at least as the compiler assumes for `trip_log` (an alias of its start)
+typedef union { trip_log_t log; uint32_t w[TRIP_PAGE_BYTES / 4u]; } trip_page_t;
+extern trip_page_t trip_page_ram;
+typedef char trip_page_check[(sizeof(trip_page_t) == TRIP_PAGE_BYTES) && (TRIP_PAGE_BYTES == 2u * TRIP_LOG_BYTES) ? 1 : -1];
 
 // the slot of one more trip (count and head move on; trip_log_pack fills it): the oldest is replaced once the log is full
 static inline trip_log_entry_t *trip_log_next(trip_log_t *t)

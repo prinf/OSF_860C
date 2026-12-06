@@ -122,16 +122,17 @@
 #define DIAG_REG_REL            0
 #endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)
+#define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), in reg-rel only (the same definition in diag.h)
 #ifndef DIAG_REG_VARIANT
 #error "DIAG_REG_VARIANT is not defined here: diag_save_t would differ between the files that use it"
 #endif
 #define DIAG_REGP_PLACE     1u              // extension place of the regulator's page (its place 0 from M19g, below)
 // ---- M19g (reg images, from builds 193 / 197): FOUR PAGES BELOW THE REGION, taken from the end of the linker's code
-// region (linker.ld: the code ends below 0x1000BC00). They share the 4 KB flash SECTOR 0x1000B000 ... 0x1000BFFF with
-// the end of the code: an image that ends below 0x1000B000 leaves them alone when flashed; one that reaches past it - 193
-// and 197 do (0x1000B040 / 0x1000B018) - can make the flasher erase them (J-Link may restore a partly covered sector, an
-// "erase" configuration or another flasher does not). READ 0x1000BC00, 0x400 BEFORE FLASHING. Only the reg images use
-// them, and diag_flash_page() / diag_flash_blocks() refuse them in the other images.
+// region (linker.ld: the code ends below 0x1000BC00). IF the flasher erases in 4 KB sectors, they share the sector
+// 0x1000B000 ... 0x1000BFFF with the end of the code, and an image that reaches past 0x1000B000 - 193 and 197 do
+// (0x1000B040 / 0x1000B018) - could make it erase them. NOT VERIFIED: the hub's J-Link log of 2026-12-03 shows erase units
+// of 1 KB or less. Either way: READ 0x1000BC00, 0x400 BEFORE FLASHING (pitstop.sh). Only the reg images use
+// them, and diag_flash_page() refuses them in the other images.
 // A page "of ours" has its magic number AND its checksum (crc16 over all its bytes but the checksum's two, diag_page_crc);
 // a torn page or one with a session after the running one counts as no page in the choice of a place.
 //   0x1000BC00, 0x1000BD00  trip page places 0 / 1 (trip_log.h): the trip log of a power-on, saved after its ride
@@ -142,9 +143,9 @@
 //                           same rule over three places: the pages of this power-on and of the two before are kept.
 // Both are written in place for the running power-on, as the extension page is: power lost during that one page
 // operation loses the running power-on's page, nothing else; the ride record is complete and read back before.
-// The trip page is written as an ERASE (one pass) and then 8 BLOCKS of 16 bytes (the next pass), straight from the
-// RAM log, so no page buffer is needed: each pass still does one flash operation. A page left erased (the bike moved,
-// or power lost between the two) reads as no page; the place is taken again by the next save.
+// The trip page is written whole from its image in RAM by the ROM's page routine (M25, below): one flash operation. A
+// page left erased or torn (power lost in that operation, or a verify failure) reads as no page; the place is taken
+// again by the next save.
 #define DIAG_LOW_BASE       0x1000BC00u
 #define DIAG_TRIP_PLACES    2u
 #define DIAG_TRIP_ADDR(p)   (DIAG_LOW_BASE + (uint32_t) (p) * DIAG_PAGE_BYTES)
@@ -154,12 +155,31 @@
 #define DIAG_TRIP_MAGIC     0x50495254u     // = TRIP_LOG_MAGIC (trip_log.h; checked in diag.c)
 #define DIAG_TRIP_BLOCKS    8u              // 128 bytes (TRIP_LOG_BYTES)
 #define DIAG_TRIP_CRC_OFFSET 14u              // crc16 over bytes 0-13 and 16-127 (diag_page_crc)
-// M22, reg-rel only: a 9th block at page byte 128 from foc_rel (foc_rel.h: 12 bytes, then 4 the decoder ignores); its
+// M22, reg-rel only: foc_rel (foc_rel.h: 12 bytes) at page byte 128, copied at the seal (M25; bytes 140-255 0xFF); its
 // record bytes (page 132 ... 139) are in the trip page's checksum, which continues over them after bytes 16-127
 #define DIAG_TRIP_REL_OFFSET 128u
 #define DIAG_TRIP_REC_OFFSET 132u              // = DIAG_TRIP_REL_OFFSET + FOC_REL_RECORD_OFFSET
+#if TQ_LIM_ON
+// M26 (reg-rel from 233): the torque law's record (tq_lim.h) follows at page byte 140, copied at the seal; the checksum
+// continues over the release record AND it. M27 (from 245): the record is 50 bytes (233: 36): page 132 ... 189 in the
+// checksum, bytes 190-255 stay 0xFF. M28 (from 257): the same 50 bytes with some given to the throttle lever, so page byte
+// 190 carries the record's FORM (DIAG_TRIP_TQ_FORM) inside the checksum (132 ... 190): decode.py tells the forms apart by
+// the checksum's span, not by a build number the page does not carry; bytes 191-255 stay 0xFF. M29 (from 269): form
+// 0x29 - byte +31 of the record is mode 2's start value (start2), and the graded phase-estimate ramp-down's record
+// (tq_grade_t bytes 0 ... 8, DRY) follows at page byte 191 ... 199, in the checksum (132 ... 199); 200-255 stay 0xFF
+#define DIAG_TRIP_TQ_OFFSET  140u              // = DIAG_TRIP_REC_OFFSET + FOC_REL_RECORD_BYTES
+#define DIAG_TRIP_GRADE_OFFSET 191u            // = DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1
+#define DIAG_TRIP_REC_BYTES  68u               // = FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1 (the form byte) + TQ_GRADE_RECORD_BYTES
+#define DIAG_TRIP_TQ_FORM    0x29u             // M29's record layout (tq_lim.h)
+#else
 #define DIAG_TRIP_REC_BYTES  8u                // = FOC_REL_RECORD_BYTES
+#endif
 #define DIAG_TRIP_COUNT_OFFSET 12u
+// M25: the trip page is written whole, as every other page, with the ROM's page routine (diag_flash_page), from its image
+// in RAM: the trip log (128 bytes) and the 128 bytes after it, filled at the seal (0xFF; in reg-rel the release record at
+// byte 128). This controller's ROM block routine (table entry 0x114 -> 0x210, read on the bike 2026-12-06) refuses every
+// destination with address bit 4 set (NVM_E_DST_ALIGNMENT): M19g's block write put only the first 16 bytes into flash.
+// No code calls 0x114 any more; diag_wdt.rom_block (M19g + M21 review guard) is kept in place and reads 0.
 typedef char diag_low_check[(DIAG_LOW_BASE + (DIAG_TRIP_PLACES + DIAG_REGP_PLACES - 1u) * DIAG_PAGE_BYTES == DIAG_FLASH_START) ? 1 : -1];
 #if DIAG_REG_VARIANT
 #define DIAG_WRITE_LOW      DIAG_LOW_BASE   // the lowest address the flash routines accept
@@ -180,8 +200,6 @@ typedef char diag_sum_pages_check[(DIAG_SUM_PAGES * DIAG_PAGE_BYTES == DIAG_RIDE
 
 // ---- provided by diag.c on the controller and by the host test
 bool diag_flash_page(uint32_t addr, const uint32_t *src);      // src 0 = erase. Refuses addresses outside the region
-// M19g: program `blocks` 16-byte blocks of an ERASED page from `src` and verify them. Refuses what diag_flash_page refuses
-bool diag_flash_blocks(uint32_t addr, const uint32_t *src, uint32_t blocks);
 uint16_t diag_page_crc(const uint8_t *p, uint32_t crc_off, uint32_t len);     // reg images (diag_store.c)
 bool diag_flash_read_ok(void);                                  // no double-bit error since diag_flash_read_begin()
 void diag_flash_read_begin(void);
@@ -247,7 +265,7 @@ typedef struct {
     uint8_t  trip_saves;        // M19g: trip pages written in this power-on (stops at 255)
     uint8_t  trip_sealed;       // M19g: the log's trip count when it was sealed
     uint8_t  trip_done;         // M19g: the count this power-on's trip page holds in flash (0: none written, or erased since)
-    uint32_t *trip;             // M19g: the trip log (trip_log.h), TRIP_LOG_BYTES: 0 = none
+    uint32_t *trip;             // M19g: the trip page's image in RAM (M25: DIAG_PAGE_BYTES, the trip log first; trip_log.h): 0 = none
 #endif
 } diag_save_t;
 

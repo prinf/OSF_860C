@@ -584,17 +584,98 @@ static uint8_t foc_cut_acc, foc_cut_pass, foc_cut_half, foc_cut_prev;
 #if FOC_ACT_RIDE
 static uint8_t foc_cut_trip, foc_cut_trips_seen;    // reg images (M19b): the flags at the last trip, for the regulator's record
 #include "trip_log.h"
-trip_log_t trip_log;                                // reg images (M19g): the last 8 trips, saved with the ride record. Observe only
+// reg images (M19g): the last 8 trips, saved with the ride record. Observe only. M25: the trip page's whole image in RAM -
+// the log is its first 128 bytes (`trip_log`, an alias of the start: the code that adds trips is as before), the save
+// fills the other 128 at the seal (diag_store.c) and writes the page with the ROM's page routine
+trip_page_t trip_page_ram;
+extern trip_log_t trip_log __attribute__((alias("trip_page_ram")));
 static uint8_t trip_target_last, trip_target_before;    // the target at the last two 128 ms boundaries (trip_log.h)
 #endif
 #if FOC_REL_ON
 // M22: the release regime R (foc_rel.h). One object; its address from the map (hub tools).
 #include "foc_rel.h"
-foc_rel_t foc_rel __attribute__((aligned(4)));     // (the trip page's 9th block is written from it: diag_store.c)
+foc_rel_t foc_rel __attribute__((aligned(4)));     // (copied into the trip page at the seal: diag_store.c, M25)
 typedef char foc_rel_const_check[((FOC_REL_FRAME_ERPS == FOC_ACT_FRAME_ERPS) && (FOC_REL_FRAME_MUL == FOC_ACT_FRAME_MUL)
     && (FOC_REL_START_ARMED == FOC_ACT_START_ARMED) && (FOC_REL_START_BRAKE == FOC_ACT_START_BRAKE)
     && (FOC_REL_START_HUB == FOC_ACT_START_HUB) && (FOC_REL_START_RESTART == FOC_ACT_START_RESTART)
     && (FOC_REL_VEL_PER_ERPS == LEAD_TRIM_VEL_PER_ERPS)) ? 1 : -1];
+#endif
+#if TQ_LIM_ON
+// M26 / M27: the torque axis's limit law (tq_lim.h): computed and counted in the 200 Hz pass after the release regime's;
+// in mode 2 (M27) update_duty_cycle takes its step and field weakening's growth and the regulator's give-back wait while
+// it binds (the hooks are marked "M27"). One object; its address from the map (hub tools). Off at power-on. In .bss (zero at power-on; not .data, which would move every .bss object - diag_sv,
+// diag_wdt, ... - that the hub's tools read): the settings' start values are set by tq_lim_boot() from diag_boot()
+#include "tq_lim.h"
+tq_lim_t tq_lim __attribute__((aligned(4)));
+uint8_t tq_lim_stall;                       // M29: the stall rule's time at 900 counts, s (tq_lim.h; read by ebike_app.c)
+// M29 (S1, S2 of the hub's rulings): the stall rule's state (read and written by ebike_app.c's check_system) and mode 3's
+// start value (a setting, 0 at power-on). Their names sort last: at the end of .bss, no RAM address moves
+tq_stall_t z_tq_stall __attribute__((aligned(4)));
+uint8_t z_tq_start3;
+// M29 item 6: the graded phase-estimate ramp-down's record, DRY (tq_lim.h). Its name sorts after every other object, so
+// the linker puts it at the end of .bss: no RAM address moves (the heap's spare bytes shrink by 16)
+tq_grade_t z_tq_grade __attribute__((aligned(4)));
+typedef char tq_grade_check[((TQ_GRADE_STEP_MAX == ((((uint32_t) PWM_CYCLES_SECOND) / 1000u) << 8) / PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN)
+    && (sizeof(tq_grade_t) == 12u)) ? 1 : -1];
+void tq_lim_boot(void)
+{
+    tq_lim.gain = TQ_LIM_GAIN_DEFAULT;
+    tq_lim.level = TQ_LIM_LEVEL_MAX;        // 900 counts (M27 hub ruling: start 900, setting 1)
+    tq_lim.path = TQ_LIM_PATH_RAMP;         // M27: the agreed hook
+    tq_lim.ff_k = TQ_LIM_FF_K_DEFAULT;      // M27: the feed-forward's settings (used on path 2)
+    tq_lim.ff_max = TQ_LIM_FF_MAX_DEFAULT;
+    tq_lim.thr_half = TQ_LIM_THR_HALF_DEFAULT;  // M28: the lever's curve and rise (used in mode 3)
+    tq_lim.thr_rise = TQ_LIM_THR_RISE_DEFAULT;
+    tq_lim.start2 = TQ_LIM_START_TODAY;     // M29: mode 2's start value, today's at power-on
+    tq_lim_stall = TQ_LIM_STALL_DEFAULT;    // M29: the stall rule's budget, 8 s at 900 counts (ebike_app.c)
+    tq_lim.step = TQ_LIM_NO_LIMIT;
+    tq_lim.since_bind = 255u;
+}
+typedef char tq_lim_const_check[(TQ_LIM_REL_OUT == (FOC_REL_F_ZONE | FOC_REL_F_ACTIVE)) ? 1 : -1];
+typedef char tq_lim_start_check[(TQ_LIM_START_TODAY == PWM_DUTY_CYCLE_STARTUP) ? 1 : -1];     // M29
+uint8_t ebike_app_riding_mode(void);        // ebike_app.c (reg-rel)
+// riding modes 1 ... 5 only (not cruise, walk, calibration, chain lube; the testing mode excluded): calibration and
+// testing can hand over a duty target equal to the maximum (agreement, correction 3). The pass's gate, and (M29, the hub's
+// ruling m6) where the start values of modes 2 and 3 apply
+static inline uint32_t tq_lim_mode_ok(void)
+{
+    uint32_t rm = ebike_app_riding_mode();
+    return (ui8_test_mode_flag == NORMAL_RUNNING_MODE) && (rm >= POWER_ASSIST_MODE) && (rm <= HYBRID_ASSIST_MODE);
+}
+extern uint8_t ui8_throttle_min, ui8_throttle_max;     // ebike_app.c (reg-rel, M28): the lever's settings, read only
+extern uint16_t ui16_controller_duty_cycle_ramp_up_step;      // (defined further down, with the duty controller)
+static uint8_t tq_lim_fresh;                // the pass's fresh flag (lead_trim_fresh), noted by update_lead_angle
+static uint8_t tq_lim_spd_prev;             // M27: the filtered speed of the last pass, clamped to 255 (the record's fall)
+uint8_t tq_lim_thr_cmd;                     // M28: bit 0: the ADC lever set the battery target in the last cycle (written
+                                            // by ebike_app.c only; bit 1 its working copy)
+// one pass, out of line: update_lead_angle gains only the note above and this call, both without changing its registers
+// much (no local kept alive to the end of the function). The filtered speed is R's (rin.erps_f): the same global, the
+// same division
+static void __attribute__((noinline)) tq_lim_pass(void)
+{
+    uint32_t fresh = tq_lim_fresh;
+    uint32_t erps_f = (uint32_t) clamp32(i32_pll_velocity_filt_q8_8X1024 / LEAD_TRIM_VEL_PER_ERPS, 0, 65535);
+    tq_lim_in_t in;
+    in.id = lead_trim_obs.id_corr;
+    in.iq = lead_trim_obs.iq_corr;
+    in.erps = ui16_motor_speed_erps;
+    in.erps_f = (uint16_t) erps_f;
+    in.up_step = ui16_controller_duty_cycle_ramp_up_step;
+    in.fresh = (uint8_t) fresh;
+    in.enabled = ui8_motor_enabled;
+    in.brake = ui8_brake_state;
+    in.duty_top = (ui8_controller_duty_cycle_target == ui8_pwm_duty_cycle_max);
+    in.mode_ok = (uint8_t) tq_lim_mode_ok();    // (tq_lim_mode_ok, above)
+    in.rel_flags = foc_rel.flags;
+    in.trips = phase_trip.count;
+    in.spd_prev = tq_lim_spd_prev;
+    in.thr_cmd = tq_lim_thr_cmd & 1u;           // M28: the lever (mode 3)
+    in.thr_raw = ui16_adc_throttle;
+    in.thr_lo = ui8_throttle_min;
+    in.thr_hi = ui8_throttle_max;
+    tq_lim_spd_prev = (uint8_t) ((erps_f > 255u) ? 255u : erps_f);
+    tq_lim_step(&tq_lim, &in);
+}
 #endif
 static void foc_rec_cut(uint8_t flags)
 {
@@ -847,6 +928,9 @@ void update_lead_angle(void)
     // Here we calculate Id and Iq filtered (based on process in ISR0 or ISR 1) that are used for optimisation of lead angle based on Id
 #if DIAG_BUILD
     uint8_t lead_trim_fresh = (ui8_id_iq_counter == 0);
+#if TQ_LIM_ON
+    tq_lim_fresh = lead_trim_fresh;     // M26: for the torque law's pass (below, after R's)
+#endif
 #endif
     if ( ui8_id_iq_counter == 0 ){
         uint32_t primask = __get_PRIMASK();
@@ -928,6 +1012,9 @@ void update_lead_angle(void)
             && (((uint16_t) ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC) <= (uint16_t) ui8_controller_adc_battery_current_target)
 #if FOC_REL_ON
             && (foc_rel.r_q8_8 == 0)            // reg-rel (M22): no give-back while R holds the angle down
+#endif
+#if TQ_LIM_ON
+            && !tq_lim_holding(&tq_lim)         // M27: no give-back while the torque law binds (its last pass)
 #endif
             ;
         act_in.trip_ready = (phase_trip.state == PHASE_TRIP_READY);
@@ -1223,6 +1310,9 @@ void update_lead_angle(void)
 #if FOC_REL_ON
                 && (foc_rel.r_q8_8 >= 0)            // reg-rel (M22): no growth while R holds the angle down
 #endif
+#if TQ_LIM_ON
+                && !tq_lim_holding(&tq_lim)         // M27: no growth while the torque law binds (its last pass)
+#endif
 #if DIAG_FOC_REC
                 && (probe_rel.lead_qd >= 0)         // stand probe (2) of M19d: no growth while its offset is below 0
 #endif
@@ -1272,6 +1362,9 @@ void update_lead_angle(void)
         rin.mode = (uint8_t) foc_rel_gate(&foc_rel, foc_act.start, ui8_motor_enabled, ui8_brake_state, ui8_controller_adc_battery_current_target,
                                         phase_trip.state == PHASE_TRIP_READY, fault_phase_current_peak, fault_idc_fast, ui8_m_system_state);
         foc_rel_step(&foc_rel, &rin);
+#if TQ_LIM_ON
+        tq_lim_pass();                  // M26-M28: the torque law's pass (tq_lim.h): after R's, so it sees R's flags
+#endif
     }
 #endif
     // Total: build in int32 and publish with ONE store (2026-08-23 review fix).
@@ -1450,6 +1543,16 @@ void update_duty_cycle(void){
 #if FOC_REL_ON
     uint32_t rel_cut = 0;
 #endif
+#if TQ_LIM_ON
+    int32_t tq_step = tq_lim_act_step(&tq_lim);     // M27: TQ_LIM_NO_LIMIT unless mode 2 and in force
+    {   // M27, path 2: the speed feed-forward's duty (tq_lim.h), taken once, on top of any ramp below; only ever down
+        uint32_t ff = tq_lim.ff_due;
+        if (ff) {
+            tq_lim.ff_due = 0;
+            ui16_g_duty_cycle = (uint16_t) ((ui16_g_duty_cycle > ff) ? (ui16_g_duty_cycle - ff) : 0u);
+        }
+    }
+#endif
     uint8_t ui8_ref_cap = ui8_overshoot_ref_cap;   // one load of the volatile, one store
     if (ui8_adc_battery_current_max >= ui8_ref_cap) ui8_ref_cap = ui8_adc_battery_current_max;
     else ui8_ref_cap--;
@@ -1474,6 +1577,9 @@ void update_duty_cycle(void){
     //      || (ui16_hall_counter_total < (HALL_COUNTER_FREQ / MOTOR_OVER_SPEED_ERPS))        // Erps is to high
             || (ui16_adc_voltage < ui16_adc_voltage_cut_off)                                  // voltage is to low
             || (ui8_brake_state)
+#if TQ_LIM_ON
+            || (tq_step < 0)                // M27: the torque law ramps down (mode 2; tq_lim.h)
+#endif
             ) {                                                           // brake is ON
 #if FOC_REL_ON
         // the reasons, once: for the record and for the release regime's floor (M22)
@@ -1511,8 +1617,19 @@ void update_duty_cycle(void){
                 }
             }
 #endif
+#if TQ_LIM_ON
+            if (tq_step < 0) {              // M27: the torque law's ramp-down (tq_lim_down: the agreed hook)
+                if (cut_why == 0u) tq_lim.acted++;
+                ui16_ramp_down_step = (uint16_t) tq_lim_down(ui16_ramp_down_step, tq_step, cut_why != 0u);
+            }
+#endif
 #if FOC_REL_ON
-            if (!rel_cut && !(cut_why & (FOC_REC_CUT_OTHER | FOC_REC_CUT_BRAKE))
+            if (!rel_cut
+#if TQ_LIM_ON
+                    && !((tq_step < 0) && (cut_why == 0u))  // M27 (agreement 4): R's floor is not entered for the torque
+                                            // law's reason alone (M28, review m1: written so that mode 0, step >= 0, is 233)
+#endif
+                    && !(cut_why & (FOC_REC_CUT_OTHER | FOC_REC_CUT_BRAKE))
                     && (!(cut_why & FOC_REC_CUT_DUTY_TARGET)
                         || ((ui8_controller_duty_cycle_target == 0) && (ui8_controller_adc_battery_current_target == 0)))) {
                 // reg-rel (M22): a ramp-down for the battery target alone, or both targets 0 (M1: a duty-target mode -
@@ -1527,6 +1644,12 @@ void update_duty_cycle(void){
                 }
             }
 #endif
+#if TQ_LIM_ON
+            // M29 item 6: the graded phase-estimate step, DRY - recorded, NOT USED (tq_lim.h); today's step is the one
+            // taken just below (the phase reason never enters R's floor)
+            (void) tq_grade_ms(&z_tq_grade, ui16_adc_motor_phase_current, ui16_adc_motor_phase_current_max,
+                               ui16_motor_speed_erps, ui16_ramp_down_step);
+#endif
             if (ui16_g_duty_cycle > ui16_ramp_down_step) {
                     ui16_g_duty_cycle  -= ui16_ramp_down_step;
             } else {
@@ -1540,15 +1663,34 @@ void update_duty_cycle(void){
             ) { // ramp up but only if not delayed due to a security check
         if ((ui8_controller_duty_cycle_target > (ui16_g_duty_cycle >> 8))                     // requested duty cycle is higher than actual
                 && (ui8_controller_adc_battery_current_target > ui8_adc_battery_current_filtered)) { //Requested current is higher than actual
+#if TQ_LIM_ON
+            uint32_t up = ui16_controller_duty_cycle_ramp_up_step;
+            if (tq_step < (int32_t) up) {   // M27: the torque law's up-step (tq_step >= 0 here: < 0 ramped down above)
+                up = (uint32_t) tq_step;
+                tq_lim.acted++;
+            }
+            // M29: the start value - 30 as today; mode 3 while the lever commands: start3 (0 at power-on); mode 2: start2;
+            // in the riding modes 1 ... 5 only (tq_lim_start)
+            uint32_t start = tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok()) << 8;
+            if (up) {                       // step 0: no ramp-up (and no start value)
+            uint32_t temp_duty = ui16_g_duty_cycle + up;
+            if (temp_duty < start) {
+                temp_duty = start;
+            }
+#else
             uint32_t temp_duty = ui16_g_duty_cycle + ui16_controller_duty_cycle_ramp_up_step;
             // increment duty cycle
             if (temp_duty < (PWM_DUTY_CYCLE_STARTUP << 8)) {
                 temp_duty = PWM_DUTY_CYCLE_STARTUP << 8;
-            }	
+            }
+#endif
             else if (temp_duty > ((uint32_t)ui8_pwm_duty_cycle_max << 8)) {
                 temp_duty = ((uint32_t)ui8_pwm_duty_cycle_max << 8);
             }
             ui16_g_duty_cycle = temp_duty;
+#if TQ_LIM_ON
+            }
+#endif
         }
         // Old FW hall counter offset — replaced by lead angle FW in update_lead_angle()
         // else if ((ui8_field_weakening_enabled) && (ui16_g_duty_cycle == (ui8_pwm_duty_cycle_max << 8))) {

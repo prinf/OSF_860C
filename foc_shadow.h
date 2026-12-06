@@ -113,6 +113,7 @@ void foc_shadow_sample(const foc_shadow_in_t *in, const int16_t *lut, foc_shadow
 // the deviation sums at a mean deviation of 2000 c16 after 9.5 hours; a cell at its end
 // takes no more samples (count, sums and limit hits stop together, so its means stay
 // right) and foc_shadow_cell_add() says so - the ride record keeps a bit per cell.
+#define FOC_SH_FORMAT_NONE          0xFFu   // the ride record's shadow_format when the image has no shadow cells (M29: reg-rel)
 #define FOC_SH_CELL_FORMAT          2u      // 2 (from build 87): the cells as format 1; the feed-forward has the resistance term
 #define FOC_SH_DEV_SHIFT            4       // deviation sums: units of 16 c16
 typedef struct {
