@@ -633,9 +633,14 @@ def verdict(src, name, f, edits):
 
 def main():
     ap = argparse.ArgumentParser(description='M22 mutation run of the release regime, the torque law, their hooks and (M33) reg-rel without captures')
-    ap.add_argument('--jobs', '-j', type=int, default=max(1, (os.cpu_count() or 2) // 2),
-                    help='parallel workers, each on its own copy (default: half the cores, %(default)s here)')
+    # the hub's rule (2026-12-07): sized from what is free NOW - max(2, cores - round(1-minute load)), at most 8 - since
+    # several parties run sets at once; and the whole run (its children inherit it) under nice 10
+    free = (os.cpu_count() or 2) - int(round(os.getloadavg()[0]))
+    ap.add_argument('--jobs', '-j', type=int, default=max(2, min(8, free)),
+                    help='parallel workers, each on its own copy (default: max(2, cores - round(1-minute load average)),'
+                         ' at most 8 - %(default)s now); the run renices itself to 10')
     a = ap.parse_args()
+    if os.nice(0) < 10: os.nice(10 - os.nice(0))
     jobs = max(1, min(a.jobs, len(M)))
     t0 = time.time()
     base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')

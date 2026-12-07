@@ -144,7 +144,7 @@ capret_hook.inc: $(REPO)/diag.c $(REPO)/diag_isr.h Makefile
 	awk '/^__attribute__\(\(always_inline\)\) static inline void diag_isr_store\(uint16_t I1, uint16_t I2, uint16_t I3\)$$/{f=1} f{print} f && /^\}/{exit}' $(REPO)/diag_isr.h >> $@
 	@test $$(grep -c '^}' $@) -eq 3 && grep -q 'diag_isr_rearm' $@ && grep -q 'DIAG_ISR_SAMPLES' $@ \
 	  || (echo "ERROR: extraction of the hook (diag_isr.h) or of reg-rel's transient / re-arm (diag.c) failed"; rm -f $@; exit 1)
-CAPRET_DEPS := capret_frame_tu.c capret_world.h capret_frame.inc capret_consts.inc capret_hook_defs.inc $(REPO)/diag_store.h $(REPO)/diag_analysis.h Makefile
+CAPRET_DEPS := capret_frame_tu.c capret_world.h capret_frame.inc capret_consts.inc capret_hook_defs.inc $(REPO)/diag_store.h $(REPO)/diag_analysis.h Makefile $(REPO)/diag_variant.h     # (written by the firmware build; a clean copy gets it from its rule below)
 capret_ref.o: $(CAPRET_DEPS)
 	$(CC) $(CFLAGS) -Wno-unused-function -DTAG=ref -DDIAG_CAPTURE_RETIRED=0 -c -o $@ capret_frame_tu.c
 capret_new.o: $(CAPRET_DEPS)
