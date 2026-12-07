@@ -263,10 +263,12 @@
 //   321 / 325 (M33): 313 / 317 WITHOUT THE SIGNAL CAPTURES (DIAG_CAPTURE_RETIRED below): no capture command (answer 4),
 //   no capture buffer, no on-board analysis, result pages 1, 3, 4 at 0; the Save, the ride record and its pages, page 2
 //   and P0's live bits as before; ISR1's hook kept (sample count 1). EVERY RAM ADDRESS MOVED (.bss 8.7 KB smaller)
+//   329 / 333 (gen commit): 321 / 325 with byte 3 of the type-5 reply = the latest ride record's save number, one byte
+//   cycling 1 ... 255 ((n - 1) mod 255 + 1), 0 = none written in this power-on (was the constant 0)
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_TQ_BOOT
-#define DIAG_BUILD_ID           325
+#define DIAG_BUILD_ID           333
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           321
+#define DIAG_BUILD_ID           329
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
 #define DIAG_BUILD_ID           293
 #elif DIAG_REG_VARIANT

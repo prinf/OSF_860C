@@ -529,8 +529,19 @@ M = [
     ('M33: P0 not cleared', 'diag.c',
      [('        // M33: no result: P0 is 0 but for its live bits 3-5, as before after a power-on without a capture\n        for (i = 0; i < DIAG_PAGE_VALUES; i++) v[i] = 0;',
        '        // M33: no result: P0 is 0 but for its live bits 3-5, as before after a power-on without a capture\n        for (i = 0; i < DIAG_PAGE_VALUES; i++) v[i] = 1;')]),
-    ('M33: the generation 1', 'diag.c',
-     [('static const uint8_t diag_gen = 0;      // M33', 'static const uint8_t diag_gen = 1;      // M33')]),
+    # ---- the gen commit: byte 3 = the latest save number, 1 ... 255 cycling, 0 = none yet
+    ('gen: 1 with no record yet', 'diag.c',
+     [('    if (diag_sv.cur_place < 0) return 0u;', '    if (diag_sv.cur_place < 0) return 1u;')]),
+    ('gen: the byte mod 256', 'diag.c',
+     [('    x = (x & 0xFFFFu) + (x >> 16);      // <= 0x1FFFE', '    x = (x & 0xFFu) + 255u * (x > 1000000u);')]),
+    ('gen: the top half not folded', 'diag.c',
+     [('    x = (x & 0xFFFFu) + (x >> 16);      // <= 0x1FFFE', '    x = (x & 0xFFFFu);')]),
+    ('gen: one fold of the bytes', 'diag.c',
+     [('    x = (x & 0xFFu) + (x >> 8);         // <= 257', '')]),
+    ('gen: no subtraction (0 ... 2 at a wrap)', 'diag.c',
+     [('    if (x >= 255u) x -= 255u;', '')]),
+    ('gen: 0 on a wrap (no + 1)', 'diag.c',
+     [('    uint32_t x = diag_sv.gen[(uint8_t) diag_sv.cur_place] - 1u;', '    uint32_t x = diag_sv.gen[(uint8_t) diag_sv.cur_place] - 0u;')]),
 ]
 
 class Done:

@@ -71,6 +71,8 @@ void CAT(TAG, put)(const capret_world_t *w)
     hall_pattern_error_counter = w->hall_err; irq0_max = w->irq0; motor_isr.m_irq1_max = w->irq1;
     stack_free = w->stack; ui32_ms_counter = w->ms;
     seal_calls = w->seal_calls; save_calls = w->save_calls; memcpy(save_args, w->save_args, sizeof(save_args));
+    diag_sv.cur_place = w->cur_place;
+    if (w->cur_place >= 0) diag_sv.gen[w->cur_place] = w->cur_gen;
 }
 
 void CAT(TAG, take)(capret_world_t *w)
@@ -85,6 +87,8 @@ void CAT(TAG, take)(capret_world_t *w)
     w->stack = stack_free; w->ms = ui32_ms_counter;
     w->seal_calls = seal_calls; w->save_calls = save_calls; memcpy(w->save_args, save_args, sizeof(save_args));
     w->gen = diag_gen;
+    w->cur_place = diag_sv.cur_place;
+    w->cur_gen = (diag_sv.cur_place >= 0) ? diag_sv.gen[diag_sv.cur_place] : w->cur_gen;
 }
 
 uint8_t CAT(TAG, frame)(const uint8_t *rx, uint8_t len, uint8_t *tx)

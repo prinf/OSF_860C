@@ -120,9 +120,10 @@ CAPRET_FNS := 'static bool diag_busy(uint8_t st)' 'static uint8_t diag_execute(u
 	'uint8_t diag_frame(const volatile uint8_t *rx, uint8_t rx_len, volatile uint8_t *tx)'
 capret_frame.inc: $(REPO)/diag.c Makefile
 	grep -E '^#define (ST|ANS|CMD)_[A-Z_]+ +[0-9]+u' $(REPO)/diag.c > $@
-	(echo '#if DIAG_CAPTURE_RETIRED'; grep -E '^static const uint8_t diag_gen = ' $(REPO)/diag.c; echo '#endif') >> $@
+	(echo '#if DIAG_CAPTURE_RETIRED'; awk '$$0 == "static uint8_t diag_gen_byte(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c; \
+	 grep -E '^#define diag_gen +diag_gen_byte\(\)$$' $(REPO)/diag.c; echo '#endif') >> $@
 	for f in $(CAPRET_FNS); do awk -v h="$$f" '$$0 == h {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@; done
-	@test $$(grep -c '^}' $@) -eq 5 && grep -q '^static const uint8_t diag_gen = ' $@ && grep -q 'ANS_UNKNOWN' $@ && grep -q 'tx\[3\] = diag_gen;' $@ && grep -q 'const uint8_t do_cap' $@ \
+	@test $$(grep -c '^}' $@) -eq 6 && grep -q '^#define diag_gen ' $@ && grep -q 'ANS_UNKNOWN' $@ && grep -q 'tx\[3\] = diag_gen;' $@ && grep -q 'const uint8_t do_cap' $@ \
 	  || (echo "ERROR: extraction of the type-5 frame from diag.c failed"; rm -f $@; exit 1)
 capret_consts.inc: $(REPO)/motor.h $(REPO)/ebike_app.h $(REPO)/diag.h Makefile
 	grep -E '^#define HALL_CALIBRATED ' $(REPO)/motor.h > $@

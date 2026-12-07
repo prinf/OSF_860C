@@ -12,6 +12,8 @@ typedef struct {
     uint32_t ms;
     int      seal_calls, save_calls;
     uint8_t  save_args[4];          // do_summary, do_capture, slot, manual of the last diag_save_start
+    int8_t   cur_place;             // gen commit: the place of this power-on's newest record (-1 none) and its gen
+    uint32_t cur_gen;
 } capret_world_t;
 void    ref_put(const capret_world_t *w);
 void    ref_take(capret_world_t *w);

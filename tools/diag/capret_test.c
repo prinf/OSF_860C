@@ -9,7 +9,9 @@
  *     and every unknown command give the same 24 reply bytes, the same state and answer and the same calls (the seal,
  *     the save's start with the same arguments) in both, frame by frame. The capture commands (REST, CAPTURE_NOW,
  *     ARM_START, CANCEL): in 321 the answer 4 and nothing else - no state change, no call, the page bytes as a QUERY's.
- *     In 321 the Save never asks for the capture (do_capture 0) and the result generation is 0; pages 1, 3, 4 are 0.
+ *     In 321 the Save never asks for the capture (do_capture 0); pages 1, 3, 4 are 0. Byte 3 (gen commit): the latest
+ *     record's save number n as ((n - 1) mod 255) + 1, 0 with none in this power-on - compared against that rule,
+ *     not against 313 (whose byte 3 is its result generation); every other byte against 313's.
  * (2) THE HOOK IN ISR1 WITH ITS COUNT OF 1. diag_isr_store (diag_isr.h), the retired diag_isr_transient and
  *     diag_isr_rearm (diag.c), verbatim, against a one-record buffer with guard records after it: a stray write of
  *     every mode value 0 ... 255, with the drive on / starting / off, twice in a row with the main loop's re-arm
@@ -49,16 +51,26 @@ static void random_world(capret_world_t *w)
     for (int i = 0; i < 6; i++) w->sectors[i] = (uint16_t) rnd();
     w->hall_err = (uint16_t) rnd(); w->irq0 = (uint16_t) rnd(); w->irq1 = (uint16_t) rnd(); w->stack = (uint16_t) rnd();
     w->ms = rnd();
+    // gen commit: no record yet, or one of the four places with a save number near the wraps or anywhere
+    w->cur_place = (int8_t) ((int) (rnd() % 5u) - 1);
+    uint32_t k = rnd() % 4u;
+    w->cur_gen = (k == 0u) ? 1u + rnd() % 600u : (k == 1u) ? 255u * (1u + rnd() % 40u) + (rnd() % 3u) - 1u
+               : (k == 2u) ? 0xFFFFFFFFu - rnd() % 600u : 1u + rnd() % 0xFFFFFFFEu;
+}
+// gen commit: the byte the reply must carry - written as the specification says it, with a division
+static uint8_t gen_byte_spec(const capret_world_t *w)
+{
+    return (w->cur_place < 0) ? 0u : (uint8_t) ((w->cur_gen - 1u) % 255u + 1u);
 }
 
 static int same_world(const capret_world_t *a, const capret_world_t *b)
 {
-    return a->state == b->state && a->answer == b->answer && a->gen == b->gen && a->phase == b->phase
+    return a->state == b->state && a->answer == b->answer && a->phase == b->phase       // (gen: its own check)
         && a->stored_seq == b->stored_seq && a->base_taken == b->base_taken && a->seal_calls == b->seal_calls
         && a->save_calls == b->save_calls && !memcmp(a->save_args, b->save_args, sizeof(a->save_args));
 }
 
-static long frames = 0, saves_started = 0, saves_refused = 0, capture_cmds = 0, capture_unknown = 0, p0_replies = 0;
+static long frames = 0, saves_started = 0, saves_refused = 0, capture_cmds = 0, capture_unknown = 0, p0_replies = 0, gen_nonzero = 0;
 
 static void frame_runs(void)
 {
@@ -81,13 +93,16 @@ static void frame_runs(void)
             ref_take(&r); new_take(&n);
             frames++;
             CHECK(ln == 24u, "the reply has %u payload bytes", ln);
-            CHECK(n.gen == 0u && tx_n[3] == 0u, "321's result generation %u", tx_n[3]);
+            uint8_t gb = gen_byte_spec(&before);
+            CHECK(n.gen == gb && tx_n[3] == gb, "321's byte 3 %u, the latest save number's byte %u (place %d, n %u)",
+                  tx_n[3], gb, before.cur_place, (unsigned) before.cur_gen);
+            gen_nonzero += (gb != 0u);
             if (n.save_calls != before.save_calls) {
                 saves_started++;
                 CHECK(n.save_args[1] == 0u, "321 started a save WITH the capture (do_capture %u)", n.save_args[1]);
             }
             if (!capture) {
-                CHECK(lr == ln && !memcmp(tx_r, tx_n, 24u) && same_world(&r, &n),
+                CHECK(lr == ln && !memcmp(tx_r, tx_n, 3u) && !memcmp(tx_r + 4, tx_n + 4, 20u) && same_world(&r, &n),
                       "run %d frame %d: cmd %u seq %u len %u page %u: 313 and 321 differ (tx[1] %02x / %02x, state %u / %u, saves %d / %d)",
                       run, k, cmd, seq, len, rx[3], tx_r[1], tx_n[1], r.state, n.state, r.save_calls, n.save_calls);
                 if ((cmd == 4u) && ((tx_n[1] >> 4) != 0u) && (n.answer == tx_n[1] >> 4)) saves_refused++;
@@ -125,7 +140,7 @@ static void frame_runs(void)
                 q.stored_seq = n.stored_seq; q.base_taken = n.base_taken; q.answer = n.answer;
                 ref_put(&q);
                 ref_frame(qrx, len, qtx);
-                CHECK(!memcmp(qtx + 2, tx_n + 2, 22u) && qtx[0] == tx_n[0], "321's reply to capture command %u: pages differ from a QUERY", cmd);
+                CHECK(!memcmp(qtx + 4, tx_n + 4, 20u) && qtx[2] == tx_n[2] && qtx[0] == tx_n[0], "321's reply to capture command %u: pages differ from a QUERY", cmd);
                 ref_put(&n);            // 313 goes on from 321's world
             }
             // the world moves between frames, the same for both: a save ends, the bike moves or stops, time
@@ -139,6 +154,26 @@ static void frame_runs(void)
             ref_put(&w); new_put(&w);
         }
     }
+    // gen commit: the byte for every save number 1 ... 2^21 and both ends of the 32-bit range, against the
+    // specification's ((n - 1) mod 255) + 1, and 0 with no record in this power-on
+    {
+        capret_world_t w, n;
+        random_world(&w);
+        long bad = 0;
+        for (uint32_t i = 0; i < (1u << 21) + 2000u; i++) {
+            w.cur_place = (int8_t) (i & 3u);
+            w.cur_gen = (i < (1u << 21)) ? i + 1u : 0xFFFFFFFFu - (i - (1u << 21));
+            new_put(&w); new_take(&n);
+            bad += (n.gen != gen_byte_spec(&w)) || (n.gen == 0u);
+        }
+        w.cur_place = -1; new_put(&w); new_take(&n);
+        CHECK(bad == 0 && n.gen == 0u, "the save number's byte: %ld wrong, %u with no record", bad, n.gen);
+        w.cur_place = 0;
+        w.cur_gen = 255u; new_put(&w); new_take(&n); uint8_t g255 = n.gen;
+        w.cur_gen = 256u; new_put(&w); new_take(&n); uint8_t g256 = n.gen;
+        w.cur_gen = 292u; new_put(&w); new_take(&n);
+        CHECK(g255 == 255u && g256 == 1u && n.gen == 37u, "255 / 256 / 292 -> %u / %u / %u", g255, g256, n.gen);
+    }
     // the Save as the display presses it: still, a record worth writing, nothing running, a new number
     {
         capret_world_t w;
@@ -148,7 +183,7 @@ static void frame_runs(void)
         uint8_t rx[4] = { 4u, 0u, 11u, 2u }, tr[24], tn[24];
         ref_frame(rx, 7u, tr); new_frame(rx, 7u, tn);
         capret_world_t r, n; ref_take(&r); new_take(&n);
-        CHECK(!memcmp(tr, tn, 24u) && tn[1] == 0x05u && n.state == 5u && n.save_calls == 1 && n.save_args[0] == 1u
+        CHECK(!memcmp(tr, tn, 3u) && !memcmp(tr + 4, tn + 4, 20u) && tn[3] == gen_byte_spec(&w) && tn[1] == 0x05u && n.state == 5u && n.save_calls == 1 && n.save_args[0] == 1u
               && n.save_args[1] == 0u && n.save_args[3] == 1u && n.seal_calls == 1,
               "a pressed Save: tx[1] %02x, state %u, saves %d (%u %u %u %u)", tn[1], n.state, n.save_calls,
               n.save_args[0], n.save_args[1], n.save_args[2], n.save_args[3]);
@@ -156,8 +191,8 @@ static void frame_runs(void)
     printf("capret_test: the type-5 frame of 313 (DIAG_CAPTURE_RETIRED 0) and 321 (1), %ld frames: QUERY, SAVE and unknown"
            " commands byte for byte the same with the same state and calls (%ld saves started, every one without the capture;"
            " %ld SAVE replies with a refusal); %ld capture commands to 321 changed nothing (%ld of them newly answered 4); pages 1, 3, 4 at 0,"
-           " generation 0; P0 in %ld replies: values 0 ... 8 at 0, value 9 only the live bits 3-5\n",
-           frames, saves_started, saves_refused, capture_cmds, capture_unknown, p0_replies);
+           " byte 3 the latest save number's byte (%ld replies with a record); P0 in %ld replies: values 0 ... 8 at 0, value 9 only the live bits 3-5\n",
+           frames, saves_started, saves_refused, capture_cmds, capture_unknown, gen_nonzero, p0_replies);
     CHECK(saves_started > 1000 && saves_refused > 1000 && capture_unknown > 1000, "the runs did not reach every path");
 }
 

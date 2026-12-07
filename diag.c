@@ -174,7 +174,7 @@ static int16_t diag_res[DIAG_PAGES][DIAG_PAGE_VALUES];
 static uint8_t diag_state = ST_NO_DATA;
 static uint8_t diag_answer = ANS_ACCEPTED;
 #if DIAG_CAPTURE_RETIRED
-static const uint8_t diag_gen = 0;      // M33: no result is ever made: the result generation stays 0
+// (diag_gen: the save number's byte, after diag_sv below)
 #else
 static uint8_t diag_gen = 0;
 static uint8_t diag_state_before_arm = ST_NO_DATA;
@@ -194,6 +194,24 @@ static uint8_t diag_capture_held = 0;
 // before each page then reads fresh values. A save of the summary takes about 0.2 s, a
 // capture about 2.1 s more.
 static diag_save_t diag_sv;
+#if DIAG_CAPTURE_RETIRED
+// M33: no result is ever made. Since the gen commit (2026-12-07, specs/display-motor-contract.md) byte 3 of the type-5
+// reply carries instead the SAVE NUMBER of the latest ride record written in this power-on - by a pressed or an
+// automatic Save - in one byte cycling 1 ... 255: byte = ((n - 1) mod 255) + 1, so 255 -> 255, 256 -> 1, 292 -> 37;
+// 0 = no record written yet in this power-on. The place of this session's newest record is never the target of a
+// save (diag_store.h), so its gen is that record's. (mod 255 by folding: 2^8 = 1 mod 255; no division)
+static uint8_t diag_gen_byte(void)
+{
+    if (diag_sv.cur_place < 0) return 0u;
+    uint32_t x = diag_sv.gen[(uint8_t) diag_sv.cur_place] - 1u;
+    x = (x & 0xFFFFu) + (x >> 16);      // <= 0x1FFFE
+    x = (x & 0xFFu) + (x >> 8);         // <= 766
+    x = (x & 0xFFu) + (x >> 8);         // <= 257
+    if (x >= 255u) x -= 255u;
+    return (uint8_t) (x + 1u);
+}
+#define diag_gen    diag_gen_byte()
+#endif
 static diag_seq_t diag_seq;
 static diag_auto_t diag_auto;
 static uint8_t diag_auto_fails = 0;     // automatic saves that failed on a page; 3 in a row: no more until power-off

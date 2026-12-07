@@ -1106,7 +1106,7 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325)     # M33: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333)     # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def region_base(region):
@@ -1306,8 +1306,9 @@ def main():
                 if session == newest_session and version == newest_version:
                     mark += " - LATEST POWER-ON THAT SAVED"
                 seen.add((version, session))
-            print("  place %d (0x%08X): version %d, session %d, save number %d, drive on %.1f s  %s"
-                  % (pl, addr, version, session, gen, passes_on * PASS_S, mark))
+            # the display's "record" figure (the type-5 reply's byte 3 from build 321 on: ((n - 1) mod 255) + 1)
+            print("  place %d (0x%08X): version %d, session %d, save number %d (display byte %d), drive on %.1f s  %s"
+                  % (pl, addr, version, session, gen, (gen - 1) % 255 + 1, passes_on * PASS_S, mark))
         for pl, sb, valid, version, session, gen, addr in order:
             decode_summary(sb, "ride summary, place %d (flash 0x%08X)" % (pl, addr))
         # extension pages (from build 91): the high-speed cells, each with the record it was saved with
