@@ -4,8 +4,21 @@ rel_test, glue_rel_test or the store suites. Each mutation is applied to a copy 
 are built from that copy and run. A mutation that does not compile is an error of this script, not a kill.
 RELEASE.md section 5 item 5 (the 12 + "R on in a brake-held start"), the hub's additions of M22 ("the floor raises the
 duty", "the brake zeroes r with the PWM on", "the timer counts progress passes"), and four of our own (marked +).
-Usage: python3 mutate_rel.py   (from tools/diag; exit 0 only when every mutation is killed)"""
-import os, shutil, subprocess, sys, tempfile
+Usage: python3 mutate_rel.py [--jobs N]   (from tools/diag; exit 0 only when every mutation is killed)
+M33 (commit 0): parallel. N workers (default: half the cores), each with its own clean copy of the sources under
+~/.cache/osf-mutate/<run-id>/ (on disk: /tmp is a RAM tmpfs shared by every session; never inside the repo, so nothing
+can be swept into a commit or a build). The copies are removed after a run in which every mutation is killed; otherwise
+they are kept and their path is printed. The verdicts are printed in the table's order, by the same rule as before.
+Every program a run starts has a time limit (TEST_LIMIT_S for a test, BUILD_LIMIT_S for a build): a mutant that loops
+forever counts as caught by that test ("timed out"). Each program runs in its own process group, which is killed at
+its limit and, for every program still running, when this script ends or is interrupted: nothing is left behind."""
+import argparse, concurrent.futures, os, queue, shutil, signal, subprocess, sys, threading, time
+
+# the slowest test of the set took 0.41 s (tq_test) and a rebuild of all of them 5.3 s on 2026-12-07, alone on the
+# machine; with every worker busy they take a few times that. The limits are wide on purpose: a limit hit means a loop
+TEST_LIMIT_S = 60
+BUILD_LIMIT_S = 300
+BASELINE_LIMIT_S = 900
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -490,52 +503,141 @@ M = [
      [('			ui8_tx_buffer[7] |= ui8_st & 0x38;', '			ui8_tx_buffer[7] |= ui8_st & 0x3F;')]),
 ]
 
-def run(cmd, cwd):
-    return subprocess.run(cmd, cwd=cwd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+class Done:
+    def __init__(self, returncode, stdout, timed_out):
+        self.returncode, self.stdout, self.timed_out = returncode, stdout, timed_out
+
+RUNNING = set()                 # the process groups of the programs running now (killed at the end: kill_all)
+RUNNING_LOCK = threading.Lock()
+STOPPING = threading.Event()
+
+def kill_group(proc):
+    try: os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError): pass
+
+def kill_all():
+    STOPPING.set()
+    with RUNNING_LOCK:
+        procs = list(RUNNING)
+    for proc in procs: kill_group(proc)
+
+def run(cmd, cwd, limit=TEST_LIMIT_S):
+    """cmd in a shell in a process group of its own; at the limit the whole group is killed: returncode 124, timed_out"""
+    if STOPPING.is_set(): return Done(125, 'stopped', False)
+    proc = subprocess.Popen(cmd, cwd=cwd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True)
+    with RUNNING_LOCK: RUNNING.add(proc)
+    try:
+        try:
+            out, _ = proc.communicate(timeout=limit)
+            return Done(proc.returncode, out, False)
+        except subprocess.TimeoutExpired:
+            kill_group(proc)
+            out, _ = proc.communicate()
+            return Done(124, (out or '') + '\nFAILED: timed out after %d s' % limit, True)
+    finally:
+        kill_group(proc)        # whatever the shell left running (a forked test child) goes with it
+        with RUNNING_LOCK: RUNNING.discard(proc)
+
+COPY_IGNORE = shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test',
+                                     'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__')
+# the unmutated copy: the reference traces (M27 systick.c without the law, M32 build 305's sources), then every suite once
+BASELINE = ('make -s GITREPO=' + REPO + ' glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 >/dev/null 2>&1'
+            ' && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test'
+            ' && ./glue_rel_test glue_rel_off.trace glue_rel_305.trace && ./store_test_reg >/dev/null && ./glue_rel_boot2 >/dev/null'
+            ' && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1 && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
+
+def apply(src, f, edits):
+    """the mutated text of f, or an error string (each old must occur exactly once)"""
+    s = open(os.path.join(src, f)).read()
+    for old, new in edits:
+        if s.count(old) != 1:
+            return None, 'the text to mutate occurs %d times in %s' % (s.count(old), f)
+        s = s.replace(old, new)
+    return s, None
+
+def verdict(src, name, f, edits):
+    """one mutation in one copy: ('killed', [suites]) / ('survived', []) / ('error', text); the copy is restored after"""
+    d = os.path.join(src, 'tools', 'diag')
+    p = os.path.join(src, f)
+    orig = open(p).read()
+    s, err = apply(src, f, edits)
+    if err: return ('error', '%s: %s' % (name, err))
+    open(p, 'w').write(s)
+    try:
+        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0', d, BUILD_LIMIT_S)
+        if b.returncode != 0:
+            return ('error', '%s: does not compile' % name)
+        t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
+        t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
+        t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d)
+        t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d, BUILD_LIMIT_S)
+        if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
+        killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
+                     (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
+                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('lube_rx8', t8)) if t.returncode != 0]
+        return ('killed', killed_by) if killed_by else ('survived', [])
+    finally:
+        open(p, 'w').write(orig)
 
 def main():
-    tmp = tempfile.mkdtemp(prefix='mutate_rel_')
+    ap = argparse.ArgumentParser(description='M22 mutation run of the release regime, the torque law and their hooks')
+    ap.add_argument('--jobs', '-j', type=int, default=max(1, (os.cpu_count() or 2) // 2),
+                    help='parallel workers, each on its own copy (default: half the cores, %(default)s here)')
+    a = ap.parse_args()
+    jobs = max(1, min(a.jobs, len(M)))
+    t0 = time.time()
+    base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
+    run_dir = os.path.join(base, time.strftime('%Y%m%d-%H%M%S') + '-%d' % os.getpid())
+    os.makedirs(run_dir)
+    keep = True
     try:
-        src = os.path.join(tmp, 'repo')
-        shutil.copytree(REPO, src, ignore=shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test', 'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace'))
-        d = os.path.join(src, 'tools', 'diag')
-        # (M27: the trace of systick.c WITHOUT the law, from the unmutated copy: glue_rel_test compares mode 0 with it)
-        # (M30: glue_rel_boot2 / glue_rel_boot0, the power-on state, and lube_rx8, the rx[8] check and the riding-mode decision)
-        r = run('make -s GITREPO=' + REPO + ' glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 >/dev/null 2>&1 && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test && ./glue_rel_test glue_rel_off.trace glue_rel_305.trace && ./store_test_reg >/dev/null && ./glue_rel_boot2 >/dev/null && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1 && mkdir -p rel && cd rel && ../store_test_rel >/dev/null', d)
+        # worker 0's copy is built and checked unmutated; the others are copies of it (traces and objects included)
+        first = os.path.join(run_dir, 'w0')
+        shutil.copytree(REPO, first, ignore=COPY_IGNORE)
+        r = run(BASELINE, os.path.join(first, 'tools', 'diag'), BASELINE_LIMIT_S)
         if r.returncode != 0:
             print('ERROR: the unmutated copy does not pass:\n' + r.stdout); return 2
-        survivors, errors = [], []
-        for name, f, edits in M:
-            p = os.path.join(src, f)
-            orig = open(p).read()
-            s = orig
-            for old, new in edits:
-                if s.count(old) != 1:
-                    errors.append('%s: the text to mutate occurs %d times in %s' % (name, s.count(old), f)); s = None; break
-                s = s.replace(old, new)
-            if s is None: continue
-            open(p, 'w').write(s)
+        copies = queue.Queue()
+        copies.put(first)
+        for w in range(1, jobs):
+            c = os.path.join(run_dir, 'w%d' % w)
+            shutil.copytree(first, c, symlinks=True)
+            copies.put(c)
+        def task(m):
+            src = copies.get()
             try:
-                b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0', d)
-                if b.returncode != 0:
-                    errors.append('%s: does not compile' % name); continue
-                t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
-                t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
-                t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d)
-                t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d)
-                killed_by = [n for n, t in (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
-                                                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('lube_rx8', t8)) if t.returncode != 0]
-                print('  %-58s %s' % (name, ('KILLED by ' + ', '.join(killed_by)) if killed_by else 'SURVIVED'))
-                if not killed_by: survivors.append(name)
+                return verdict(src, *m)
             finally:
-                open(p, 'w').write(orig)
+                copies.put(src)
+        survivors, errors = [], []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
+            try:
+                for (name, f, edits), (kind, what) in zip(M, ex.map(task, M)):        # in the table's order
+                    if kind == 'error': errors.append(what); continue
+                    print('  %-58s %s' % (name, ('KILLED by ' + ', '.join(what)) if kind == 'killed' else 'SURVIVED'), flush=True)
+                    if kind == 'survived': survivors.append(name)
+            except BaseException:
+                kill_all()      # the workers' programs die now and the mutations not started yet do not start
+                raise
         for e in errors: print('  ERROR: ' + e)
         print('mutate_rel: %d mutations, %d killed, %d survived, %d errors: %s' % (
             len(M), len(M) - len(survivors) - len(errors), len(survivors), len(errors),
             'ALL KILLED' if not survivors and not errors else 'NOT ALL KILLED'))
+        print('mutate_rel: %d workers, %.0f s' % (jobs, time.time() - t0))
+        keep = bool(survivors or errors)
         return 0 if not survivors and not errors else 1
+    except KeyboardInterrupt:
+        print('mutate_rel: interrupted'); return 130
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        kill_all()              # no program of this run outlives it
+        if keep: print('mutate_rel: the worker copies are kept in ' + run_dir)
+        else: shutil.rmtree(run_dir, ignore_errors=True)
+
+def on_term(signum, frame):
+    raise KeyboardInterrupt     # SIGTERM / SIGHUP end the run like ^C: main's finally kills every process group
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGHUP, on_term)
     sys.exit(main())

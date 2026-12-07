@@ -138,16 +138,27 @@ glue_rel_boot0: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc1
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=0 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
 # M32: this test against build 305's systick.c / tq_lim.h (commit 30bff86, from git): the traces for the differential
-# (GITREPO: where the history is - mutate_rel.py's copy has none)
+# (GITREPO: where the history is - mutate_rel.py's copy has none, and passes the repo's)
+# M33 (review o3 of M32): WITHOUT the history (an exported copy, a tarball: no commit 30bff86 at GITREPO) the differential
+# is SKIPPED, loudly: glue_rel_305 then only writes an empty trace, and glue_rel_test says "SKIPPED" for M32 instead of
+# failing. To run it, give a clone that has the commit: make test GITREPO=<path>. (After the history appears: make clean.)
 GITREPO ?= $(REPO)
 ref305/systick.c ref305/tq_lim.h: Makefile
 	rm -rf ref305; mkdir -p ref305
 	for h in $(abspath $(REPO))/*.h; do ln -s $$h ref305/; done     # (systick.c's own headers first, as from the repo)
 	rm -f ref305/tq_lim.h
-	git -C $(GITREPO) show 30bff86:systick.c > ref305/systick.c
-	git -C $(GITREPO) show 30bff86:tq_lim.h > ref305/tq_lim.h
+	if git -C $(GITREPO) cat-file -e 30bff86:systick.c 2>/dev/null && git -C $(GITREPO) cat-file -e 30bff86:tq_lim.h 2>/dev/null; then \
+	  git -C $(GITREPO) show 30bff86:systick.c > ref305/systick.c && git -C $(GITREPO) show 30bff86:tq_lim.h > ref305/tq_lim.h; \
+	else \
+	  echo "NOTE: no git history with commit 30bff86 at GITREPO=$(GITREPO): the M32 differential against build 305 is SKIPPED (make test GITREPO=<a clone> to run it)"; \
+	  touch ref305/NO_HISTORY ref305/systick.c ref305/tq_lim.h; \
+	fi
 glue_rel_305: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc ref305/systick.c ref305/tq_lim.h $(wildcard ../lead_sim/stubs/*.h) Makefile
-	$(CC) -O1 -g -w -DDIAG_HOST -DGLUE_TRACE_305 -I ref305 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+	if [ -f ref305/NO_HISTORY ]; then \
+	  printf '#!/bin/sh\necho "glue_rel_305: SKIPPED - no git history (see the Makefile, GITREPO)"\n: > "$${1:-glue_rel_305.trace}"\n' > $@ && chmod +x $@; \
+	else \
+	  $(CC) -O1 -g -w -DDIAG_HOST -DGLUE_TRACE_305 -I ref305 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm; \
+	fi
 glue_rel_off: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/foc_rel.h $(REPO)/foc_act.h $(wildcard ../lead_sim/stubs/*.h) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DTQ_LIM_ON=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 

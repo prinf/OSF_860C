@@ -796,6 +796,9 @@ static void tq_fw_case(int mode, int erps, int dq, int want_hold, const char *wh
         ui8_field_weakening_enabled = 1; ui16_g_duty_cycle = 252u << 8;
         ui8_controller_duty_cycle_target = (uint8_t) duty_target; ui8_controller_adc_battery_current_target = 60;
         ui8_adc_battery_current_filtered = 30;
+        // M33 (review o2 of M32): mode 3 with the lever in command at full travel and its demand at 256, so that the
+        // level in force is the level itself
+        if (mode == TQ_LIM_MODE_ACT_SCALED) { tq_lim_thr_cmd = 1u; ui16_adc_throttle = 736; tq_lim.thr_dem = 256; }
         // the level set dq raw (counts x 8) above the corrected Iq the pass will read (it drifts with the angle)
         tq_lim.level = (uint16_t) ((lead_trim_obs.iq_corr + dq) / 8);
         one_pass(); if (p >= 2) wants += last_in.fw_wants;
@@ -1270,6 +1273,7 @@ static void l_tq_ff_out(void)
 }
 static void l_tq_fw1(void) { l_tq_fw(TQ_LIM_MODE_DRY); }
 static void l_tq_fw2(void) { l_tq_fw(TQ_LIM_MODE_ACT); }
+static void l_tq_fw3(void) { l_tq_fw(TQ_LIM_MODE_ACT_SCALED); }
 #endif
 
 int main(int argc, char **argv)
@@ -1450,9 +1454,17 @@ int main(int argc, char **argv)
         static tq_trace_t ref[TQ_TRACES][TQ_TRACE_MS];
         FILE *f = fopen(argc > 2 ? argv[2] : "glue_rel_305.trace", "rb");
         int got = f != 0;
+        // M33 (review o3 of M32): an EMPTY trace = written by the Makefile's stand-in without git history: skipped, loudly
+        int skipped = 0;
+        if (f && fseek(f, 0, SEEK_END) == 0 && ftell(f) == 0) skipped = 1;
+        if (f) rewind(f);
+        if (skipped) {
+            printf("glue_rel_test: M32 against build 305's sources SKIPPED - no git history (tools/diag/Makefile, GITREPO)\n");
+            got = 0;
+        }
         for (int k = 0; got && k < TQ_TRACES; k++) got = fread(ref[k], sizeof(tq_trace_t), TQ_TRACE_MS, f) == TQ_TRACE_MS;
         if (f) fclose(f);
-        CHECK(got, "M32: no traces of build 305's sources (run glue_rel_305 first)");
+        CHECK(got || skipped, "M32: no traces of build 305's sources (run glue_rel_305 first)");
         int first_rule[TQ_TRACES], first_diff[TQ_TRACES], ndiff[TQ_TRACES], nrule[TQ_TRACES];
         for (int k = 0; got && k < TQ_TRACES; k++) {
             first_rule[k] = first_diff[k] = -1; ndiff[k] = nrule[k] = 0;
@@ -1477,6 +1489,7 @@ int main(int argc, char **argv)
     in_child(l_tq_duty);
     in_child(l_tq_fw1);
     in_child(l_tq_fw2);
+    in_child(l_tq_fw3);
     in_child(l_tq_start);
     in_child(l_tq_start_closed);
     in_child(l_tq_start_dead);
@@ -1487,7 +1500,7 @@ int main(int argc, char **argv)
            " feed-forward duties against the rule (the agreed hook: alone min(today's step, -step), beside another reason as"
            " today; up-step min(today, step), 0 = none; the feed-forward taken once, before the ramp; the 1/8 cut before it all);"
            " never above mode 0's duty; R's floor not entered for the law alone; field weakening's growth and the regulator's"
-           " give-back held while it binds in mode 2, not in mode 1\n");
+           " give-back held while it acts at or over its level (step <= 0) in modes 2 and 3, not in mode 1 (T6)\n");
     {
         int diff = 0, moved = 0, rel = 0;
         for (int ms = 0; ms < TQ_TRACE_MS; ms++) {
