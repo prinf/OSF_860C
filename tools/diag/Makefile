@@ -224,9 +224,6 @@ frame_extract.inc: $(REPO)/ebike_app.c
 crc_extract.inc: $(REPO)/ebike_app.c
 	awk '/\/\/ --- reply-crc begin ---/{f=1} f{print} /\/\/ --- reply-crc end ---/{if(f){exit}}' $< > $@
 	@grep -q "reply-crc end" $@ && grep -q "crc16(ui8_tx_buffer" $@ || (echo "ERROR: the reply checksum's extraction failed - markers moved?"; rm -f $@; exit 1)
-crc16_extract.inc: $(REPO)/common.c
-	awk '/^void crc16\(uint8_t ui8_data, uint16_t \*ui16_crc\) \{/{f=1} f{print} f && /^\}/{exit}' $< | sed 's/^void crc16/static void crc16/' > $@
-	@grep -q "0xA001" $@ || (echo "ERROR: crc16() not found in common.c"; rm -f $@; exit 1)
 glue_rel_test: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/foc_rel.h $(REPO)/foc_act.h $(REPO)/tq_lim.h $(wildcard ../lead_sim/stubs/*.h) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M30 (T3): the same glue with the ride image's power-on state (DIAG_TQ_BOOT 2) and with the stand image's (0), whatever

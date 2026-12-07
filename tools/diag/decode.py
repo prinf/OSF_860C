@@ -1306,7 +1306,7 @@ def main():
                 if session == newest_session and version == newest_version:
                     mark += " - LATEST POWER-ON THAT SAVED"
                 seen.add((version, session))
-            # the display's "record" figure (the type-5 reply's byte 3 from build 321 on: ((n - 1) mod 255) + 1)
+            # the display's "record" figure (the type-5 reply's byte 3 from build 329 on: ((n - 1) mod 255) + 1; 321 / 325 send 0)
             print("  place %d (0x%08X): version %d, session %d, save number %d (display byte %d), drive on %.1f s  %s"
                   % (pl, addr, version, session, gen, (gen - 1) % 255 + 1, passes_on * PASS_S, mark))
         for pl, sb, valid, version, session, gen, addr in order:
