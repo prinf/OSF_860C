@@ -24,6 +24,15 @@ static tq_lim_t tq_lim;
 static tq_grade_t z_tq_grade;
 static struct { uint8_t flags; } foc_rel;
 static int ramp_calls, boost_calls;
+// M34 (review M1): what apply_temperature_limiting / apply_speed_limit read and write
+static uint16_t ui16_adc_throttle, ui16_motor_temperature_filtered_x10, ui16_wheel_speed_x10;
+static uint8_t ui8_motor_temperature_min_value_to_limit, ui8_motor_temperature_max_value_to_limit;
+static uint8_t ui8_wheel_speed_max, ui8_speed_limit_high_exceeded;
+static uint16_t filter(uint16_t v, uint16_t old, uint8_t k) { (void) old; (void) k; return v; }   // settled
+#define map_ui16 CAT(TAG, map_ui16)
+static
+#include "ped_map.inc"
+
 // the same deterministic stand-ins in both copies: the linearization a fixed curve, the boost adds a fixed amount
 static uint16_t torque_assist_linearize(uint16_t v) { return (uint16_t) ((v * 3u) / 2u); }
 static void set_motor_ramp(void) { ramp_calls++; }
@@ -31,6 +40,8 @@ static void apply_startup_boost(void) { boost_calls++; ui16_adc_pedal_torque_del
 
 #define apply_power_assist CAT(TAG, apply_power_assist)
 #define apply_ped_raise CAT(TAG, apply_ped_raise)
+#define apply_temperature_limiting CAT(TAG, apply_temperature_limiting)
+#define apply_speed_limit CAT(TAG, apply_speed_limit)
 #include PED_SRC
 #ifdef PED_REF
 static void apply_ped_raise(void) { }      // today: no raise
@@ -54,6 +65,29 @@ void CAT(TAG, run)(ped_world_t *w)
     w->o_target = ui8_adc_battery_current_target; w->o_duty = ui8_duty_cycle_target;
     w->o_sa_target = ui8_startup_assist_adc_battery_current_target; w->o_cadence = ui8_pedal_cadence_RPM;
     w->o_delta = ui16_adc_pedal_torque_delta; w->o_ped = tq_ped_dem; w->o_ramp = ramp_calls; w->o_boost = boost_calls;
+}
+// M34 (review M1): Power mode, then ebike_control_motor's chain in its order (Makefile check): the optional ADC function
+// (temperature), the lever's comparison (the throttle's: the larger counts), the raise, the speed fade, the battery
+// maximum's clamp
+void CAT(TAG, chain)(ped_world_t *w)
+{
+    CAT(TAG, run)(w);                       // Power mode and the raise with this cycle's inputs (sets every input)
+    ui8_adc_battery_current_target = 0; ui8_duty_cycle_target = 0; tq_ped_dem = 0xBEEFu;
+    ui16_adc_throttle = w->temp_adc; ui8_motor_temperature_min_value_to_limit = w->t_min;
+    ui8_motor_temperature_max_value_to_limit = w->t_max; ui8_wheel_speed_max = w->speed_max; ui16_wheel_speed_x10 = w->speed_x10;
+    ui8_pedal_cadence_RPM = w->cadence; ui16_adc_pedal_torque_delta = w->delta;
+    ui8_startup_assist_adc_battery_current_target = w->sa_target;
+    apply_power_assist();
+    if (w->adc_fn == 1u) apply_temperature_limiting();
+    if (w->lever > ui8_adc_battery_current_target) ui8_adc_battery_current_target = w->lever;
+    w->o_final_pre = ui8_adc_battery_current_target;
+#ifndef PED_REF
+    w->o_raised_t = z_tq_up_target;
+#endif
+    apply_ped_raise();
+    apply_speed_limit();
+    if (ui8_adc_battery_current_target > ui8_adc_battery_current_max) ui8_adc_battery_current_target = ui8_adc_battery_current_max;
+    w->o_final = ui8_adc_battery_current_target;
 }
 #ifndef PED_REF
 uint8_t new_other(ped_world_t *w, uint8_t t)

@@ -908,6 +908,7 @@ static void apply_power_assist(void)
 #if TQ_LIM_ON
 	uint32_t ui32_ped_dem = 0;          // M34: 0 unless the cadence gate below lets the pedals assist
 	z_tq_up_target = 0;                 // M34 commit 2: the same
+	uint8_t ui8_cadence_real = ui8_pedal_cadence_RPM;  // M34 (review n3 / n4): before the substitution below
 #endif
 
 	// check for assist without pedal rotation when there is no pedal rotation
@@ -985,7 +986,9 @@ static void apply_power_assist(void)
 		// M34 commit 2 (form B, condition 2a): the same formula with the cadence in the product raised below 80 rpm to
 		// min(cadence + 12, 80) - in a copy; ui8_pedal_cadence_RPM is not written. With the startup assist on, its target
 		// (as today's). Used only by apply_ped_raise, after the lever's comparison
-		if (ui8_startup_assist_flag) {
+		if (ui8_startup_assist_flag || !ui8_cadence_real) {
+			// the startup assist; or no real cadence (0, or "assist without rotation"'s substituted 5): no raise
+			// (review n3 / n4)
 			z_tq_up_target = ui8_adc_battery_current_target;
 		} else {
 			uint32_t c = ui8_pedal_cadence_RPM;
@@ -1839,6 +1842,9 @@ static void apply_temperature_limiting(void)
     // min temperature value can not be equal or higher than max temperature value
     if (ui8_motor_temperature_min_value_to_limit >= ui8_motor_temperature_max_value_to_limit) {
         ui8_adc_battery_current_target = 0;
+#if TQ_LIM_ON
+        z_tq_up_target = 0;             // M34 (review M1): the raised target limited as the target is
+#endif
     }
 	else {
         // adjust target current if motor over temperature limit
@@ -1847,6 +1853,15 @@ static void apply_temperature_limiting(void)
 				(uint16_t) ((uint8_t)ui8_motor_temperature_max_value_to_limit * (uint8_t)10U),
 				ui8_adc_battery_current_target,
 				0);
+#if TQ_LIM_ON
+        // M34 (review M1): the same scaling of Power mode's raised target, so that apply_ped_raise (after this) can
+        // never lift the target above what the temperature allows (map_ui16 is monotone in its output range)
+        z_tq_up_target = (uint8_t) map_ui16((uint16_t) ui16_motor_temperature_filtered_x10,
+				(uint16_t) ((uint8_t)ui8_motor_temperature_min_value_to_limit * (uint8_t)10U),
+				(uint16_t) ((uint8_t)ui8_motor_temperature_max_value_to_limit * (uint8_t)10U),
+				z_tq_up_target,
+				0);
+#endif
 	}
 }
 

@@ -177,16 +177,24 @@ PED_REF := 2923f95
 ped_ref.inc: Makefile
 	if git -C $(GITREPO) cat-file -e $(PED_REF):ebike_app.c 2>/dev/null; then \
 	  git -C $(GITREPO) show $(PED_REF):ebike_app.c | awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' > $@; \
+	  git -C $(GITREPO) show $(PED_REF):ebike_app.c | awk '$$0 == "static void apply_temperature_limiting(void)" || $$0 == "static void apply_speed_limit(void)" {f=1} f {print} f && /^\}/ {f=0}' >> $@; \
 	else echo "NOTE: no git history with $(PED_REF): ped_test compares the working tree with itself"; \
-	  awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c | grep -v 'tq_ped_dem\|ui32_ped_dem' > $@; fi
-	@grep -q 'ui32_power_assist_x100' $@ || (echo "ERROR: Power mode not found in $(PED_REF)"; rm -f $@; exit 1)
+	  awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c | grep -v 'tq_ped_dem\|ui32_ped_dem' > $@; \
+	  awk '$$0 == "static void apply_temperature_limiting(void)" || $$0 == "static void apply_speed_limit(void)" {f=1} f {print} f && /^\}/ {f=0}' $(REPO)/ebike_app.c >> $@; fi
+	@grep -q 'ui32_power_assist_x100' $@ && grep -q 'apply_temperature_limiting' $@ && grep -q 'apply_speed_limit' $@ || (echo "ERROR: Power mode / the limiters not found in $(PED_REF)"; rm -f $@; exit 1)
+# M34 (review M1): map_ui16 (common.c, unchanged since before M34), the same in both copies
+ped_map.inc: $(REPO)/common.c Makefile
+	awk '/^uint16_t map_ui16\(/ {f=1} f {print} f && /^\}/ {exit}' $< > $@
+	@grep -q 'in_range' $@ || (echo "ERROR: map_ui16 not found in common.c"; rm -f $@; exit 1)
 ped_new.inc: $(REPO)/ebike_app.c Makefile
 	awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
 	awk '$$0 == "static void apply_ped_raise(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c >> $@
+	awk '$$0 == "static void apply_temperature_limiting(void)" || $$0 == "static void apply_speed_limit(void)" {f=1} f {print} f && /^\}/ {f=0}' $(REPO)/ebike_app.c >> $@
+	@grep -q 'z_tq_up_target = (uint8_t) map_ui16' $@ || (echo "ERROR: the temperature limit does not scale the raised target (M34 review M1)"; rm -f $@; exit 1)
 	@grep -q 'tq_ped_dem = (uint16_t) ui32_ped_dem;' $@ && grep -q 'tq_lim_raise_ok' $@ || (echo "ERROR: Power mode's demand / raise not found in ebike_app.c"; rm -f $@; exit 1)
-ped_ref.o: ped_tu.c ped_world.h ped_ref.inc $(REPO)/tq_lim.h
+ped_ref.o: ped_tu.c ped_world.h ped_ref.inc ped_map.inc $(REPO)/tq_lim.h
 	$(CC) $(CFLAGS) -w -DTAG=ref -DPED_REF -DPED_SRC='"ped_ref.inc"' -c -o $@ ped_tu.c
-ped_new.o: ped_tu.c ped_world.h ped_new.inc $(REPO)/tq_lim.h
+ped_new.o: ped_tu.c ped_world.h ped_new.inc ped_map.inc $(REPO)/tq_lim.h
 	$(CC) $(CFLAGS) -w -DTAG=new -DPED_SRC='"ped_new.inc"' -c -o $@ ped_tu.c
 ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
 	$(CC) $(CFLAGS) -o $@ ped_test.c ped_ref.o ped_new.o
@@ -194,7 +202,7 @@ ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
 	  || (echo "ERROR: ebike_control_motor does not clear the pedals' demand outside Power mode / in the testing mode (M34)"; rm -f $@; exit 1)
 	@# M34 commit 2 (2b): the raise after the lever's comparison and its bit's commit, before the speed fade; the lever's
 	@# comparison itself as before (against the unraised target apply_power_assist left)
-	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /tq_lim_thr_cmd = \(uint8_t\) \(tq_lim_thr_cmd >> 1\);/{c=NR} f && /^\tapply_ped_raise\(\);/{r=NR} f && /^    apply_speed_limit\(\);/{l=NR} f && /^}/{exit} END{exit !(c && r == c + 1 && l > r)}' $(REPO)/ebike_app.c \
+	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /case POWER_ASSIST_MODE: apply_power_assist\(\);/{p=NR} f && /^\t\t\tapply_temperature_limiting\(\);/{t=NR; nt++} f && /tq_lim_thr_cmd = \(uint8_t\) \(tq_lim_thr_cmd >> 1\);/{c=NR} f && /^\tapply_ped_raise\(\);/{r=NR} f && /^    apply_speed_limit\(\);/{l=NR} f && /if \(ui8_adc_battery_current_target > ui8_adc_battery_current_max\) \{/{m=NR} f && /^}/{exit} END{exit !(p && t > p && nt == 1 && c > t && r == c + 1 && l > r && m > l)}' $(REPO)/ebike_app.c \
 	  && grep -qF 'if (ui8_adc_battery_current_target_throttle > ui8_adc_battery_current_target) {' $(REPO)/ebike_app.c \
 	  || (echo "ERROR: the raise is not right after the lever's commit and before the speed fade (M34, 2b)"; rm -f $@; exit 1)
 

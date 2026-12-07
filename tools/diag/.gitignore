@@ -92,6 +92,7 @@ capret_new.o
 capret_test
 ped_ref.inc
 ped_new.inc
+ped_map.inc
 ped_ref.o
 ped_new.o
 ped_test

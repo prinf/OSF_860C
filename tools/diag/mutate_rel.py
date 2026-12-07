@@ -638,9 +638,20 @@ M = [
     ('M34-2: no battery maximum on the raise', 'ebike_app.c',
      [('			z_tq_up_target = (a > ui8_adc_battery_current_max) ? ui8_adc_battery_current_max : (uint8_t) a;', '			z_tq_up_target = (uint8_t) a;')]),
     ('M34-2: the startup assist raised too', 'ebike_app.c',
-     [('		if (ui8_startup_assist_flag) {\n			z_tq_up_target = ui8_adc_battery_current_target;\n		} else {', '		{')]),
+     [('		if (ui8_startup_assist_flag || !ui8_cadence_real) {', '		if (!ui8_cadence_real) {')]),
     ('M34-2: the raise kept from an earlier cycle', 'ebike_app.c',
      [('	z_tq_up_target = 0;                 // M34 commit 2: the same\n', '')]),
+    # ---- M34 review fixes (M1: the temperature limit scales the raised target; n3 / n4: no raise without a real cadence)
+    ('M34-r: the raised target not scaled by the temperature', 'ebike_app.c',
+     [('				z_tq_up_target,\n				0);', '				z_tq_up_target,\n				z_tq_up_target);')]),
+    ('M34-r: the raised target kept when the limits are inverted', 'ebike_app.c',
+     [('        z_tq_up_target = 0;             // M34 (review M1): the raised target limited as the target is\n', '')]),
+    ('M34-r: a raise on a substituted cadence', 'ebike_app.c',
+     [('		if (ui8_startup_assist_flag || !ui8_cadence_real) {', '		if (ui8_startup_assist_flag) {')]),
+    ('M34-r: the real cadence read after the substitution', 'ebike_app.c',
+     [('	uint8_t ui8_cadence_real = ui8_pedal_cadence_RPM;  // M34 (review n3 / n4): before the substitution below\n', '	uint8_t ui8_cadence_real = 1;\n')]),
+    ('M34-r: the speed fade before the raise', 'ebike_app.c',
+     [('    apply_speed_limit();\n', ''), ("	apply_ped_raise();                  // M34 commit 2", "	apply_speed_limit();\n	apply_ped_raise();                  // M34 commit 2")]),
 ]
 
 class Done:

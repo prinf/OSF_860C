@@ -16,6 +16,14 @@
 #include "ped_world.h"
 
 static int failures;
+// common.c's map_ui16 as written (unchanged since before M34): the limiters' reference in this test
+static uint32_t map_ref(uint32_t in, uint32_t lo, uint32_t hi, uint32_t a, uint32_t b)
+{
+    if (in < lo) return a;
+    if (in >= hi) return b;
+    uint32_t r = hi - lo;
+    return (b < a) ? a - (((in - lo) * (a - b) + r / 2u) / r) : a + (((in - lo) * (b - a) + r / 2u) / r);
+}
 static uint32_t rs = 12345u;
 static uint32_t rnd(void) { rs = rs * 1664525u + 1013904223u; return rs >> 8; }
 #define CHECK(c, ...) do { if (!(c)) { if (failures++ < 20) { printf("  FAIL: " __VA_ARGS__); printf("\n"); } } } while (0)
@@ -26,7 +34,7 @@ int main(void)
     static const uint8_t cads[] = { 0, 1, 5, 7, 12, 30, 60, 67, 68, 79, 80, 81, 120, 255 };
     static const uint16_t volts[] = { 30000, 42000, 48000, 54600, 58000, 65535 };
     static const uint8_t bmax[] = { 0, 20, 149, 255 };
-    long n = 0, gated = 0, demand = 0, clamped = 0, edge_eq = 0, today_eq = 0, raised_n = 0, latched_n = 0, from_zero = 0, stale_n = 0;
+    long n = 0, gated = 0, demand = 0, clamped = 0, edge_eq = 0, today_eq = 0, raised_n = 0, latched_n = 0, from_zero = 0, stale_n = 0, chain_eq = 0, hot_n = 0, warm_n = 0;
     for (unsigned pi = 0; pi < sizeof params; pi++)
      for (unsigned ci = 0; ci < sizeof cads; ci++)
       for (unsigned d = 0; d < 1024u; d += 11u)
@@ -66,7 +74,7 @@ int main(void)
             CHECK(x.o_target_pa == r.o_target, "the unraised target differs from today's");
             uint32_t want_r = 0;
             if (x.o_cadence || w.sa_target) {
-                if (w.sa_flag) want_r = x.o_target_pa;
+                if (w.sa_flag || !w.cadence) want_r = x.o_target_pa;     // (review n3 / n4: no raise without a real cadence)
                 else {
                     uint32_t c = x.o_cadence;
                     if (c < 80u) { c += 12u; if (c > 80u) c = 80u; }
@@ -89,6 +97,37 @@ int main(void)
             if (w.latch && w.mode == 3u && w.setting) latched_n++;
             // a following cycle without Power mode: the stale raised target must not be used
             if (x.o_raised) { stale_n++; CHECK(new_other(&w, 0u) == 0u, "the raised target %u used in a cycle without Power mode", x.o_raised); }
+            // review M1: the chain after Power mode - the optional ADC function each way, the temperature from below its
+            // start to beyond its maximum, the lever, the speed fade, the battery maximum
+            {
+                ped_world_t cr = w, cx;
+                cr.adc_fn = (uint8_t) (rnd() & 1u);
+                cr.t_min = (uint8_t) (60u + rnd() % 40u); cr.t_max = (uint8_t) ((rnd() % 8u) ? cr.t_min + 1u + rnd() % 40u : cr.t_min - rnd() % 3u);
+                cr.temp_adc = (uint16_t) (rnd() % 2048u);                        // 0 ... 999.5 deg x10 / 1000 ... (x10000/2048)
+                cr.lever = (uint8_t) ((rnd() % 3u) ? 0u : rnd() % 200u);
+                cr.speed_max = (uint8_t) ((rnd() % 3u) ? 0u : 20u + rnd() % 20u); cr.speed_x10 = (uint16_t) (rnd() % 500u);
+                cx = cr;
+                ref_chain(&cr); new_chain(&cx);
+                uint32_t tx10 = (uint32_t) cr.temp_adc * 10000u / 2048u, tlo = cr.t_min * 10u, thi = cr.t_max * 10u;
+                CHECK(cx.o_final_pre == cr.o_final_pre, "the chain before the raise differs: %u / %u", cx.o_final_pre, cr.o_final_pre);
+                uint32_t rt = cx.o_raised;                                       // the raised target as Power mode left it
+                if (cr.adc_fn == 1u) rt = (cr.t_min >= cr.t_max) ? 0u : map_ref(tx10, tlo, thi, rt, 0u);
+                CHECK(cx.o_raised_t == rt, "the raised target after the temperature limit %u (want %u)", cx.o_raised_t, rt);
+                uint32_t pre = cx.o_final_pre;
+                uint32_t t = (gate && rt > pre) ? rt : pre;
+                if (cr.speed_max) {
+                    uint32_t lo = (uint32_t) (uint8_t) (cr.speed_max - 2u) * 10u, hi = (uint32_t) (uint8_t) (cr.speed_max + 2u) * 10u;
+                    t = map_ref(cr.speed_x10, lo, hi, t, 0u);
+                }
+                if (t > w.batt_max) t = w.batt_max;
+                CHECK(cx.o_final == t, "the final target %u (want %u): gate %d adc %u", cx.o_final, t, gate, cr.adc_fn);
+                if (!gate) { chain_eq++; CHECK(cx.o_final == cr.o_final, "gate closed, the final target differs: %u / %u", cx.o_final, cr.o_final); }
+                if (cr.adc_fn == 1u && (cr.t_min >= cr.t_max || tx10 >= thi)) {
+                    hot_n++;
+                    CHECK(cx.o_final == cr.o_final, "at the temperature limit the raise lifted the target: %u / %u", cx.o_final, cr.o_final);
+                }
+                if (cr.adc_fn == 1u && tx10 > tlo && tx10 < thi && cr.t_min < cr.t_max && gate && cx.o_raised > cx.o_target_pa) warm_n++;
+            }
         }
     // a worked case: Ivan's level value 50, 20 Nm (30 units of 0.67 Nm) -> 50 x 30 x 330 >> 11 = 241 counts
     {
@@ -107,6 +146,11 @@ int main(void)
            "  then at its top, as Power mode sets it for any target); the cadence never written; in a following cycle without\n"
            "  Power mode (demand 0, the gate otherwise open) the last raised target never used (%ld cases)\n",
            edge_eq, today_eq, latched_n, raised_n, from_zero, stale_n);
+    printf("  review M1: the chain Power mode -> temperature (the ADC function each way) -> the lever -> the raise -> the speed\n"
+           "  fade -> the battery maximum: before the raise identical to 2923f95's; the raised target scaled by the temperature\n"
+           "  limit as the target is; the final target by that rule in every case; gate closed: identical to 2923f95's (%ld\n"
+           "  cases); at or beyond the temperature maximum the raise adds nothing (%ld cases); raised while warm in %ld cases\n",
+           chain_eq, hot_n, warm_n);
     if (failures) { printf("ped_test: %d failures\n", failures); return 1; }
     printf("ped_test: ALL OK (0 failures)\n");
     return 0;
