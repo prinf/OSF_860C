@@ -198,9 +198,9 @@ ped_new.o: ped_tu.c ped_world.h ped_new.inc ped_map.inc $(REPO)/tq_lim.h
 	$(CC) $(CFLAGS) -w -DTAG=new -DPED_SRC='"ped_new.inc"' -c -o $@ ped_tu.c
 # M35 part 3: the MATH unit's self-check (diag_math.c, unchanged) against a model of the unit (math_test.c); the table
 # Park and the isqrt are the firmware's (diag_analysis.c, sin_table from motor.c)
-math_test: math_test.c $(REPO)/diag_math.c $(REPO)/diag_math.h $(REPO)/diag_analysis.c sin_table_extract.inc Makefile
+math_test: math_test.c math_variant.h $(REPO)/diag_math.c $(REPO)/diag_math.h $(REPO)/diag_analysis.c sin_table_extract.inc Makefile
 	printf '#include <stdint.h>\n#include "sin_table_extract.inc"\n' > math_sin.c
-	$(CC) $(CFLAGS) -o $@ math_test.c $(REPO)/diag_math.c $(REPO)/diag_analysis.c math_sin.c -lm
+	$(CC) $(CFLAGS) -include math_variant.h -o $@ math_test.c $(REPO)/diag_math.c $(REPO)/diag_analysis.c math_sin.c -lm
 ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
 	$(CC) $(CFLAGS) -o $@ ped_test.c ped_ref.o ped_new.o
 	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /case CHAIN_LUBE_MODE:/{c=1} f && c && /if \(ui8_riding_mode != POWER_ASSIST_MODE\) tq_ped_dem = 0;/{a=1} f && /DEFAULT_RAMP_DOWN_INVERSE_TESTING;/{t=1} f && t && /^\t\ttq_ped_dem = 0;/{b=1} f && /^}/{exit} END{exit !(a && b)}' $(REPO)/ebike_app.c \
@@ -216,6 +216,19 @@ mutate_rel:
 	python3 mutate_rel.py
 .PHONY: mutate_rel
 
+# M35 review r1: CI-style - HEAD exported (git archive, no untracked or generated file) to a directory on disk and
+# `make test` run there, with this repo's history for the differentials (GITREPO). Run it after the commit and before
+# every review request. The copy is removed after a pass and kept (its path printed) after a failure.
+TEST_CLEAN_DIR := $(HOME)/.cache/osf-test-clean/$(shell date +%Y%m%d-%H%M%S)-$(shell git -C $(REPO) rev-parse --short HEAD)
+test-clean:
+	mkdir -p $(TEST_CLEAN_DIR)
+	git -C $(REPO) archive HEAD | tar -x -C $(TEST_CLEAN_DIR)
+	if nice -n 10 $(MAKE) -C $(TEST_CLEAN_DIR)/tools/diag test GITREPO=$(abspath $(REPO)) > $(TEST_CLEAN_DIR).log 2>&1; then \
+	  echo "test-clean: HEAD $$(git -C $(REPO) rev-parse --short HEAD) passes make test in a clean copy ($$(grep -c 'ALL OK' $(TEST_CLEAN_DIR).log) ALL OK lines)"; \
+	  rm -rf $(TEST_CLEAN_DIR); \
+	else echo "test-clean: FAILED - copy kept in $(TEST_CLEAN_DIR), log $(TEST_CLEAN_DIR).log"; tail -15 $(TEST_CLEAN_DIR).log; exit 1; fi
+.PHONY: test-clean
+
 # M22: proof (d) - update_duty_cycle of reg-rel executed (systick.c whole, FOC_REL_ON)
 # M30 (review m30a m3): the periodic reply's block, its checksum and crc16() of common.c, verbatim, for glue_rel_test's frame test
 frame_extract.inc: $(REPO)/ebike_app.c
@@ -230,6 +243,9 @@ glue_rel_test: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16
 # the last firmware build wrote into diag_variant.h: the start values and the latch only
 glue_rel_boot2: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=2 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# M36: reg-rel-limit-rec's power-on state (mode 1, recording); its rides against mode 0's are glue_rel_test's T3
+glue_rel_boot1: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=1 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_boot0: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=0 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
@@ -522,7 +538,7 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot0
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0
 	./capret_test
 	./math_test
 	./ped_test
@@ -532,6 +548,7 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	./glue_rel_305 glue_rel_305.trace
 	./glue_rel_test glue_rel_off.trace glue_rel_305.trace
 	./glue_rel_boot2
+	./glue_rel_boot1
 	./glue_rel_boot0
 	mkdir -p rel && cd rel && ../store_test_rel > store_test_rel.log 2>&1 || (cat store_test_rel.log; exit 1)
 	@grep -q 'ALL OK' rel/store_test_rel.log && echo 'store_test_rel: ALL OK'

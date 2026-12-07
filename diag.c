@@ -79,7 +79,9 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #endif
 #if FOC_REL_ON
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
-#if DIAG_TQ_BOOT
+#if DIAG_TQ_BOOT == 1
+    " torque_law=mode-1-RECORDING-at-power-on(never acts)";
+#elif DIAG_TQ_BOOT
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)";
 #else
     " torque_law=mode-0-at-power-on";

@@ -274,10 +274,15 @@
 //   (M1), and no raise without a real cadence (0, or the "assist without rotation" substitute: n3 / n4)
 //   361 / 365 (M35 part 3): 353 / 357 with the MATH unit's self-check on request (diag_math.h, z_zmath: the hub writes
 //   req = 1 at standstill; the divider and the CORDIC against software, mismatches and cycle times); nothing switched over
-#if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_TQ_BOOT
-#define DIAG_BUILD_ID           365
+//   369 / 373 / 377 (M36, ride images): 353 / 357 without the MATH self-check (DIAG_MATH_CHECK 0, diag_math.c not
+//   linked); 369 reg-rel-limit-off, 373 reg-rel-limit-on, 377 reg-rel-limit-rec (NEW: the torque law in mode 1 -
+//   recording only, never acting - at a power-on reset; otherwise 369)
+#if DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
+#define DIAG_BUILD_ID           373
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 1)
+#define DIAG_BUILD_ID           377
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           361
+#define DIAG_BUILD_ID           369
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
 #define DIAG_BUILD_ID           293
 #elif DIAG_REG_VARIANT
@@ -315,19 +320,22 @@
 #define DIAG_REG_REL            0
 #endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)       // (the same definition in diag_store.h)
-// M35 part 3: the MATH unit's self-check on request (diag_math.h, z_zmath), reg-rel images only
-#define DIAG_MATH_CHECK         (DIAG_BUILD && DIAG_REG_VARIANT && DIAG_REG_REL)
+// M35 part 3: the MATH unit's self-check on request (diag_math.h, z_zmath), reg-rel images only (builds 361 / 365).
+// M36: OFF - not in any ridden image. To build it again, set it to (DIAG_BUILD && DIAG_REG_VARIANT && DIAG_REG_REL) AND
+// remove diag_math.c from CY_IGNORE in the Makefile (an empty diag_math.o still changes the link order)
+#define DIAG_MATH_CHECK         0
 // M30 (T3): the torque law's state at power-on, one compile-time choice (diag_variant.h: VARIANT=reg-rel-limit-off 0,
-// reg-rel-limit-on 2; a host test may set it): 0 = mode 0 as before; 2 = mode 2 with path 2 and level 900 (PLACEHOLDERS
-// until the stand rules). systick.c tq_lim_boot
+// reg-rel-limit-on 2, M36: reg-rel-limit-rec 1; a host test may set it): 0 = mode 0 as before; 2 = mode 2 with path 2
+// and level 900 (PLACEHOLDERS until the stand rules); 1 = mode 1, recording only (path 1, as limit-off). systick.c
+// tq_lim_boot
 #ifndef DIAG_TQ_BOOT
 #define DIAG_TQ_BOOT            0
 #endif
-#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 2)
-#error "DIAG_TQ_BOOT is 0 (the law off at power-on) or 2 (acting, reg-rel-limit-on)"
+#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 1) && (DIAG_TQ_BOOT != 2)
+#error "DIAG_TQ_BOOT is 0 (the law off at power-on), 1 (recording, reg-rel-limit-rec) or 2 (acting, reg-rel-limit-on)"
 #endif
 #if (DIAG_TQ_BOOT != 0) && !(DIAG_REG_VARIANT && DIAG_REG_REL)
-#error "DIAG_TQ_BOOT 2 is for reg-rel-limit-on only"
+#error "DIAG_TQ_BOOT 1 / 2 are for reg-rel-limit-rec / reg-rel-limit-on only"
 #endif
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
 // M29 item 1 (room for the torque work): reg-rel keeps the FOC shadow's sample and the extension page it feeds (the

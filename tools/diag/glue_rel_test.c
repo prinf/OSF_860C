@@ -352,15 +352,18 @@ static void tq_pass(uint32_t fresh, uint32_t erps_f)
     i32_pll_velocity_filt_q8_8X1024 = (int32_t) (erps_f * LEAD_TRIM_VEL_PER_ERPS);
     tq_lim_pass();
 }
+#define BOOT_MODE ((DIAG_TQ_BOOT == 2) ? TQ_LIM_MODE_ACT : ((DIAG_TQ_BOOT == 1) ? TQ_LIM_MODE_DRY : TQ_LIM_MODE_OFF))
+#define BOOT_PATH ((DIAG_TQ_BOOT == 2) ? TQ_LIM_PATH_FF : TQ_LIM_PATH_RAMP)
 static void l_tq_wiring(void)
 {
     memset(&tq_lim, 0, sizeof(tq_lim));                         // M27: the start values at power-on (.bss, then diag_boot)
     CHECK(tq_lim_act_step(&tq_lim) == TQ_LIM_NO_LIMIT && !tq_lim_holding(&tq_lim), "T1: .bss before the boot acts");
     diag_reset_reason = FOC_ACT_START_POR;
     tq_lim_boot();
-    // M30 (T3): the power-on state is the compile-time choice DIAG_TQ_BOOT (0: reg-rel-limit-off; 2: reg-rel-limit-on, path 2)
-    CHECK(tq_lim.mode == (DIAG_TQ_BOOT ? TQ_LIM_MODE_ACT : TQ_LIM_MODE_OFF) && tq_lim.level == 900u && tq_lim.gain == 21u
-          && tq_lim.path == (DIAG_TQ_BOOT ? TQ_LIM_PATH_FF : TQ_LIM_PATH_RAMP) && z_tq_grade.tq_latch == 0u
+    // M30 (T3): the power-on state is the compile-time choice DIAG_TQ_BOOT (0: reg-rel-limit-off; 2: reg-rel-limit-on, path 2;
+    // M36: 1: reg-rel-limit-rec, mode 1 with limit-off's path)
+    CHECK(tq_lim.mode == BOOT_MODE && tq_lim.level == 900u && tq_lim.gain == 21u
+          && tq_lim.path == BOOT_PATH && z_tq_grade.tq_latch == 0u && z_tq_grade.gain == 0u
           && tq_lim.ff_k == 220u && tq_lim.ff_max == 16u && tq_lim.step == TQ_LIM_NO_LIMIT && tq_lim.since_bind == 255u
           && tq_lim.thr_half == 128u && tq_lim.thr_rise == 4u && tq_lim.start2 == 30u && tq_lim_stall == 8u && z_tq_start3 == 0u,
           "T1: start values: mode %u level %u gain %u path %u ff_k %u ff_max %u", tq_lim.mode, tq_lim.level, tq_lim.gain,
@@ -370,11 +373,11 @@ static void l_tq_wiring(void)
         static const uint16_t rs[] = { 0x0020u, 0x0008u, 0x0004u, 0x0000u };
         for (unsigned k = 0; k < 4; k++) {
             memset(&tq_lim, 0, sizeof(tq_lim)); diag_reset_reason = rs[k]; tq_lim_boot();
-            CHECK(tq_lim.mode == TQ_LIM_MODE_OFF && tq_lim.path == (DIAG_TQ_BOOT ? TQ_LIM_PATH_FF : TQ_LIM_PATH_RAMP),
+            CHECK(tq_lim.mode == TQ_LIM_MODE_OFF && tq_lim.path == BOOT_PATH,
                   "T1 (m8): reset 0x%04X: mode %u (want 0)", rs[k], tq_lim.mode);
         }
         memset(&tq_lim, 0, sizeof(tq_lim)); diag_reset_reason = 0x0401u; tq_lim_boot();
-        CHECK(tq_lim.mode == (DIAG_TQ_BOOT ? TQ_LIM_MODE_ACT : TQ_LIM_MODE_OFF), "T1 (m8): power-on with the lockup-enable bit: mode %u", tq_lim.mode);
+        CHECK(tq_lim.mode == BOOT_MODE, "T1 (m8): power-on with the lockup-enable bit: mode %u", tq_lim.mode);
         diag_reset_reason = FOC_ACT_START_POR;
     }
     tq_on();
