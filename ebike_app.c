@@ -16,6 +16,9 @@
 #include "adc.h"
 #include "systick.h"
 #include "diag.h"
+#if DIAG_MATH_CHECK
+#include "diag_math.h"
+#endif
 
 //#include "uart.h"
 
@@ -461,6 +464,9 @@ void ebike_app_controller(void) // is called every 25ms by main()
 			break;
 		case 1:
 			ebike_control_lights();
+#if DIAG_MATH_CHECK
+			diag_math_poll(!ui8_motor_enabled && (ui16_motor_speed_erps == 0u));   // M35: the MATH self-check, on request
+#endif
 			break;
 		case 2:
 			communications_controller(); 

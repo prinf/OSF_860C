@@ -641,6 +641,33 @@ M = [
      [('		if (ui8_startup_assist_flag || !ui8_cadence_real) {', '		if (!ui8_cadence_real) {')]),
     ('M34-2: the raise kept from an earlier cycle', 'ebike_app.c',
      [('	z_tq_up_target = 0;                 // M34 commit 2: the same\n', '')]),
+    # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
+    ('M35: a division mismatch not counted', 'diag_math.c',
+     [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
+    ('M35: the signed reference rounds down', 'diag_math.c',
+     [('    return ((a < 0) != (b < 0)) ? (int32_t) (0u - q) : (int32_t) q;', '    return ((a < 0) != (b < 0)) ? (int32_t) (0u - q - (ua != q * ub)) : (int32_t) q;')]),
+    ('M35: no gain check on the rotation', 'diag_math.c',
+     [(' || dm > 2u + (m_in >> 12))', ')')]),
+    ('M35: the rotation tolerance halved', 'diag_math.c',
+     [('* 25u >> 10) + 4u', '* 25u >> 11) + 4u')]),
+    ('M35: the vectoring tolerance 0', 'diag_math.c',
+     [('        if (dv > 2u + (r >> 12))', '        if (dv > 0u)')]),
+    ('M35: no gain compensation', 'diag_math.c',
+     [('#define DM_INV_K_Q15    19899', '#define DM_INV_K_Q15    32768')]),
+    ('M35: not refused when moving at the start', 'diag_math.c',
+     [('    m->req = 0;\n    if (!standstill) { m->state = DM_REFUSED; return; }', '    m->req = 0;')]),
+    ('M35: not refused when moving during the run', 'diag_math.c',
+     [('        if (!standstill) { m->state = DM_REFUSED; return; }\n        uint32_t g', '        uint32_t g')]),
+    ('M35: req not cleared', 'diag_math.c',
+     [('    m->req = 0;\n', '')]),
+    ('M35: a different seed every run', 'diag_math.c',
+     [('    m->seed = 0x4D333521u;              // the same cases every run\n', '')]),
+    ('M35: one step short', 'diag_math.c',
+     [('        if (++m->step >= DM_GROUPS * DM_STEPS_PER_G) {', '        if (++m->step >= DM_GROUPS * DM_STEPS_PER_G - 1u) {')]),
+    ('M35: the interrupt mask not restored', 'diag_math.c',
+     [('        s = dm_irq_off(); int32_t q = dm_hw_sdiv(a, b); dm_irq_restore(s);', '        s = dm_irq_off(); int32_t q = dm_hw_sdiv(a, b); (void) s;')]),
+    ('M35: the first mismatch overwritten', 'diag_math.c',
+     [('    if (m->bad_g == 255u) { m->bad_g', '    { m->bad_g')]),
     # ---- M34 review fixes (M1: the temperature limit scales the raised target; n3 / n4: no raise without a real cadence)
     ('M34-r: the raised target not scaled by the temperature', 'ebike_app.c',
      [('				z_tq_up_target,\n				0);', '				z_tq_up_target,\n				z_tq_up_target);')]),
@@ -692,7 +719,7 @@ def run(cmd, cwd, limit=TEST_LIMIT_S):
 
 COPY_IGNORE = shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test',
                                      'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__',
-                                     'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b', 'ped_test')
+                                     'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b', 'ped_test', 'math_test', 'math_sin.c')
 # the unmutated copy: the reference traces (M27 systick.c without the law, M32 build 305's sources), then every suite once
 BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 >/dev/null 2>&1'
             ' && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test'
@@ -700,6 +727,7 @@ BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off 
             ' && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1'
             ' && make -s capret_test store_m33_diff capret_wiring >/dev/null 2>&1 && ./capret_test >/dev/null'      # M33
             ' && make -s ped_test >/dev/null 2>&1 && ./ped_test >/dev/null'                                       # M34
+            ' && make -s math_test >/dev/null 2>&1 && ./math_test >/dev/null'                                     # M35
             ' && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
 
 def apply(src, f, edits):
@@ -734,11 +762,12 @@ def verdict(src, name, f, edits):
         t10 = run('make -s store_m33_diff', d, BUILD_LIMIT_S)
         t11 = run('make -s capret_wiring', d)
         t12 = run('make -s ped_test && ./ped_test', d, BUILD_LIMIT_S)      # M34 (its ref from the baseline's git read)
+        t13 = run('make -s math_test && ./math_test', d, BUILD_LIMIT_S)    # M35 part 3
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
                       ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('lube_rx8', t8), ('capret_test', t9),
-                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12)) if t.returncode != 0]
+                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)

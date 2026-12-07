@@ -272,10 +272,12 @@
 //   (0 at power-on = off), mode 3, not latched, below the edge, R out; after the lever's comparison
 //   353 / 357 (M34 review fixes): 345 / 349 with the raised target scaled by the temperature limit as the target is
 //   (M1), and no raise without a real cadence (0, or the "assist without rotation" substitute: n3 / n4)
+//   361 / 365 (M35 part 3): 353 / 357 with the MATH unit's self-check on request (diag_math.h, z_zmath: the hub writes
+//   req = 1 at standstill; the divider and the CORDIC against software, mismatches and cycle times); nothing switched over
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_TQ_BOOT
-#define DIAG_BUILD_ID           357
+#define DIAG_BUILD_ID           365
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           353
+#define DIAG_BUILD_ID           361
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
 #define DIAG_BUILD_ID           293
 #elif DIAG_REG_VARIANT
@@ -313,6 +315,8 @@
 #define DIAG_REG_REL            0
 #endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)       // (the same definition in diag_store.h)
+// M35 part 3: the MATH unit's self-check on request (diag_math.h, z_zmath), reg-rel images only
+#define DIAG_MATH_CHECK         (DIAG_BUILD && DIAG_REG_VARIANT && DIAG_REG_REL)
 // M30 (T3): the torque law's state at power-on, one compile-time choice (diag_variant.h: VARIANT=reg-rel-limit-off 0,
 // reg-rel-limit-on 2; a host test may set it): 0 = mode 0 as before; 2 = mode 2 with path 2 and level 900 (PLACEHOLDERS
 // until the stand rules). systick.c tq_lim_boot

@@ -99,3 +99,5 @@ ped_test
 store_test_rel_m33
 rel_m33_a/
 rel_m33_b/
+math_test
+math_sin.c
