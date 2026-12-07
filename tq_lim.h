@@ -3,7 +3,7 @@
  * Plan: ebike-docs research/foc/torque-axis-plan-2026-12-06/README.md, with agreement-motor-session.md (it rules where
  * the two differ). M26: the law computed and counted (mode 1, dry). M27 (step c): MODE 2 ACTS - systick.c's duty
  * controller takes the step from here (tq_lim_down below and the ramp-up's min) and field weakening's growth and the
- * regulator's give-back wait while the law binds (tq_lim_holding). Mode 0 at power-on: the drive as without the law.
+ * regulator's give-back wait while the law acts at or over its level (tq_lim_holding; M32: was "binds"). Mode 0 at power-on: the drive as without the law.
  * M28 (T2, STAND ONLY): MODE 3 acts as mode 2 with the level scaled by the throttle lever: in force only in a 25 ms cycle
  * in which the ADC lever set the battery target (ebike_app.c's tq_lim_thr_cmd: pedal assist, the virtual throttle and the
  * lever at rest are not limited); level x demand / 256, the demand = the curve (tq_lim_thr_curve) of the lever's position
@@ -39,7 +39,8 @@
  *               min(today's ramp-down step, -step); beside another reason the duty controller runs as today. The
  *               release regime's floor is not entered for the law's reason alone.
  *             - 0 <= step < the ramp-up step: the up-step is the step (0: no ramp-up). The start value and top as today.
- *             - binding (ACT and BIND): no growth of field weakening, no give-back by the regulator (tq_lim_holding).
+ *             - step <= 0 while acting (M32; M27 had ACT and BIND): no growth of field weakening, no give-back by the
+ *               regulator (tq_lim_holding).
  *   FEED-FORWARD (path 2; M27 REVIEW POINT, Ivan's requirement "never more power than the limit", hub ruling
  *             2026-12-06): in a pass in which the law ACTS, with q >= level - TQ_LIM_FF_BAND counts and the filtered
  *             speed lower than in the last pass, the duty also comes down by ff_k x (the fall, erps), at most ff_max / 8
@@ -128,7 +129,7 @@ typedef struct {
     uint32_t down;          // 20: passes in force in which it would ramp down (TQ_LIM_F_DOWN)
     uint32_t over_0;        // 24: passes in force with q >= 500 counts
     uint16_t thr_on;        // 28: M28: passes in mode 3 with the lever in command (stops at 65535) (M27: over[1])
-    uint16_t thr_dem;       // 30: M28: the lever's demand after the curve and the rise limit, 0 ... 256 (working)
+    uint16_t thr_dem;       // 30: M28: the lever's demand after the curve and the rise limit, 0 ... 256 (working); M31: out of command q x 32 / level
     uint32_t over_2;        // 32: passes in force with q >= 900 counts
     uint16_t q_max;         // 36: the largest q in force (raw), and where:
     uint8_t  q_max_erps;    // 38: min(hall, filtered speed) (< 230 in force)
@@ -257,36 +258,67 @@ static inline uint32_t tq_stall_tick(tq_stall_t *st, uint32_t e04, uint32_t slow
     return 0u;
 }
 
-// ---- M29 item 6: THE GRADED PHASE-ESTIMATE RAMP-DOWN, DRY (research/foc/speed-follow-second-analysis-2026-12-06, the
-// hub's dispatch): while the phase estimate (ui16_adc_motor_phase_current) is over its limit in force
-// (ui16_adc_motor_phase_current_max: 187 at the largest battery-current setting, LOWER with a lower current or power
-// setting - ebike_app.c) at 50 hall erps and above, in the duty controller's ramp-down, the step it WOULD take = today's
-// step + gain x (estimate steps over), at most 540 (inverse 9, the fastest step the ride uses) and never less than
-// today's. In this build it only records - the duty is not changed. The record goes to the trip page (page bytes
-// 191 ... 199, form 0x29). gain: a byte over the link, read as 0 ... 16, 0 at power-on (.bss).
+// ---- M30 (T3; hub rulings of review m30a, 2026-12-06 23:50): THE LATCH. While the law acts (mode 2 or 3), the SECOND
+// phase trip of the power-on that comes within TQ_LIM_TRIP_PASSES after a binding pass (trips_bind grows to 2 or more:
+// the regulator's own "second trip" rule) switches it to mode 0 FOR THE POWER-ON. The first is only counted (trips_bind)
+// and the law stays on. The stall rule is NOT a trigger (the hub's ruling M1: its E04 is no evidence against the law).
+// systick.c writes mode 0 before every pass from then on, so a link write of 1, 2 or 3 is never used. Kept in
+// z_tq_grade.tq_latch (saved in the trip page; the page is written for it). Not a regulator state: REG / R_ON do not
+// show it. A link write of 0 to tq_latch clears it: a hub-only action (the stand plan says so).
+#define TQ_LIM_LATCH_TRIP       1u      // the second phase trip within 250 ms of a binding pass
+#define TQ_LIM_LATCH_TRIPS      2u      // ... counted in trips_bind
+static inline uint32_t tq_lim_latch(uint32_t latch, uint32_t mode, uint32_t bind_trip, uint32_t trips_bind)
+{
+    if (latch || (mode < TQ_LIM_MODE_ACT) || !bind_trip) return latch;
+    return (trips_bind >= TQ_LIM_LATCH_TRIPS) ? TQ_LIM_LATCH_TRIP : 0u;
+}
+
+// ---- THE GRADED PHASE-ESTIMATE RAMP-DOWN (M29 item 6 recorded it; M31 item 2: it ACTS) (research/foc/speed-follow-
+// second-analysis-2026-12-06, the hub's dispatch): while the phase estimate (ui16_adc_motor_phase_current) is over its
+// limit in force (ui16_adc_motor_phase_current_max: 187 at the largest battery-current setting, LOWER with a lower
+// current or power setting - ebike_app.c) at 50 hall erps and above, in the duty controller's ramp-down, the step taken
+// = today's step + gain x (estimate steps over), at most 540 (inverse 9, the fastest step the ride uses) and never less
+// than today's. Every riding mode (it is the existing limiter made proportional). gain: a byte over the link, read as
+// 0 ... 16, 0 at power-on (.bss): gain 0 returns today's step exactly - the duty controller as before. The record
+// goes to the trip page (page bytes 191 ... 202 from M31b) at every gain. M31b (review n1): not at or above the base
+// speed (R's zone edge, 250 erps, and R's hysteresis): there the step is today's at every gain, counted in ms_above.
 #define TQ_GRADE_ERPS_MIN       50u     // hall erps: not below (starts: one battery step is 8.5 estimate steps at duty 30)
 #define TQ_GRADE_GAIN_MAX       16u     // duty / 65536 a ms per estimate step over (the analysis: 8 or 16, never above 16)
 #define TQ_GRADE_STEP_MAX       540u    // duty / 65536 a ms: ramp-down inverse 9 (checked in systick.c)
-#define TQ_GRADE_RECORD_BYTES   9u      // bytes 0 ... 8 below, into the trip page
+#define TQ_GRADE_RECORD_BYTES   12u     // bytes 0 ... 11 below, into the trip page (M30: + the latch; M31b: + ms_above)
 typedef struct {
     uint32_t ms_over;       // 0: ms in the ramp-down at >= 50 erps with the estimate over its limit (stops at 2^32 - 1)
     uint16_t over_max;      // 4: the largest overage, estimate steps
-    uint16_t step_max;      // 6: the largest step the graded rule would have taken, duty / 65536 a ms (today's at gain 0)
+    uint16_t step_max;      // 6: the largest step the graded rule took, duty / 65536 a ms (today's at gain 0) (M29: would take)
     uint8_t  gain;          // 8: the setting (above)
-    uint8_t  res[3];        // 9: (not saved)
+    uint8_t  tq_latch;      // 9: M30 (T3): the torque law's latch for this power-on - TQ_LIM_LATCH_* (0 = none); saved
+    uint16_t ms_above;      // 10: M31b (review n1): of ms_over, the ms ABOVE THE BASE SPEED (R's zone edge), where the
+                            //     graded part does not act - whether the case exists on the road (stops at 65535)
 } tq_grade_t;               // 12 bytes
 static inline uint32_t tq_grade_gain(const tq_grade_t *g)
 {
     return (g->gain > TQ_GRADE_GAIN_MAX) ? TQ_GRADE_GAIN_MAX : g->gain;
 }
 // one ms of the duty controller's ramp-down: est / lim = the phase estimate and its limit, erps = the hall speed,
-// today = the step taken in this ms. Returns the step the graded rule wants (today's when it does not act)
-static inline uint32_t tq_grade_ms(tq_grade_t *g, uint32_t est, uint32_t lim, uint32_t erps, uint32_t today)
+// today = the step taken in this ms; at or above the base speed = R's zone edge by R's test (hall >= 250 erps and the
+// filtered speed vel_f >= 250 x 67) or R's zone / active flags (rel_flags: its hysteresis). Returns the step taken: today's when it does not act, and
+// ALWAYS today's above the base speed whatever the gain (M31b, review n1: the duty is the wrong actuator there - field
+// weakening's region); the record counts there too, and ms_above says how much of it was there
+#define TQ_GRADE_BASE_ERPS      250u    // M31b: the base speed = R's zone edge (FOC_REL_ERPS_MIN; systick.c checks they agree)
+#define TQ_GRADE_BASE_VEL       (250 * 67)  // the same on the PLL's filtered speed (x LEAD_TRIM_VEL_PER_ERPS; checked)
+#define TQ_GRADE_REL_FLAGS      0x03u   // R's zone / active flags (FOC_REL_F_ZONE | FOC_REL_F_ACTIVE; checked)
+static inline uint32_t tq_grade_ms(tq_grade_t *g, uint32_t est, uint32_t lim, uint32_t erps, uint32_t today, int32_t vel_f,
+                                   uint32_t rel_flags)
 {
     if ((est <= lim) || (erps < TQ_GRADE_ERPS_MIN)) return today;
     uint32_t over = est - lim;                                  // < 65536
-    uint32_t want = today + tq_grade_gain(g) * over;
-    if (want > TQ_GRADE_STEP_MAX) want = (today > TQ_GRADE_STEP_MAX) ? today : TQ_GRADE_STEP_MAX;
+    uint32_t want = today;
+    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {
+        if (g->ms_above != 0xFFFFu) g->ms_above++;
+    } else {
+        want = today + tq_grade_gain(g) * over;
+        if (want > TQ_GRADE_STEP_MAX) want = (today > TQ_GRADE_STEP_MAX) ? today : TQ_GRADE_STEP_MAX;
+    }
     if (g->ms_over != 0xFFFFFFFFu) g->ms_over++;
     if (over > g->over_max) g->over_max = (uint16_t) over;
     if (want > g->step_max) g->step_max = (uint16_t) want;    // (want <= max(today, 540) <= 65535)
@@ -327,10 +359,16 @@ static inline int32_t tq_lim_act_step(const tq_lim_t *s)
 {
     return (s->flags & TQ_LIM_F_ACT) ? (int32_t) s->step : TQ_LIM_NO_LIMIT;
 }
-// the law binds and acts: field weakening's growth and the regulator's give-back wait
+// the law acts and is at or over its level (its step <= 0): field weakening's growth and the regulator's give-back wait.
+// M32 (the pedal-torque second analysis, 2026-12-07): was "acts and binds" (M27) - binding is step < the ramp-up step,
+// i.e. q within 79 ... 616 counts UNDER the level (gain 21, ramp-up inverse 186 ... 24), and at the duty's top an
+// unused up-step still reads as binding; that froze field weakening between 180 and 230 erps at any load near the
+// level. Now it waits only where the law itself ramps down or stands still (q within 3 counts of the level or over it).
+// Never more than M27's: step <= 0 is always binding (the up-step is >= 19). F_BIND, bind, since_bind, trips_bind and
+// the latch are unchanged.
 static inline uint32_t tq_lim_holding(const tq_lim_t *s)
 {
-    return (s->flags & (TQ_LIM_F_ACT | TQ_LIM_F_BIND)) == (TQ_LIM_F_ACT | TQ_LIM_F_BIND);
+    return (s->flags & TQ_LIM_F_ACT) && (s->step <= 0);
 }
 // the ramp-down step in a ms in which the law's step is < 0: `today` = the duty controller's step for this ms, `other` =
 // another reason is cutting too. Alone: min(today, -step); beside another reason: today's (the agreed hook)
@@ -442,6 +480,14 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
             if (in_force && (s->thr_on < 65535u)) s->thr_on++;
         } else {
             in_force = 0;                               // pedal assist, the virtual throttle, the lever at rest: no limit
+            // M31 item 3 (M4 of the M28 review): out of command the demand FOLLOWS THE PRESENT CURRENT - q as a share of
+            // the level (x 256, at most 256; q is raw, counts x 8, the level counts: q x 32 / level) - so when the lever takes command (from pedal assist) the demand falls at once
+            // to the lever's value if that is lower, and otherwise rises from where the current already is: no cut to 0
+            // for the rise time, and a command bit toggling between near-equal targets re-enters at the present current.
+            // (The level is 300 ... 900 at the read: the division is safe. Until M30 the demand was 0 out of command.)
+            int32_t q = s->q;
+            dem = (q > 0) ? (((uint32_t) q << 5) / level) : 0u;      // (q <= 32767: no overflow)
+            if (dem > 256u) dem = 256u;
         }
         s->thr_dem = (uint16_t) dem;
         level = (level * dem) >> 8;

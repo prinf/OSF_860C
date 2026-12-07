@@ -228,8 +228,9 @@ int main(void)
     CHECK(foc_rel_gate(&s, FOC_REL_START_ARMED, 0, 0, 0, 1, 0, 0, 7) == FOC_REL_ZERO, "gate M6: drive off, target 0 -> zero");
     CHECK(foc_rel_gate(&s, FOC_REL_START_ARMED, 1, 0, 0, 1, 0, 0, 0) == FOC_REL_RUN, "gate M6: all clear with the target 0 -> on (a release to zero runs R)");
     CHECK(!(s.flags & FOC_REL_F_SESSION_OFF), "gate: none of these is for the whole power-on");
-    CHECK(foc_rel_gate(&s, FOC_REL_START_BRAKE, 1, 0, 60, 1, 0, 0, 0) == FOC_REL_BACK && (s.flags & FOC_REL_F_SESSION_OFF), "gate: brake-held start -> off");
-    CHECK(foc_rel_gate(&s, FOC_REL_START_HUB, 1, 0, 60, 1, 0, 0, 0) == FOC_REL_BACK, "gate: brake-held then hub -> still off for the power-on");
+    // M30: code 2 (up to 269 the brake-held start) is never set; if it came it would be "not armed" now, not off for the power-on
+    CHECK(foc_rel_gate(&s, 2u, 1, 0, 60, 1, 0, 0, 0) == FOC_REL_BACK && !(s.flags & FOC_REL_F_SESSION_OFF), "gate M30: code 2 -> back, not for the power-on");
+    CHECK(foc_rel_gate(&s, FOC_REL_START_HUB, 1, 0, 60, 1, 0, 0, 0) == FOC_REL_RUN, "gate M30: code 2 then hub -> on");
     memset(&s, 0, sizeof(s));
     CHECK(foc_rel_gate(&s, FOC_REL_START_RESTART, 1, 0, 60, 1, 0, 0, 0) == FOC_REL_BACK && (s.flags & FOC_REL_F_SESSION_OFF), "gate: restart start -> off");
     CHECK(foc_rel_gate(&s, FOC_REL_START_ARMED, 1, 0, 60, 1, 0, 0, 0) == FOC_REL_BACK, "gate: restart then armed code -> still off");

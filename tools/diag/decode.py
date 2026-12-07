@@ -387,6 +387,16 @@ def decode_trip(tb, title, ram=False, build=None):
     # ramp-down's record (DRY) at +191 ... +199; the checksum over +132 ... +199
     tq4 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and len(tb) >= 200 and magic == TRIP_MAGIC
            and tb[190] == 0x29 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:200])) == crc)
+    # M30 (reg-rel, builds 281 / 285 on): form 0x30 - M29's plus the torque law's latch at +200; the checksum over +132 ... +200
+    # M31 (builds 297 / 301 on): form 0x31 - the same layout; the graded ramp-down ACTS at its gain (0x29 / 0x30: recorded)
+    tq5 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and len(tb) >= 201
+           and magic == TRIP_MAGIC and tb[190] in (0x30, 0x31) and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:201])) == crc)
+    # M31b (builds 305 / 309 on): form 0x32 - 0x31's plus ms_above (the graded record's bytes 10 ... 11) at +201 ... +202;
+    # the checksum over +132 ... +202
+    tq6 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and len(tb) >= 203
+           and magic == TRIP_MAGIC and tb[190] == 0x32 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:203])) == crc)
+    tq5 = tq5 or tq6
+    tq4 = tq4 or tq5
     tq3 = tq3 or tq4
     tq2 = tq2 or tq3
     tq = tq or tq2
@@ -427,17 +437,25 @@ def decode_trip(tb, title, ram=False, build=None):
         print("    -> RELEASE REGIME (reg-rel): lead taken down to %.1f deg at most, %.1f s with it below 0; %d events past -1 deg; given up %d times at -25 deg"
               % (r_min * 360.0 / 65536, passes * PASS_S, events, g_min))
         print("       and %d times by the 1 s limit; %d events left the zone (under 250 erps) with the lead still down%s"
-              % (g_time, left, "; R OFF FOR THIS POWER-ON (brake-held or restart start)" if flags & 0x40 else ""))
+              % (g_time, left, "; R OFF FOR THIS POWER-ON (restart start, or up to 269 a brake-held one)" if flags & 0x40 else ""))
     if tq:
         # the form: by the page's form byte when it checks; a RAM read (no checksum) by --build or the record's build
         b = build if build is not None else BUILD
         m28 = True if tq3 else (False if not ram else (None if (b is None or not tq2) else (b >= TQ_M28_BUILD)))
-        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29):
+        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32):
             m28 = True
-        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] == 0x29)
+        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32))
+        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32))
+        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] == 0x32)
         decode_tq(tb, 140, tq2, m28, m29)
+        if len(tb) >= 191 and tb[190] in (0x31, 0x32):
+            print("       (build 297 on, M31: OUT OF COMMAND the demand follows the present current - q as a share of the level,"
+                  " 256 = the level - so that the lever takes over from where the current is; tq_thr_dem at the save is that"
+                  " share when the lever did not command then; until build 285 it read 0 out of command)")
         if m29:
-            decode_grade(tb, 191)
+            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32), m31b)
+        if m30:
+            decode_tq_latch(tb[200])
     return valid or ram
 
 
@@ -446,19 +464,42 @@ TQ_OVER = (500, 700, 900)
 
 
 
-def decode_grade(b, off):
-    """M29 item 6: the graded phase-estimate ramp-down's record (tq_lim.h tq_grade_t bytes 0 ... 8, DRY)."""
+def decode_tq_latch(v):
+    """M30 (T3): the torque law's latch for the power-on (tq_lim.h TQ_LIM_LATCH_*), page byte 200."""
+    print("  tq_latch = %d" % v)
+    print("    -> TORQUE LAW LATCH (builds 281 / 285 on): %s" % {
+        0: "none - the law kept its mode for the power-on",
+        1: "LATCHED OFF (mode 0 for the power-on): the second phase trip within 250 ms of a binding pass while it acted"}.get(v, "? (%d is no cause)" % v))
+
+
+def decode_grade(b, off, acts=False, above=False):
+    """the graded phase-estimate ramp-down's record (tq_lim.h tq_grade_t bytes 0 ... 8): M29 item 6 recorded only (form
+    0x29 / 0x30); from M31 (form 0x31, builds 297 / 301) the step ACTS at its gain - gain 0 is today's step exactly; from
+    M31b (form 0x32, builds 305 / 309) not at or above the base speed, and ms_above (bytes 10 ... 11) follows."""
     ms_over, over_max, step_max, gain = struct.unpack_from("<IHHB", b, off)
     print("  tq_grade_ms_over = %d\n  tq_grade_over_max = %d\n  tq_grade_step_max = %d\n  tq_grade_gain = %d"
           % (ms_over, over_max, step_max, gain))
+    if above:
+        ms_above = struct.unpack_from("<H", b, off + 10)[0]
+        print("  tq_grade_ms_above = %d" % ms_above)
+        print("    -> of those, %.3f s ABOVE THE BASE SPEED (R's zone edge, 250 erps; build 305 on): the graded part does not"
+              " act there, the step is today's whatever the gain%s" % (ms_above / 1000.0, " (stopped at its top)" if ms_above == 65535 else ""))
     if not ms_over:
-        print("    -> GRADED PHASE-ESTIMATE RAMP-DOWN (DRY, build 269 on): the estimate never over its limit in a ramp-down"
-              " at 50 erps or more")
+        print("    -> GRADED PHASE-ESTIMATE RAMP-DOWN (%s): the estimate never over its limit in a ramp-down"
+              " at 50 erps or more" % ("ACTING at its gain, build 297 on" if acts else "DRY, builds 269 ... 285"))
         return
-    print("    -> GRADED PHASE-ESTIMATE RAMP-DOWN (DRY, build 269 on - it records, it does not act): %.3f s in the ramp-down at"
+    g = min(gain, 16)
+    if acts:
+        print("    -> GRADED PHASE-ESTIMATE RAMP-DOWN (ACTING at its gain, build 297 on): %.3f s in the ramp-down at 50 erps or"
+              " more with the phase estimate over its limit; largest overage %d estimate steps" % (ms_over / 1000.0, over_max))
+        print("       largest step taken %d / 65536 duty a ms (today's + gain x overage, 540 at most); gain %d at the save (read"
+              " as %d)%s" % (step_max, gain, g, " - GAIN 0: today's step, the rule did not change the duty" if g == 0 else
+                             "; the gain may have been different earlier in the power-on"))
+        return
+    print("    -> GRADED PHASE-ESTIMATE RAMP-DOWN (DRY, builds 269 ... 285 - it records, it does not act): %.3f s in the ramp-down at"
           " 50 erps or more with the phase estimate over its limit; largest overage %d estimate steps" % (ms_over / 1000.0, over_max))
     print("       largest step it would have taken %d / 65536 duty a ms (today's step 66 at the throttle's still wheel, 540 at"
-          " most); gain %d at the save (read as %d)" % (step_max, gain, min(gain, 16)))
+          " most); gain %d at the save (read as %d)" % (step_max, gain, g))
 
 
 def decode_tq(b, off, m27=False, m28=False, m29=False):
@@ -703,9 +744,10 @@ def decode_regp(xb, title, newest_gen=None, ram=False):
     else:
         regp_absent("start", REGP_START_FIRST, build, xb[219:220])
     if build >= REGP_START_FIRST:
-        # from build 161 (M18d): a reg image is armed one second after the controller starts unless the brake is held then
+        # from build 161 (M18d): a reg image is armed one second after the controller starts (up to 269 unless the brake was held
+        # then; from M30, builds 281 / 285, at every power-on reset)
         print("    -> this power-on began: %s" % {0: "not decided yet (saved within its first second?)", 1: "ARMED BY DEFAULT (the brake was not held at the start)",
-                                              2: "OFF - the brake was held at the start", 3: "(armed or off by the start rule, then) the mode byte was WRITTEN OVER THE LINK",
+                                              2: "OFF - the brake was held at the start (builds up to 269; never from M30 on)", 3: "(armed or off by the start rule, then) the mode byte was WRITTEN OVER THE LINK",
                                               4: "OFF - the controller started from a reset other than a power-on (watchdog, lockup, ...; builds 185 / 189 on)"}.get(start, "?"))
     print("  regp_mode = %d" % mode)
     print("    -> mode byte at the %s: %s" % ("last pass counted" if ram else "save",

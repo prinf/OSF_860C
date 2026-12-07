@@ -424,7 +424,7 @@ static void test_low(void)
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + TRIP_LOG_BYTES, &foc_rel, sizeof(foc_rel)), "M22: the record at byte 128 is not foc_rel");
 #if TQ_LIM_ON
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 140u, TQ_REC, TQ_LIM_RECORD_BYTES), "M26: the record at byte 140 is not the torque law's");
-            CHECK(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p))[190] == 0x29u, "M29: the form byte at 190");
+            CHECK(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p))[190] == 0x32u, "M31b: the form byte at 190");
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES), "M29: the record at byte 191 is not the graded ramp-down's");
             for (unsigned i = 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES; i < DIAG_PAGE_BYTES; i++)
 #else
@@ -601,8 +601,8 @@ static void test_low(void)
             CHECK(!memcmp(pg + 128u, &foc_rel, sizeof(foc_rel)), "5g: page bytes 128 ... 139 are not the R record");
             int tail = 1;
             for (unsigned i = 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES; i < DIAG_PAGE_BYTES; i++) tail &= (pg[i] == 0xFF);
-            CHECK(tail && pg[190] == 0x29u, "5g: page byte 190 not the form (%02x) or bytes 200 ... 255 not erased", pg[190]);
-            CHECK(!memcmp(pg + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES), "5g: page bytes 191 ... 199 are not the graded ramp-down's record");
+            CHECK(tail && pg[190] == 0x32u, "5g: page byte 190 not the form (%02x) or bytes 203 ... 255 not erased", pg[190]);
+            CHECK(!memcmp(pg + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES), "5g: page bytes 191 ... 202 are not the graded ramp-down's record");
             // every byte of the record is in the checksum: one changed byte (one bit cleared, as flash) fails the page
             uint8_t keep[DIAG_PAGE_BYTES];
             memcpy(keep, pg, sizeof(keep));
@@ -630,9 +630,19 @@ static void test_low(void)
               && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0))) + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES),
               "5g (M29): the graded ramp-down's record alone: the page (%ld operations)", ops);
         memset(&z_tq_grade, 0, sizeof(z_tq_grade));
-        printf("  M26-M29: the torque law's record at page byte 140 (50 bytes), its form byte 0x29 at 190 and the graded ramp-down's\n"
-               "  record at 191 (9 bytes), in the checksum (each byte changed is caught), bytes 200 ... 255 erased; the page written\n"
-               "  for the law's record alone and for the graded record alone, at every save; not when nothing counted\n");
+        // M30 (review m30a m10): the torque law's latch alone writes the page too, with the cause at byte 200
+        CHECK(regp_save(&a, 5706, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR,
+              "5g (M30): nothing counted, no latch: no trip page (%ld operations)", ops);
+        z_tq_grade.tq_latch = 1u;
+        CHECK(regp_save(&a, 5707, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+              && DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0)))[200] == 1u
+              && DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0)))[190] == 0x32u,
+              "5g (M30): the latch alone: the page with byte 200 = 1 (%ld operations)", ops);
+        memset(&z_tq_grade, 0, sizeof(z_tq_grade));
+        printf("  M26-M31b: the torque law's record at page byte 140 (50 bytes), its form byte 0x32 at 190, the graded ramp-down's\n"
+               "  record at 191 (9 bytes), the law's latch at 200 and ms_above at 201, in the checksum (each byte changed is caught), bytes 203 ... 255\n"
+               "  erased; the page written for the law's record alone, the graded record alone and the latch alone, at every save;\n"
+               "  not when nothing counted\n");
     }
 #endif
         // ---- 5e. M25: the trip page written whole with the page routine (the block routine of this controller's ROM refuses
@@ -670,7 +680,7 @@ static void test_low(void)
 #endif
 #if TQ_LIM_ON
             memcpy(want + 140u, TQ_REC, TQ_LIM_RECORD_BYTES);
-            want[190] = 0x29u;                                                  // M29: the record's form
+            want[190] = 0x32u;                                                  // M31b: the record's form
             memcpy(want + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES);           // M29: the graded ramp-down's record
 #endif
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), want, DIAG_PAGE_BYTES), "5e: %u trips: the page is not the expected image", ntrips[k]);
@@ -804,7 +814,8 @@ static void test_low(void)
     tq_lim.acted = 12345; tq_lim.ff_taken = 25600; tq_lim.ff_passes = 42; tq_lim.fall_max = 6;     // M27
     tq_lim.path = 2; tq_lim.ff_k = 220; tq_lim.ff_max = 16;
     memset(&z_tq_grade, 0, sizeof(z_tq_grade));     // M29: the graded ramp-down's record
-    z_tq_grade.ms_over = 1234; z_tq_grade.over_max = 37; z_tq_grade.step_max = 540; z_tq_grade.gain = 16;
+    z_tq_grade.ms_over = 1234; z_tq_grade.over_max = 37; z_tq_grade.step_max = 540; z_tq_grade.gain = 16; z_tq_grade.tq_latch = 1;     // M30: the latch (a trip after a binding pass)
+    z_tq_grade.ms_above = 321;                       // M31b: ms over the limit above the base speed
 #endif
 #endif
     CHECK(regp_save(&s1, 4002, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK), "decode: power-on 2");

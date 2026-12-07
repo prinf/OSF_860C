@@ -81,3 +81,8 @@ boost_test
 tq_test
 glue_rel_off
 glue_rel_off.trace
+glue_rel_305
+glue_rel_305.trace
+ref305/
+glue_rel_boot2
+glue_rel_boot0

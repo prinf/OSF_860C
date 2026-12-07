@@ -17,10 +17,9 @@
  *
  *   mode (THE SWITCH, 0 from every power-on in the stand image):  0 off   1 dry: computed and shown, NOT applied   2 act
  *               REG IMAGE (M18d, on the rider's word of 2026-12-05: the bike is switched off and on during a
- *               ride): ARMED AT POWER-ON - one second after the controller starts the firmware writes mode 2,
- *               UNLESS THE BRAKE IS HELD THEN (the lever held from before switching on until 2 s after: mode 0
- *               for this power-on, the ridden trim behaviour - the rider's way back that needs no tool). Until
- *               that moment the mode is 0. Afterwards the byte is the hub's to write (0 / 1 / 2) as before, and
+ *               ride): ARMED AT POWER-ON - one second after the controller starts the firmware writes mode 2
+ *               (M30, Ivan 2026-12-06: FOC on by default; the brake held at the start no longer switches it
+ *               off - start 2 is never set from M30 on). Until that moment the mode is 0. Afterwards the byte is the hub's to write (0 / 1 / 2) as before, and
  *               a session latch holds it at 0 until power-off. `start` says how this power-on began. A brown-out
  *               shows as a power-on reset and arms as before (RAM is cleared, a session latch is gone). From
  *               builds 185 / 189 (M19f) a watchdog, lockup, software or debugger reset leaves it OFF for that
@@ -219,8 +218,8 @@
 #define FOC_ACT_OPT_RIDE            0x07u   // ride variant, fixed: pin rule, give-back, runaway test (a session latch there)
 
 #define FOC_ACT_START_NONE          0u      // not decided yet (the first second), or the stand image
-#define FOC_ACT_START_ARMED         1u      // armed by default: the brake was not held at the start
-#define FOC_ACT_START_BRAKE         2u      // off for this power-on: the brake was held at the start
+#define FOC_ACT_START_ARMED         1u      // armed by default (a power-on reset)
+#define FOC_ACT_START_BRAKE         2u      // RESERVED, never set from M30 on (up to 269: off, the brake held at the start)
 #define FOC_ACT_START_HUB           3u      // (after any of 1 / 2 / 4) the mode byte was written over the link (a start 4 is then
                                             // seen only in the ride record's reset_reason)
 #define FOC_ACT_START_RESTART       4u      // off for this power-on: the controller started from a reset other than a power-on
@@ -228,9 +227,7 @@
                                             // M19f). The rider's off/on is a power-on and arms as before
 #define FOC_ACT_START_POR           0x0001u // SCU_RESET->RSTSTAT of a power-on reset (diag_ride.h reset_reason; 169 ride: 0x0001)
 #define FOC_ACT_START_RSTSTAT_MASK  0x03FFu // the status bits (SCU_RESET_RSTSTAT_RSTSTAT_Msk; bit 10 LCKEN is a setting, not a cause)
-#define FOC_ACT_START_PASSES        200u    // the decision is taken this many passes (1.0 s) after the controller starts ...
-#define FOC_ACT_START_FROM          100u    // ... on the brake input of the passes from here on (0.5 s ... 1.0 s) ...
-#define FOC_ACT_START_BRAKE_MIN     90u     // ... "held" = on in at least this many of those 100 passes
+#define FOC_ACT_START_PASSES        200u    // the decision is taken this many passes (1.0 s) after the controller starts
 
 #define FOC_ACT_MODE_OFF            0u
 #define FOC_ACT_MODE_DRY            1u
@@ -373,7 +370,7 @@ typedef struct {
     uint8_t  duty_pin;          // lead_trim_cfg.duty_pin
     uint16_t erps_f;            // the filtered speed (the PLL velocity the corridor is read with), erps
     uint16_t volt_mv;           // the filtered pack voltage, mV
-    uint8_t  start;             // reg image: 0 until the start is decided, then FOC_ACT_START_ARMED, _BRAKE or _RESTART (foc_act_start_rule)
+    uint8_t  start;             // reg image: 0 until the start is decided, then FOC_ACT_START_ARMED or _RESTART (foc_act_start_rule)
     uint8_t  trip_release;      // (M19b) the last trip is of the release class (phase_trip.last[0] bit 26); read in the pass that sees the trip
     uint8_t  trip_cut;          // (M19b) FOC_REC_CUT_* of the 128 ... 256 ms before the last trip (reg images; 0 in the stand image)
 } foc_act_in_t;
@@ -381,12 +378,11 @@ typedef struct {
 void foc_act_step(foc_act_t *a, const foc_act_in_t *in);
 // the hunting detector's pass, called by foc_act_step (its own function so that logged runs can be replayed through it)
 uint32_t foc_act_hunt(foc_act_t *a, int32_t delta, uint32_t tracking, uint32_t giving);
-// reg images (M18d, M19f): how this power-on begins - the caller's rule, one call per 200 Hz pass from the first on, with
-// its own two counters (RAM 0 at the start), the brake input of this pass and the reset reason found at start-up.
-// Returns FOC_ACT_START_NONE in the first second, then FOC_ACT_START_RESTART (a reset other than a power-on),
-// FOC_ACT_START_BRAKE (the brake held in at least FOC_ACT_START_BRAKE_MIN of the passes 0.5 ... 1.0 s) or
-// FOC_ACT_START_ARMED. In foc_act.c so that the host test runs the image's own rule.
-uint32_t foc_act_start_rule(uint8_t *passes, uint8_t *brake_passes, uint32_t brake, uint32_t reset_reason);
+// reg images (M18d, M19f, M30): how this power-on begins - the caller's rule, one call per 200 Hz pass from the first on,
+// with its own counter (RAM 0 at the start) and the reset reason found at start-up. Returns FOC_ACT_START_NONE in the
+// first second, then FOC_ACT_START_RESTART (a reset other than a power-on) or FOC_ACT_START_ARMED. The brake is not an
+// input (M30). In foc_act.c so that the host test runs the image's own rule.
+uint32_t foc_act_start_rule(uint8_t *passes, uint32_t reset_reason);
 
 // One row per 200 Hz pass for the hub's fast poll (M18): RAM, address from the map, one contiguous block,
 // stand and reg variants, observe only, written by update_lead_angle (systick.c) right after the pass.

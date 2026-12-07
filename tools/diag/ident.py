@@ -59,7 +59,7 @@ def main(argv):
         note = ""
         m = re.search(r"variant=([\w-]+)", ident)
         variant = m.group(1) if m else "?"
-        in_name = [v for v in ("ride", "stand", "trim", "reg", "reg-hold", "reg-edge") if ("-" + v + ".") in name]
+        in_name = sorted([v for v in ("ride", "stand", "trim", "reg", "reg-hold", "reg-edge", "reg-rel", "reg-rel-limit-off", "reg-rel-limit-on") if ("-" + v + ".") in name], key=len, reverse=True)
         if in_name and in_name[0] != variant:
             note = "   *** FILE NAME SAYS %s ***" % in_name[0]
             bad += 1

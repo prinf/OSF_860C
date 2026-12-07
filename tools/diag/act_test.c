@@ -45,8 +45,8 @@ uint32_t foc_act_hunt_ride(foc_act_t *act, int32_t delta, uint32_t tracking, uin
 void foc_act_step_edge(foc_act_t *act, const foc_act_in_t *in);
 uint32_t foc_act_hunt_edge(foc_act_t *act, int32_t delta, uint32_t tracking, uint32_t giving);
 // the start rule of the reg images (M19f: in foc_act.c, called by systick.c with the reset reason)
-uint32_t foc_act_start_rule_ride(uint8_t *passes, uint8_t *brake_passes, uint32_t brake, uint32_t reset_reason);
-uint32_t foc_act_start_rule_edge(uint8_t *passes, uint8_t *brake_passes, uint32_t brake, uint32_t reset_reason);
+uint32_t foc_act_start_rule_ride(uint8_t *passes, uint32_t reset_reason);
+uint32_t foc_act_start_rule_edge(uint8_t *passes, uint32_t reset_reason);
 
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { if (fails < 25) { printf("  FAIL (line %d): ", __LINE__); printf(__VA_ARGS__); printf("\n"); } fails++; } } while (0)
@@ -120,7 +120,7 @@ static void good(void)
     memset(&W, 0, sizeof(W));
     W.erps = 90; W.battery = 12; W.duty = 120; W.trip_ready = 1; W.fresh = 1; W.iq = 125 * 8;
     W.erps_f = -1; W.volt_mv = 45800; W.duty_pin = 244;
-    W.start = FOC_ACT_START_BRAKE;      // (ride variant: the start decided, as off - the vectors then write the mode as the hub would; part J has the rule)
+    W.start = FOC_ACT_START_RESTART;    // (ride variant: the start decided, as off (M30: up to 269 code 2, the brake-held start) - the vectors then write the mode as the hub would; part J has the rule)
 }
 static void step(void)
 {

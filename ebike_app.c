@@ -1452,7 +1452,11 @@ static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk
 {
 	uint8_t ui8_request = (ui8_rx_riding_mode == CHAIN_LUBE_MODE);
 	if (!ui8_request) {
-		ui8_riding_mode_normal = ui8_rx_riding_mode;
+		// M30 (M24 item 1, safety, every build): only the riding modes this motor has (1 Power ... 5 Hybrid, 3 Cadence
+		// included); anything else - the internal cruise / walk / calibration modes 6 / 7 / 8 among them - is OFF_MODE:
+		// no pedal assist, the throttle and the speed limit still run (contract: "Riding mode in rx[8]")
+		ui8_riding_mode_normal = ((uint8_t) (ui8_rx_riding_mode - POWER_ASSIST_MODE) <= (HYBRID_ASSIST_MODE - POWER_ASSIST_MODE))
+			? ui8_rx_riding_mode : OFF_MODE;
 	}
 
 	if (ui8_chain_lube_latched) {
@@ -3102,6 +3106,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// walk assist parameter
 		ui8_walk_assist_parameter = ui8_rx_buffer[7];
 		
+		// --- riding-mode decision begin --- (tools/lube_sim: the M30 test compiles this block verbatim)
 		// riding mode
 		uint8_t ui8_walk_running = (ui8_walk_assist)&&(ui16_wheel_speed_x10 < WALK_ASSIST_THRESHOLD_SPEED_X10);
 		// chain-lube mode (v2, 2026-09-19): rx[8] == 9 is the display's lube request, never
@@ -3131,6 +3136,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		else {
 			ui8_riding_mode = ui8_riding_mode_normal;
 		}
+		// --- riding-mode decision end ---
 		if (!ui8_walk_assist) {
 			// sync wheel tick snapshot so re-entry doesn't see a stale "new pulse"
 			ui32_walk_assist_last_wheel_ticks = ui32_wheel_speed_sensor_ticks_total;
@@ -3154,6 +3160,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		///////////////////////////////////////////////////////////////////////////////////////
 		
+		// --- reply-frame begin --- (tools/diag: the M30 frame test compiles this block verbatim)
 		// now send data back
 		// ADC 10 bits battery voltage
 		ui8_tx_buffer[3] = (ui16_adc_battery_voltage_filtered & 0xff);
@@ -3165,6 +3172,13 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// wheel speed
 		ui8_tx_buffer[6] = (uint8_t) (ui16_wheel_speed_x10 & 0xff);
 		ui8_tx_buffer[7] = ((uint8_t) (ui16_wheel_speed_x10 >> 8)) & 0x07;
+		// M30 (M24 trimmed): REG / R_ON in tx[4] bits 0-2, TRIPS in tx[7] bits 3-5 (the contract's table; 0 in every
+		// image without the regulator)
+		{
+			uint8_t ui8_st = (uint8_t) foc_tx_status();
+			ui8_tx_buffer[4] |= ui8_st & 0x07;
+			ui8_tx_buffer[7] |= ui8_st & 0x38;
+		}
 
 		// brake state
 		ui8_tx_buffer[8] = (ui8_brake_state & 1);
@@ -3197,6 +3211,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// pedal torque delta no boost
 		ui8_tx_buffer[12] = (uint8_t) (ui16_adc_pedal_torque_delta_no_boost & 0xff);
 		ui8_tx_buffer[13] = (uint8_t) (ui16_adc_pedal_torque_delta_no_boost >> 8);
+		// --- reply-frame end ---
 		
 		// PAS cadence
 		ui8_tx_buffer[14] = ui8_pedal_cadence_RPM;
@@ -3514,6 +3529,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		break;
 	}
 
+	// --- reply-crc begin --- (tools/diag: the M30 frame test compiles this block verbatim)
 	ui8_tx_buffer[1] = ui8_len;
 
 	// prepare crc of the package
@@ -3523,6 +3539,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 	}
 	ui8_tx_buffer[ui8_len] = (uint8_t) (ui16_crc_tx & 0xff);
 	ui8_tx_buffer[ui8_len + 1] = (uint8_t) (ui16_crc_tx >> 8) & 0xff;
+	// --- reply-crc end ---
 
 	ui8_m_tx_buffer_index = 0;
 	// start transmition

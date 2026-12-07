@@ -154,7 +154,7 @@
 //   diag_rom_block_ok): the trip page only when the ROM table entry at 0x114 is plausible; diag_wdt.rom_block says which
 //   (1 available, 2 not on this chip: no trip page). 213 = reg-hold (image A), 217 = reg-edge. 209 has the guard too.
 //   209 (M22): REG-REL, THE RELEASE REGIME R (foc_rel.h): reg-hold 201 plus R - above 250 erps a falling target is met by
-//   taking the lead down with the duty held at a floor; off after a brake-held or restart start, which runs trim mode 1.
+//   taking the lead down with the duty held at a floor; off after a brake-held (up to 269) or restart start, which runs trim mode 1.
 //   201 / 205 (M21, records only): THE REG IMAGES' REGULATOR PAGE COUNTS THE SIZE OF THE MEAN CURRENT VECTOR (foc_page.h,
 //   bytes 244-253, formerly reserved: passes with it at 800 / 900 / 1000 counts or more, its largest value and where) below
 //   230 erps with the drive on. 201 = reg-hold, 205 = reg-edge (reg images keep 4 k + 1: decode.py's is_reg_build). Stand,
@@ -247,18 +247,33 @@
 //   116 / 118 with another build number.
 //   115 / 116 / 118 as 111 / 112 / 114 with the serial-port start-up no longer linking the library's two
 //   baud-rate calculators (cycfg_peripherals.c; same register writes, 456 bytes of flash freed in every variant)
-#if DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           269
+//   281 / 285 / 282 / 283 / 284 (M30): THE TWO REG-REL IMAGES ARMED AT EVERY POWER-ON RESET (no brake-held start), the
+//   periodic reply's REG / R_ON / TRIPS bits, the torque law's latch; 281 = reg-rel-limit-off (the law in mode 0 at
+//   power-on), 285 = reg-rel-limit-on (mode 2, path 2, level 900 at power-on: placeholders). 282 ride, 283 stand, 284 trim:
+//   220 / 191 / 222 plus the rx[8] riding-mode range check (1 ... 5 and 9 only). 289 reg-hold, 293 reg-edge: 273 / 277 with
+//   items 1 and 2 (no brake-held start, the reply bits, the range check); not built for the bike.
+//   297 / 301 (M31): reg-rel-limit-off / reg-rel-limit-on (281 / 285 renamed: they were reg-rel-stand / reg-rel-ride) with
+//   the graded phase-estimate ramp-down ACTING at its gain (0 at power-on: today's step) and the trip page's form 0x31;
+//   M4 (mode 3's demand from the present current). (297 / 301 were each built from 50b885f and from ae2c616 - review n4;
+//   from M31b one id per image-producing commit.)
+//   305 / 309 (M31b): 297 / 301 with the graded part gated out at and above the base speed (R's zone edge: min(hall,
+//   filtered) >= 250 erps, or R's zone / active flags) - today's step there at every gain, counted in ms_above (form 0x32)
+//   313 / 317 (M32): 305 / 309 with the torque law's "holding" (field weakening's growth and the regulator's give-back
+//   wait) only while it acts AND its step is <= 0 (at or over its level), not whenever it binds; 309 must not be ridden
+#if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_TQ_BOOT
+#define DIAG_BUILD_ID           317
+#elif DIAG_REG_VARIANT && DIAG_REG_REL
+#define DIAG_BUILD_ID           313
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
-#define DIAG_BUILD_ID           277
+#define DIAG_BUILD_ID           293
 #elif DIAG_REG_VARIANT
-#define DIAG_BUILD_ID           273
+#define DIAG_BUILD_ID           289
 #elif DIAG_TRIM_MODE_DEFAULT
-#define DIAG_BUILD_ID           222
+#define DIAG_BUILD_ID           284
 #elif DIAG_DERIVED_WHEEL_SPEED
-#define DIAG_BUILD_ID           191
+#define DIAG_BUILD_ID           283
 #else
-#define DIAG_BUILD_ID           220
+#define DIAG_BUILD_ID           282
 #endif
 // The stand image is never ridden and needs RAM for the regulator's record (M17): it is built WITHOUT the
 // startup boost (a rider feature of power mode; the stand work uses the throttle) and WITHOUT the on-board
@@ -286,6 +301,18 @@
 #define DIAG_REG_REL            0
 #endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)       // (the same definition in diag_store.h)
+// M30 (T3): the torque law's state at power-on, one compile-time choice (diag_variant.h: VARIANT=reg-rel-limit-off 0,
+// reg-rel-limit-on 2; a host test may set it): 0 = mode 0 as before; 2 = mode 2 with path 2 and level 900 (PLACEHOLDERS
+// until the stand rules). systick.c tq_lim_boot
+#ifndef DIAG_TQ_BOOT
+#define DIAG_TQ_BOOT            0
+#endif
+#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 2)
+#error "DIAG_TQ_BOOT is 0 (the law off at power-on) or 2 (acting, reg-rel-limit-on)"
+#endif
+#if (DIAG_TQ_BOOT != 0) && !(DIAG_REG_VARIANT && DIAG_REG_REL)
+#error "DIAG_TQ_BOOT 2 is for reg-rel-limit-on only"
+#endif
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
 // M29 item 1 (room for the torque work): reg-rel keeps the FOC shadow's sample and the extension page it feeds (the
 // high-speed cells), but not the shadow's published window (foc_shadow.mean / if_min / if_max / last_in / last_out
@@ -294,6 +321,13 @@
 #define FOC_SHADOW_FULL         (!FOC_REL_ON)
 #if TQ_LIM_ON
 void tq_lim_boot(void);                 // systick.c: the torque law's start values, from diag_boot()
+#endif
+// M30 (M24 trimmed): the periodic reply's status bits (specs/display-motor-contract.md, "bits that are 0 today on both
+// sides"): bits 0-1 REG and bit 2 R_ON for tx[4], bits 3-5 TRIPS for tx[7]. systick.c in the reg images; 0 elsewhere
+#if DIAG_BUILD && FOC_ACT_RIDE
+uint32_t foc_tx_status(void);
+#else
+#define foc_tx_status()         0u
 #endif
 #if DIAG_REG_REL && (!DIAG_REG_VARIANT || DIAG_REG_EDGE)
 #error "DIAG_REG_REL is an option of the reg-hold variant"

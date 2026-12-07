@@ -220,6 +220,13 @@ static void reset_all(void)
     srand(1);
 }
 
+// M30 (review m30a m4): the periodic frame's riding-mode decision, compiled verbatim from ebike_app.c
+static void real_decision(uint8_t ui8_walk_assist, uint8_t ui8_cruise_enabled, uint8_t ui8_cruise_legal)
+{
+#include "decision_extract.inc"
+    (void) ui8_walk_running;
+}
+
 // the gesture: hold "-" (walk runs for `walk_s` seconds), click "+", release "-"
 static void gesture(const char *name, double walk_s)
 {
@@ -257,6 +264,47 @@ int main(int argc, char **argv)
            "timeout %d s, settle %d s\n", CHAIN_LUBE_ERPS_TARGET, CHAIN_LUBE_ERPS_DEADBAND,
            CHAIN_LUBE_ERPS_SETTLE_BAND, CHAIN_LUBE_DUTY_CYCLE_MIN, CHAIN_LUBE_DUTY_CYCLE_MAX,
            CHAIN_LUBE_TIMEOUT_TICKS / 40, CHAIN_LUBE_SETTLE_TIMEOUT_TICKS / 40);
+
+    // 0. M30 (M24 item 1): the rx[8] range check - every value 0 ... 255 through the firmware's own frame half, unlatched
+    printf("\n[0] M30 rx[8] range check — every value 0 ... 255\n");
+    {
+        int bad = 0, nine = 0;
+        for (int v = 0; v < 256; v++) {
+            reset_all();
+            ui8_riding_mode_normal = TORQUE_ASSIST_MODE;    // the last accepted mode before this frame
+            chain_lube_frame_update((uint8_t) v, 0, 0);
+            uint8_t want = (v >= POWER_ASSIST_MODE && v <= HYBRID_ASSIST_MODE) ? (uint8_t) v
+                         : (v == CHAIN_LUBE_MODE) ? TORQUE_ASSIST_MODE : OFF_MODE;
+            if (ui8_riding_mode_normal != want) { bad++; printf("  rx[8] = %d: normal mode %d, want %d\n", v, ui8_riding_mode_normal, want); }
+            if (v == CHAIN_LUBE_MODE && ui8_riding_mode_normal == TORQUE_ASSIST_MODE) nine = 1;
+        }
+        expect(bad == 0, "1 ... 5 kept, 9 the lube request (mode kept), all else OFF");
+        expect(nine, "9 does not overwrite the last normal mode");
+        // the whole decision (review m30a m4): every rx[8] x walk bit x cruise on / legal x speed under / over both
+        // thresholds x pedals: never calibration (8); 6 / 7 only from the cruise / walk arms; else 1 ... 5 or OFF
+        int bad2 = 0, n = 0;
+        for (int v = 0; v < 256; v++) for (int w = 0; w < 2; w++) for (int c = 0; c < 2; c++) for (int l = 0; l < 2; l++)
+        for (int sp = 0; sp < 2; sp++) for (int pd = 0; pd < 2; pd++) {
+            reset_all();
+            ui8_riding_mode_normal = TORQUE_ASSIST_MODE;
+            ui16_wheel_speed_x10 = sp ? 200 : 30;
+            ui8_pedal_cadence_RPM = pd ? 50 : 0;
+            ui8_rx_buffer[8] = (uint8_t) v;
+            real_decision((uint8_t) w, (uint8_t) c, (uint8_t) l);
+            n++;
+            uint8_t normal = (v >= 1 && v <= 5) ? (uint8_t) v : (v == CHAIN_LUBE_MODE ? TORQUE_ASSIST_MODE : OFF_MODE);
+            uint8_t want;
+            if (ui8_chain_lube_latched) want = CHAIN_LUBE_MODE;
+            else if (w && !sp) want = WALK_ASSIST_MODE;
+            else if (c && sp) want = (!l || pd) ? CRUISE_MODE : normal;
+            else want = normal;
+            if (ui8_riding_mode != want || ui8_riding_mode == TORQUE_SENSOR_CALIBRATION_MODE) {
+                if (bad2++ < 5) printf("  rx[8] %d walk %d cruise %d legal %d speed %d pedals %d: mode %d, want %d\n", v, w, c, l, sp, pd, ui8_riding_mode, want);
+            }
+        }
+        printf("  (%d cases of the real decision)\n", n);
+        expect(bad2 == 0, "the decision: never 8; 6 / 7 only by cruise / walk; else 1 ... 5 or OFF");
+    }
 
     // 1. nominal: latch from a 4 km/h walk, settle, run to the hard timeout, no false stop
     printf("\n[1] nominal — latch from walk, free wheel, run to the %d s timeout\n", CHAIN_LUBE_TIMEOUT_TICKS / 40);

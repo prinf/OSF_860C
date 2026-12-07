@@ -23,7 +23,13 @@ chain_lube_extract.inc: $(REPO)/ebike_app.c
 	@grep -q "chain-lube end" $@ || \
 	  (echo "ERROR: chain-lube extraction incomplete (end marker missing)"; rm -f $@; exit 1)
 
-lube_sim: harness.c chain_lube_extract.inc $(REPO)/main.h $(REPO)/common.h $(REPO)/ebike_app.h ../lead_sim/stubs/*.h
+# M30 (review m30a m4): the periodic frame's riding-mode decision, verbatim
+decision_extract.inc: $(REPO)/ebike_app.c
+	awk '/\/\/ --- riding-mode decision begin ---/{f=1} f{print} /\/\/ --- riding-mode decision end ---/{if(f){exit}}' $< > $@
+	@grep -q "riding-mode decision end" $@ && grep -q "chain_lube_frame_update(ui8_rx_buffer\[8\]" $@ || \
+	  (echo "ERROR: the riding-mode decision's extraction from ebike_app.c failed - markers moved?"; rm -f $@; exit 1)
+
+lube_sim: harness.c chain_lube_extract.inc decision_extract.inc $(REPO)/main.h $(REPO)/common.h $(REPO)/ebike_app.h ../lead_sim/stubs/*.h
 	$(CC) $(CFLAGS) -o $@ harness.c -lm
 
 run: lube_sim
@@ -31,7 +37,7 @@ run: lube_sim
 	./lube_sim $(OUT)
 
 clean:
-	rm -f lube_sim chain_lube_extract.inc
+	rm -f lube_sim chain_lube_extract.inc decision_extract.inc
 	rm -rf $(OUT)
 
 .PHONY: all run clean

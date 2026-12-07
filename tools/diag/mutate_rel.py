@@ -38,9 +38,8 @@ M = [
      [('{ r = FOC_REL_MIN; gave = FOC_REL_F_GAVE_UP; hold = 0; if (s->gave_up_min < 255u) s->gave_up_min++; }', '{ r = FOC_REL_MIN; }')]),
     ('the 1 s limit dropped', 'foc_rel.h',
      [('        if (hold >= FOC_REL_HOLD_PASSES) { gave', '        if (0 && (hold >= FOC_REL_HOLD_PASSES)) { gave')]),
-    ('R on in a brake-held start', 'foc_rel.h',
-     [('if ((start == FOC_REL_START_BRAKE) || (start == FOC_REL_START_RESTART)) s->flags', 'if (start == FOC_REL_START_RESTART) s->flags'),
-      ('!((start == FOC_REL_START_ARMED) || (start == FOC_REL_START_HUB))', '!((start == FOC_REL_START_ARMED) || (start == FOC_REL_START_HUB) || (start == FOC_REL_START_BRAKE))')]),
+    ('M30: R on for the power-on after a restart start', 'foc_rel.h',
+     [('if (start == FOC_REL_START_RESTART) s->flags', 'if (0) s->flags')]),
     ('the floor raises the duty (hub)', 'foc_rel.h',
      [('if (duty <= fl) { *at_floor = 1u; return 0u; }', 'if (duty <= fl) { *at_floor = 1u; return (uint32_t) (duty - fl); }')]),
     ('the brake zeroes r with the PWM on (hub)', 'foc_rel.h',
@@ -49,8 +48,8 @@ M = [
      [('if (zone && floored && !gave && !stepped && (', 'if (zone && floored && !gave && (')]),
     ('+ fw_wants gate dropped (give-back while r != 0)', 'systick.c',
      [('&& (foc_rel.r_q8_8 == 0)            // reg-rel (M22): no give-back', '&& 1            // reg-rel (M22): no give-back')]),
-    ('+ trim mode 1 at a brake-held start dropped', 'systick.c',
-     [('if (foc_act.start == FOC_ACT_START_BRAKE) mode = LEAD_TRIM_MODE_OFF;', '(void) 0;')]),
+    ('M30: the start rule arms after any reset', 'foc_act.c',
+     [('    if ((reset_reason & FOC_ACT_START_RSTSTAT_MASK) != FOC_ACT_START_POR) return FOC_ACT_START_RESTART;', '')]),
     ('+ r left out of the lead sum', 'systick.c',
      [('i32_lead_total_q8_8 += foc_rel.r_q8_8;', ';')]),
     ('+ the floor on the hall speed alone (hub 2026-12-06)', 'foc_rel.h',
@@ -102,8 +101,8 @@ M = [
      [('return (target == 0u) ? FOC_REL_FREEZE : FOC_REL_BACK;', 'return FOC_REL_BACK;')]),
     ('M6: a target above 0 frozen too', 'foc_rel.h',
      [('return (target == 0u) ? FOC_REL_FREEZE : FOC_REL_BACK;', 'return FOC_REL_FREEZE;')]),
-    ('b2: the low-speed branch jumps after a brake-held start', 'systick.c',
-     [('                || (foc_act.start == FOC_ACT_START_BRAKE)   // reg-rel (M22): a brake-held start as after a session latch', '')]),
+    ('M30: the start rule decides at the first pass', 'foc_act.c',
+     [('        if (*passes < FOC_ACT_START_PASSES) return FOC_ACT_START_NONE;', '')]),
     ('start code: foc_act.start written every pass (not latched)', 'foc_act.c',
      [('    if (start == FOC_ACT_START_NONE) {\n        mode_raw = FOC_ACT_MODE_OFF;', '    if (in->start != FOC_ACT_START_NONE || start == FOC_ACT_START_NONE) {\n        mode_raw = FOC_ACT_MODE_OFF;')]),
     # ---- M26: the torque law, dry (tq_lim.h, its glue in systick.c, its record in diag_store.c)
@@ -158,8 +157,15 @@ M = [
      [('return (other || (want > today)) ? today : want;', 'return other ? today : want;')]),
     ('M27: the law beside another reason sets the step', 'tq_lim.h',
      [('return (other || (want > today)) ? today : want;', 'return (want > today) ? today : want;')]),
-    ('M27: field weakening held whenever it binds (dry too)', 'tq_lim.h',
-     [('return (s->flags & (TQ_LIM_F_ACT | TQ_LIM_F_BIND)) == (TQ_LIM_F_ACT | TQ_LIM_F_BIND);', 'return (s->flags & TQ_LIM_F_BIND) != 0u;')]),
+    # M32: holding = acting AND step <= 0 (M27 had acting AND binding)
+    ('M32: M27\'s rule back (held while binding under the level)', 'tq_lim.h',
+     [('return (s->flags & TQ_LIM_F_ACT) && (s->step <= 0);', 'return (s->flags & (TQ_LIM_F_ACT | TQ_LIM_F_BIND)) == (TQ_LIM_F_ACT | TQ_LIM_F_BIND);')]),
+    ('M32: held at step <= 0 in dry mode too', 'tq_lim.h',
+     [('return (s->flags & TQ_LIM_F_ACT) && (s->step <= 0);', 'return (s->flags & TQ_LIM_F_IN_FORCE) && (s->step <= 0);')]),
+    ('M32: held only over the level (step < 0)', 'tq_lim.h',
+     [('return (s->flags & TQ_LIM_F_ACT) && (s->step <= 0);', 'return (s->flags & TQ_LIM_F_ACT) && (s->step < 0);')]),
+    ('M32: held up to step 1', 'tq_lim.h',
+     [('return (s->flags & TQ_LIM_F_ACT) && (s->step <= 0);', 'return (s->flags & TQ_LIM_F_ACT) && (s->step <= 1);')]),
     ('M27: the duty controller takes the dry step', 'tq_lim.h',
      [('return (s->flags & TQ_LIM_F_ACT) ? (int32_t) s->step : TQ_LIM_NO_LIMIT;', 'return (s->flags & TQ_LIM_F_IN_FORCE) ? (int32_t) s->step : TQ_LIM_NO_LIMIT;')]),
     ('M27 FF: any path byte above 1 is path 2', 'tq_lim.h',
@@ -200,10 +206,10 @@ M = [
      [('if (tq_step < (int32_t) up) {   // M27', 'if (0) {   // M27')]),
     ('M27 hook: step 0 ramps up anyway', 'systick.c',
      [('if (up) {                       // step 0', 'if (1) {                       // step 0')]),
-    ('M27 gate: field weakening grows while the law binds', 'systick.c',
-     [('                && !tq_lim_holding(&tq_lim)         // M27: no growth', '                // M27: no growth')]),
-    ('M27 gate: the regulator gives back while the law binds', 'systick.c',
-     [('            && !tq_lim_holding(&tq_lim)         // M27: no give-back', '            // M27: no give-back')]),
+    ('M27 gate: field weakening grows while the law holds', 'systick.c',
+     [('                && !tq_lim_holding(&tq_lim)         // M27 / M32: no growth', '                // M27 / M32: no growth')]),
+    ('M27 gate: the regulator gives back while the law holds', 'systick.c',
+     [('            && !tq_lim_holding(&tq_lim)         // M27 / M32: no give-back', '            // M27 / M32: no give-back')]),
     ('M27 FF hook: not applied', 'systick.c',
      [('        if (ff) {\n            tq_lim.ff_due = 0;', '        if (0) {\n            tq_lim.ff_due = 0;')]),
     ('M27 FF hook: not taken once (applied every ms)', 'systick.c',
@@ -231,7 +237,8 @@ M = [
     ('M28: the fall limited too', 'tq_lim.h',
      [('            if (y <= dem) dem = y;\n', '            if (y <= dem) dem = ((dem - y) > r) ? dem - r : y;\n')]),
     ('M28: the demand kept out of command', 'tq_lim.h',
-     [('        uint32_t dem = 0;\n        if (in->thr_cmd) {', '        uint32_t dem = s->thr_dem;\n        if (in->thr_cmd) {')]),
+     [('            dem = (q > 0) ? (((uint32_t) q << 5) / level) : 0u;      // (q <= 32767: no overflow)',
+       '            dem = s->thr_dem; (void) q;')]),     # (M31b: retargeted - since M4 the '= 0' initialiser is dead, the mutant equivalent)
     ('M28: thr_on not counted', 'tq_lim.h',
      [('            if (in_force && (s->thr_on < 65535u)) s->thr_on++;\n', '')]),
     ('M28: thr_on wraps', 'tq_lim.h',
@@ -357,11 +364,11 @@ M = [
     ('M29 S2: start3 ignored (none)', 'tq_lim.h',
      [('((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX)', '0u')]),
     ('M29 S2: start3 not wired', 'systick.c',
-     [('tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok())', 'tq_lim_start(&tq_lim, tq_lim_thr_cmd, 0u, tq_lim_mode_ok())')]),
+     [('tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok()', 'tq_lim_start(&tq_lim, tq_lim_thr_cmd, 0u, tq_lim_mode_ok()')]),
     ('M29 m6: no riding-mode gate on the start', 'tq_lim.h',
      [('    if (!mode_ok) return TQ_LIM_START_TODAY;\n', '')]),
     ('M29 m6: the gate not wired', 'systick.c',
-     [('tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok())', 'tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, 1u)')]),
+     [('tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok() &&', 'tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, 1u &&')]),
     ('M29 m6: the testing mode let through', 'systick.c',
      [('    return (ui8_test_mode_flag == NORMAL_RUNNING_MODE) && (rm >= POWER_ASSIST_MODE)', '    return (rm >= POWER_ASSIST_MODE)')]),
     ('M29 m6: walk (7) let through', 'systick.c',
@@ -389,21 +396,98 @@ M = [
      [('    if (over > g->over_max) g->over_max = (uint16_t) over;', '    g->over_max = (uint16_t) over;')]),
     ('M29 grade: largest step not kept', 'tq_lim.h',
      [('    if (want > g->step_max) g->step_max = (uint16_t) want;', '    g->step_max = (uint16_t) want;')]),
-    ('M29 grade: not dry (the step used)', 'systick.c',
-     [('            (void) tq_grade_ms(&z_tq_grade,', '            ui16_ramp_down_step = (uint16_t) tq_grade_ms(&z_tq_grade,')]),
+    ('M31 grade: dry again (the step not used)', 'systick.c',
+     [('            ui16_ramp_down_step = (uint16_t) tq_grade_ms(&z_tq_grade,', '            (void) tq_grade_ms(&z_tq_grade,')]),
     ('M29 grade: the limit 187 fixed', 'systick.c',
-     [('            (void) tq_grade_ms(&z_tq_grade, ui16_adc_motor_phase_current, ui16_adc_motor_phase_current_max,',
-       '            (void) tq_grade_ms(&z_tq_grade, ui16_adc_motor_phase_current, 186u,')]),
+     [('tq_grade_ms(&z_tq_grade, ui16_adc_motor_phase_current, ui16_adc_motor_phase_current_max,',
+       'tq_grade_ms(&z_tq_grade, ui16_adc_motor_phase_current, 186u,')]),
+    ('M31 grade: today = the configured step (the law and the probe ignored)', 'systick.c',
+     [('ui16_motor_speed_erps, ui16_ramp_down_step,', 'ui16_motor_speed_erps, ui16_controller_duty_cycle_ramp_down_step,')]),
+    # ---- M31b (review n1): the graded part gated out at and above the base speed
+    ('M31b: no gate above the base speed', 'tq_lim.h',
+     [('    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n', '    if (0) {\n')]),
+    ('M31b: the gate on the hall speed only', 'tq_lim.h',
+     [('    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n', '    if ((erps >= TQ_GRADE_BASE_ERPS) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n')]),
+    ('M31b: the gate on the filtered speed only', 'tq_lim.h',
+     [('    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n', '    if ((vel_f >= TQ_GRADE_BASE_VEL) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n')]),
+    ('M31b: the gate without R\'s flags (no hysteresis)', 'tq_lim.h',
+     [('    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n', '    if ((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) {\n')]),
+    ('M31b: R\'s zone flag only (active ignored)', 'tq_lim.h',
+     [('|| (rel_flags & TQ_GRADE_REL_FLAGS)) {', '|| (rel_flags & 0x01u)) {')]),    # (the constant is pinned at compile time: systick.c tq_grade_base_check)
+    ('M31b: the edge one erps high', 'tq_lim.h',
+     [('    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n', '    if (((erps > TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n')]),
+    ('M31b: the filtered edge one count high', 'tq_lim.h',
+     [('    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f >= TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n', '    if (((erps >= TQ_GRADE_BASE_ERPS) && (vel_f > TQ_GRADE_BASE_VEL)) || (rel_flags & TQ_GRADE_REL_FLAGS)) {\n')]),
+    ('M31b: ms_above not counted', 'tq_lim.h',
+     [('        if (g->ms_above != 0xFFFFu) g->ms_above++;\n', '')]),
+    ('M31b: above the base speed not counted in ms_over', 'tq_lim.h',
+     [('        if (g->ms_above != 0xFFFFu) g->ms_above++;\n', '        if (g->ms_above != 0xFFFFu) g->ms_above++;\n        return today;\n')]),
+    ('M31b: the caller passes the hall speed as the filtered one', 'systick.c',
+     [('                                                         i32_pll_velocity_filt_q8_8X1024, foc_rel.flags);',
+       '                                                         (int32_t) ui16_motor_speed_erps * 67, foc_rel.flags);')]),
+    # ---- M31 item 3 (M4): out of command the demand follows the present current
+    ('M31 M4: the demand 0 out of command (the code until M30)', 'tq_lim.h',
+     [('            dem = (q > 0) ? (((uint32_t) q << 5) / level) : 0u;', '            dem = 0u;')]),
+    ('M31 M4: the share x 256 (q read as counts, not counts x 8)', 'tq_lim.h',
+     [('            dem = (q > 0) ? (((uint32_t) q << 5) / level) : 0u;', '            dem = (q > 0) ? (((uint32_t) q << 8) / level) : 0u;')]),
+    ('M31 M4: the share not capped at 256', 'tq_lim.h',
+     [('            if (dem > 256u) dem = 256u;\n        }', '        }')]),
+    ('M31 M4: a negative q not 0', 'tq_lim.h',
+     [('            dem = (q > 0) ? (((uint32_t) q << 5) / level) : 0u;', '            dem = (((uint32_t) q << 5) / level) & 0x1FFu;')]),
+    ('M31 grade: gain 0 acts (a step of 1 per overage)', 'tq_lim.h',
+     [('    return (g->gain > TQ_GRADE_GAIN_MAX) ? TQ_GRADE_GAIN_MAX : g->gain;', '    return (g->gain > TQ_GRADE_GAIN_MAX) ? TQ_GRADE_GAIN_MAX : (g->gain | 1u);')]),
     ('M29 grade: the record not in the page', 'diag_store.c',
      [('            diag_copy_stable(t + DIAG_TRIP_GRADE_OFFSET, (const uint8_t *) &z_tq_grade, TQ_GRADE_RECORD_BYTES);    // M29 item 6\n', '')]),
     ('M29 grade: the page not written for it', 'diag_store.c',
      [('            rel_passes |= z_tq_grade.ms_over;', '')]),
     ('M29 grade: the form left 0x28', 'diag_store.h',
-     [('#define DIAG_TRIP_TQ_FORM    0x29u', '#define DIAG_TRIP_TQ_FORM    0x28u')]),
+     [('#define DIAG_TRIP_TQ_FORM    0x32u', '#define DIAG_TRIP_TQ_FORM    0x31u')]),
+    ('M30 latch: mode 1 latches too', 'tq_lim.h',
+     [('    if (latch || (mode < TQ_LIM_MODE_ACT) || !bind_trip) return latch;', '    if (latch || (mode < TQ_LIM_MODE_DRY) || !bind_trip) return latch;')]),
+    ('M30 latch (m30a): at the first trip after binding', 'tq_lim.h',
+     [('#define TQ_LIM_LATCH_TRIPS      2u', '#define TQ_LIM_LATCH_TRIPS      1u')]),
+    ('M30 latch (m30a): at a second trip that did not follow a binding pass', 'tq_lim.h',
+     [('    if (latch || (mode < TQ_LIM_MODE_ACT) || !bind_trip) return latch;', '    if (latch || (mode < TQ_LIM_MODE_ACT)) return latch;')]),
+    ('M30 latch (m30a): never', 'tq_lim.h',
+     [('    return (trips_bind >= TQ_LIM_LATCH_TRIPS) ? TQ_LIM_LATCH_TRIP : 0u;', '    return 0u;')]),
+    ('M30 latch (m30a M1): the stall E04 a trigger again', 'systick.c',
+     [('tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);', 'tq_lim.trips_bind != bind_trips || z_tq_stall.why, tq_lim.trips_bind | (z_tq_stall.why << 1));')]),
+    ('M30 latch (m30a m9): the start-value rule sees a refused mode write', 'systick.c',
+     [('tq_lim_mode_ok() && !z_tq_grade.tq_latch) << 8;', 'tq_lim_mode_ok()) << 8;')]),
+    ('M30 latch (m30a m10): no page for the latch alone', 'diag_store.c',
+     [('            rel_passes |= z_tq_grade.tq_latch;', '')]),
+    ('M30 boot (m30a m8): limit-on acts after any reset', 'systick.c',
+     [('    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;', '    tq_lim.mode = TQ_LIM_MODE_ACT;')]),
+    ('M30 latch: a link write used after it', 'systick.c',
+     [('    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_OFF;', '')]),
+    ('M30 latch: not kept for the power-on', 'systick.c',
+     [('        z_tq_grade.tq_latch = (uint8_t) latch;', '        (void) 0;')]),
+    ('M30 latch: mode 0 only from the next pass', 'systick.c',
+     [('        z_tq_grade.tq_latch = (uint8_t) latch;\n        tq_lim.mode = TQ_LIM_MODE_OFF;', '        z_tq_grade.tq_latch = (uint8_t) latch;')]),
+    ('M30 boot: limit-on starts in mode 1', 'systick.c',
+     [('== FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;', '== FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;')]),
+    ('M30 boot: limit-on on path 1', 'systick.c',
+     [('    tq_lim.path = TQ_LIM_PATH_FF;           //   path 2', '    tq_lim.path = TQ_LIM_PATH_RAMP;         //   path 2')]),
+    ('M30 boot: limit-off starts acting', 'systick.c',
+     [('#if DIAG_TQ_BOOT\n    // M30 (T3), reg-rel-limit-on', '#if 1\n    // M30 (T3), reg-rel-limit-on')]),
     ('M28 (T8): the feed-forward kept when the pass leaves force', 'tq_lim.h',
      [('    s->ff_due = (uint16_t) ff;                      // (<= 32 x 32 = 1024)', '    if (ff) s->ff_due = (uint16_t) ff;')]),
     ('M28 store: the form byte not written', 'diag_store.c',
      [('            t[DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES] = DIAG_TRIP_TQ_FORM;', '            (void) 0;')]),
+    ('M30 rx[8]: 6 (cruise) accepted', 'ebike_app.c',
+     [('<= (HYBRID_ASSIST_MODE - POWER_ASSIST_MODE))', '<= (CRUISE_MODE - POWER_ASSIST_MODE))')]),
+    ('M30 rx[8]: 0 kept as it is (no range check below 1)', 'ebike_app.c',
+     [('ui8_riding_mode_normal = ((uint8_t) (ui8_rx_riding_mode - POWER_ASSIST_MODE) <=', 'ui8_riding_mode_normal = ((uint8_t) (ui8_rx_riding_mode) <=')]),
+    ('M30 status: REG 2 for a latch', 'systick.c',
+     [('if (foc_act.latch || (start == FOC_ACT_START_RESTART)) b = 3u;', 'if (foc_act.latch || (start == FOC_ACT_START_RESTART)) b = 2u;')]),
+    ('M30 status: REG 1 in any mode', 'systick.c',
+     [('    else b = (armed && (foc_act.mode == FOC_ACT_MODE_ACT)) ? 1u : 0u;', '    else b = armed ? 1u : 0u;')]),
+    ('M30 status: R_ON with an error state', 'systick.c',
+     [('&& (ui8_m_system_state == 0u)) b |= 4u;', ') b |= 4u;')]),
+    ('M30 status: TRIPS not stopped at 7', 'systick.c',
+     [('    return b | (((t < 7u) ? t : 7u) << 3);', '    return b | ((t & 7u) << 3);')]),
+    ('M30 status: tx[7] gets the REG bits', 'ebike_app.c',
+     [('			ui8_tx_buffer[7] |= ui8_st & 0x38;', '			ui8_tx_buffer[7] |= ui8_st & 0x3F;')]),
 ]
 
 def run(cmd, cwd):
@@ -413,10 +497,11 @@ def main():
     tmp = tempfile.mkdtemp(prefix='mutate_rel_')
     try:
         src = os.path.join(tmp, 'repo')
-        shutil.copytree(REPO, src, ignore=shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test', 'glue_rel_off', '*.trace'))
+        shutil.copytree(REPO, src, ignore=shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test', 'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace'))
         d = os.path.join(src, 'tools', 'diag')
         # (M27: the trace of systick.c WITHOUT the law, from the unmutated copy: glue_rel_test compares mode 0 with it)
-        r = run('make -s glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel >/dev/null 2>&1 && ./glue_rel_off glue_rel_off.trace >/dev/null && ./rel_test && ./tq_test && ./glue_rel_test glue_rel_off.trace && ./store_test_reg >/dev/null && mkdir -p rel && cd rel && ../store_test_rel >/dev/null', d)
+        # (M30: glue_rel_boot2 / glue_rel_boot0, the power-on state, and lube_rx8, the rx[8] check and the riding-mode decision)
+        r = run('make -s GITREPO=' + REPO + ' glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 >/dev/null 2>&1 && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test && ./glue_rel_test glue_rel_off.trace glue_rel_305.trace && ./store_test_reg >/dev/null && ./glue_rel_boot2 >/dev/null && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1 && mkdir -p rel && cd rel && ../store_test_rel >/dev/null', d)
         if r.returncode != 0:
             print('ERROR: the unmutated copy does not pass:\n' + r.stdout); return 2
         survivors, errors = [], []
@@ -431,12 +516,15 @@ def main():
             if s is None: continue
             open(p, 'w').write(s)
             try:
-                b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel', d)
+                b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0', d)
                 if b.returncode != 0:
                     errors.append('%s: does not compile' % name); continue
-                t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace', d); t5 = run('./tq_test', d)
+                t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
                 t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
-                killed_by = [n for n, t in (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5)) if t.returncode != 0]
+                t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d)
+                t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d)
+                killed_by = [n for n, t in (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
+                                                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('lube_rx8', t8)) if t.returncode != 0]
                 print('  %-58s %s' % (name, ('KILLED by ' + ', '.join(killed_by)) if killed_by else 'SURVIVED'))
                 if not killed_by: survivors.append(name)
             finally:

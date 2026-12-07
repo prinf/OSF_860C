@@ -166,11 +166,15 @@
 // 190 carries the record's FORM (DIAG_TRIP_TQ_FORM) inside the checksum (132 ... 190): decode.py tells the forms apart by
 // the checksum's span, not by a build number the page does not carry; bytes 191-255 stay 0xFF. M29 (from 269): form
 // 0x29 - byte +31 of the record is mode 2's start value (start2), and the graded phase-estimate ramp-down's record
-// (tq_grade_t bytes 0 ... 8, DRY) follows at page byte 191 ... 199, in the checksum (132 ... 199); 200-255 stay 0xFF
+// (tq_grade_t bytes 0 ... 8, DRY) follows at page byte 191 ... 199, in the checksum (132 ... 199); 200-255 stay 0xFF.
+// M30 (0x30): + the latch at 200 (checksum to 200). M31 (0x31): the same, acting. M31b (0x32): + ms_above at 201 ... 202
+// (checksum to 202); 203-255 stay 0xFF
 #define DIAG_TRIP_TQ_OFFSET  140u              // = DIAG_TRIP_REC_OFFSET + FOC_REL_RECORD_BYTES
 #define DIAG_TRIP_GRADE_OFFSET 191u            // = DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1
-#define DIAG_TRIP_REC_BYTES  68u               // = FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1 (the form byte) + TQ_GRADE_RECORD_BYTES
-#define DIAG_TRIP_TQ_FORM    0x29u             // M29's record layout (tq_lim.h)
+#define DIAG_TRIP_REC_BYTES  71u               // = FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1 (the form byte) + TQ_GRADE_RECORD_BYTES
+#define DIAG_TRIP_TQ_FORM    0x32u             // M31b: 0x31's plus ms_above at 201 ... 202 (the checksum to 202);
+                                               // 0x31 (M31): 0x30's layout, the graded ramp-down (191 ...) ACTS at its gain;
+                                               // 0x30 (M30): M29's plus the torque law's latch at 200; 0x29 / 0x30: recorded only
 #else
 #define DIAG_TRIP_REC_BYTES  8u                // = FOC_REL_RECORD_BYTES
 #endif

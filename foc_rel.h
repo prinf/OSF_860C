@@ -27,7 +27,7 @@
  *           the brake, or the controller's battery target at 0, with the drive still enabled: r FROZEN (the safety
  *             branch ramps the duty 254 -> 0 in about 120 ms; walking back would add lead during that ramp);
  *           any other off condition with a target above 0 (a fault flag before the disable, the phase trip's hold /
- *             latch, an error state, a brake-held or restart power-on): r walks back at FOC_REL_STEP a pass.
+ *             latch, an error state, a restart power-on): r walks back at FOC_REL_STEP a pass.
  *           No floor and no fall in any of them.
  * While r < 0 field weakening does not grow and the regulator does not give back (systick.c: "more" is false).
  * r is added to the total lead only: it never enters foc_act (bounds, hunting detector, latches) or field weakening.
@@ -77,7 +77,7 @@
 #define FOC_REL_F_FLOOR         0x08u   // set by the duty controller: ... and the duty stood at its floor
 #define FOC_REL_F_GAVE_UP       0x10u   // the floor was given up for this event (r at its end, or the time limit)
 #define FOC_REL_F_LEFT          0x20u   // "left the zone" already counted for this event
-#define FOC_REL_F_SESSION_OFF   0x40u   // R is off for the whole power-on (a brake-held or restart start; kept)
+#define FOC_REL_F_SESSION_OFF   0x40u   // R is off for the whole power-on (a restart start; kept)
 
 typedef struct {
     int16_t  r_q8_8;        // 0: the release part of the lead, FOC_REL_MIN ... 0
@@ -104,10 +104,9 @@ typedef struct {
 } foc_rel_in_t;
 
 // R ON (hub's definition, M22), kept here with the rule. start: foc_act.start (FOC_ACT_START_*); the rest as named in
-// systick.c's glue. A BRAKE-held or RESTART start switches R off FOR THE WHOLE POWER-ON (the bit is kept, so a later
+// systick.c's glue. A RESTART start switches R off FOR THE WHOLE POWER-ON (M30: a brake-held start no longer does) (the bit is kept, so a later
 // start code HUB - the mode byte written over the link - does not switch it on). A regulator session latch is not an input.
 #define FOC_REL_START_ARMED     1u      // = FOC_ACT_START_ARMED (checked in systick.c)
-#define FOC_REL_START_BRAKE     2u      // = FOC_ACT_START_BRAKE
 #define FOC_REL_START_HUB       3u      // = FOC_ACT_START_HUB
 #define FOC_REL_START_RESTART   4u      // = FOC_ACT_START_RESTART
 #define FOC_REL_RUN             0u      // R on
@@ -120,7 +119,7 @@ typedef struct {
 static inline uint32_t foc_rel_gate(foc_rel_t *s, uint32_t start, uint32_t enabled, uint32_t brake, uint32_t target,
                                     uint32_t trip_ready, uint32_t f_peak, uint32_t f_idc_fast, uint32_t system_state)
 {
-    if ((start == FOC_REL_START_BRAKE) || (start == FOC_REL_START_RESTART)) s->flags |= FOC_REL_F_SESSION_OFF;
+    if (start == FOC_REL_START_RESTART) s->flags |= FOC_REL_F_SESSION_OFF;
     if (!enabled) return FOC_REL_ZERO;
     if (brake) return FOC_REL_FREEZE;
     if ((s->flags & FOC_REL_F_SESSION_OFF) || !((start == FOC_REL_START_ARMED) || (start == FOC_REL_START_HUB))

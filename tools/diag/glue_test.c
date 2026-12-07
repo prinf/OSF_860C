@@ -297,12 +297,11 @@ static void c_brake(void)
 {
     diag_reset_reason = FOC_ACT_START_POR;
     world(150, 0);
-    ui8_brake_state = 1;                        // held from the start for 2 s
-    for (int p = 0; p < 400; p++) one_pass();
+    ui8_brake_state = 1;                        // held from the start through the decision (M30: armed all the same)
+    for (int p = 0; p < 200; p++) one_pass();
+    CHECK(foc_act.start == FOC_ACT_START_ARMED && foc_act.mode == 2,
+          "C (M30): brake held at the start: at the decision start %u mode %u (want ARMED, 2)", foc_act.start, foc_act.mode);
     ui8_brake_state = 0;
-    for (int p = 0; p < 400; p++) one_pass();
-    CHECK(foc_act.start == FOC_ACT_START_BRAKE && foc_act.mode == 0 && foc_act.state == 0,
-          "C: brake held at the start: start %u mode %u state %u", foc_act.start, foc_act.mode, foc_act.state);
 }
 static void c_edge(void)
 {

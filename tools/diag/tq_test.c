@@ -74,11 +74,20 @@ static uint32_t pos_ref(uint32_t raw, uint32_t lo8, uint32_t hi8)
 }
 static double curve_d(double x, double h) { return x * x + (4.0 * h - 1.0) * x * (1.0 - x); }   // x, h, y in 0 ... 1
 // force: the pass was in force by its other gates (with the lever commanding, the flag after the step says so)
-static uint32_t dem_ref(const tq_lim_t *before, const tq_lim_in_t *in, uint32_t force)
+// M31 item 3 (M4): out of command the demand is the present q's share of the level, x 256, at most 256 (q raw = counts
+// x 8; the level in counts, bounded 300 ... 900 at the read) - in double, then the firmware's floor
+static uint32_t share_ref(int32_t q, const tq_lim_t *settings)
+{
+    double l = settings->level < 300u ? 300.0 : (settings->level > 900u ? 900.0 : (double) settings->level);
+    if (q <= 0) return 0u;
+    double v = floor((double) q * 256.0 / (l * 8.0));
+    return (v > 256.0) ? 256u : (uint32_t) v;
+}
+static uint32_t dem_ref(const tq_lim_t *before, const tq_lim_in_t *in, uint32_t force, int32_t q_after)
 {
     uint32_t h = before->thr_half < 64u ? 64u : (before->thr_half > 128u ? 128u : before->thr_half);
     uint32_t r = before->thr_rise < 1u ? 1u : (before->thr_rise > 64u ? 64u : before->thr_rise);
-    if (!in->thr_cmd) return 0u;
+    if (!in->thr_cmd) return share_ref(q_after, before);
     uint32_t x = pos_ref(in->thr_raw, in->thr_lo, in->thr_hi);
     uint32_t y = tq_lim_thr_curve(x, h);
     uint32_t d = before->thr_dem > 256u ? 256u : before->thr_dem;
@@ -121,7 +130,14 @@ int main(void)
         CHECK(on == !!(s.flags & TQ_LIM_F_IN_FORCE), "mode byte %u: in force %d", m, !!(s.flags & TQ_LIM_F_IN_FORCE));
         CHECK((m == TQ_LIM_MODE_ACT) == !!(s.flags & TQ_LIM_F_ACT), "mode byte %u: ACT flag %d", m, !!(s.flags & TQ_LIM_F_ACT));
         CHECK(tq_lim_act_step(&s) == ((m == TQ_LIM_MODE_ACT) ? st : TQ_LIM_NO_LIMIT), "mode byte %u: the duty controller's step", m);
-        CHECK(on || (st == TQ_LIM_NO_LIMIT && record_zero(&s)), "mode byte %u read as off: step %d, record not 0", m, st);
+        {   // M31 item 3 (M4): mode 3 out of command writes the demand (q's share), nothing else of the record
+            tq_lim_t c = s;
+            if (m == TQ_LIM_MODE_ACT_SCALED) {
+                CHECK(c.thr_dem == share_ref(c.q, &c) && c.thr_dem > 0u, "mode byte 3, lever out of command: demand %u (want %u)", c.thr_dem, share_ref(c.q, &c));
+                c.thr_dem = 0;
+            }
+            CHECK(on || (st == TQ_LIM_NO_LIMIT && record_zero(&c)), "mode byte %u read as off: step %d, record not 0", m, st);
+        }
         CHECK(!!(s.flags & TQ_LIM_F_IGNORED) == (m > TQ_LIM_MODE_TOP), "mode byte %u: IGNORED flag", m);
         CHECK(s.mode == m, "mode byte %u written back as %u", m, s.mode);
         fresh_law(&s, (uint8_t) m);                                 // M28: the lever in command, at full
@@ -145,7 +161,7 @@ int main(void)
         in = base_in(); in.thr_cmd = 1; in.thr_raw = 736; in.iq = 30000;     // binds
         tq_lim_t before = s;
         tq_lim_step(&s, &in);
-        CHECK(s.thr_dem == dem_ref(&before, &in, 1u), "thr byte %u: thr_dem %u (want %u)", v, s.thr_dem, dem_ref(&before, &in, 1u));
+        CHECK(s.thr_dem == dem_ref(&before, &in, 1u, s.q), "thr byte %u: thr_dem %u (want %u)", v, s.thr_dem, dem_ref(&before, &in, 1u, s.q));
         CHECK(s.thr_half == v && s.thr_rise == v, "thr byte %u written back", v);
     }
     printf("  settings (M28): thr_half 0 ... 255 as 64 ... 128 (25 ... 50 %% at half lever), thr_rise as 1 ... 64; at the read,\n"
@@ -382,8 +398,8 @@ int main(void)
             uint32_t act = !!(s.flags & TQ_LIM_F_ACT);
             uint32_t m3 = tq_lim_mode(&prev) == 3u;
             if (act != (force && (tq_lim_mode(&prev) == 2u || m3))) bad++;
-            uint32_t lvl = m3 ? ((tq_lim_level(&prev) * dem_ref(&prev, &in, force)) >> 8) : tq_lim_level(&prev);
-            if (m3 && s.thr_dem != dem_ref(&prev, &in, force)) bad++;
+            uint32_t lvl = m3 ? ((tq_lim_level(&prev) * dem_ref(&prev, &in, force, s.q)) >> 8) : tq_lim_level(&prev);
+            if (m3 && s.thr_dem != dem_ref(&prev, &in, force, s.q)) bad++;
             if (!m3 && s.thr_dem != prev.thr_dem) bad++;
             if ((uint32_t) (s.thr_on - prev.thr_on) != ((m3 && in.thr_cmd && force && prev.thr_on < 65535u) ? 1u : 0u)) bad++;
             if (force && s.level_used != lvl) bad++;
@@ -393,7 +409,8 @@ int main(void)
             if (s.ff_due > tq_lim_ff_max(&prev) || s.ff_taken - prev.ff_taken != s.ff_due
                     || s.ff_passes - prev.ff_passes != (s.ff_due != 0u)) bad++;
             if (tq_lim_act_step(&s) != (act ? st : TQ_LIM_NO_LIMIT)) bad++;
-            if (tq_lim_holding(&s) != (act && (s.flags & TQ_LIM_F_BIND))) bad++;
+            if (tq_lim_holding(&s) != (act && (st <= 0))) bad++;                   // M32 (M27: act and BIND)
+            if (tq_lim_holding(&s) && !(s.flags & TQ_LIM_F_BIND)) bad++;          // M32: never more than M27's
             if (force && ((tq_lim_mode(&prev) < 1u || tq_lim_mode(&prev) > 3u) || (m3 && !in.thr_cmd) || !in.enabled || in.brake || !in.duty_top || !in.mode_ok || (in.rel_flags & 3u)
                           || ((in.erps < in.erps_f ? in.erps : in.erps_f) >= TQ_LIM_ERPS_OUT))) bad++;
             if (s.in_force < prev.in_force || s.bind < prev.bind || s.down < prev.down || s.over_0 < prev.over_0
@@ -692,7 +709,7 @@ int main(void)
         long bad = 0, acts = 0;
         for (int run = 0; run < 3000; run++) {
             tq_grade_t g; memset(&g, 0, sizeof(g));
-            uint32_t ms_over = 0, over_max = 0, step_max = 0;
+            uint32_t ms_over = 0, over_max = 0, step_max = 0, ms_above = 0;
             g.gain = (uint8_t) ((run < 256) ? (uint32_t) run : (rnd() & 0xFFu));
             uint32_t gn = (g.gain > 16u) ? 16u : g.gain;
             for (int t = 0; t < 200; t++) {
@@ -702,30 +719,48 @@ int main(void)
                 static const uint32_t steps[] = { 19, 66, 100, 243, 540, 541, 700, 4864 };
                 uint32_t today = (rnd() % 2u) ? steps[rnd() % 8u] : 1u + rnd() % 800u;
                 uint32_t want = today;
+                // M31b: the base speed - hall >= 250 and filtered >= 250 x 67, or R's zone / active (bits 0x03)
+                int32_t vel = (rnd() % 2u) ? (int32_t) (rnd() % 600u) * 67 + (int32_t) (rnd() % 3u) - 1 : 16750 - 1 + (int32_t) (rnd() % 3u);
+                uint32_t rf = (rnd() % 3u) ? 0u : (rnd() % 256u);
+                uint32_t above = ((erps >= 250u) && (vel >= 16750)) || (rf & 3u);
                 if ((est > lim) && (erps >= 50u)) {
                     uint32_t over = est - lim;
-                    want = today + gn * over;
-                    uint32_t cap = (today > 540u) ? today : 540u;
-                    if (want > cap) want = cap;
+                    if (!above) {
+                        want = today + gn * over;
+                        uint32_t cap = (today > 540u) ? today : 540u;
+                        if (want > cap) want = cap;
+                        acts++;
+                    } else if (ms_above < 65535u) ms_above++;
                     ms_over++; if (over > over_max) over_max = over; if (want > step_max) step_max = want;
-                    acts++;
                 }
-                uint32_t got = tq_grade_ms(&g, est, lim, erps, today);
+                uint32_t got = tq_grade_ms(&g, est, lim, erps, today, vel, rf);
+                if (above && (got != today)) bad++;
                 if ((got != want) || (got < today) || (got > ((today > 540u) ? today : 540u))) bad++;
                 if ((gn == 0u) && (got != today)) bad++;
-                if ((g.ms_over != ms_over) || (g.over_max != over_max) || (g.step_max != step_max)) bad++;
+                if ((g.ms_over != ms_over) || (g.over_max != over_max) || (g.step_max != step_max) || (g.ms_above != ms_above)) bad++;
             }
         }
         CHECK(bad == 0, "graded ramp-down: %ld wrong (of %ld acting ms)", bad, acts);
         tq_grade_t g; memset(&g, 0, sizeof(g)); g.gain = 16;
-        CHECK(tq_grade_ms(&g, 188, 187, 50, 66) == 82u && g.ms_over == 1u && g.over_max == 1u && g.step_max == 82u, "one over at 50 erps");
-        CHECK(tq_grade_ms(&g, 187, 187, 400, 66) == 66u && tq_grade_ms(&g, 300, 187, 49, 66) == 66u && g.ms_over == 1u, "at the limit / 49 erps");
-        CHECK(tq_grade_ms(&g, 220, 187, 100, 66) == 594u - 54u && g.step_max == 540u, "the cap");
-        g.ms_over = 0xFFFFFFFFu; (void) tq_grade_ms(&g, 300, 187, 100, 66);
+        CHECK(tq_grade_ms(&g, 188, 187, 50, 66, 0, 0) == 82u && g.ms_over == 1u && g.over_max == 1u && g.step_max == 82u, "one over at 50 erps");
+        CHECK(tq_grade_ms(&g, 187, 187, 400, 66, 0, 0) == 66u && tq_grade_ms(&g, 300, 187, 49, 66, 0, 0) == 66u && g.ms_over == 1u, "at the limit / 49 erps");
+        CHECK(tq_grade_ms(&g, 220, 187, 100, 66, 0, 0) == 594u - 54u && g.step_max == 540u, "the cap");
+        g.ms_over = 0xFFFFFFFFu; (void) tq_grade_ms(&g, 300, 187, 100, 66, 0, 0);
         CHECK(g.ms_over == 0xFFFFFFFFu, "ms_over stops");
         memset(&g, 0, sizeof(g)); g.gain = 255;
-        CHECK(tq_grade_ms(&g, 197, 187, 100, 66) == 226u, "a gain over 16 is read as 16: %u", tq_grade_ms(&g, 197, 187, 100, 66));
-        CHECK(sizeof(tq_grade_t) == 12u && offsetof(tq_grade_t, gain) == 8u && TQ_GRADE_RECORD_BYTES == 9u, "the record's layout");
+        CHECK(tq_grade_ms(&g, 197, 187, 100, 66, 0, 0) == 226u, "a gain over 16 is read as 16: %u", tq_grade_ms(&g, 197, 187, 100, 66, 0, 0));
+        // M31b: above the base speed today's step at gain 16, counted in ms_over and ms_above; ms_above stops at 65535
+        memset(&g, 0, sizeof(g)); g.gain = 16;
+        CHECK(tq_grade_ms(&g, 300, 187, 300, 66, 300 * 67, 0) == 66u && g.ms_over == 1u && g.ms_above == 1u && g.over_max == 113u && g.step_max == 66u,
+              "above the base speed: step %u, ms_over %u, ms_above %u", 66u, g.ms_over, g.ms_above);
+        CHECK(tq_grade_ms(&g, 300, 187, 300, 66, 16749, 0) == 540u && tq_grade_ms(&g, 300, 187, 249, 66, 16750, 0) == 540u
+              && tq_grade_ms(&g, 300, 187, 250, 66, 16750, 0) == 66u && tq_grade_ms(&g, 300, 187, 100, 66, 0, 1) == 66u
+              && tq_grade_ms(&g, 300, 187, 100, 66, 0, 2) == 66u && tq_grade_ms(&g, 300, 187, 100, 66, 0, 0xFC) == 540u,
+              "the base-speed edge: filtered 249.99 / hall 249 act; 250 / 250, R's zone, R's active do not; other R bits ignored");
+        g.ms_above = 0xFFFFu; (void) tq_grade_ms(&g, 300, 187, 300, 66, 300 * 67, 0);
+        CHECK(g.ms_above == 0xFFFFu && g.ms_over == 8u, "ms_above stops at 65535 (%u)", g.ms_over);
+        CHECK(sizeof(tq_grade_t) == 12u && offsetof(tq_grade_t, gain) == 8u && offsetof(tq_grade_t, tq_latch) == 9u && offsetof(tq_grade_t, ms_above) == 10u && TQ_GRADE_RECORD_BYTES == 12u,
+              "the record's layout (M30: the latch at 9; M31b: ms_above at 10; all saved)");
         printf("  graded phase-estimate ramp-down (M29 item 6, DRY): today's step + min(gain, 16) x steps over the limit in force,\n"
                "  at 50 erps and above, at most 540 and never under today's; gain 0 = today's; the record (ms, largest over, largest\n"
                "  step) as the reference (%ld acting ms)\n", acts);

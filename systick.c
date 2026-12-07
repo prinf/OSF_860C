@@ -596,14 +596,36 @@ static uint8_t trip_target_last, trip_target_before;    // the target at the las
 #include "foc_rel.h"
 foc_rel_t foc_rel __attribute__((aligned(4)));     // (copied into the trip page at the seal: diag_store.c, M25)
 typedef char foc_rel_const_check[((FOC_REL_FRAME_ERPS == FOC_ACT_FRAME_ERPS) && (FOC_REL_FRAME_MUL == FOC_ACT_FRAME_MUL)
-    && (FOC_REL_START_ARMED == FOC_ACT_START_ARMED) && (FOC_REL_START_BRAKE == FOC_ACT_START_BRAKE)
+    && (FOC_REL_START_ARMED == FOC_ACT_START_ARMED)
     && (FOC_REL_START_HUB == FOC_ACT_START_HUB) && (FOC_REL_START_RESTART == FOC_ACT_START_RESTART)
     && (FOC_REL_VEL_PER_ERPS == LEAD_TRIM_VEL_PER_ERPS)) ? 1 : -1];
+#endif
+#if FOC_ACT_RIDE
+// M30 (M24 trimmed): the status bits of the periodic reply (diag.h; the contract's table is the text). Read only, from the
+// main loop: single bytes the 200 Hz pass writes.
+//   REG (bits 0-1): 3 = off by itself (a session latch, or a start after a reset that was not a power-on); 1 = armed
+//     (mode byte 2, start ARMED or HUB; a temporary abort included); 0 otherwise (the first second, the hub wrote 0 or 1).
+//     2 is reserved and never sent (up to 269: the brake-held start).
+//   R_ON (bit 2): R compiled in, its session bit clear, start ARMED or HUB, the error state 0.
+//   TRIPS (bits 3-5): phase-current trips since power-on, stopping at 7.
+uint32_t foc_tx_status(void)
+{
+    uint32_t start = foc_act.start;
+    uint32_t armed = (start == FOC_ACT_START_ARMED) || (start == FOC_ACT_START_HUB);
+    uint32_t b;
+    if (foc_act.latch || (start == FOC_ACT_START_RESTART)) b = 3u;
+    else b = (armed && (foc_act.mode == FOC_ACT_MODE_ACT)) ? 1u : 0u;
+#if FOC_REL_ON
+    if (armed && !(foc_rel.flags & FOC_REL_F_SESSION_OFF) && (ui8_m_system_state == 0u)) b |= 4u;
+#endif
+    uint32_t t = phase_trip.count;
+    return b | (((t < 7u) ? t : 7u) << 3);
+}
 #endif
 #if TQ_LIM_ON
 // M26 / M27: the torque axis's limit law (tq_lim.h): computed and counted in the 200 Hz pass after the release regime's;
 // in mode 2 (M27) update_duty_cycle takes its step and field weakening's growth and the regulator's give-back wait while
-// it binds (the hooks are marked "M27"). One object; its address from the map (hub tools). Off at power-on. In .bss (zero at power-on; not .data, which would move every .bss object - diag_sv,
+// it acts at or over its level (M32; the hooks are marked "M27"). One object; its address from the map (hub tools). Off at power-on. In .bss (zero at power-on; not .data, which would move every .bss object - diag_sv,
 // diag_wdt, ... - that the hub's tools read): the settings' start values are set by tq_lim_boot() from diag_boot()
 #include "tq_lim.h"
 tq_lim_t tq_lim __attribute__((aligned(4)));
@@ -620,8 +642,16 @@ typedef char tq_grade_check[((TQ_GRADE_STEP_MAX == ((((uint32_t) PWM_CYCLES_SECO
 void tq_lim_boot(void)
 {
     tq_lim.gain = TQ_LIM_GAIN_DEFAULT;
-    tq_lim.level = TQ_LIM_LEVEL_MAX;        // 900 counts (M27 hub ruling: start 900, setting 1)
-    tq_lim.path = TQ_LIM_PATH_RAMP;         // M27: the agreed hook
+    tq_lim.level = TQ_LIM_LEVEL_MAX;        // 900 counts (M27 hub ruling: start 900, setting 1; M30: reg-rel-limit-on's too, a
+                                            // placeholder until the stand rules)
+#if DIAG_TQ_BOOT
+    // M30 (T3), reg-rel-limit-on: acting from a POWER-ON reset only (review m30a m8); after any other reset (watchdog,
+    // lockup, ...) mode 0 for that power-on, like the regulator (start RESTART). diag_boot read the reset reason first
+    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;
+    tq_lim.path = TQ_LIM_PATH_FF;           //   path 2 (placeholder until the stand rules)
+#else
+    tq_lim.path = TQ_LIM_PATH_RAMP;         // M27: the agreed hook (reg-rel-limit-off: mode 0 at power-on, as before)
+#endif
     tq_lim.ff_k = TQ_LIM_FF_K_DEFAULT;      // M27: the feed-forward's settings (used on path 2)
     tq_lim.ff_max = TQ_LIM_FF_MAX_DEFAULT;
     tq_lim.thr_half = TQ_LIM_THR_HALF_DEFAULT;  // M28: the lever's curve and rise (used in mode 3)
@@ -631,6 +661,8 @@ void tq_lim_boot(void)
     tq_lim.step = TQ_LIM_NO_LIMIT;
     tq_lim.since_bind = 255u;
 }
+typedef char tq_grade_base_check[((TQ_GRADE_BASE_ERPS == FOC_REL_ERPS_MIN) && (TQ_GRADE_BASE_VEL == FOC_REL_ERPS_MIN * LEAD_TRIM_VEL_PER_ERPS)
+                                  && (TQ_GRADE_REL_FLAGS == (FOC_REL_F_ZONE | FOC_REL_F_ACTIVE))) ? 1 : -1];   // M31b: one edge with R
 typedef char tq_lim_const_check[(TQ_LIM_REL_OUT == (FOC_REL_F_ZONE | FOC_REL_F_ACTIVE)) ? 1 : -1];
 typedef char tq_lim_start_check[(TQ_LIM_START_TODAY == PWM_DUTY_CYCLE_STARTUP) ? 1 : -1];     // M29
 uint8_t ebike_app_riding_mode(void);        // ebike_app.c (reg-rel)
@@ -674,7 +706,16 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     in.thr_lo = ui8_throttle_min;
     in.thr_hi = ui8_throttle_max;
     tq_lim_spd_prev = (uint8_t) ((erps_f > 255u) ? 255u : erps_f);
+    // M30 (T3): the latch (tq_lim.h) - once set, mode 0 for the power-on whatever the link writes
+    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_OFF;
+    uint32_t mode = tq_lim_mode(&tq_lim);
+    uint8_t bind_trips = tq_lim.trips_bind;
     tq_lim_step(&tq_lim, &in);
+    uint32_t latch = tq_lim_latch(z_tq_grade.tq_latch, mode, tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);
+    if (latch) {
+        z_tq_grade.tq_latch = (uint8_t) latch;
+        tq_lim.mode = TQ_LIM_MODE_OFF;
+    }
 }
 #endif
 static void foc_rec_cut(uint8_t flags)
@@ -798,10 +839,6 @@ static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_
     // (reg images; M19a) it stays in mode 1 for the rest of the power-on: table + field weakening, no trim and so
     // no trim correction frozen by field weakening at the voltage ceiling. (In the stand image latch is always 0.)
     if (foc_act.hold_trim || foc_act.latch) mode = LEAD_TRIM_MODE_OFF;
-#if FOC_REL_ON && !defined(FOC_REL_PROOF_NO_TRIM1)     // (the switch only for proof (b1) of M22: never in a flashed image)
-    // reg-rel (M22): a brake-held start runs table + field weakening (trim mode 1), as after a session latch
-    if (foc_act.start == FOC_ACT_START_BRAKE) mode = LEAD_TRIM_MODE_OFF;
-#endif
 #endif
 
     o->seq++;                           // odd: being written
@@ -1014,7 +1051,7 @@ void update_lead_angle(void)
             && (foc_rel.r_q8_8 == 0)            // reg-rel (M22): no give-back while R holds the angle down
 #endif
 #if TQ_LIM_ON
-            && !tq_lim_holding(&tq_lim)         // M27: no give-back while the torque law binds (its last pass)
+            && !tq_lim_holding(&tq_lim)         // M27 / M32: no give-back while the torque law is at or over its level (its last pass: acting, step <= 0)
 #endif
             ;
         act_in.trip_ready = (phase_trip.state == PHASE_TRIP_READY);
@@ -1026,13 +1063,11 @@ void update_lead_angle(void)
         act_in.volt_mv = ui16_battery_voltage_filtered_x1000;
         rails_seen = rails;
 #if FOC_ACT_RIDE
-        {   // reg image (M18d): armed at power-on unless the brake is held when the controller starts (foc_act.h). The
-            // brake input is read every millisecond from the first tick on (above); it is looked at in the passes
-            // 0.5 s ... 1.0 s after the start, when the pin and the lever's sensor have long settled, and the regulator
-            // is off until then. A session started with the lever held stays off; so does one that began with a reset
-            // other than a power-on (M19f: a watchdog or lockup reset does not re-arm it). The rule: foc_act.c.
-            static uint8_t start_passes = 0, start_brake = 0;
-            act_in.start = (uint8_t) foc_act_start_rule(&start_passes, &start_brake, ui8_brake_state, diag_reset_reason);
+        {   // reg image (M18d, M30): armed one second after a power-on reset (foc_act.h), the brake held or not (M30); off
+            // for a power-on that began with a reset other than a power-on (M19f: a watchdog or lockup reset does not
+            // re-arm it). The rule: foc_act.c.
+            static uint8_t start_passes = 0;
+            act_in.start = (uint8_t) foc_act_start_rule(&start_passes, diag_reset_reason);
         }
         act_in.trip_cut = foc_cut_trip;
 #else
@@ -1099,11 +1134,7 @@ void update_lead_angle(void)
     if (pll_velocity_used < hall_low_speed_threshold) {
 #if DIAG_BUILD
 #if DIAG_FOC_ACT
-        if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch
-#if FOC_REL_ON && !defined(FOC_REL_PROOF_NO_TRIM1)
-                || (foc_act.start == FOC_ACT_START_BRAKE)   // reg-rel (M22): a brake-held start as after a session latch
-#endif
-                ) {                             // (the regulator has the trim in mode 1, or
+        if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch) {                             // (the regulator has the trim in mode 1, or
                                                 // latched it there (M19a): no jump either)
 #else
         if (lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) {
@@ -1311,7 +1342,7 @@ void update_lead_angle(void)
                 && (foc_rel.r_q8_8 >= 0)            // reg-rel (M22): no growth while R holds the angle down
 #endif
 #if TQ_LIM_ON
-                && !tq_lim_holding(&tq_lim)         // M27: no growth while the torque law binds (its last pass)
+                && !tq_lim_holding(&tq_lim)         // M27 / M32: no growth while the torque law is at or over its level (its last pass: acting, step <= 0)
 #endif
 #if DIAG_FOC_REC
                 && (probe_rel.lead_qd >= 0)         // stand probe (2) of M19d: no growth while its offset is below 0
@@ -1645,10 +1676,17 @@ void update_duty_cycle(void){
             }
 #endif
 #if TQ_LIM_ON
-            // M29 item 6: the graded phase-estimate step, DRY - recorded, NOT USED (tq_lim.h); today's step is the one
-            // taken just below (the phase reason never enters R's floor)
-            (void) tq_grade_ms(&z_tq_grade, ui16_adc_motor_phase_current, ui16_adc_motor_phase_current_max,
-                               ui16_motor_speed_erps, ui16_ramp_down_step);
+            // M31 item 2: the graded phase-estimate step, ACTING (tq_lim.h; M29 item 6 recorded it only): today's step +
+            // gain x (estimate steps over), at most 540, at 50 erps and above; gain 0 (power-on) returns today's step
+            // unchanged. After R's floor, which never caps it: the estimate over its limit is FOC_REC_CUT_OTHER, and that
+            // keeps the floor out of this ms (above) - as for the phase reason before
+            // M31b (review n1): not at or above the base speed - R's zone edge by R's own test (min(hall, filtered speed) >=
+            // 250 erps; the filtered speed >= 250 is i32_pll_velocity_filt_q8_8X1024 >= 250 x 67 exactly) or R's zone /
+            // active flags (its hysteresis: a release under way stays in down to 150 erps); the speed test holds when R is
+            // off. Tested inside tq_grade_ms, after its early return (12 B less than here)
+            ui16_ramp_down_step = (uint16_t) tq_grade_ms(&z_tq_grade, ui16_adc_motor_phase_current, ui16_adc_motor_phase_current_max,
+                                                         ui16_motor_speed_erps, ui16_ramp_down_step,
+                                                         i32_pll_velocity_filt_q8_8X1024, foc_rel.flags);
 #endif
             if (ui16_g_duty_cycle > ui16_ramp_down_step) {
                     ui16_g_duty_cycle  -= ui16_ramp_down_step;
@@ -1671,7 +1709,7 @@ void update_duty_cycle(void){
             }
             // M29: the start value - 30 as today; mode 3 while the lever commands: start3 (0 at power-on); mode 2: start2;
             // in the riding modes 1 ... 5 only (tq_lim_start)
-            uint32_t start = tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok()) << 8;
+            uint32_t start = tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok() && !z_tq_grade.tq_latch) << 8;
             if (up) {                       // step 0: no ramp-up (and no start value)
             uint32_t temp_duty = ui16_g_duty_cycle + up;
             if (temp_duty < start) {

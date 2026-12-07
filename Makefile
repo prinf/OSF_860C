@@ -56,7 +56,10 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 # variant is also in the name of the hex / elf / map and in a string inside the image
 # (tools/diag/ident.py prints it from a hex or elf).
 #   make build CONFIG=Release VARIANT=reg-hold / VARIANT=reg-edge   (M18e: two reg images, see diag.h; until build 165: VARIANT=reg)
-#   make build CONFIG=Release VARIANT=reg-rel    (M22: reg-hold plus the release regime R, foc_rel.h)
+#   make build CONFIG=Release VARIANT=reg-rel-limit-off / VARIANT=reg-rel-limit-on   (M22: reg-hold plus the release regime R,
+#                                              foc_rel.h; M30 (T3): the torque law's power-on state - mode 0 in limit-off,
+#                                              mode 2 (path 2, level 900) in limit-on; both may be ridden. M31: the names
+#                                              were reg-rel-stand / reg-rel-ride, read as "not for the road". Until M29: VARIANT=reg-rel)
 #                                              -> reg   (M18: as trim at power-on - corrected lead trim, mode 2 -
 #                                                        plus the Id regulator of foc_act.h in its ride variant, OFF
 #                                                        until its mode byte is written over the debug link)
@@ -65,6 +68,7 @@ DIAG_VARIANT_TRIM := 0
 DIAG_VARIANT_REG := 0
 DIAG_VARIANT_REG_EDGE := 0
 DIAG_VARIANT_REG_REL := 0
+DIAG_VARIANT_TQ_BOOT := 0
 ifeq ($(VARIANT),ride)
 DIAG_VARIANT_SWITCH := 0
 else ifeq ($(VARIANT),stand)
@@ -81,13 +85,19 @@ DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_EDGE := 1
-else ifeq ($(VARIANT),reg-rel)
+else ifeq ($(VARIANT),reg-rel-limit-off)
 DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
+else ifeq ($(VARIANT),reg-rel-limit-on)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_TQ_BOOT := 2
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge" or "reg-rel", not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off" or "reg-rel-limit-on" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # (\043 is the hash sign: written this way because make versions differ in how they read one here)
 DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
@@ -102,6 +112,10 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_REG_VARIANT $(DIAG_VARIANT_REG)' \
     '\043define DIAG_REG_EDGE $(DIAG_VARIANT_REG_EDGE)' \
     '\043define DIAG_REG_REL $(DIAG_VARIANT_REG_REL)' \
+    '\043ifdef DIAG_TQ_BOOT' \
+    '\043error "the torque law power-on state comes with VARIANT=reg-rel-limit-off or reg-rel-limit-on, not with DEFINES"' \
+    '\043endif' \
+    '\043define DIAG_TQ_BOOT $(DIAG_VARIANT_TQ_BOOT)' \
     '\043define DIAG_VARIANT_NAME "$(VARIANT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \

@@ -75,11 +75,16 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " wheel_speed=sensor"
 #endif
 #if FOC_REL_ON
-    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg; off after a brake-held start: trim mode 1)";
+    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
+#if DIAG_TQ_BOOT
+    " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)";
+#else
+    " torque_law=mode-0-at-power-on";
+#endif
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
-    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; SPEED-EDGE 4.7erps/V, no hold; T1; latch->trim mode 1)";
+    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; SPEED-EDGE 4.7erps/V, no hold; T1; latch->trim mode 1)";
 #elif DIAG_REG_VARIANT
-    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT A POWER-ON RESET unless the brake is held then; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)";
+    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)";
 #elif DIAG_TRIM_MODE_DEFAULT
     " lead_trim=CORRECTED(mode 2)";
 #else

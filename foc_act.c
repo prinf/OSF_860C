@@ -132,15 +132,14 @@ uint32_t foc_act_hunt(foc_act_t *a, int32_t delta, uint32_t tracking, uint32_t g
 }
 
 #if FOC_ACT_RIDE
-uint32_t foc_act_start_rule(uint8_t *passes, uint8_t *brake_passes, uint32_t brake, uint32_t reset_reason)
+uint32_t foc_act_start_rule(uint8_t *passes, uint32_t reset_reason)
 {
     if (*passes < FOC_ACT_START_PASSES) {
         *passes = (uint8_t) (*passes + 1u);
-        if ((*passes > FOC_ACT_START_FROM) && brake) *brake_passes = (uint8_t) (*brake_passes + 1u);
+        if (*passes < FOC_ACT_START_PASSES) return FOC_ACT_START_NONE;
     }
-    if (*passes < FOC_ACT_START_PASSES) return FOC_ACT_START_NONE;
     if ((reset_reason & FOC_ACT_START_RSTSTAT_MASK) != FOC_ACT_START_POR) return FOC_ACT_START_RESTART;   // (also 0: not read yet)
-    return (*brake_passes >= FOC_ACT_START_BRAKE_MIN) ? FOC_ACT_START_BRAKE : FOC_ACT_START_ARMED;
+    return FOC_ACT_START_ARMED;                 // M30: the brake held at the start no longer switches it off
 }
 #endif
 
@@ -171,14 +170,13 @@ void foc_act_step(foc_act_t *a, const foc_act_in_t *in)
     // ---- the settings: each read once, limited, the limited value written back
     uint32_t mode_raw = set8(&a->mode);
 #if FOC_ACT_RIDE
-    // how this power-on begins (foc_act.h): the mode is 0 until the caller has decided, then 2 unless the brake was
-    // held; from then on the byte is the hub's, and a write of it is noted
+    // how this power-on begins (foc_act.h): the mode is 0 until the caller has decided, then 2 at a power-on reset
+    // (M30: whether or not the brake is held); from then on the byte is the hub's, and a write of it is noted
     uint32_t start = a->start;
     if (start == FOC_ACT_START_NONE) {
         mode_raw = FOC_ACT_MODE_OFF;
         if (in->start == FOC_ACT_START_ARMED) { start = FOC_ACT_START_ARMED; mode_raw = FOC_ACT_MODE_ACT; }
         else if (in->start == FOC_ACT_START_RESTART) { start = FOC_ACT_START_RESTART; }
-        else if (in->start) { start = FOC_ACT_START_BRAKE; }
         a->mode = (uint8_t) mode_raw;
     } else if (mode_raw != a->mode_seen) {
         start = FOC_ACT_START_HUB;

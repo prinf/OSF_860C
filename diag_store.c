@@ -355,6 +355,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             // without trips and without R keeps it - then at every save, as R
             rel_passes |= tq_lim.in_force;
             rel_passes |= z_tq_grade.ms_over;           // M29 item 6: and when the graded ramp-down's record counted
+            rel_passes |= z_tq_grade.tq_latch;          // M30 (review m30a m10): and when the torque law latched off
 #endif
             if ((rel_passes == 0u) && ((count == 0u) || (count == sv->trip_done))) return diag_save_next(sv);
 #else
