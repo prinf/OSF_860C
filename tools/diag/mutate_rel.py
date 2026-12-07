@@ -240,11 +240,11 @@ M = [
     ('M28: mode 3 read as off', 'tq_lim.h',
      [('#define TQ_LIM_MODE_TOP         3u', '#define TQ_LIM_MODE_TOP         2u')]),
     ('M28: mode 3 in force without the lever in command', 'tq_lim.h',
-     [('            in_force = 0;                               // pedal assist', '            (void) 0;                               // pedal assist')]),
+     [('            if (!ped) in_force = 0;                     // the virtual throttle', '            (void) 0;                     // the virtual throttle')]),
     ('M28: mode 3 does not act (dry)', 'tq_lim.h',
      [('if (in_force && (mode >= TQ_LIM_MODE_ACT)) f |= TQ_LIM_F_ACT;', 'if (in_force && (mode == TQ_LIM_MODE_ACT)) f |= TQ_LIM_F_ACT;')]),
     ('M28: the level not scaled', 'tq_lim.h',
-     [('        level = (level * dem) >> 8;\n', '')]),
+     [('        uint32_t lev = in->thr_cmd ? ((level * dem) >> 8) : 0u;', '        uint32_t lev = in->thr_cmd ? level : 0u;')]),
     ('M28: the rise not limited', 'tq_lim.h',
      [('            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;', '            else if (in_force) dem = y;')]),
     ('M28: the fall limited too', 'tq_lim.h',
@@ -278,15 +278,15 @@ M = [
      [('((v > TQ_LIM_THR_RISE_MAX) ? TQ_LIM_THR_RISE_MAX : v)', 'v')]),
     # ---- M29 item 2 (review M1 / M2 of M28): the start value from the mode byte, the lever's bit and mode 2's setting
     ('M29 start: mode 3 jumps to 30 again', 'tq_lim.h',
-     [('return (thr_cmd & 1u) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;', 'return TQ_LIM_START_TODAY;')]),
+     [('return ((thr_cmd & 1u) || ped) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;', 'return TQ_LIM_START_TODAY;')]),
     ('M29 start: mode 3 without the lever also none', 'tq_lim.h',
-     [('return (thr_cmd & 1u) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;', 'return (start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX;')]),
+     [('return ((thr_cmd & 1u) || ped) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;', 'return (start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX;')]),
     ('M29 start: bit 1 (the working copy) read as the command', 'tq_lim.h',
-     [('return (thr_cmd & 1u) ? ((start3', 'return (thr_cmd & 3u) ? ((start3')]),
+     [('return ((thr_cmd & 1u) || ped) ? ((start3', 'return ((thr_cmd & 3u) || ped) ? ((start3')]),
     ('M29 start: the raw mode byte (5 = 3 + 2 ... read as mode 3 via & 3)', 'tq_lim.h',
      [('    uint32_t m = tq_lim_mode(s);\n    if (!mode_ok)', '    uint32_t m = s->mode & 3u;\n    if (!mode_ok)')]),
     ('M29 start: the lowered value from the last pass\'s ACT (257\'s form)', 'tq_lim.h',
-     [('return (thr_cmd & 1u) ? ((start3', 'return ((thr_cmd & 1u) && (s->flags & TQ_LIM_F_ACT)) ? ((start3')]),
+     [('return ((thr_cmd & 1u) || ped) ? ((start3', 'return (((thr_cmd & 1u) || ped) && (s->flags & TQ_LIM_F_ACT)) ? ((start3')]),
     ('M29 start: mode 2\'s setting not bounded', 'tq_lim.h',
      [('return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;', 'return s->start2;')]),
     ('M29 start: mode 2\'s setting ignored', 'tq_lim.h',
@@ -466,7 +466,7 @@ M = [
     ('M30 latch (m30a M1): the stall E04 a trigger again', 'systick.c',
      [('tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);', 'tq_lim.trips_bind != bind_trips || z_tq_stall.why, tq_lim.trips_bind | (z_tq_stall.why << 1));')]),
     ('M30 latch (m30a m9): the start-value rule sees a refused mode write', 'systick.c',
-     [('tq_lim_mode_ok() && !z_tq_grade.tq_latch) << 8;', 'tq_lim_mode_ok()) << 8;')]),
+     [('tq_lim_mode_ok() && !z_tq_grade.tq_latch, tq_ped_dem != 0u) << 8;', 'tq_lim_mode_ok(), tq_ped_dem != 0u) << 8;')]),
     ('M30 latch (m30a m10): no page for the latch alone', 'diag_store.c',
      [('            rel_passes |= z_tq_grade.tq_latch;', '')]),
     ('M30 boot (m30a m8): limit-on acts after any reset', 'systick.c',
@@ -542,6 +542,56 @@ M = [
      [('    if (x >= 255u) x -= 255u;', '')]),
     ('gen: 0 on a wrap (no + 1)', 'diag.c',
      [('    uint32_t x = diag_sv.gen[(uint8_t) diag_sv.cur_place] - 1u;', '    uint32_t x = diag_sv.gen[(uint8_t) diag_sv.cur_place] - 0u;')]),
+    # ---- M34 commit 1: the pedals' demand in the law's level (tq_lim.h, systick.c, ebike_app.c)
+    ('M34: no cap', 'tq_lim.h',
+     [('        if (level > cap) level = cap;\n    }', '    }')]),
+    ('M34: the cap flat at 500', 'tq_lim.h',
+     [('#define TQ_LIM_CAP_SLOPE        7u', '#define TQ_LIM_CAP_SLOPE        0u')]),
+    ('M34: the cap from 900', 'tq_lim.h',
+     [('#define TQ_LIM_CAP_BASE         500u', '#define TQ_LIM_CAP_BASE         900u')]),
+    ('M34: the cap on the hall speed alone', 'tq_lim.h',
+     [('uint32_t cap = TQ_LIM_CAP_BASE + TQ_LIM_CAP_SLOPE * erps;', 'uint32_t cap = TQ_LIM_CAP_BASE + TQ_LIM_CAP_SLOPE * in->erps;')]),
+    ('M34: the pedals only (the lever ignored)', 'tq_lim.h',
+     [('        level = (ped > lev) ? ped : lev;', '        level = ped;')]),
+    ('M34: the lever only (the pedals ignored)', 'tq_lim.h',
+     [('        level = (ped > lev) ? ped : lev;', '        level = lev;')]),
+    ('M34: the smaller of the two', 'tq_lim.h',
+     [('        level = (ped > lev) ? ped : lev;', '        level = (ped < lev) ? ped : lev;')]),
+    ('M34: the pedals not bounded by the level setting', 'tq_lim.h',
+     [('        if (ped > level) ped = level;', '')]),
+    ('M34: the pedals do not put the law in force', 'tq_lim.h',
+     [('            if (!ped) in_force = 0;', '            in_force = 0;')]),
+    ('M34: in force without any command', 'tq_lim.h',
+     [('            if (!ped) in_force = 0;', '')]),
+    ('M34: mode 1 records against the fixed level', 'tq_lim.h',
+     [('    if ((mode == TQ_LIM_MODE_ACT_SCALED) || (mode == TQ_LIM_MODE_DRY)) {', '    if (mode == TQ_LIM_MODE_ACT_SCALED) {')]),
+    ('M34: mode 2 on the pedals too', 'tq_lim.h',
+     [('    if ((mode == TQ_LIM_MODE_ACT_SCALED) || (mode == TQ_LIM_MODE_DRY)) {', '    if (mode != TQ_LIM_MODE_OFF) {')]),
+    ('M34: the start value without the pedals', 'tq_lim.h',
+     [('return ((thr_cmd & 1u) || ped) ?', 'return ((thr_cmd & 1u)) ?')]),
+    ('M34: the start value for the pedals in mode 2', 'tq_lim.h',
+     [('    if (m == TQ_LIM_MODE_ACT) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;',
+       '    if (m == TQ_LIM_MODE_ACT) return ped ? 0u : (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;')]),
+    ('M34: the pass does not hand the demand over', 'systick.c',
+     [('    in.ped_dem = tq_ped_dem;                    // M34', '    in.ped_dem = 0;                    // M34')]),
+    ('M34: the start rule without the demand', 'systick.c',
+     [('!z_tq_grade.tq_latch, tq_ped_dem != 0u) << 8;', '!z_tq_grade.tq_latch, 0u) << 8;')]),
+    ('M34: the constant 5 % low', 'tq_lim.h',
+     [('#define TQ_LIM_PED_K            330u', '#define TQ_LIM_PED_K            314u')]),
+    ('M34: no clamp at 900', 'ebike_app.c',
+     [('		if (ui32_ped_dem > TQ_LIM_LEVEL_MAX) ui32_ped_dem = TQ_LIM_LEVEL_MAX;', '')]),
+    ('M34: the demand outside the cadence gate', 'ebike_app.c',
+     [('	uint32_t ui32_ped_dem = 0;          // M34: 0 unless the cadence gate below lets the pedals assist',
+       '	uint32_t ui32_ped_dem = ((uint32_t) ui8_riding_mode_parameter * ui16_adc_pedal_torque_delta * TQ_LIM_PED_K) >> 11;')]),
+    ('M34: the demand not written', 'ebike_app.c',
+     [('	tq_ped_dem = (uint16_t) ui32_ped_dem;   // M34: one store a cycle (the 200 Hz pass reads it)', '	(void) ui32_ped_dem;')]),
+    ('M34: the demand kept outside Power mode', 'ebike_app.c',
+     [('		if (ui8_riding_mode != POWER_ASSIST_MODE) tq_ped_dem = 0;     // M34: only Power mode\'s pedals ask the law', '')]),
+    ('M34: the demand kept in the testing mode', 'ebike_app.c',
+     [('		tq_ped_dem = 0;                 // M34\n', '')]),
+    ('M34: the battery target touched', 'ebike_app.c',
+     [('		if (ui32_ped_dem > TQ_LIM_LEVEL_MAX) ui32_ped_dem = TQ_LIM_LEVEL_MAX;',
+       '		if (ui32_ped_dem > TQ_LIM_LEVEL_MAX) ui32_ped_dem = TQ_LIM_LEVEL_MAX;\n		ui8_pedal_cadence_RPM += (ui8_pedal_cadence_RPM < 80u);')]),
 ]
 
 class Done:
@@ -582,13 +632,14 @@ def run(cmd, cwd, limit=TEST_LIMIT_S):
 
 COPY_IGNORE = shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test',
                                      'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__',
-                                     'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b')
+                                     'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b', 'ped_test')
 # the unmutated copy: the reference traces (M27 systick.c without the law, M32 build 305's sources), then every suite once
-BASELINE = ('make -s GITREPO=' + REPO + ' glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 >/dev/null 2>&1'
+BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 >/dev/null 2>&1'
             ' && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test'
             ' && ./glue_rel_test glue_rel_off.trace glue_rel_305.trace && ./store_test_reg >/dev/null && ./glue_rel_boot2 >/dev/null'
             ' && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1'
             ' && make -s capret_test store_m33_diff capret_wiring >/dev/null 2>&1 && ./capret_test >/dev/null'      # M33
+            ' && make -s ped_test >/dev/null 2>&1 && ./ped_test >/dev/null'                                       # M34
             ' && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
 
 def apply(src, f, edits):
@@ -622,11 +673,12 @@ def verdict(src, name, f, edits):
         t9 = run('make -s capret_test && ./capret_test', d, BUILD_LIMIT_S)
         t10 = run('make -s store_m33_diff', d, BUILD_LIMIT_S)
         t11 = run('make -s capret_wiring', d)
+        t12 = run('make -s ped_test && ./ped_test', d, BUILD_LIMIT_S)      # M34 (its ref from the baseline's git read)
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
                       ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('lube_rx8', t8), ('capret_test', t9),
-                      ('store_m33_diff', t10), ('capret_wiring', t11)) if t.returncode != 0]
+                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)

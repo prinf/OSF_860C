@@ -265,10 +265,12 @@
 //   and P0's live bits as before; ISR1's hook kept (sample count 1). EVERY RAM ADDRESS MOVED (.bss 8.7 KB smaller)
 //   329 / 333 (gen commit): 321 / 325 with byte 3 of the type-5 reply = the latest ride record's save number, one byte
 //   cycling 1 ... 255 ((n - 1) mod 255 + 1), 0 = none written in this power-on (was the constant 0)
+//   337 / 341 (M34 commit 1): 329 / 333 with the pedals' demand (Power mode) in the torque law's level, modes 1 / 3,
+//   capped at 500 + 7 x erps (also the lever's in mode 3); not the delivered image (that is commit 2's)
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_TQ_BOOT
-#define DIAG_BUILD_ID           333
+#define DIAG_BUILD_ID           341
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           329
+#define DIAG_BUILD_ID           337
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
 #define DIAG_BUILD_ID           293
 #elif DIAG_REG_VARIANT

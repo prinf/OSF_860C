@@ -34,6 +34,13 @@
 diag_peak_t diag_peak;
 uint16_t diag_reset_reason;
 #include "systick.c"
+// M34: the start rule's fifth argument (the pedals) - absent in build 305's tq_lim.h (glue_rel_305)
+#ifdef GLUE_TRACE_305
+#define GLUE_TQ_START(s, c, st3, ok)    tq_lim_start(s, c, st3, ok)
+static uint16_t tq_ped_dem;             // (read by nothing in 305's sources)
+#else
+#define GLUE_TQ_START(s, c, st3, ok)    tq_lim_start(s, c, st3, ok, tq_ped_dem != 0u)
+#endif
 #undef foc_act_step
 void foc_act_step_ride(foc_act_t *a, const foc_act_in_t *in);
 static foc_act_in_t last_in;
@@ -333,6 +340,9 @@ static void tq_on(void)
     tq_lim.path = TQ_LIM_PATH_RAMP; tq_lim.ff_k = TQ_LIM_FF_K_DEFAULT; tq_lim.ff_max = TQ_LIM_FF_MAX_DEFAULT;
     tq_lim.thr_half = TQ_LIM_THR_HALF_DEFAULT; tq_lim.thr_rise = TQ_LIM_THR_RISE_DEFAULT; tq_lim.start2 = TQ_LIM_START_TODAY;
     tq_lim_thr_cmd = 0; ui16_adc_throttle = 168; ui8_throttle_min = 46; ui8_throttle_max = 184;
+#ifndef GLUE_TRACE_305
+    tq_ped_dem = 900;       // M34: the pedals command at full, so mode 1 records at the level setting as it did before M34
+#endif
     tq_world();
 }
 // one pass of the glue: the fresh note and the PLL's filtered speed as update_lead_angle leaves them
@@ -374,6 +384,7 @@ static void l_tq_wiring(void)
           "T1: all inputs on: flags %02x, q %d, step %d, q_max at %u erps", tq_lim.flags, tq_lim.q, tq_lim.step, tq_lim.q_max_erps);
     // M28: the lever's inputs - bit 0 of tq_lim_thr_cmd (bit 1 is ebike_app.c's working copy), the reading, min and max
     tq_on(); tq_lim.mode = TQ_LIM_MODE_ACT_SCALED; ui16_adc_throttle = 736;
+    tq_ped_dem = 0;                                 // M34: the lever alone (no pedal demand)
     tq_lim_thr_cmd = 2u; tq_pass(1, 120);
     CHECK(!(tq_lim.flags & TQ_LIM_F_IN_FORCE) && tq_lim.thr_on == 0u, "T1: the working bit alone puts the lever in command");
     // M31 item 3 (M4): out of command the demand is q's share of the level (x 256, at most 256; q raw = counts x 8):
@@ -486,7 +497,7 @@ static void l_tq_latch(void)
             tq_lim.mode = (uint8_t) (1 + (k % 3));
             // the start-value rule in the ms before the next pass (review m30a m9): today's 30, not start2 / start3
             tq_lim.start2 = 0; z_tq_start3 = 0;
-            if (tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok() && !z_tq_grade.tq_latch) != TQ_LIM_START_TODAY) refused = 0;
+            if (GLUE_TQ_START(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok() && !z_tq_grade.tq_latch) != TQ_LIM_START_TODAY) refused = 0;
             tq_pass(1, 120);
             if (tq_lim.mode != TQ_LIM_MODE_OFF || (tq_lim.flags & (TQ_LIM_F_IN_FORCE | TQ_LIM_F_ACT)) || tq_lim.step != TQ_LIM_NO_LIMIT
                     || tq_lim.in_force != in_force || tq_lim.seq != seq || z_tq_grade.tq_latch != TQ_LIM_LATCH_TRIP) refused = 0;
@@ -679,6 +690,11 @@ static void tq_ride(int k)
             ph = (uint16_t) ((((r >> 6) & 3u) == 0u) ? 188u + ((r >> 9) % 120u) : 100u);
 #if TQ_LIM_ON
             tq_lim_thr_cmd = (uint8_t) ((((r >> 14) & 7u) != 0u) ? 1u : 0u) | (uint8_t) (((r >> 17) & 1u) << 1);
+#ifndef GLUE_TRACE_305
+            // M34: the pedals' demand, 0 in a quarter of the steps (every ride: modes 0 and 2 must ignore it; mode 1 records
+            // against it, mode 3 acts on it)
+            tq_ped_dem = (uint16_t) ((((r >> 21) & 3u) != 0u) ? (r >> 5) % 700u : 0u);
+#endif
 #endif
         }
         foc_rel.flags |= notes;
@@ -699,7 +715,7 @@ static void tq_ride(int k)
     if (k >= 2 && k <= 4) CHECK(tq_lim.acted > 50u, "T4: mode %d did not act (%u ms)", (k == 4) ? 3 : 2, tq_lim.acted);
     if (k == 4) CHECK(tq_lim.thr_on > 500u && tq_lim.ff_passes > 5u, "T4: mode 3: the lever in command %u passes, ff %u",
                       tq_lim.thr_on, tq_lim.ff_passes);
-    if (k != 4) CHECK(tq_lim.thr_on == 0u && tq_lim.thr_dem == 0u, "T4: mode %d counted the lever", k);
+    if (k != 4 && k != 1) CHECK(tq_lim.thr_on == 0u && tq_lim.thr_dem == 0u, "T4: mode %d counted the lever", k);   // (M34: mode 1 as 3)
     if (k == 2) CHECK(tq_lim.ff_passes == 0u, "T4: path 1 fed forward (%u passes)", tq_lim.ff_passes);
     if (k == 3) CHECK(tq_lim.ff_passes > 5u, "T4: path 2 never fed forward (%u passes)", tq_lim.ff_passes);
     tq_ride_acted[k] = tq_lim.acted; tq_ride_ff[k] = tq_lim.ff_passes;
@@ -987,6 +1003,7 @@ static t10_out_t t10_run(uint32_t pattern, int32_t delta, uint32_t old)
 {
     t10_out_t o = { 1 << 30, -(1 << 30), 1 << 30, -(1 << 30), 0.0 };
     tq_on(); tq_lim.mode = TQ_LIM_MODE_ACT_SCALED; tq_lim.path = TQ_LIM_PATH_RAMP;
+    tq_ped_dem = 0;                                 // M34: the lever alone
     ui16_adc_throttle = 736;                                    // the lever at full (y 256: its limit the level, 900)
     ui8_motor_enabled = 1; g_riding_mode = 1; ui8_test_mode_flag = 0; foc_rel.flags = 0;
     ui16_motor_speed_erps = 150; t_ramp_up_delay = 0;
@@ -1232,6 +1249,7 @@ static void l_tq_ff_out(void)
     for (int k = 0; k < 6; k++) {
         for (int left = 0; left < 2; left++) {
             tq_on(); tq_lim.mode = (uint8_t) ((k == 3) ? TQ_LIM_MODE_ACT_SCALED : TQ_LIM_MODE_ACT); tq_lim.path = TQ_LIM_PATH_FF;
+            tq_ped_dem = 0;                         // M34: the lever alone
             tq_lim_thr_cmd = 1u; ui16_adc_throttle = 736; tq_lim.thr_dem = 256;
             lead_trim_obs.iq_corr = 7600;                       // q 950: over the level, binds
             tq_pass(1, 150); tq_pass(1, 148);                   // a fall of 2: 440 handed over
@@ -1474,6 +1492,7 @@ int main(int argc, char **argv)
             }
             if (k <= 1 || k == 5) CHECK(nrule[k] == 0 && ndiff[k] == 0, "M32: ride %d (mode 0 / 1) differs from 305 in %d ms (rules differ in %d)",
                                          k, ndiff[k], nrule[k]);
+            else if (k == 4) CHECK(ndiff[k] > 0, "M34: mode 3 with the pedals' demand identical to 305 - the ride does not test M34");
             else {
                 CHECK(nrule[k] > 0, "M32: ride %d never reaches a ms in which the two rules differ: the ride does not test M32", k);
                 CHECK(first_diff[k] < 0 || (first_rule[k] >= 0 && first_diff[k] >= first_rule[k]),
@@ -1483,7 +1502,7 @@ int main(int argc, char **argv)
         if (got) printf("glue_rel_test: M32 against build 305's sources (30bff86), the %d ms rides ms by ms: mode 0, mode 1, mode 0 at"
                " gain 16 identical (%d / %d / %d differing ms); mode 2 path 1 / path 2 / mode 3: identical up to the first ms in which"
                " the holding rules differ (acting, binding, step > 0: first at ms %d / %d / %d, in %d / %d / %d ms; first differing ms"
-               " %d / %d / %d, %d / %d / %d in all)\n", TQ_TRACE_MS, ndiff[0], ndiff[1], ndiff[5], first_rule[2], first_rule[3], first_rule[4],
+               " %d / %d / %d, %d / %d / %d in all; M34: mode 3 now also on the pedals - its first differing ms is M34's, not M32's)\n", TQ_TRACE_MS, ndiff[0], ndiff[1], ndiff[5], first_rule[2], first_rule[3], first_rule[4],
                nrule[2], nrule[3], nrule[4], first_diff[2], first_diff[3], first_diff[4], ndiff[2], ndiff[3], ndiff[4]);
     }
     in_child(l_tq_duty);

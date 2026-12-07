@@ -171,6 +171,26 @@ capret_wiring:
 	  && echo 'capret_wiring: reg-rel re-arms the hook in every main-loop pass; its Save passes no capture header / buffer' \
 	  || (echo 'ERROR: diag.c: the re-arm in diag_task or the Save call of reg-rel is not as reviewed (M33)'; exit 1)
 .PHONY: capret_wiring
+# M34: ebike_app.c's Power mode, the working tree's against the commit before M34 (2923f95, from git; skipped loudly
+# without history), both on the host (ped_tu.c); and its wiring in ebike_control_motor, checked by the text
+PED_REF := 2923f95
+ped_ref.inc: Makefile
+	if git -C $(GITREPO) cat-file -e $(PED_REF):ebike_app.c 2>/dev/null; then \
+	  git -C $(GITREPO) show $(PED_REF):ebike_app.c | awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' > $@; \
+	else echo "NOTE: no git history with $(PED_REF): ped_test compares the working tree with itself"; \
+	  awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c | grep -v 'tq_ped_dem\|ui32_ped_dem' > $@; fi
+	@grep -q 'ui32_power_assist_x100' $@ || (echo "ERROR: Power mode not found in $(PED_REF)"; rm -f $@; exit 1)
+ped_new.inc: $(REPO)/ebike_app.c Makefile
+	awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
+	@grep -q 'tq_ped_dem = (uint16_t) ui32_ped_dem;' $@ || (echo "ERROR: Power mode's demand not found in ebike_app.c"; rm -f $@; exit 1)
+ped_ref.o: ped_tu.c ped_world.h ped_ref.inc
+	$(CC) $(CFLAGS) -w -DTAG=ref -DPED_SRC='"ped_ref.inc"' -c -o $@ ped_tu.c
+ped_new.o: ped_tu.c ped_world.h ped_new.inc
+	$(CC) $(CFLAGS) -w -DTAG=new -DPED_SRC='"ped_new.inc"' -c -o $@ ped_tu.c
+ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
+	$(CC) $(CFLAGS) -o $@ ped_test.c ped_ref.o ped_new.o
+	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /case CHAIN_LUBE_MODE:/{c=1} f && c && /if \(ui8_riding_mode != POWER_ASSIST_MODE\) tq_ped_dem = 0;/{a=1} f && /DEFAULT_RAMP_DOWN_INVERSE_TESTING;/{t=1} f && t && /^\t\ttq_ped_dem = 0;/{b=1} f && /^}/{exit} END{exit !(a && b)}' $(REPO)/ebike_app.c \
+	  || (echo "ERROR: ebike_control_motor does not clear the pedals' demand outside Power mode / in the testing mode (M34)"; rm -f $@; exit 1)
 
 # M22: every mutation of the release regime and its hooks killed by rel_test / glue_rel_test (on a copy of the sources)
 mutate_rel:
@@ -486,8 +506,9 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot0
+test: $(REPO)/diag_variant.h ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot0
 	./capret_test
+	./ped_test
 	./rel_test
 	./tq_test
 	./glue_rel_off glue_rel_off.trace
@@ -669,7 +690,7 @@ test: $(REPO)/diag_variant.h capret_test store_m33_diff capret_wiring lube_rx8 r
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ref305 rel_m33_a rel_m33_b; rm -f capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf rel ref305 rel_m33_a rel_m33_b; rm -f ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs

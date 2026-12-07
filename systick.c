@@ -680,6 +680,8 @@ static uint8_t tq_lim_fresh;                // the pass's fresh flag (lead_trim_
 static uint8_t tq_lim_spd_prev;             // M27: the filtered speed of the last pass, clamped to 255 (the record's fall)
 uint8_t tq_lim_thr_cmd;                     // M28: bit 0: the ADC lever set the battery target in the last cycle (written
                                             // by ebike_app.c only; bit 1 its working copy)
+uint16_t tq_ped_dem;                        // M34: the pedals' demand, counts (tq_lim.h): ebike_app.c's Power mode writes it
+                                            // once per 25 ms cycle, 0 in every other mode; read by the pass and the start
 // one pass, out of line: update_lead_angle gains only the note above and this call, both without changing its registers
 // much (no local kept alive to the end of the function). The filtered speed is R's (rin.erps_f): the same global, the
 // same division
@@ -705,6 +707,7 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     in.thr_raw = ui16_adc_throttle;
     in.thr_lo = ui8_throttle_min;
     in.thr_hi = ui8_throttle_max;
+    in.ped_dem = tq_ped_dem;                    // M34
     tq_lim_spd_prev = (uint8_t) ((erps_f > 255u) ? 255u : erps_f);
     // M30 (T3): the latch (tq_lim.h) - once set, mode 0 for the power-on whatever the link writes
     if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_OFF;
@@ -1709,7 +1712,7 @@ void update_duty_cycle(void){
             }
             // M29: the start value - 30 as today; mode 3 while the lever commands: start3 (0 at power-on); mode 2: start2;
             // in the riding modes 1 ... 5 only (tq_lim_start)
-            uint32_t start = tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok() && !z_tq_grade.tq_latch) << 8;
+            uint32_t start = tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok() && !z_tq_grade.tq_latch, tq_ped_dem != 0u) << 8;
             if (up) {                       // step 0: no ramp-up (and no start value)
             uint32_t temp_duty = ui16_g_duty_cycle + up;
             if (temp_duty < start) {

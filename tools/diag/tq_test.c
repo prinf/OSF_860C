@@ -43,6 +43,7 @@ static tq_lim_in_t base_in(void)
     in.id = -800; in.iq = 8000; in.erps = 100; in.erps_f = 100; in.up_step = 486; in.fresh = 1; in.enabled = 1; in.brake = 0;
     in.duty_top = 1; in.mode_ok = 1; in.rel_flags = 0; in.trips = 0;
     in.thr_cmd = 0; in.thr_raw = 168; in.thr_lo = 46; in.thr_hi = 184;     // M28: the stand's lever at rest, its settings
+    in.ped_dem = 900;       // M34: the pedals command at full, so modes 1 / 3 work at the level setting as mode 1 did before
     return in;
 }
 static int32_t step_ref(int32_t level, int32_t q, int32_t gain)
@@ -95,6 +96,18 @@ static uint32_t dem_ref(const tq_lim_t *before, const tq_lim_in_t *in, uint32_t 
     if (!force) return d;                   // M29 (review m3): out of force the demand is held, it does not rise
     return (y - d > r) ? d + r : y;
 }
+// M34: the level in modes 1 / 3 - the pedals (bounded by the level setting) or the lever's scaled level (in command),
+// the larger, at most 500 + 7 x the smaller of the two speeds; written out with its own arithmetic
+static uint32_t lvl_ref(const tq_lim_t *before, const tq_lim_in_t *in, uint32_t dem)
+{
+    uint32_t L = tq_lim_level(before);
+    uint32_t ped = in->ped_dem < L ? in->ped_dem : L;
+    uint32_t lever = in->thr_cmd ? (uint32_t) ((uint64_t) L * dem / 256u) : 0u;
+    uint32_t v = ped > lever ? ped : lever;
+    uint64_t e = in->erps < in->erps_f ? in->erps : in->erps_f;
+    uint64_t cap = 500u + 7u * e;
+    return (v > cap) ? (uint32_t) cap : v;
+}
 typedef char tq_layout_check[((offsetof(tq_lim_t, acted) == 48u) && (offsetof(tq_lim_t, ff_taken) == 52u)
     && (offsetof(tq_lim_t, ff_passes) == 56u) && (offsetof(tq_lim_t, fall_max) == 58u) && (offsetof(tq_lim_t, path) == 59u)
     && (offsetof(tq_lim_t, ff_k) == 60u) && (offsetof(tq_lim_t, ff_max) == 61u) && (offsetof(tq_lim_t, ff_due) == 62u)
@@ -124,34 +137,36 @@ int main(void)
     // ---- 1. the settings, poked: every mode byte; level and gain over their whole range, applied at the read
     for (uint32_t m = 0; m < 256u; m++) {
         fresh_law(&s, (uint8_t) m);
-        in = base_in();
+        in = base_in(); in.ped_dem = 0;                             // M34: neither the lever nor the pedals
         int32_t st = tq_lim_step(&s, &in);
-        int on = (m == TQ_LIM_MODE_DRY) || (m == TQ_LIM_MODE_ACT);      // (mode 3 with the lever not in command: not in force)
+        int on = (m == TQ_LIM_MODE_ACT);    // (M34: modes 1 and 3 with neither the lever nor the pedals commanding: not in force)
         CHECK(on == !!(s.flags & TQ_LIM_F_IN_FORCE), "mode byte %u: in force %d", m, !!(s.flags & TQ_LIM_F_IN_FORCE));
         CHECK((m == TQ_LIM_MODE_ACT) == !!(s.flags & TQ_LIM_F_ACT), "mode byte %u: ACT flag %d", m, !!(s.flags & TQ_LIM_F_ACT));
         CHECK(tq_lim_act_step(&s) == ((m == TQ_LIM_MODE_ACT) ? st : TQ_LIM_NO_LIMIT), "mode byte %u: the duty controller's step", m);
         {   // M31 item 3 (M4): mode 3 out of command writes the demand (q's share), nothing else of the record
             tq_lim_t c = s;
-            if (m == TQ_LIM_MODE_ACT_SCALED) {
-                CHECK(c.thr_dem == share_ref(c.q, &c) && c.thr_dem > 0u, "mode byte 3, lever out of command: demand %u (want %u)", c.thr_dem, share_ref(c.q, &c));
+            if (m == TQ_LIM_MODE_ACT_SCALED || m == TQ_LIM_MODE_DRY) {    // M34: mode 1 as mode 3
+                CHECK(c.thr_dem == share_ref(c.q, &c) && c.thr_dem > 0u, "mode byte %u, lever out of command: demand %u (want %u)", m, c.thr_dem, share_ref(c.q, &c));
                 c.thr_dem = 0;
             }
-            CHECK(on || (st == TQ_LIM_NO_LIMIT && record_zero(&c)), "mode byte %u read as off: step %d, record not 0", m, st);
+            // (modes 1 / 3 out of command compute q and count the pass's sequence; nothing else of the record)
+            if (m == TQ_LIM_MODE_ACT_SCALED || m == TQ_LIM_MODE_DRY) CHECK(st == TQ_LIM_NO_LIMIT && record_zero(&c), "mode byte %u, no command: step %d, record not 0", m, st);
+            else CHECK(on || (st == TQ_LIM_NO_LIMIT && record_zero(&c)), "mode byte %u read as off: step %d, record not 0", m, st);
         }
         CHECK(!!(s.flags & TQ_LIM_F_IGNORED) == (m > TQ_LIM_MODE_TOP), "mode byte %u: IGNORED flag", m);
         CHECK(s.mode == m, "mode byte %u written back as %u", m, s.mode);
         fresh_law(&s, (uint8_t) m);                                 // M28: the lever in command, at full
-        in = base_in(); in.thr_cmd = 1; in.thr_raw = 736;
+        in = base_in(); in.thr_cmd = 1; in.thr_raw = 736; in.ped_dem = 0;
         st = tq_lim_step(&s, &in);
         on = (m >= TQ_LIM_MODE_DRY) && (m <= TQ_LIM_MODE_ACT_SCALED);
         CHECK(on == !!(s.flags & TQ_LIM_F_IN_FORCE), "mode byte %u, lever in command: in force %d", m, !!(s.flags & TQ_LIM_F_IN_FORCE));
         CHECK(((m == TQ_LIM_MODE_ACT) || (m == TQ_LIM_MODE_ACT_SCALED)) == !!(s.flags & TQ_LIM_F_ACT), "mode byte %u, lever: ACT", m);
-        CHECK((m == TQ_LIM_MODE_ACT_SCALED) == (s.thr_on == 1u && s.thr_dem == TQ_LIM_THR_RISE_DEFAULT),
+        CHECK((m == TQ_LIM_MODE_ACT_SCALED || m == TQ_LIM_MODE_DRY) == (s.thr_on == 1u && s.thr_dem == TQ_LIM_THR_RISE_DEFAULT),
               "mode byte %u, lever: thr_on %u, thr_dem %u", m, s.thr_on, s.thr_dem);
         CHECK(on || (st == TQ_LIM_NO_LIMIT && record_zero(&s)), "mode byte %u read as off, lever: record not 0", m);
     }
-    printf("  settings: mode bytes 0 ... 255 - 1 (dry), 2 (acts) and 3 (acts with the level scaled by the lever, only while the\n"
-           "  lever commands: flag ACT, the duty controller's step) are on, every other byte reads as off (flag IGNORED above 3);\n"
+    printf("  settings: mode bytes 0 ... 255 - 1 (dry) and 3 (acts) on the lever's and the pedals' level, only while one of\n"
+           "  them commands (M34); 2 (acts at the level) always; every other byte reads as off (flag IGNORED above 3);\n"
            "  nothing written back\n");
     for (uint32_t v = 0; v < 256u; v++) {                           // M28: thr_half, thr_rise applied at the read
         fresh_law(&s, TQ_LIM_MODE_ACT_SCALED);
@@ -276,13 +291,15 @@ int main(void)
                 int32_t q = in.iq;
                 if (e < 50) { uint32_t a = isqrt_ref((uint32_t) (in.id * in.id) + (uint32_t) (in.iq * in.iq)); q = (a > 32767u) ? 32767 : (int32_t) a; }
                 n++;
-                if (s.q != q || st != step_ref(s.level, q, s.gain) || ((e < 50) != (root_calls == calls + 1))
+                int32_t lv = ((int32_t) s.level < 500 + 7 * e) ? (int32_t) s.level : 500 + 7 * e;     // M34: the cap
+                if (s.q != q || st != step_ref(lv, q, s.gain) || ((e < 50) != (root_calls == calls + 1))
                         || (!!(s.flags & TQ_LIM_F_AMP) != (e < 50))) bad++;
             }
         }
         CHECK(bad == 0, "quantity / step: %ld of %ld wrong", bad, n);
         printf("  quantity and step: %ld passes over 0 ... 119 erps, any Id / Iq, level, gain: q = Iq from 50 erps, the exact root\n"
-               "  of Id^2 + Iq^2 below (clamped to 32767, the root called only there); step = (level x 8 - q) x gain / 512 exactly\n", n);
+               "  of Id^2 + Iq^2 below (clamped to 32767, the root called only there); step = (level x 8 - q) x gain / 512 exactly,\n"
+               "  the level (M34: the pedals at full in mode 1) at most 500 + 7 x erps\n", n);
     }
 
     // ---- 5. not fresh: the last step kept, counted; q not changed; the first pass in force without a mean: no limit
@@ -361,8 +378,9 @@ int main(void)
             in.fresh = rnd() & 1u; in.enabled = rnd() & 1u; in.brake = rnd() & 1u; in.duty_top = rnd() & 1u; in.mode_ok = rnd() & 1u;
             in.rel_flags = (uint8_t) rnd(); in.trips = (uint8_t) (rnd() % 3u);
             in.spd_prev = (uint8_t) rnd(); in.thr_cmd = rnd() & 1u; in.thr_raw = (uint16_t) (rnd() % 1024u);
+            in.ped_dem = (uint16_t) ((rnd() & 1u) ? rnd() % 1000u : rnd());        // M34
             if (tq_lim_step(&s, &in) != TQ_LIM_NO_LIMIT || !record_zero(&s) || s.q != 0 || s.seq != 0 || s.ff_due != 0u
-                    || tq_lim_start(&s, in.thr_cmd, 12u, 1u) != 30u || tq_lim_start(&s, 3u, 18u, 1u) != 30u
+                    || tq_lim_start(&s, in.thr_cmd, 12u, 1u, in.ped_dem != 0u) != 30u || tq_lim_start(&s, 3u, 18u, 1u, 1u) != 30u
                     || (s.flags & TQ_LIM_F_ACT) || tq_lim_act_step(&s) != TQ_LIM_NO_LIMIT || tq_lim_holding(&s)) bad++;
         }
         CHECK(bad == 0, "mode 0: %ld passes changed the record or the step", bad);
@@ -383,6 +401,7 @@ int main(void)
             if ((rnd() % 8u) == 0u) { in.thr_cmd = (rnd() % 4u) != 0u; in.thr_lo = (uint8_t) ((rnd() % 4u) ? 46u : rnd());
                                        in.thr_hi = (uint8_t) ((rnd() % 4u) ? 184u : rnd()); }
             in.thr_raw = (uint16_t) (((rnd() % 3u) == 0u) ? (rnd() % 1024u) : ((in.thr_raw + rnd() % 21u + 1014u) % 1024u));
+            if ((rnd() % 6u) == 0u) in.ped_dem = (uint16_t) (((rnd() % 3u) == 0u) ? 0u : ((rnd() % 8u) == 0u) ? rnd() : rnd() % 950u);  // M34
             if ((rnd() % 500u) == 0u) { s.path = (uint8_t) rnd(); s.ff_k = (uint8_t) rnd(); s.ff_max = (uint8_t) rnd(); }
             if ((rnd() % 100u) == 0u) s.path = (uint8_t) (1u + rnd() % 2u);
             in.spd_prev = (uint8_t) (in.erps_f > 255u ? 255u : in.erps_f);
@@ -397,21 +416,22 @@ int main(void)
             if (!force && st != TQ_LIM_NO_LIMIT) bad++;
             uint32_t act = !!(s.flags & TQ_LIM_F_ACT);
             uint32_t m3 = tq_lim_mode(&prev) == 3u;
+            uint32_t m13 = m3 || (tq_lim_mode(&prev) == 1u);         // M34: mode 1 computes what mode 3 does
             if (act != (force && (tq_lim_mode(&prev) == 2u || m3))) bad++;
-            uint32_t lvl = m3 ? ((tq_lim_level(&prev) * dem_ref(&prev, &in, force, s.q)) >> 8) : tq_lim_level(&prev);
-            if (m3 && s.thr_dem != dem_ref(&prev, &in, force, s.q)) bad++;
-            if (!m3 && s.thr_dem != prev.thr_dem) bad++;
-            if ((uint32_t) (s.thr_on - prev.thr_on) != ((m3 && in.thr_cmd && force && prev.thr_on < 65535u) ? 1u : 0u)) bad++;
+            uint32_t lvl = m13 ? lvl_ref(&prev, &in, dem_ref(&prev, &in, force, s.q)) : tq_lim_level(&prev);
+            if (m13 && s.thr_dem != dem_ref(&prev, &in, force, s.q)) bad++;
+            if (!m13 && s.thr_dem != prev.thr_dem) bad++;
+            if ((uint32_t) (s.thr_on - prev.thr_on) != ((m13 && in.thr_cmd && force && prev.thr_on < 65535u) ? 1u : 0u)) bad++;
             if (force && s.level_used != lvl) bad++;
             if (s.ff_due != ff_ref(&prev, act, s.q, lvl, in.spd_prev, in.erps_f)) bad++;
-            if (tq_lim_start(&s, in.thr_cmd, 0u, 1u) != ((m3 && in.thr_cmd) ? 0u : (tq_lim_mode(&prev) == 2u)
+            if (tq_lim_start(&s, in.thr_cmd, 0u, 1u, in.ped_dem != 0u) != ((m3 && (in.thr_cmd || in.ped_dem)) ? 0u : (tq_lim_mode(&prev) == 2u)
                     ? (prev.start2 < 30u ? prev.start2 : 30u) : 30u)) bad++;
             if (s.ff_due > tq_lim_ff_max(&prev) || s.ff_taken - prev.ff_taken != s.ff_due
                     || s.ff_passes - prev.ff_passes != (s.ff_due != 0u)) bad++;
             if (tq_lim_act_step(&s) != (act ? st : TQ_LIM_NO_LIMIT)) bad++;
             if (tq_lim_holding(&s) != (act && (st <= 0))) bad++;                   // M32 (M27: act and BIND)
             if (tq_lim_holding(&s) && !(s.flags & TQ_LIM_F_BIND)) bad++;          // M32: never more than M27's
-            if (force && ((tq_lim_mode(&prev) < 1u || tq_lim_mode(&prev) > 3u) || (m3 && !in.thr_cmd) || !in.enabled || in.brake || !in.duty_top || !in.mode_ok || (in.rel_flags & 3u)
+            if (force && ((tq_lim_mode(&prev) < 1u || tq_lim_mode(&prev) > 3u) || (m13 && !in.thr_cmd && !in.ped_dem) || !in.enabled || in.brake || !in.duty_top || !in.mode_ok || (in.rel_flags & 3u)
                           || ((in.erps < in.erps_f ? in.erps : in.erps_f) >= TQ_LIM_ERPS_OUT))) bad++;
             if (s.in_force < prev.in_force || s.bind < prev.bind || s.down < prev.down || s.over_0 < prev.over_0
                     || s.q_max < prev.q_max || s.stale < prev.stale || s.trips_bind < prev.trips_bind) bad++;
@@ -421,6 +441,9 @@ int main(void)
                     || s.start2 != prev.start2) bad++;
             if (s.acted != prev.acted) bad++;                       // (the duty controller's counter: not the pass's)
             if (force && s.q_max_erps >= TQ_LIM_ERPS_OUT) bad++;
+            // M34: in force in modes 1 / 3 whenever the other rows hold and the lever or the pedals command
+            if (m13 && !force && (in.thr_cmd || in.ped_dem) && in.enabled && !in.brake && in.duty_top && in.mode_ok && !(in.rel_flags & 3u)
+                    && (s.flags & TQ_LIM_F_BELOW_EDGE)) bad++;
         }
         CHECK(bad == 0, "random invariants: %ld violations", bad);
         printf("  random: 2 000 000 passes with the settings poked at random: the step within +-32767 and 'no limit' out of force;\n"
@@ -541,7 +564,7 @@ int main(void)
                "  linear exactly; the start value 96 gives 96 / 256 = 37.5 %% at half lever (slope 0.5 at rest, 1.5 at full)\n");
         // the demand: the rise limited (4 / 256 a pass), the fall at once; out of command 0; a poked demand above 256
         fresh_law(&s, TQ_LIM_MODE_ACT_SCALED);
-        in = base_in(); in.thr_cmd = 1; in.thr_raw = 736; in.iq = 0;
+        in = base_in(); in.thr_cmd = 1; in.thr_raw = 736; in.iq = 0; in.ped_dem = 0;   // (M34: the lever alone)
         unsigned k;
         for (k = 1; k <= 64u; k++) {
             tq_lim_step(&s, &in);
@@ -595,14 +618,15 @@ int main(void)
             for (uint32_t c = 0; c < 256u; c++)
                 for (uint32_t v = 0; v < 256u; v += ((m == 2u) ? 1u : 51u))
                     for (uint32_t f = 0; f < 4u; f++)
-                        for (unsigned k = 0; k < 8u; k += ((m == 3u) ? 1u : 3u)) {
-                            uint32_t ok = f >> 1;
+                        for (unsigned k = 0; k < 16u; k += ((m == 3u) ? 1u : 3u)) {
+                            uint32_t ok = f >> 1, ped = k >> 3;                 // M34: the pedals command
+                            unsigned kk = k & 7u;
                             fresh_law(&s, (uint8_t) m); s.start2 = (uint8_t) v;
                             if (f & 1u) { s.flags = 0xFFu; s.level_used = 100u; s.thr_dem = 256u; s.step = 5000; }
-                            uint32_t want = !ok ? 30u : ((m == 3u) && (c & 1u)) ? ((st3[k] < 18u) ? st3[k] : 18u)
+                            uint32_t want = !ok ? 30u : ((m == 3u) && ((c & 1u) || ped)) ? ((st3[kk] < 18u) ? st3[kk] : 18u)
                                           : (m == 2u) ? ((v < 30u) ? v : 30u) : 30u;
                             sv_n++;
-                            if (tq_lim_start(&s, c, st3[k], ok) != want) sv_bad++;
+                            if (tq_lim_start(&s, c, st3[kk], ok, ped) != want) sv_bad++;
                             if (s.start2 != v) sv_bad++;
                         }
         CHECK(sv_bad == 0, "start value: %ld of %ld cases wrong", sv_bad, sv_n);
@@ -764,6 +788,72 @@ int main(void)
         printf("  graded phase-estimate ramp-down (M29 item 6, DRY): today's step + min(gain, 16) x steps over the limit in force,\n"
                "  at 50 erps and above, at most 540 and never under today's; gain 0 = today's; the record (ms, largest over, largest\n"
                "  step) as the reference (%ld acting ms)\n", acts);
+    }
+
+    {   // ---- 13. M34: the pedals' demand in the law's level (modes 1 / 3), the cap, mode 2 untouched, lever over pedals
+        // (a) the pedals alone, every demand 0 ... 1023 x speeds 0 ... 120 erps x the level setting: mode 3 in force and
+        //     acting (mode 1 in force, not acting) at min(demand, setting, 500 + 7 x erps); 0 = no command, no limit
+        long bad = 0, n = 0;
+        static const uint16_t L[] = { 300, 450, 644, 900 };
+        for (uint32_t m = 1; m <= 3u; m += 2u)
+            for (uint32_t li = 0; li < 4u; li++)
+                for (uint32_t e = 0; e <= 120u; e += 1u)
+                    for (uint32_t d = 0; d < 1024u; d += 7u) {
+                        fresh_law(&s, (uint8_t) m); s.level = L[li];
+                        in = base_in(); in.ped_dem = (uint16_t) d; in.erps = (uint16_t) (e + 3u * (d & 1u)); in.erps_f = (uint16_t) (e + 3u * !(d & 1u)); in.iq = 2000; in.id = 0;   // (the amplitude = Iq below 50 erps)
+                        int32_t st = tq_lim_step(&s, &in);
+                        uint32_t want = d < L[li] ? d : L[li];
+                        if (want > 500u + 7u * e) want = 500u + 7u * e;
+                        n++;
+                        if (d == 0u) { if ((s.flags & TQ_LIM_F_IN_FORCE) || st != TQ_LIM_NO_LIMIT) bad++; continue; }
+                        if (!(s.flags & TQ_LIM_F_IN_FORCE) || s.level_used != want || st != step_ref((int32_t) want, 2000, 21)
+                                || (!!(s.flags & TQ_LIM_F_ACT) != (m == 3u))) bad++;
+                    }
+        CHECK(bad == 0, "M34 pedals alone: %ld of %ld wrong", bad, n);
+        // (b) the cap's points: 500 at rest (the speed reads 0 under 20 erps), 640 at 20, 899 at 57, 900 from 58
+        static const uint32_t ce[] = { 0, 19, 20, 57, 58, 200 }, cw[] = { 500, 633, 640, 899, 900, 900 };
+        for (int i = 0; i < 6; i++) {
+            fresh_law(&s, TQ_LIM_MODE_ACT_SCALED);
+            in = base_in(); in.ped_dem = 900; in.erps = (uint16_t) ce[i]; in.erps_f = (uint16_t) ce[i];
+            tq_lim_step(&s, &in);
+            CHECK(s.level_used == cw[i], "M34 cap at %u erps: %u (want %u)", ce[i], s.level_used, cw[i]);
+        }
+        // (c) mode 2 reads no pedals and no cap: the level setting at any demand and speed
+        bad = 0;
+        for (uint32_t k = 0; k < 200000u; k++) {
+            fresh_law(&s, TQ_LIM_MODE_ACT); s.level = (uint16_t) (300u + rnd() % 601u);
+            in = base_in(); in.ped_dem = (uint16_t) rnd(); in.erps = (uint16_t) (rnd() % 220u); in.erps_f = in.erps;
+            in.thr_cmd = rnd() & 1u; in.thr_raw = (uint16_t) (rnd() % 1024u);
+            tq_lim_t c = s;
+            tq_lim_step(&s, &in);
+            if (s.level_used != s.level || s.thr_dem != c.thr_dem) bad++;
+        }
+        CHECK(bad == 0, "M34: mode 2 changed by the pedals or the cap: %ld", bad);
+        // (d) the lever takes over and hands back, the pedals at 400 counts, 100 erps: never out of force, the level
+        //     never under the pedals' 400 while they command; with the lever at full it rises to 900 at the lever's rate
+        //     and falls back to 400 at once when the lever is let go
+        fresh_law(&s, TQ_LIM_MODE_ACT_SCALED);
+        in = base_in(); in.ped_dem = 400; in.iq = 3200;          // q = 400 counts
+        int ok = 1;
+        for (int k = 0; k < 10; k++) { tq_lim_step(&s, &in); ok &= (s.level_used == 400u) && !!(s.flags & TQ_LIM_F_ACT); }
+        in.thr_cmd = 1; in.thr_raw = 736;                       // the lever at full takes command
+        uint32_t prevl = 400u;
+        for (int k = 0; k < 80; k++) {
+            tq_lim_step(&s, &in);
+            ok &= (s.level_used >= 400u) && (s.level_used >= prevl) && !!(s.flags & TQ_LIM_F_ACT);
+            prevl = s.level_used;
+        }
+        ok &= (s.level_used == 900u);
+        in.thr_cmd = 0;                                          // let go: the pedals' 400 at once, still in force
+        tq_lim_step(&s, &in);
+        ok &= (s.level_used == 400u) && !!(s.flags & TQ_LIM_F_ACT);
+        in.ped_dem = 0; tq_lim_step(&s, &in);                    // the pedals stop: no command, no limit
+        ok &= !(s.flags & TQ_LIM_F_IN_FORCE) && (s.step == TQ_LIM_NO_LIMIT);
+        CHECK(ok, "M34: the lever over the pedals and back (level %u)", s.level_used);
+        printf("  M34 (pedals): %ld cases - modes 1 / 3 on the pedals alone at min(demand, level setting, 500 + 7 x erps), in force\n"
+               "  only with a demand, ACT in mode 3 only; the cap 500 / 633 / 640 / 899 / 900 at 0 / 19 / 20 / 57 / 58 erps; mode 2\n"
+               "  untouched by the pedals and the cap (200000 passes); the lever taking over (rising, never under the pedals) and\n"
+               "  handing back (the pedals' level at once, in force throughout)\n", n);
     }
 
     if (failures) { printf("tq_test: %d failures\n", failures); return 1; }

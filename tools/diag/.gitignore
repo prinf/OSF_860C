@@ -90,6 +90,11 @@ capret_*.inc
 capret_ref.o
 capret_new.o
 capret_test
+ped_ref.inc
+ped_new.inc
+ped_ref.o
+ped_new.o
+ped_test
 store_test_rel_m33
 rel_m33_a/
 rel_m33_b/

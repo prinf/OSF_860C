@@ -184,6 +184,9 @@ static uint8_t ui8_throttle_max = ADC_THROTTLE_MAX_VALUE ;
 // store after the optional-ADC dispatch, so the 200 Hz pass (it reads bit 0) never sees a half-made value. Defined in
 // systick.c, in the padding beside the torque law's other bytes (no RAM address moves)
 extern uint8_t tq_lim_thr_cmd;
+// M34: the pedals' demand for the torque law (tq_lim.h), counts: written once per cycle by apply_power_assist, 0 in every
+// cycle that does not run Power mode (ebike_control_motor). Defined in systick.c
+extern uint16_t tq_ped_dem;
 // M29: the stall rule (tq_lim.h, tq_stall_tick): its setting (seconds at 900 counts, a byte over the link at 0x20003E5A)
 // and its state are defined in systick.c; the setting is written at power-on by tq_lim_boot and read with its bounds,
 // so no byte is "off"
@@ -561,6 +564,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			// never the riding mode) and left by chain_lube_stop(); the guard is defensive
 			case CHAIN_LUBE_MODE: if (ui8_chain_lube_latched) { apply_chain_lube(); } break;
 		}
+#if TQ_LIM_ON
+		if (ui8_riding_mode != POWER_ASSIST_MODE) tq_ped_dem = 0;     // M34: only Power mode's pedals ask the law
+#endif
 	} else { // we are in testing mode 
 		// for testing, we force the 4 parameters used to control the motor
 		ui8_duty_cycle_ramp_up_inverse_step = PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_DEFAULT;     // 194
@@ -586,6 +592,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		// todo : check if those fields are ok for 860C version
 		ui8_duty_cycle_ramp_up_inverse_step = DEFAULT_RAMP_UP_INVERSE_TESTING;
 		ui8_duty_cycle_ramp_down_inverse_step = DEFAULT_RAMP_DOWN_INVERSE_TESTING;
+#if TQ_LIM_ON
+		tq_ped_dem = 0;                 // M34
+#endif
 	}
 
     // select optional ADC function
@@ -884,6 +893,9 @@ static void apply_power_assist(void)
 {
 	//mstrens :here current is based on adc_pedal_torque_delta * cadence * assist_factor * some ratio
 	uint8_t ui8_power_assist_multiplier_x50 = ui8_riding_mode_parameter;
+#if TQ_LIM_ON
+	uint32_t ui32_ped_dem = 0;          // M34: 0 unless the cadence gate below lets the pedals assist
+#endif
 
 	// check for assist without pedal rotation when there is no pedal rotation
 	if (ui8_assist_without_pedal_rotation_enabled) {
@@ -903,6 +915,11 @@ static void apply_power_assist(void)
 	if ((ui8_pedal_cadence_RPM)||(ui8_startup_assist_adc_battery_current_target)) {
 		// calculate torque on pedals + torque startup boost
 		uint32_t ui32_pedal_torque_x100 = (uint32_t)(ui16_adc_pedal_torque_delta * ui8_pedal_torque_per_10_bit_ADC_step_x100);
+#if TQ_LIM_ON
+		// M34: the same push as a torque demand for the law: level value x pedal torque unit x one constant (tq_lim.h)
+		ui32_ped_dem = ((uint32_t) ui8_power_assist_multiplier_x50 * ui16_adc_pedal_torque_delta * TQ_LIM_PED_K) >> 11;
+		if (ui32_ped_dem > TQ_LIM_LEVEL_MAX) ui32_ped_dem = TQ_LIM_LEVEL_MAX;
+#endif
 	
 		// calculate power assist by multiplying human power with the power assist multiplier
 		uint32_t ui32_power_assist_x100 = (((uint32_t)(ui8_pedal_cadence_RPM * ui8_power_assist_multiplier_x50))
@@ -960,6 +977,9 @@ static void apply_power_assist(void)
 			ui8_duty_cycle_target = 0;
 		}
 	}
+#if TQ_LIM_ON
+	tq_ped_dem = (uint16_t) ui32_ped_dem;   // M34: one store a cycle (the 200 Hz pass reads it)
+#endif
 }
 
 

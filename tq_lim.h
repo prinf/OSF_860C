@@ -100,6 +100,14 @@
 // M29: the duty controller's start value (duty steps): today's (PWM_DUTY_CYCLE_STARTUP, checked equal in systick.c); in
 // mode 2 the setting start2, never above today's
 #define TQ_LIM_START_TODAY      30u
+// M34: pedal assist on torque (Power mode; research/m34-pedal-assist-2026-12-07/design.md in the hub). The pedals' demand
+// = level value x pedal torque unit x TQ_LIM_PED_K / 2048 counts, computed by ebike_app.c's Power mode, at most
+// TQ_LIM_LEVEL_MAX: 330 / 2048 = 0.1611 = the second analysis's 0.1533 counts per (level value x unit) + 5 %. In modes
+// 1 and 3 the law's level is the larger of it and the lever's, capped at TQ_LIM_CAP_BASE + TQ_LIM_CAP_SLOPE x erps
+// (500 counts, about 20 A, at rest; 900 from 57 erps): the standstill limit for the gear (decision 4, the hub's ruling)
+#define TQ_LIM_PED_K            330u
+#define TQ_LIM_CAP_BASE         500u    // counts
+#define TQ_LIM_CAP_SLOPE        7u      // counts per erps
 
 // ---- flags (tq_lim_t.flags, this pass)
 #define TQ_LIM_F_IN_FORCE       0x01u
@@ -174,6 +182,7 @@ typedef struct {
     uint8_t  thr_cmd;       // M28: the ADC lever set the battery target in the last 25 ms cycle (ebike_app.c)
     uint16_t thr_raw;       // M28: the lever's 10-bit reading (ui16_adc_throttle)
     uint8_t  thr_lo, thr_hi;    // M28: the lever's stored min and max, 8-bit scale (ebike_app.c's settings)
+    uint16_t ped_dem;           // M34: the pedals' demand, counts (tq_ped_dem: ebike_app.c's Power mode, else 0)
 } tq_lim_in_t;
 #define TQ_LIM_REL_OUT          0x03u   // = FOC_REL_F_ZONE | FOC_REL_F_ACTIVE (checked in systick.c)
 
@@ -418,11 +427,12 @@ static inline uint32_t tq_lim_thr_curve(uint32_t x, uint32_t half)
 //   mode 2: start2, bounded 0 ... 30 at the read (30 at power-on: today's; the hub's ruling of 2026-12-06);
 //   otherwise today's 30. Never above today's: never a higher duty than mode 0.
 #define TQ_LIM_START3_MAX       18u     // duty steps: about the inverter's dead time (18 of 254, 2026-04-23)
-static inline uint32_t tq_lim_start(const tq_lim_t *s, uint32_t thr_cmd, uint32_t start3, uint32_t mode_ok)
+//   M34: in mode 3 also while the pedals command (ped: tq_ped_dem != 0, written in the same 25 ms cycle as the targets)
+static inline uint32_t tq_lim_start(const tq_lim_t *s, uint32_t thr_cmd, uint32_t start3, uint32_t mode_ok, uint32_t ped)
 {
     uint32_t m = tq_lim_mode(s);
     if (!mode_ok) return TQ_LIM_START_TODAY;
-    if (m == TQ_LIM_MODE_ACT_SCALED) return (thr_cmd & 1u) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;
+    if (m == TQ_LIM_MODE_ACT_SCALED) return ((thr_cmd & 1u) || ped) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;
     if (m == TQ_LIM_MODE_ACT) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;
     return TQ_LIM_START_TODAY;
 }
@@ -466,8 +476,13 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
     uint32_t level = tq_lim_level(s);
     uint32_t in_force = in->enabled && !in->brake && in->duty_top && in->mode_ok && (f & TQ_LIM_F_BELOW_EDGE)
         && !(in->rel_flags & TQ_LIM_REL_OUT);
-    if (mode == TQ_LIM_MODE_ACT_SCALED) {       // M28 (T2): the lever scales the level; in force only while it commands
+    // M28 (T2): the lever scales the level. M34: modes 1 and 3 - the level is the larger of the pedals' demand and the
+    // lever's, capped at 500 + 7 x erps; in force only while the lever or the pedals command. Mode 1 records it, mode 3
+    // acts on it (mode 2: the plain ceiling at the level, unchanged)
+    if ((mode == TQ_LIM_MODE_ACT_SCALED) || (mode == TQ_LIM_MODE_DRY)) {
         uint32_t dem = 0;
+        uint32_t ped = in->ped_dem;
+        if (ped > level) ped = level;                   // (the level setting, 300 ... 900, bounds the pedals too)
         if (in->thr_cmd) {
             uint32_t y = tq_lim_thr_curve(tq_lim_thr_pos(in->thr_raw, in->thr_lo, in->thr_hi), tq_lim_thr_half(s));
             uint32_t r = tq_lim_thr_rise(s);
@@ -479,7 +494,7 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
             else if (in_force) dem = ((y - dem) > r) ? dem + r : y;
             if (in_force && (s->thr_on < 65535u)) s->thr_on++;
         } else {
-            in_force = 0;                               // pedal assist, the virtual throttle, the lever at rest: no limit
+            if (!ped) in_force = 0;                     // the virtual throttle, the lever at rest, no pedal demand: no limit
             // M31 item 3 (M4 of the M28 review): out of command the demand FOLLOWS THE PRESENT CURRENT - q as a share of
             // the level (x 256, at most 256; q is raw, counts x 8, the level counts: q x 32 / level) - so when the lever takes command (from pedal assist) the demand falls at once
             // to the lever's value if that is lower, and otherwise rises from where the current already is: no cut to 0
@@ -490,7 +505,10 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
             if (dem > 256u) dem = 256u;
         }
         s->thr_dem = (uint16_t) dem;
-        level = (level * dem) >> 8;
+        uint32_t lev = in->thr_cmd ? ((level * dem) >> 8) : 0u;
+        level = (ped > lev) ? ped : lev;
+        uint32_t cap = TQ_LIM_CAP_BASE + TQ_LIM_CAP_SLOPE * erps;
+        if (level > cap) level = cap;
     }
     if (in_force && (mode >= TQ_LIM_MODE_ACT)) f |= TQ_LIM_F_ACT;
     uint32_t spd = (in->erps_f > 255u) ? 255u : in->erps_f;
