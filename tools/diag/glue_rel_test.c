@@ -883,6 +883,20 @@ static void l_tq_start(void)
         uint16_t d = run(&w, 0, 0, 0, &n);
         CHECK(d == c2[i].want, "T7 (M29 S2 / m6): row %u: duty %u (want %u)", i, d, (unsigned) c2[i].want);
     }
+#ifndef GLUE_TRACE_305
+    // M34: the pedals' demand alone (lever's bit 0 clear) is a command for mode 3's start value; not in mode 2, not
+    // outside the riding modes, not in the testing mode; a demand of 0 is no command
+    static const struct { uint8_t mode, s3, rm, test; uint16_t ped; uint32_t want; } c3[] = {
+        { 3, 12, 1, 0, 900, 12u << 8 }, { 3, 12, 1, 0, 1, 12u << 8 }, { 3, 4, 1, 0, 300, 4u << 8 }, { 3, 12, 1, 0, 0, 30u << 8 },
+        { 3, 255, 5, 0, 900, 18u << 8 }, { 2, 12, 1, 0, 900, 30u << 8 }, { 3, 12, 7, 0, 900, 30u << 8 }, { 3, 12, 1, 1, 900, 30u << 8 } };
+    for (unsigned i = 0; i < sizeof(c3) / sizeof(c3[0]); i++) {
+        set_law(TQ_LIM_NO_LIMIT, 0); tq_lim.mode = c3[i].mode; tq_lim_thr_cmd = 0; tq_lim.start2 = 30;
+        z_tq_start3 = c3[i].s3; g_riding_mode = c3[i].rm; ui8_test_mode_flag = c3[i].test; tq_ped_dem = c3[i].ped;
+        uint16_t d = run(&w, 0, 0, 0, &n);
+        CHECK(d == c3[i].want, "T7 (M34): pedals alone, row %u: duty %u (want %u)", i, d, (unsigned) c3[i].want);
+    }
+    tq_ped_dem = 0;
+#endif
     // M30 (review m30a m9): latched, the start value is today's 30 through update_duty_cycle, whatever the mode byte says
     z_tq_grade.tq_latch = TQ_LIM_LATCH_TRIP;
     for (unsigned i = 0; i < 3u; i++) {

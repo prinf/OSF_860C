@@ -267,10 +267,13 @@
 //   cycling 1 ... 255 ((n - 1) mod 255 + 1), 0 = none written in this power-on (was the constant 0)
 //   337 / 341 (M34 commit 1): 329 / 333 with the pedals' demand (Power mode) in the torque law's level, modes 1 / 3,
 //   capped at 500 + 7 x erps (also the lever's in mode 3); not the delivered image (that is commit 2's)
+//   345 / 349 (M34 commit 2): 337 / 341 with the raised battery target at low cadence (form B: below 80 rpm the cadence
+//   in Power mode's product taken as min(c + 12, 80), in a copy), used while the law may act - the setting z_tq_up
+//   (0 at power-on = off), mode 3, not latched, below the edge, R out; after the lever's comparison
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_TQ_BOOT
-#define DIAG_BUILD_ID           341
+#define DIAG_BUILD_ID           349
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           337
+#define DIAG_BUILD_ID           345
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
 #define DIAG_BUILD_ID           293
 #elif DIAG_REG_VARIANT

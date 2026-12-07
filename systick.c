@@ -634,6 +634,11 @@ uint8_t tq_lim_stall;                       // M29: the stall rule's time at 900
 // start value (a setting, 0 at power-on). Their names sort last: at the end of .bss, no RAM address moves
 tq_stall_t z_tq_stall __attribute__((aligned(4)));
 uint8_t z_tq_start3;
+// M34 commit 2: the raised battery target at low cadence (tq_lim.h). z_tq_up = the setting, 0 at power-on (.bss) = off,
+// any other byte = on, a byte over the link; z_tq_up_target = Power mode's raised target of this cycle (ebike_app.c only).
+// Their names sort after z_tq_start3: they take the end of .bss's padding, no RAM address moves
+uint8_t z_tq_up;
+uint8_t z_tq_up_target;
 // M29 item 6: the graded phase-estimate ramp-down's record, DRY (tq_lim.h). Its name sorts after every other object, so
 // the linker puts it at the end of .bss: no RAM address moves (the heap's spare bytes shrink by 16)
 tq_grade_t z_tq_grade __attribute__((aligned(4)));

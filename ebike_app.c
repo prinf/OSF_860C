@@ -187,6 +187,12 @@ extern uint8_t tq_lim_thr_cmd;
 // M34: the pedals' demand for the torque law (tq_lim.h), counts: written once per cycle by apply_power_assist, 0 in every
 // cycle that does not run Power mode (ebike_control_motor). Defined in systick.c
 extern uint16_t tq_ped_dem;
+// M34 commit 2: the setting (systick.c, 0 at power-on), what the raise's gate reads, and Power mode's raised target of
+// this cycle (apply_power_assist; used by apply_ped_raise after the lever's comparison)
+extern uint8_t z_tq_up;
+#define FOC_REL_DECL_ONLY
+#include "foc_rel.h"
+extern uint8_t z_tq_up_target;       // (systick.c: a name at the end of .bss, so no RAM address moves)
 // M29: the stall rule (tq_lim.h, tq_stall_tick): its setting (seconds at 900 counts, a byte over the link at 0x20003E5A)
 // and its state are defined in systick.c; the setting is written at power-on by tq_lim_boot and read with its bounds,
 // so no byte is "off"
@@ -195,6 +201,8 @@ extern uint16_t tq_ped_dem;
 #include "lead_trim.h"
 extern uint8_t tq_lim_stall;
 extern tq_stall_t z_tq_stall;
+extern tq_lim_t tq_lim;
+extern tq_grade_t z_tq_grade;
 #endif
 
 // cruise control
@@ -367,6 +375,9 @@ static void chain_lube_stop(void);
 static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk_bit, uint8_t ui8_walk_running);
 static void chain_lube_control_update(void);
 static void apply_throttle(void);
+#if TQ_LIM_ON
+static void apply_ped_raise(void);     // M34 commit 2
+#endif
 static void apply_temperature_limiting(void);
 static void apply_speed_limit(void);
 
@@ -620,6 +631,7 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     }
 #if TQ_LIM_ON
 	tq_lim_thr_cmd = (uint8_t) (tq_lim_thr_cmd >> 1);     // M28: the cycle's result into bit 0, in one store
+	apply_ped_raise();                  // M34 commit 2: after the lever's comparison (2b), before the speed fade
 #endif
 
     // speed limit :  reduce ui8_adc_battery_current_target progressively (up to 0) when close to speed limit (or exceed)
@@ -895,6 +907,7 @@ static void apply_power_assist(void)
 	uint8_t ui8_power_assist_multiplier_x50 = ui8_riding_mode_parameter;
 #if TQ_LIM_ON
 	uint32_t ui32_ped_dem = 0;          // M34: 0 unless the cadence gate below lets the pedals assist
+	z_tq_up_target = 0;                 // M34 commit 2: the same
 #endif
 
 	// check for assist without pedal rotation when there is no pedal rotation
@@ -968,6 +981,24 @@ static void apply_power_assist(void)
 		else {
 			ui8_startup_assist_adc_battery_current_target = 0;
 		}
+#if TQ_LIM_ON
+		// M34 commit 2 (form B, condition 2a): the same formula with the cadence in the product raised below 80 rpm to
+		// min(cadence + 12, 80) - in a copy; ui8_pedal_cadence_RPM is not written. With the startup assist on, its target
+		// (as today's). Used only by apply_ped_raise, after the lever's comparison
+		if (ui8_startup_assist_flag) {
+			z_tq_up_target = ui8_adc_battery_current_target;
+		} else {
+			uint32_t c = ui8_pedal_cadence_RPM;
+			if (c < TQ_PED_RAISE_RPM) {
+				c += TQ_PED_RAISE_ADD;
+				if (c > TQ_PED_RAISE_RPM) c = TQ_PED_RAISE_RPM;
+			}
+			uint32_t p = ((uint32_t) (c * ui8_power_assist_multiplier_x50) * ui32_pedal_torque_x100) >> 8;
+			uint32_t t = (p * 1000) / ui16_battery_voltage_filtered_x1000;
+			uint16_t a = (uint16_t) t / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;     // (today's truncation, as above)
+			z_tq_up_target = (a > ui8_adc_battery_current_max) ? ui8_adc_battery_current_max : (uint8_t) a;
+		}
+#endif
 	
 		// set duty cycle target
 		if (ui8_adc_battery_current_target) {
@@ -1691,6 +1722,21 @@ static void apply_calibration_assist(void)
 }
 
 
+
+#if TQ_LIM_ON
+// M34 commit 2 (form B): Power mode's raised battery target replaces the target if larger, while the law may act on the
+// pedals (tq_lim_raise_ok: the setting, mode 3, not latched, below the edge, R out; Power mode itself: a pedal demand
+// written this cycle). Called after the lever's comparison, so the lever is judged against today's unraised pedal
+// target (2b) and the larger of the two then counts; before apply_speed_limit, so the fade still scales the result
+static void apply_ped_raise(void)
+{
+	if (tq_ped_dem && tq_lim_raise_ok(&tq_lim, z_tq_up, z_tq_grade.tq_latch, foc_rel.flags)
+			&& (z_tq_up_target > ui8_adc_battery_current_target)) {
+		ui8_adc_battery_current_target = z_tq_up_target;
+		ui8_duty_cycle_target = ui8_pwm_duty_cycle_max;     // (as Power mode does for any target above 0)
+	}
+}
+#endif
 
 static void apply_throttle(void)
 {

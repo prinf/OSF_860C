@@ -108,6 +108,11 @@
 #define TQ_LIM_PED_K            330u
 #define TQ_LIM_CAP_BASE         500u    // counts
 #define TQ_LIM_CAP_SLOPE        7u      // counts per erps
+// M34 commit 2 (form B, the setting z_tq_up, 0 at power-on): below 80 rpm Power mode's battery target is ALSO computed
+// with the cadence in its product taken as min(cadence + 12, 80) - a copy, the cadence itself untouched - and that
+// larger target is used while the law may act on the pedals (tq_lim_raise_ok); 80 rpm and up: today's formula exactly
+#define TQ_PED_RAISE_RPM        80u
+#define TQ_PED_RAISE_ADD        12u
 
 // ---- flags (tq_lim_t.flags, this pass)
 #define TQ_LIM_F_IN_FORCE       0x01u
@@ -332,6 +337,17 @@ static inline uint32_t tq_grade_ms(tq_grade_t *g, uint32_t est, uint32_t lim, ui
     if (over > g->over_max) g->over_max = (uint16_t) over;
     if (want > g->step_max) g->step_max = (uint16_t) want;    // (want <= max(today, 540) <= 65535)
     return want;
+}
+
+// M34 commit 2 (the motor's condition 2c): the raised battery target may be used only while the law's INPUTS say it may
+// act on the pedals - the setting on, mode 3 (the raw byte: any other byte reads as another mode or off), not latched,
+// below the edge (the pass's own 220 / 230 erps state) and R neither in its zone nor active - not on its acting flag
+// (which needs the duty target at its top, i.e. a battery target: circular). The riding mode and the testing mode are
+// the caller's: it applies the raise only in a cycle in which Power mode wrote a pedal demand
+static inline uint32_t tq_lim_raise_ok(const tq_lim_t *s, uint32_t setting, uint32_t latch, uint32_t rel_flags)
+{
+    return (setting != 0u) && (s->mode == TQ_LIM_MODE_ACT_SCALED) && (latch == 0u) && (s->flags & TQ_LIM_F_BELOW_EDGE)
+        && !(rel_flags & TQ_LIM_REL_OUT);
 }
 
 #ifndef TQ_LIM_ISQRT

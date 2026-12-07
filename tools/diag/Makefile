@@ -182,15 +182,21 @@ ped_ref.inc: Makefile
 	@grep -q 'ui32_power_assist_x100' $@ || (echo "ERROR: Power mode not found in $(PED_REF)"; rm -f $@; exit 1)
 ped_new.inc: $(REPO)/ebike_app.c Makefile
 	awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
-	@grep -q 'tq_ped_dem = (uint16_t) ui32_ped_dem;' $@ || (echo "ERROR: Power mode's demand not found in ebike_app.c"; rm -f $@; exit 1)
-ped_ref.o: ped_tu.c ped_world.h ped_ref.inc
-	$(CC) $(CFLAGS) -w -DTAG=ref -DPED_SRC='"ped_ref.inc"' -c -o $@ ped_tu.c
-ped_new.o: ped_tu.c ped_world.h ped_new.inc
+	awk '$$0 == "static void apply_ped_raise(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c >> $@
+	@grep -q 'tq_ped_dem = (uint16_t) ui32_ped_dem;' $@ && grep -q 'tq_lim_raise_ok' $@ || (echo "ERROR: Power mode's demand / raise not found in ebike_app.c"; rm -f $@; exit 1)
+ped_ref.o: ped_tu.c ped_world.h ped_ref.inc $(REPO)/tq_lim.h
+	$(CC) $(CFLAGS) -w -DTAG=ref -DPED_REF -DPED_SRC='"ped_ref.inc"' -c -o $@ ped_tu.c
+ped_new.o: ped_tu.c ped_world.h ped_new.inc $(REPO)/tq_lim.h
 	$(CC) $(CFLAGS) -w -DTAG=new -DPED_SRC='"ped_new.inc"' -c -o $@ ped_tu.c
 ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
 	$(CC) $(CFLAGS) -o $@ ped_test.c ped_ref.o ped_new.o
 	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /case CHAIN_LUBE_MODE:/{c=1} f && c && /if \(ui8_riding_mode != POWER_ASSIST_MODE\) tq_ped_dem = 0;/{a=1} f && /DEFAULT_RAMP_DOWN_INVERSE_TESTING;/{t=1} f && t && /^\t\ttq_ped_dem = 0;/{b=1} f && /^}/{exit} END{exit !(a && b)}' $(REPO)/ebike_app.c \
 	  || (echo "ERROR: ebike_control_motor does not clear the pedals' demand outside Power mode / in the testing mode (M34)"; rm -f $@; exit 1)
+	@# M34 commit 2 (2b): the raise after the lever's comparison and its bit's commit, before the speed fade; the lever's
+	@# comparison itself as before (against the unraised target apply_power_assist left)
+	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /tq_lim_thr_cmd = \(uint8_t\) \(tq_lim_thr_cmd >> 1\);/{c=NR} f && /^\tapply_ped_raise\(\);/{r=NR} f && /^    apply_speed_limit\(\);/{l=NR} f && /^}/{exit} END{exit !(c && r == c + 1 && l > r)}' $(REPO)/ebike_app.c \
+	  && grep -qF 'if (ui8_adc_battery_current_target_throttle > ui8_adc_battery_current_target) {' $(REPO)/ebike_app.c \
+	  || (echo "ERROR: the raise is not right after the lever's commit and before the speed fade (M34, 2b)"; rm -f $@; exit 1)
 
 # M22: every mutation of the release regime and its hooks killed by rel_test / glue_rel_test (on a copy of the sources)
 mutate_rel:

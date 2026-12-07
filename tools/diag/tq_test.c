@@ -850,6 +850,25 @@ int main(void)
         in.ped_dem = 0; tq_lim_step(&s, &in);                    // the pedals stop: no command, no limit
         ok &= !(s.flags & TQ_LIM_F_IN_FORCE) && (s.step == TQ_LIM_NO_LIMIT);
         CHECK(ok, "M34: the lever over the pedals and back (level %u)", s.level_used);
+        // (e) commit 2: the raise's gate - every mode byte x settings x latches x every flags byte x R's flags, against the
+        //     rule written out (setting != 0, mode byte 3, latch 0, BELOW_EDGE, neither ZONE nor ACTIVE)
+        {
+            static const uint8_t st[] = { 0, 1, 2, 255 }, la[] = { 0, 1, 2, 255 };
+            long gb = 0, gn = 0, gon = 0;
+            for (uint32_t m = 0; m < 256u; m++)
+                for (int si = 0; si < 4; si++)
+                    for (int li = 0; li < 4; li++)
+                        for (uint32_t fl = 0; fl < 256u; fl++)
+                            for (uint32_t rf = 0; rf < 8u; rf++) {
+                                fresh_law(&s, (uint8_t) m); s.flags = (uint8_t) fl;
+                                uint32_t want = st[si] && m == 3u && !la[li] && (fl & 0x08u) && !(rf & 3u);
+                                gn++; gon += want;
+                                if (!!tq_lim_raise_ok(&s, st[si], la[li], rf) != want) gb++;
+                            }
+            CHECK(gb == 0, "M34 commit 2: the raise's gate wrong in %ld of %ld cases", gb, gn);
+            printf("  M34 commit 2: the raise's gate by its rule in %ld cases (open in %ld): setting, mode byte 3, no latch, below\n"
+                   "  the edge, R out - nothing else\n", gn, gon);
+        }
         printf("  M34 (pedals): %ld cases - modes 1 / 3 on the pedals alone at min(demand, level setting, 500 + 7 x erps), in force\n"
                "  only with a demand, ACT in mode 3 only; the cap 500 / 633 / 640 / 899 / 900 at 0 / 19 / 20 / 57 / 58 erps; mode 2\n"
                "  untouched by the pedals and the cap (200000 passes); the lever taking over (rising, never under the pedals) and\n"
