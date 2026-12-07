@@ -260,10 +260,13 @@
 //   filtered) >= 250 erps, or R's zone / active flags) - today's step there at every gain, counted in ms_above (form 0x32)
 //   313 / 317 (M32): 305 / 309 with the torque law's "holding" (field weakening's growth and the regulator's give-back
 //   wait) only while it acts AND its step is <= 0 (at or over its level), not whenever it binds; 309 must not be ridden
+//   321 / 325 (M33): 313 / 317 WITHOUT THE SIGNAL CAPTURES (DIAG_CAPTURE_RETIRED below): no capture command (answer 4),
+//   no capture buffer, no on-board analysis, result pages 1, 3, 4 at 0; the Save, the ride record and its pages, page 2
+//   and P0's live bits as before; ISR1's hook kept (sample count 1). EVERY RAM ADDRESS MOVED (.bss 8.7 KB smaller)
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_TQ_BOOT
-#define DIAG_BUILD_ID           317
+#define DIAG_BUILD_ID           325
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
-#define DIAG_BUILD_ID           313
+#define DIAG_BUILD_ID           321
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
 #define DIAG_BUILD_ID           293
 #elif DIAG_REG_VARIANT
@@ -319,6 +322,23 @@
 // stay 0) nor the ride record's shadow cells (diag_ride.shadow, shadow_full stay 0; shadow_format = FOC_SH_FORMAT_NONE).
 // foc_shadow keeps its address and its switch; samples / skipped count as before.
 #define FOC_SHADOW_FULL         (!FOC_REL_ON)
+// M33 (stage 1 of the capture retirement, active/proposals/motor-capture-retirement.md in ebike-docs): reg-rel has no
+// signal captures. THE HOOK IN ISR1 STAYS (diag_isr.h: the handler is the same code as before); its sample count is
+// 1 and its buffer one record, so that even a stray write of the mode byte over the link stores one record and stops.
+// Everything behind the hook is gone: the capture commands (answered 4, "unknown"), capture control and states, the
+// on-board analysis, the rotation of a ring capture, result pages 1, 3 and 4 (0); diag_isr_transient is one store that
+// switches the mode off. The Save writes the ride summary and its pages as before; its capture phase is unreachable
+// (no capture is ever held: do_cap 0) and its code, like the boot scan of the slots, is unchanged (diag_store.c).
+// Page 2 and P0's live bits stay (the display on the bike shows page 2). DIAG_SAMPLES (the saved-capture format) is
+// unchanged; DIAG_ISR_SAMPLES is the hook's own count. Ride, trim, stand: DIAG_SAMPLES, byte-identical images.
+#define DIAG_CAPTURE_RETIRED    FOC_REL_ON
+#if DIAG_CAPTURE_RETIRED
+#define DIAG_ISR_SAMPLES        1u
+#define DIAG_ISR_LEAD_SAMPLES   1u
+#else
+#define DIAG_ISR_SAMPLES        DIAG_SAMPLES
+#define DIAG_ISR_LEAD_SAMPLES   DIAG_LEAD_SAMPLES
+#endif
 #if TQ_LIM_ON
 void tq_lim_boot(void);                 // systick.c: the torque law's start values, from diag_boot()
 #endif

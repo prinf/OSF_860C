@@ -1106,6 +1106,9 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
+CAPTURE_RETIRED_BUILDS = (321, 325)     # M33: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+
+
 def region_base(region):
     """(flash address of the region's first byte, the newest build that left something valid in the dump or None).
     Decided by that build's number; a dump with nothing valid in it is taken as the present layout."""
@@ -1127,7 +1130,7 @@ def region_base(region):
     return (REGION_BASE_OLD if (newest is not None and newest < REGION_MOVED_BUILD) else REGION_BASE_NEW), newest
 
 
-def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW):
+def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW, newest_build=None):
     base = s * SLOT_PAGES * PAGE
     sb = slot_bytes(region, s)
     print("=" * 72)
@@ -1146,6 +1149,9 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW):
     print("  build %d  trigger %d (%s)  decimation %d  samples %d (%.1f ms)  result generation %d"
           % (h["build_id"], h["trigger"], TRIGGERS.get(h["trigger"], "?"), h["decimation"],
              h["samples"], dur * 1000, h["result_gen"]))
+    if newest_build is not None and h["build_id"] != newest_build:     # M33: reg-rel from build 321 writes no capture
+        print("  STALE: saved by build %d, not by the newest build in this dump (%d)%s" % (h["build_id"], newest_build,
+              " - that build has no captures (reg-rel from 321)" if newest_build in CAPTURE_RETIRED_BUILDS else ""))
     print("  ADC bias Iu/Iv/Iw %d %d %d  cordic_offset %d  hall reference angle %d (/256 turn)"
           % (h["bias_u"], h["bias_v"], h["bias_w"], h["cordic_offset"], h["hall_reference_angle"]))
     print("  duty start/end %.1f / %.1f (/256)  erps start/end %d / %d  lead start/end %.1f / %.1f deg"
@@ -1269,7 +1275,7 @@ def main():
     sin_table = load_sin_table(a.motor_c)
     bad = 0
     for s in (0, 1):
-        r = decode_slot(region, s, a.out, sin_table, flash_base)
+        r = decode_slot(region, s, a.out, sin_table, flash_base, newest_build)
         if r is None:       # never saved / no header: not an error, a slot may be unused
             continue
         valid, mismatch = r

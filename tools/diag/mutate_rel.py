@@ -501,6 +501,36 @@ M = [
      [('    return b | (((t < 7u) ? t : 7u) << 3);', '    return b | ((t & 7u) << 3);')]),
     ('M30 status: tx[7] gets the REG bits', 'ebike_app.c',
      [('			ui8_tx_buffer[7] |= ui8_st & 0x38;', '			ui8_tx_buffer[7] |= ui8_st & 0x3F;')]),
+    # ---- M33 (stage 1 of the capture retirement): every new line of reg-rel's diag.c / diag.h
+    ('M33: the hook count 2', 'diag.h',
+     [('#define DIAG_ISR_SAMPLES        1u', '#define DIAG_ISR_SAMPLES        2u')]),
+    ('M33: the transient leaves the hook on', 'diag.c',
+     [('    (void) mode; (void) I1; (void) I2; (void) I3;\n    diag_isr_mode = DIAG_ISR_OFF;', '    (void) mode; (void) I1; (void) I2; (void) I3;')]),
+    ('M33: no re-arm of the index', 'diag.c',
+     [('    if (diag_isr_mode == DIAG_ISR_OFF) diag_isr_idx = 0;', '    (void) 0;')]),
+    ('M33: the re-arm not called', 'diag.c',
+     [('#if DIAG_CAPTURE_RETIRED\n    diag_isr_rearm();\n#else', '#if DIAG_CAPTURE_RETIRED\n#else')]),
+    ('M33: the Save asks for the capture', 'diag.c',
+     [('const uint8_t do_cap = 0u;', 'const uint8_t do_cap = 1u;')]),
+    ('M33: the Save passes the header again', 'diag.c',
+     [('&diag_ride, 0, 0);', '&diag_ride, (diag_header_t *) (void *) diag_buf, 0);')]),
+    ('M33: REST accepted', 'diag.c',
+     [('        return ANS_ACCEPTED;\n#endif\n\n    case CMD_SAVE: {', '        return ANS_ACCEPTED;\n#else\n    case CMD_REST: return ANS_ACCEPTED;\n#endif\n\n    case CMD_SAVE: {')]),
+    ('M33: CANCEL accepted', 'diag.c',
+     [('        return ANS_ACCEPTED;\n#endif\n\n    default:', '        return ANS_ACCEPTED;\n#else\n    case CMD_CANCEL: return ANS_ACCEPTED;\n#endif\n\n    default:')]),
+    ('M33: unknown commands accepted', 'diag.c',
+     [('    default:                // M33: in reg-rel also REST, CAPTURE_NOW, ARM_START and CANCEL\n        return ANS_UNKNOWN;',
+       '    default:                // M33: in reg-rel also REST, CAPTURE_NOW, ARM_START and CANCEL\n        return ANS_ACCEPTED;')]),
+    ('M33: busy forgets a running save', 'diag.c',
+     [('    return (st == ST_SAVING) || (diag_sv.phase != 0u);     // M33', '    return (st == ST_SAVING);     // M33')]),
+    ('M33: P0 without the calibrated bit', 'diag.c',
+     [('        v[9] = (int16_t) ((diag_sv.slot_valid[0] ? 0x08 : 0)\n            | ((hall_calib_state == HALL_CALIBRATED) ? 0x10 : 0)',
+       '        v[9] = (int16_t) ((diag_sv.slot_valid[0] ? 0x08 : 0)')]),
+    ('M33: P0 not cleared', 'diag.c',
+     [('        // M33: no result: P0 is 0 but for its live bits 3-5, as before after a power-on without a capture\n        for (i = 0; i < DIAG_PAGE_VALUES; i++) v[i] = 0;',
+       '        // M33: no result: P0 is 0 but for its live bits 3-5, as before after a power-on without a capture\n        for (i = 0; i < DIAG_PAGE_VALUES; i++) v[i] = 1;')]),
+    ('M33: the generation 1', 'diag.c',
+     [('static const uint8_t diag_gen = 0;      // M33', 'static const uint8_t diag_gen = 1;      // M33')]),
 ]
 
 class Done:
@@ -540,12 +570,15 @@ def run(cmd, cwd, limit=TEST_LIMIT_S):
         with RUNNING_LOCK: RUNNING.discard(proc)
 
 COPY_IGNORE = shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test',
-                                     'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__')
+                                     'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__',
+                                     'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b')
 # the unmutated copy: the reference traces (M27 systick.c without the law, M32 build 305's sources), then every suite once
 BASELINE = ('make -s GITREPO=' + REPO + ' glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 >/dev/null 2>&1'
             ' && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test'
             ' && ./glue_rel_test glue_rel_off.trace glue_rel_305.trace && ./store_test_reg >/dev/null && ./glue_rel_boot2 >/dev/null'
-            ' && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1 && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
+            ' && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1'
+            ' && make -s capret_test store_m33_diff capret_wiring >/dev/null 2>&1 && ./capret_test >/dev/null'      # M33
+            ' && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
 
 def apply(src, f, edits):
     """the mutated text of f, or an error string (each old must occur exactly once)"""
@@ -565,23 +598,30 @@ def verdict(src, name, f, edits):
     if err: return ('error', '%s: %s' % (name, err))
     open(p, 'w').write(s)
     try:
-        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0', d, BUILD_LIMIT_S)
+        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0 capret_test capret_ref.o capret_new.o store_test_rel_m33'
+                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot0', d, BUILD_LIMIT_S)
         if b.returncode != 0:
             return ('error', '%s: does not compile' % name)
         t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
         t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
         t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d)
         t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d, BUILD_LIMIT_S)
+        # M33: the frame / hook test (its own build: a mutant it can not compile counts against it, as lube_rx8's), the
+        # save differential, the wiring checked by its text
+        t9 = run('make -s capret_test && ./capret_test', d, BUILD_LIMIT_S)
+        t10 = run('make -s store_m33_diff', d, BUILD_LIMIT_S)
+        t11 = run('make -s capret_wiring', d)
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
-                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('lube_rx8', t8)) if t.returncode != 0]
+                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('lube_rx8', t8), ('capret_test', t9),
+                      ('store_m33_diff', t10), ('capret_wiring', t11)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)
 
 def main():
-    ap = argparse.ArgumentParser(description='M22 mutation run of the release regime, the torque law and their hooks')
+    ap = argparse.ArgumentParser(description='M22 mutation run of the release regime, the torque law, their hooks and (M33) reg-rel without captures')
     ap.add_argument('--jobs', '-j', type=int, default=max(1, (os.cpu_count() or 2) // 2),
                     help='parallel workers, each on its own copy (default: half the cores, %(default)s here)')
     a = ap.parse_args()

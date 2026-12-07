@@ -11,7 +11,7 @@
 #if DIAG_BUILD
 #include "diag_peak.h"
 #include "diag_trig.h"
-extern diag_rec_t diag_buf[DIAG_SAMPLES];
+extern diag_rec_t diag_buf[DIAG_ISR_SAMPLES];                // M33: 1 record in reg-rel (diag.h)
 extern volatile uint8_t  diag_isr_mode;
 extern volatile uint8_t  diag_isr_decimation;
 extern volatile uint8_t  diag_isr_dec_cnt;
@@ -19,7 +19,7 @@ extern volatile uint16_t diag_isr_idx;
 extern volatile uint16_t diag_isr_duty_start;
 extern volatile uint16_t diag_isr_duty_end;
 extern volatile uint8_t  diag_isr0_duty;                    // written by ISR0 every cycle: the duty step it used
-extern uint16_t diag_isr_lead[DIAG_LEAD_SAMPLES];           // lead at every 64th record of the running capture
+extern uint16_t diag_isr_lead[DIAG_ISR_LEAD_SAMPLES];       // lead at every 64th record of the running capture
 
 // ring capture (trigger 4) and delayed start (trigger 2 with a delay), set by diag.c when arming
 extern volatile uint8_t  diag_isr_wrapped;                  // the ring went round at least once
@@ -93,7 +93,7 @@ __attribute__((always_inline)) static inline void diag_isr_store(uint16_t I1, ui
     r->angle = ui16_angle_for_id_prev_q8_8;
     idx++;
     diag_isr_idx = idx;
-    if (idx >= DIAG_SAMPLES) {
+    if (idx >= DIAG_ISR_SAMPLES) {                  // M33: 1 in reg-rel: one record, then off
         diag_isr_duty_end = ui16_g_duty_cycle;
         diag_isr_mode = DIAG_ISR_OFF;
     }

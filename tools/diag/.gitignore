@@ -86,3 +86,10 @@ glue_rel_305.trace
 ref305/
 glue_rel_boot2
 glue_rel_boot0
+capret_*.inc
+capret_ref.o
+capret_new.o
+capret_test
+store_test_rel_m33
+rel_m33_a/
+rel_m33_b/

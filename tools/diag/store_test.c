@@ -141,7 +141,12 @@ static uint8_t run_save(diag_save_t *sv, long still_until)
     for (int guard = 0; guard < 100000; guard++) {
         long ops0 = ops, crc0 = crc_calls;
         uint8_t still = (still_until < 0) || (ops < still_until);
+#ifdef STORE_M33_NO_CAPTURE_PTRS
+        // M33: reg-rel passes no header and no buffer (diag.c diag_save_poll): a save without the capture must not need them
+        uint8_t r = diag_save_run(sv, now_ms, still, &ride, sv->want_capture ? &hdr : 0, sv->want_capture ? buf : 0);
+#else
         uint8_t r = diag_save_run(sv, now_ms, still, &ride, &hdr, buf);
+#endif
         if ((ops != ops0) && (crc_calls != crc0)) passes_both++;
         CHECK(ops - ops0 <= 1, "more than one page operation in one pass");
         now_ms += 7;

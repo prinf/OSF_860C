@@ -112,6 +112,65 @@ rom_guard.ok: $(REPO)/diag.c $(REPO)/systick.c $(REPO)/trip_log.h Makefile
 	  && [ $$(cat $(REPO)/*.c $(REPO)/*.h | grep -c 'XMC1000_NvmProgVerifyBlock') = 0 ] && touch $@ \
 	  || (echo 'ERROR: the trip page image in diag_boot() / systick.c changed, or a place calls the ROM block routine'; exit 1)
 
+# M33 (stage 1 of the capture retirement): the type-5 frame of diag.c with DIAG_CAPTURE_RETIRED 0 (313's text) and 1
+# (reg-rel from 321), compared frame by frame; ISR1's hook with reg-rel's count of 1 and the main loop's re-arm. All of
+# it is diag.c / diag_isr.h / diag.h / diag_store.c verbatim (diag.c is not compiled on the host): extracted here
+CAPRET_FNS := 'static bool diag_busy(uint8_t st)' 'static uint8_t diag_execute(uint8_t cmd, uint8_t arg)' \
+	'static void diag_page_p2(int16_t v[DIAG_PAGE_VALUES])' 'static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])' \
+	'uint8_t diag_frame(const volatile uint8_t *rx, uint8_t rx_len, volatile uint8_t *tx)'
+capret_frame.inc: $(REPO)/diag.c Makefile
+	grep -E '^#define (ST|ANS|CMD)_[A-Z_]+ +[0-9]+u' $(REPO)/diag.c > $@
+	(echo '#if DIAG_CAPTURE_RETIRED'; grep -E '^static const uint8_t diag_gen = ' $(REPO)/diag.c; echo '#endif') >> $@
+	for f in $(CAPRET_FNS); do awk -v h="$$f" '$$0 == h {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@; done
+	@test $$(grep -c '^}' $@) -eq 5 && grep -q '^static const uint8_t diag_gen = ' $@ && grep -q 'ANS_UNKNOWN' $@ && grep -q 'tx\[3\] = diag_gen;' $@ && grep -q 'const uint8_t do_cap' $@ \
+	  || (echo "ERROR: extraction of the type-5 frame from diag.c failed"; rm -f $@; exit 1)
+capret_consts.inc: $(REPO)/motor.h $(REPO)/ebike_app.h $(REPO)/diag.h Makefile
+	grep -E '^#define HALL_CALIBRATED ' $(REPO)/motor.h > $@
+	grep -E '^#define ERROR_NOT_INIT ' $(REPO)/ebike_app.h >> $@
+	grep -E '^#define DIAG_REPLY_PAYLOAD ' $(REPO)/diag.h >> $@
+	@test $$(wc -l < $@) -eq 3 || (echo "ERROR: the frame's constants not found"; rm -f $@; exit 1)
+capret_seq.inc: $(REPO)/diag_store.c Makefile
+	awk '/^uint8_t diag_seq_check\(diag_seq_t \*q, uint8_t is_command, uint8_t seq, uint8_t ready\)$$/{f=1} f{print} f && /^\}/{exit}' $(REPO)/diag_store.c > $@
+	@grep -q 'DIAG_SEQ_EXECUTE' $@ || (echo "ERROR: extraction of diag_seq_check failed"; rm -f $@; exit 1)
+capret_hook_defs.inc: $(REPO)/diag.h Makefile
+	grep -E '^#define DIAG_ISR_[A-Z_]+ +[0-9]+u' $(REPO)/diag.h | grep -v 'SAMPLES' > $@
+	awk '/^#if DIAG_CAPTURE_RETIRED$$/{f=1; next} f && /^#else/{exit} f' $(REPO)/diag.h >> $@
+	@grep -q '^#define DIAG_ISR_SAMPLES ' $@ && grep -q '^#define DIAG_ISR_LEAD_SAMPLES ' $@ && grep -q 'DIAG_ISR_START_DELAY' $@ \
+	  || (echo "ERROR: extraction of the hook's numbers from diag.h failed"; rm -f $@; exit 1)
+capret_hook.inc: $(REPO)/diag.c $(REPO)/diag_isr.h Makefile
+	awk '/^void diag_isr_transient\(uint8_t mode, uint16_t I1, uint16_t I2, uint16_t I3\)$$/{n++} n == 2 {f=1} f{print} f && /^\}/{exit}' $(REPO)/diag.c > $@
+	awk '/^static void diag_isr_rearm\(void\)$$/{f=1} f{print} f && /^\}/{exit}' $(REPO)/diag.c >> $@
+	awk '/^__attribute__\(\(always_inline\)\) static inline void diag_isr_store\(uint16_t I1, uint16_t I2, uint16_t I3\)$$/{f=1} f{print} f && /^\}/{exit}' $(REPO)/diag_isr.h >> $@
+	@test $$(grep -c '^}' $@) -eq 3 && grep -q 'diag_isr_rearm' $@ && grep -q 'DIAG_ISR_SAMPLES' $@ \
+	  || (echo "ERROR: extraction of the hook (diag_isr.h) or of reg-rel's transient / re-arm (diag.c) failed"; rm -f $@; exit 1)
+CAPRET_DEPS := capret_frame_tu.c capret_world.h capret_frame.inc capret_consts.inc capret_hook_defs.inc $(REPO)/diag_store.h $(REPO)/diag_analysis.h Makefile
+capret_ref.o: $(CAPRET_DEPS)
+	$(CC) $(CFLAGS) -Wno-unused-function -DTAG=ref -DDIAG_CAPTURE_RETIRED=0 -c -o $@ capret_frame_tu.c
+capret_new.o: $(CAPRET_DEPS)
+	$(CC) $(CFLAGS) -Wno-unused-function -DTAG=new -DDIAG_CAPTURE_RETIRED=1 -c -o $@ capret_frame_tu.c
+capret_test: capret_test.c capret_world.h capret_seq.inc capret_hook_defs.inc capret_hook.inc capret_ref.o capret_new.o $(REPO)/diag_analysis.c $(REPO)/diag_store.h Makefile
+	$(CC) $(CFLAGS) -o $@ capret_test.c capret_ref.o capret_new.o $(REPO)/diag_analysis.c -lm
+# M33: reg-rel's Save passes no capture header and no buffer (diag.c diag_save_poll): store_test_rel again with NULL in
+# their place in every save that does not write a capture - a save that touched them would crash here - and its output
+# and the flash images it writes compared byte for byte with store_test_rel's (run in rel_m33/)
+store_test_rel_m33: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DSTORE_M33_NO_CAPTURE_PTRS -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_m33_diff: store_test_rel store_test_rel_m33
+	rm -rf rel_m33_a rel_m33_b; mkdir -p rel_m33_a rel_m33_b
+	(cd rel_m33_a && ../store_test_rel > out.txt 2>&1); (cd rel_m33_b && ../store_test_rel_m33 > out.txt 2>&1)
+	@grep -q 'ALL OK' rel_m33_b/out.txt && diff -r rel_m33_a rel_m33_b > /dev/null \
+	  && echo "store_m33_diff: store_test_rel with no capture header / buffer in its summary-only saves: output and $$(ls rel_m33_b | grep -c bin) flash images byte for byte the same" \
+	  || (echo "ERROR: store_test_rel differs or fails with no capture header / buffer"; diff -r rel_m33_a rel_m33_b | head; exit 1)
+.PHONY: store_m33_diff
+# M33: the wiring capret_test can not see (diag.c is not compiled on the host), checked by its text: reg-rel's main loop
+# re-arms the hook in every pass, and its Save passes no header / buffer. A test (exit 1), not a build step
+capret_wiring:
+	@awk '/^void diag_task\(void\)$$/{f=1} f && /^#if DIAG_CAPTURE_RETIRED$$/{r=1; next} f && r && /^#else/{exit} f && r && /^    diag_isr_rearm\(\);$$/{ok=1} END{exit !ok}' $(REPO)/diag.c \
+	  && grep -A2 -F '#if DIAG_CAPTURE_RETIRED' $(REPO)/diag.c | grep -qF 'uint8_t r = diag_save_run(&diag_sv, ui32_ms_counter, diag_standstill(), &diag_ride, 0, 0);' \
+	  && echo 'capret_wiring: reg-rel re-arms the hook in every main-loop pass; its Save passes no capture header / buffer' \
+	  || (echo 'ERROR: diag.c: the re-arm in diag_task or the Save call of reg-rel is not as reviewed (M33)'; exit 1)
+.PHONY: capret_wiring
+
 # M22: every mutation of the release regime and its hooks killed by rel_test / glue_rel_test (on a copy of the sources)
 mutate_rel:
 	python3 mutate_rel.py
@@ -426,7 +485,8 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot0
+test: $(REPO)/diag_variant.h capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot0
+	./capret_test
 	./rel_test
 	./tq_test
 	./glue_rel_off glue_rel_off.trace
@@ -608,7 +668,7 @@ test: $(REPO)/diag_variant.h lube_rx8 rom_guard.ok boost_test harness outstage p
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ref305; rm -f rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf rel ref305 rel_m33_a rel_m33_b; rm -f capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs
