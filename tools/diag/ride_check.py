@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""ride_check.py - a ride's read-out as pass / fail lines, straight from a pitstop dump (M37, after the E round: the hub's
+ruling of 2026-12-08). Each ride page's table "What the read-out must show for the ride to count" is one line per item.
+
+    python3 ride_check.py DUMPDIR --ride 385|405|401|373 [--session N] [--stand-session N | --no-stand]
+
+DUMPDIR: a folder pitstop.sh wrote (ident.bin, flash_region.bin, flash_low.bin). The flash is decoded by decode.py (run
+here, its text parsed), so every value is the one the hub would read in decoded_*.txt. Each line starts with
+    PASS / FAIL   an item the record decides (the page's rule, printed after "must:")
+    LOOK          a value above everything seen before (hall errors): look at it, not a fail
+    ASK           an item only the rider's notes decide (the Save's answer, the BMS Ah, the stops ...)
+    READ          a value the hub reads; no rule (results such as k, or the 373 ride's chain slips)
+and the last line says whether the record items let the ride count. Exit 0 = every PASS / FAIL item passes, 1 = one
+fails, 2 = the dump cannot be read.
+
+The ride pages: ebike-docs research/m37-rides-2026-12-08 (ride-385-limit-650.md, ride-405-pedal-record.md,
+ride-401-k-sums.md). The 373 ride of 2026-12-08 has no such table: --ride 373 prints what the hub's notes ask for
+(research/foc/ride-build373-2026-12-08, the chain slips about 11:08) with the stand's counts of that morning taken out
+(research/foc/stand-build373-2026-12-08: in force 19.9 s, binding 53, acted 262 ms, feed-forward 40 passes / 43.8 duty
+steps), and PASS / FAIL only for what Ivan reported: no cut-out (no phase trip), no error, the law not latched.
+
+The ride's power-on: the newest one that saved a ride record (the read-out's own power-on saves none unless the drive was
+on 10 s), or --session. For 401: the two FROZEN k pages, Part 1 the lower session.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DECODE = os.path.join(HERE, 'decode.py')
+KFIT = os.path.join(HERE, 'kfit.py')
+MARK = b'OSF860C-DIAG '
+PASS_S = 0.005
+TRIP_FORM_OFFSET = 190
+EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limit-k', 373: 'reg-rel-limit-on'}
+FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32}
+# the stand of 2026-12-08 08:05 on 373, T-a (research/foc/stand-build373-2026-12-08/README.md)
+STAND373 = dict(in_force=3980, bind=53, acted=262, ff_passes=40, ff_taken=round(43.8 * 256), q_max_counts=576.6, fall_max=2)
+# hall errors (motor.c hall_pattern_error_counter: a repeated pattern or one out of the forward sequence): no rule, a
+# "look at this" mark above every power-on of the 24 pitstop dumps of 2026-12-04 ... 07 (hub ruling 2026-12-08). Road
+# 604 ... 3,029 an hour (78's first power-on after its flash 6,523 an hour, but 298 in all), stand 72 ... 339
+HALL_LOOK_COUNT = 300
+HALL_LOOK_RATE = 3100
+E_NAMES = {1: 'motor not init (every power-on)', 2: 'E02 torque sensor', 4: 'E03 cadence sensor', 8: 'E04 motor blocked',
+           16: 'E05 throttle', 32: 'fatal / undervoltage', 64: 'E07 overcurrent', 128: 'E08 speed sensor'}
+
+
+def display_no(gen):
+    """the record number the display shows: diag.c diag_gen_byte, ((gen - 1) mod 255) + 1"""
+    return ((gen - 1) % 255) + 1 if gen else 0
+
+
+def ints(v):
+    return [int(x) for x in re.findall(r'-?\d+', v)]
+
+
+class Section:
+    def __init__(self, title):
+        self.title = title
+        self.f = {}
+        self.lines = []
+
+    def i(self, key, n=0):
+        return ints(self.f[key])[n]
+
+    def has(self, key):
+        return key in self.f
+
+
+def parse(text):
+    """decode.py's text -> [Section]: split at its 72 '=' lines; 'key = value' lines (two spaces in) by key, the first
+    of each"""
+    out, cur = [], None
+    for line in text.splitlines():
+        if line == '=' * 72:
+            cur = None
+            continue
+        if cur is None:
+            cur = Section(line)
+            out.append(cur)
+            continue
+        cur.lines.append(line)
+        m = re.match(r'^  ([a-z_0-9]+(?:\[\d+\])*) = (.*)$', line)
+        if m and m.group(1) not in cur.f:
+            cur.f[m.group(1)] = m.group(2)
+        if line.startswith('  trip_valid: '):
+            cur.f['trip_valid'] = line.split(': ', 1)[1]
+        if line.startswith('  valid: '):
+            cur.f['valid'] = line.split(': ', 1)[1]
+    return out
+
+
+def identity(path):
+    b = open(path, 'rb').read()
+    k = b.find(MARK)
+    if k < 0:
+        return None
+    e = k
+    while e < len(b) and 32 <= b[e] < 127:
+        e += 1
+    return b[k:e].decode('ascii')
+
+
+class Report:
+    def __init__(self):
+        self.fails = []
+        self.asks = []
+
+    def line(self, word, item, value, must=None):
+        print('  %-5s %s: %s%s' % (word, item, value, ('  (must: %s)' % must) if must else ''))
+        if word == 'FAIL':
+            self.fails.append(item)
+        if word == 'ASK':
+            self.asks.append(item)
+
+    def check(self, ok, item, value, must):
+        self.line('PASS' if ok else 'FAIL', item, value, must)
+        return ok
+
+    def ask(self, item, value):
+        self.line('ASK', item, value)
+
+    def read(self, item, value):
+        self.line('READ', item, value)
+
+
+def load(dumpdir):
+    paths = {k: os.path.join(dumpdir, k + '.bin') for k in ('ident', 'flash_region', 'flash_low')}
+    missing = [p for p in paths.values() if not os.path.isfile(p)]
+    if missing:
+        raise SystemExit('ride_check: ERROR - not in the dump: %s' % ', '.join(missing))
+    r = subprocess.run([sys.executable, DECODE, paths['flash_region'], '--low', paths['flash_low']],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    low = open(paths['flash_low'], 'rb').read()
+    return identity(paths['ident']), r.stdout, parse(r.stdout), low
+
+
+def summaries(secs):
+    """{session: the newest valid ride record of it}"""
+    out = {}
+    for s in secs:
+        if s.title.startswith('ride summary, place') and s.f.get('valid', '').startswith('YES') and s.has('session'):
+            k = s.i('session')
+            if k not in out or s.i('gen') > out[k].i('gen'):
+                out[k] = s
+    return out
+
+
+def trip_pages(secs, low):
+    """{session: (trip page section, its form byte)} of the pages that check"""
+    out = {}
+    for s in secs:
+        m = re.match(r'trip page place (\d) ', s.title)
+        if m and s.f.get('trip_valid') == 'YES' and s.has('trip_session'):
+            out[s.i('trip_session')] = (s, low[256 * int(m.group(1)) + TRIP_FORM_OFFSET])
+    return out
+
+
+def errors_word(state_or, faults_or):
+    bad = [E_NAMES[b] for b in sorted(E_NAMES) if b != 1 and state_or & b]
+    if faults_or & 1:
+        bad.append('latched phase-current fault')
+    if faults_or & 2:
+        bad.append('fast battery-current trip')
+    return bad
+
+
+def common(rep, ride, ident, summ, sessions):
+    want = 'build=%d variant=%s' % (ride, EXPECT[ride])
+    rep.check(ident is not None and (want + ' ') in (ident + ' '), 'identity on the controller (ident.bin)',
+              ident or 'none found', want)
+    for k in sessions:
+        r = summ.get(k)
+        if r is None:
+            rep.check(False, 'ride record of session %d' % k, 'none in the dump', 'present')
+            continue
+        rep.check(r.i('build_id') == ride, 'record build, session %d' % k, r.i('build_id'), ride)
+        e = errors_word(r.i('system_state_or'), r.i('faults_or'))
+        rep.check(not e, 'errors, session %d' % k, ', '.join(e) or 'none (system_state_or %d, faults_or %d)'
+                  % (r.i('system_state_or'), r.i('faults_or')), 'none')
+        rep.check(r.i('trip_count') == 0, 'phase trips (ride record), session %d' % k, r.i('trip_count'), 0)
+        n, hours = r.i('hall_errors'), r.i('powered_ms') / 3.6e6
+        rate = n / hours if hours else 0.0
+        look = n > HALL_LOOK_COUNT and rate > HALL_LOOK_RATE
+        rep.line('LOOK' if look else 'READ', 'hall errors, session %d' % k, '%d, %.0f an hour over %.1f min powered (past'
+                 ' power-ons: road 604 ... 3,029 an hour, stand 72 ... 339; never both above %d and %d an hour%s)'
+                 % (n, rate, r.i('powered_ms') / 60000.0, HALL_LOOK_COUNT, HALL_LOOK_RATE,
+                    ' - THIS ONE IS: look at it, not a fail' if look else ''))
+
+
+def page_common(rep, ride, k, tp):
+    if tp is None:
+        rep.check(False, 'trip page of session %d' % k, 'none that checks in flash_low', 'form 0x%02X, valid' % FORM[ride])
+        return None
+    s, form = tp
+    rep.check(form == FORM[ride], 'trip page form, session %d' % k, '0x%02X (valid, record number %d on the display)'
+              % (form, display_no(s.i('trip_gen'))), '0x%02X' % FORM[ride])
+    rep.check(s.i('trip_count') == 0, 'phase trips (trip page), session %d' % k, s.i('trip_count'), 0)
+    if s.has('tq_latch'):
+        rep.check(s.i('tq_latch') == 0, 'tq_latch, session %d' % k, s.i('tq_latch'), 0)
+    return s
+
+
+def newest(summ, session):
+    if session is not None:
+        return session
+    return max(summ, key=lambda k: summ[k].i('gen')) if summ else None
+
+
+def ride385(rep, a, ident, summ, trips):
+    k = newest(summ, a.session)
+    print('ride 385 (reg-rel-limit-650), session %s' % k)
+    common(rep, 385, ident, summ, [k])
+    s = page_common(rep, 385, k, trips.get(k))
+    if s is None:
+        return
+    rep.check(s.i('tq_level_used') == 650 and s.i('tq_path') == 2, 'level in force, path', 'level %d, path %d'
+              % (s.i('tq_level_used'), s.i('tq_path')), 'level 650, path 2 (mode 2: tq_acted above 0, below)')
+    bind = s.i('tq_bind')
+    rep.check(bind > 0 and s.i('tq_acted') > 0 and s.i('tq_down') > 0, 'tq_bind, tq_acted, tq_down',
+              '%d, %d, %d' % (bind, s.i('tq_acted'), s.i('tq_down')), 'each above 0')
+    if bind == 0:
+        print('        (tq_bind 0 does not count against the image: the pulls stayed under 650 - ride it again with your'
+              ' usual hills)')
+    q = s.i('tq_q_max') / 8.0
+    rep.check(q <= 715, 'tq_q_max', '%.1f counts (raw %d) at %d erps' % (q, s.i('tq_q_max'), s.i('tq_q_max_erps')),
+              '715 or less')
+    rep.check(s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0, 'phase trips in force / within 250 ms of binding',
+              '%d / %d' % (s.i('tq_trips_in'), s.i('tq_trips_bind')), '0 / 0')
+    r = summ.get(k)
+    if r is not None:
+        p = ints(r.f['peak_all'])
+        rep.check(max(p) < 1300, 'phase peaks', ' / '.join(map(str, p)), 'under 1,300')
+        rep.ask('the Save at the end', 'the display said "Saved hh:mm" with record %d? (the newest record of session %d);'
+                ' drive on %.1f s of %.1f s powered: does it cover the whole ride?'
+                % (display_no(r.i('gen')), k, r.i('passes_on') * PASS_S, r.i('powered_ms') / 1000.0))
+    rep.ask('the Save pressed while rolling', '"Not saved: hold a brake", and no record number raised by it')
+    rep.ask("rider's word", 'smooth')
+
+
+def ride405(rep, a, ident, summ, trips):
+    k = newest(summ, a.session)
+    print('ride 405 (reg-rel-limit-rec), session %s' % k)
+    common(rep, 405, ident, summ, [k])
+    s = page_common(rep, 405, k, trips.get(k))
+    if s is None:
+        return
+    rep.check(s.i('tq_acted') == 0, 'tq_acted (the law only recorded: mode 1)', s.i('tq_acted'), 0)
+    r = summ.get(k)
+    if r is not None and r.i('gen') == s.i('trip_gen') and r.i('passes'):
+        x = s.i('ped_passes') / float(r.i('passes'))
+        rep.check(0.9 <= x <= 1.1, 'ped_passes', '%d = %.1f s, %.0f %% of the power-on\'s passes up to the same save'
+                  % (s.i('ped_passes'), s.i('ped_passes') * PASS_S, 100 * x), 'about the time with the bike on: 90 ... 110 %')
+    else:
+        rep.read('ped_passes', '%d = %.1f s (the ride record of another save: compare by hand with the time on)'
+                 % (s.i('ped_passes'), s.i('ped_passes') * PASS_S))
+    rep.check(s.i('ped_in') > 6000, 'ped_in', '%d (%.1f s pedalling in force)' % (s.i('ped_in'), s.i('ped_in') * PASS_S),
+              'above 6,000')
+    rep.check(s.i('ped_free_still') > 1000, 'ped_free_still', '%d (%.1f s)' % (s.i('ped_free_still'),
+              s.i('ped_free_still') * PASS_S), 'above 1,000; with ped_in it is not yet proof of the stops')
+    rep.ask('the five brake-free stops', 'ridden as on the page (a bike parked switched on, no brake, counts in'
+            ' ped_free_still too)')
+    if r is not None:
+        rep.ask('the Save at the end', '"Saved hh:mm" with record %d? (the newest record of session %d)'
+                % (display_no(r.i('gen')), k))
+    g = [ln.strip() for ln in s.lines if "the gate's item 2" in ln]
+    if g:
+        rep.read('the gate (results, not conditions)', g[0].split('): ', 1)[-1])
+
+
+def ride401(rep, a, ident, summ, trips, text):
+    frozen = sorted(k for k, (s, form) in trips.items() if form == 0x35 and s.has('k_frozen') and s.i('k_frozen') == 1)
+    print('ride 401 (reg-rel-limit-k), frozen k pages of sessions %s' % frozen)
+    rep.check(len(trips) == 2 and len(frozen) == 2 and all(f == 0x35 for _, f in trips.values()),
+              'trip pages', '%d that check: %s' % (len(trips), ', '.join('session %d form 0x%02X%s' % (
+                  k, f, ' FROZEN' if k in frozen else ' not frozen') for k, (s, f) in sorted(trips.items()))),
+              'two, form 0x35, both valid, both FROZEN')
+    if len(frozen) != 2:
+        return
+    p1, p2 = frozen
+    rep.check(p2 == p1 + 1, 'consecutive sessions', '%d, %d' % (p1, p2), 'consecutive (a power-cycle between the parts)')
+    common(rep, 401, ident, summ, [p1, p2])
+    sec = {}
+    for k, name in ((p1, 'Part 1'), (p2, 'Part 2')):
+        s = page_common(rep, 401, k, trips[k])
+        sec[k] = s
+        n = s.i('k_n')
+        rep.check(n >= 6000, '%s k_n' % name, '%d (%.1f s summed)' % (n, n * PASS_S), 'at least 6,000')
+        em = s.i('k_s_em')
+        rel = 100.0 * s.i('k_s_rel') / em if em else None
+        rep.check(rel is not None and abs(rel) < 1.0, '%s s_rel / s_em' % name,
+                  '%.2f %%' % rel if rel is not None else 's_em 0', 'under 1 %')
+    b = {k: sec[k].i('k_batt_sum') / float(sec[k].i('k_n')) if sec[k].i('k_n') else 0.0 for k in (p1, p2)}
+    e = {k: sec[k].i('k_erps_sum') / float(sec[k].i('k_n')) if sec[k].i('k_n') else 0.0 for k in (p1, p2)}
+    rep.check(b[p2] > 0 and b[p1] >= 1.3 * b[p2], 'mean battery current', 'Part 1 %.1f, Part 2 %.1f steps (%.2f x)'
+              % (b[p1], b[p2], b[p1] / b[p2] if b[p2] else 0), 'Part 1 at least 1.3 x Part 2')
+    rep.check(e[p1] > 0 and abs(e[p1] - e[p2]) <= 0.15 * e[p1], 'mean erps', 'Part 1 %.1f, Part 2 %.1f (%.1f %% apart,'
+              ' of Part 1\'s)' % (e[p1], e[p2], 100 * abs(e[p1] - e[p2]) / e[p1] if e[p1] else 0), 'within 15 %')
+    rep.ask('the record numbers', 'noted at "Saved": Part 1 %d, Part 2 %d?' % (display_no(sec[p1].i('trip_gen')),
+                                                                            display_no(sec[p2].i('trip_gen'))))
+    rep.ask('BMS Ah', 'noted at each point of the page')
+    with tempfile.NamedTemporaryFile('w', suffix='.txt', prefix='ride_check.', delete=False) as t:
+        t.write(text)
+    try:
+        r = subprocess.run([sys.executable, KFIT, t.name, '--sessions', str(p1), str(p2)], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True)
+    finally:
+        os.unlink(t.name)
+    print('  kfit (results, not conditions for the ride):')
+    for ln in r.stdout.splitlines():
+        print('    ' + ln)
+
+
+def ride373(rep, a, ident, summ, trips):
+    print('ride 373 (reg-rel-limit-on), 2026-12-08: the chain slips about 11:08 (a report: READ lines; PASS / FAIL only'
+          ' for what Ivan reported - no cut-out, no error)')
+    s373 = sorted(k for k, r in summ.items() if r.i('build_id') == 373)
+    print('  power-ons in the dump (ride records):')
+    for k in sorted(summ):
+        r = summ[k]
+        print('    session %d: build %d, record %d, powered %.1f min, drive on %.1f min, trips %d, hall errors %d,'
+              ' system_state_or %d' % (k, r.i('build_id'), display_no(r.i('gen')), r.i('powered_ms') / 60000.0,
+                                      r.i('passes_on') * PASS_S / 60, r.i('trip_count'), r.i('hall_errors'),
+                                      r.i('system_state_or')))
+    if not s373:
+        rep.check(False, 'a ride record of build 373', 'none', 'present')
+        return
+    stand = None if a.no_stand else (a.stand_session if a.stand_session is not None else s373[0])
+    if stand is not None:
+        print('  the stand\'s power-on: session %d (%s); its counts are taken out of that session\'s law record'
+              % (stand, 'given' if a.stand_session is not None else 'ASSUMED: the first 373 power-on in the dump - flashed'
+                 ' 08:05, power-cycled once, no power-cycle between the stand and the ride; --stand-session N or'
+                 ' --no-stand to change'))
+    common(rep, 373, ident, summ, s373)
+    for k in s373:
+        tp = trips.get(k)
+        print('  session %d:' % k)
+        s = page_common(rep, 373, k, tp)
+        if s is None:
+            continue
+        sub = STAND373 if k == stand else dict((x, 0) for x in STAND373)
+        net = dict(in_force=s.i('tq_in_force') - sub['in_force'], bind=s.i('tq_bind') - sub['bind'],
+                   acted=s.i('tq_acted') - sub['acted'], ff_passes=s.i('tq_ff_passes') - sub['ff_passes'],
+                   ff_taken=s.i('tq_ff_taken') - sub['ff_taken'])
+        if k == stand:
+            rep.check(all(v >= 0 for v in net.values()), 'the stand\'s counts inside this record',
+                      'net in force %d, bind %d, acted %d, ff passes %d, ff taken %d' % (net['in_force'], net['bind'],
+                       net['acted'], net['ff_passes'], net['ff_taken']),
+                      'none negative (else this is not the stand\'s power-on)')
+        tag = ' (the ride alone: the stand\'s taken out)' if k == stand else ''
+        rep.read('law in force%s' % tag, '%.1f s; binding %d passes (%.1f s); acted %.3f s; down %d passes'
+                 % (net['in_force'] * PASS_S, net['bind'], net['bind'] * PASS_S, net['acted'] / 1000.0, s.i('tq_down')))
+        rep.read('feed-forward%s' % tag, '%d passes, %.1f duty steps taken' % (net['ff_passes'], net['ff_taken'] / 256.0))
+        o = ints(s.f['tq_over'])
+        rep.read('over the bands', 'at or above 500 counts %.1f s (the stand\'s share not recorded); at or above 900'
+                 ' (over_2) %.1f s (the stand never reached 900: all the ride\'s)' % (o[0] * PASS_S, o[-1] * PASS_S))
+        q = s.i('tq_q_max') / 8.0
+        rep.read('q max', '%.1f counts at %d erps%s' % (q, s.i('tq_q_max_erps'),
+                 (' - above the stand\'s %.1f: the ride\'s' % STAND373['q_max_counts'] if q > STAND373['q_max_counts']
+                  else ' - not above the stand\'s %.1f: may be the stand\'s' % STAND373['q_max_counts']) if k == stand else ''))
+        fm = s.i('tq_fall_max')
+        rep.read('fall_max', '%d erps in 5 ms%s' % (fm, (' - above the stand\'s %d: the ride\'s' % STAND373['fall_max']
+                 if fm > STAND373['fall_max'] else ' - not above the stand\'s %d' % STAND373['fall_max']) if k == stand else ''))
+        rep.read('law level used / path', '%d / %d (the level was set back to 900 after the stand)'
+                 % (s.i('tq_level_used'), s.i('tq_path')))
+        rep.check(s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0, 'phase trips in force / within 250 ms of'
+                  ' binding', '%d / %d' % (s.i('tq_trips_in'), s.i('tq_trips_bind')), '0 / 0 (no cut-out reported)')
+        if s.has('tq_grade_ms_over'):
+            rep.read('graded record (stand and ride)', 'ms_over %d, ms_above %s, over_max %d, step_max %d, gain %d'
+                     % (s.i('tq_grade_ms_over'), s.f.get('tq_grade_ms_above', '-'), s.i('tq_grade_over_max'),
+                        s.i('tq_grade_step_max'), s.i('tq_grade_gain')))
+        if s.has('rel_events'):
+            rep.read('release regime', 'events %d, r_min %.1f deg, given up %d / %d' % (s.i('rel_events'),
+                     s.i('rel_r_min') * 360.0 / 65536, s.i('rel_gave_up_min'), s.i('rel_gave_up_time')))
+        for ln in s.lines:
+            m = re.match(r'^  trip_e\[(\d)\] = (\d+) ', ln)
+            if m:
+                ms = int(m.group(2))
+                mins = 8 * 60 + 5 + ms // 60000         # whole minutes: no float truncation
+                rep.read('trip log entry %s' % m.group(1), 'at %.3f s since power-on%s' % (ms / 1000.0, (
+                    ' (about %02d:%02d if power-on was 08:05)' % (mins // 60, mins % 60)) if k == stand else ''))
+        r = summ[k]
+        rep.read('phase peaks (stand and ride)', 'peak_all %s; samples per band %s: %s' % (
+            r.f['peak_all'], '/'.join(['650-800', '800-1200', '1200-1400', '1400-1600', '1600-1800', '1800+']),
+            r.f.get('peak_count', '-')))
+        rep.read('volt_max / erps_max', '%d / %d' % (r.i('volt_max'), r.i('erps_max')))
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('dumpdir')
+    ap.add_argument('--ride', type=int, required=True, choices=sorted(EXPECT))
+    ap.add_argument('--session', type=int, help='385 / 405: the ride\'s power-on (default: the newest that saved)')
+    ap.add_argument('--stand-session', type=int, help='373: the stand\'s power-on (default: the first 373 one)')
+    ap.add_argument('--no-stand', action='store_true', help='373: take no stand counts out')
+    a = ap.parse_args(argv[1:])
+    ident, text, secs, low = load(a.dumpdir)
+    summ = summaries(secs)
+    trips = trip_pages(secs, low)
+    if not summ:
+        print('ride_check: ERROR - no valid ride record in the dump (decode.py said:)')
+        print('\n'.join(text.splitlines()[:20]))
+        return 2
+    rep = Report()
+    if a.ride == 385:
+        ride385(rep, a, ident, summ, trips)
+    elif a.ride == 405:
+        ride405(rep, a, ident, summ, trips)
+    elif a.ride == 401:
+        ride401(rep, a, ident, summ, trips, text)
+    else:
+        ride373(rep, a, ident, summ, trips)
+    if a.ride == 373:
+        print('ride_check 373: %s' % ('no cut-out, no error, the law not latched, as reported' if not rep.fails else
+                                       'NOT AS REPORTED - ' + '; '.join(rep.fails)))
+    else:
+        print('ride_check %d: %s%s' % (a.ride, 'the record items PASS - the ride counts if the rider\'s items agree'
+                                        if not rep.fails else 'DOES NOT COUNT - FAIL: ' + '; '.join(rep.fails),
+                                        ('; ASK: ' + '; '.join(rep.asks)) if rep.asks else ''))
+    return 1 if rep.fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv))
