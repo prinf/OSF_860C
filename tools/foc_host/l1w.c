@@ -212,12 +212,25 @@ static int g_fw_design = 1;
 #define FW_W_TAU     (getenv("L1W_FW_TAU") ? atof(getenv("L1W_FW_TAU")) : 10e-3)     // the low-pass on the PLL's speed for the feed-forward, s (a hall glitch moves the PLL's
                               // speed for a period or two; at 2 ms the glitch still costs 10-15 A of Iq at 200 erps
                               // through Id_ref, at 10 ms 4-6 A; the bike's own speed changes are slower than 10 ms)
+// round 7 (critic and hub, 2026-12-09):
+//   - the decoupling feed-forward takes a low-passed speed (default 5 ms; L1W_FF_TAU, 0 = the PLL's raw speed): with
+//     the raw speed a hall glitch's 400-erps sector reached the voltage directly (the glitch peak of steps 1-4);
+//   - DAMPING ON THE TORQUE REFERENCE: Iq_cmd = Iq_ref - B (w_m - w_m,slow) / kt, kt = 1.5 pp psi; w_m from the PLL;
+//     w_m,slow its low-pass (DAMP_TAU); B in N m s / rad (L1W_DAMP_B; a voltage source gets about 1.5 pp^2 psi^2 / R
+//     = 0.08 from the back-EMF; 0 = off, the default until ruled); the term is limited to +-DAMP_MAX A
+static double g_ff_tau = 5e-3, g_damp_b = 0.0, g_damp_tau = 0.05, g_damp_lp = 0.0;   // g_damp_lp: a low-pass on the PLL's
+                                                                                    // speed before the damping (s; 0 = raw)
+#define DAMP_MAX     10.0
 #define FW_VDT       1.76     // the controller's dead-time voltage (the refit's): its fundamental, 4 / pi x Vdt, and
                               // the R drop come off the circle in the feed-forward
 
 typedef struct {
     double xd, xq, id_fw;
     double w_fw;              // the speed the field weakening uses: the PLL's, low-passed (FW_W_TAU)
+    double w_ff;              // the speed the decoupling feed-forward uses: the PLL's, low-passed (FF_W_TAU)
+    double wm_lp;             // the damping term's slow mechanical speed (DAMP_TAU)
+    double wm_f;              // the damping term's filtered mechanical speed (g_damp_lp)
+    double iq_damp;           // the damping term's last value, A
     double vd, vq;            // the last output (d integrator's voltage etc. for the check)
     int sat_periods;
     int pend_valid; double pend_angle, pend_duty; int pend_off[3];   // waiting for ISR0 (write_isr1 = 0)
@@ -233,6 +246,13 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
     double id = creal(idq), iq = cimag(idq);
     double vm = V_PER_DUTY * 255.0 * 0.97;
     double id_ref = id_ref_in + f->id_fw;
+    {   // damping on the torque reference
+        double wm = w_hat / POLE_PAIRS;
+        if (g_damp_lp > 0) { f->wm_f += (wm - f->wm_f) * (Ts / g_damp_lp < 1 ? Ts / g_damp_lp : 1); wm = f->wm_f; }
+        f->wm_lp += (wm - f->wm_lp) * (Ts / g_damp_tau < 1 ? Ts / g_damp_tau : 1);
+        f->iq_damp = (g_damp_b > 0 && id_ref_in <= 0) ? sat(-g_damp_b * (wm - f->wm_lp) / (1.5 * POLE_PAIRS * c->psi), -DAMP_MAX, DAMP_MAX) : 0;
+        iq_ref += f->iq_damp;
+    }
     if (g_fw_design) {
         // Id_ref from the voltage circle (steady state, R neglected): (w L iq)^2 + (w (psi + L id))^2 <= Vlim^2, so
         // id <= (sqrt((Vlim / w)^2 - (L iq)^2) - psi) / L; plus a slow trim on the measured demand (f->id_fw), so an
@@ -250,8 +270,10 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
         iq_ref = sat(iq_ref, -iq_max, iq_max);
     }
     double ed = id_ref - id, eq = iq_ref - iq;
-    double vd_ff = -w_hat * c->L * iq;
-    double vq_ff = w_hat * c->L * id + w_hat * c->psi;
+    if (g_ff_tau > 0) f->w_ff += (w_hat - f->w_ff) * (Ts / g_ff_tau < 1 ? Ts / g_ff_tau : 1);
+    else f->w_ff = w_hat;
+    double vd_ff = -f->w_ff * c->L * iq;
+    double vq_ff = f->w_ff * c->L * id + f->w_ff * c->psi;
     double vd = kp * ed + f->xd + vd_ff;
     double vq = kp * eq + f->xq + vq_ff;
     double mag = hypot(vd, vq);
@@ -379,6 +401,9 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         app.batt_target = (uint8_t) sat(lround(pw / VDC / 0.16), 1, 143);
     }
     if (sc->dist == D_HELD_STEP || sc->dist == D_FIXED_VECTOR) app.enabled = 0;
+    // the held wheel as stand-build245 ran it (fast_20261206_204724.csv): the lever's path, a battery target of 29
+    // steps (4.6 A), no pedals' demand; the record held 890-937 counts (36 A) at duty 38-39 with the rotor still
+    if (sc->dist == D_HELD_STEP && getenv("L1W_HELD245")) { app.lever = 1; app.ped_dem = 0; app.batt_target = 29; }
     // the power-on: 1.2 s of SysTick at standstill with the drive off, so that 409's power-on actions have happened
     // (the torque law's mode 3 and the Id regulator armed one second after the start: foc_act.h, tq_lim.h)
     if (ctrl == 0) {
@@ -395,7 +420,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         if (ctrl == 0 && app.enabled) l1w_set_duty((uint16_t) (sat(dv / V_PER_DUTY, 0, 254) * 256));
     }
     fast_t f; memset(&f, 0, sizeof(f));
-    f.w_fw = TWO_PI * sc->erps0;
+    f.w_fw = f.w_ff = TWO_PI * sc->erps0;
+    f.wm_lp = f.wm_f = TWO_PI * sc->erps0 / POLE_PAIRS;
     int off_now[3] = { 0, 0, 0 }, off_next[3] = { 0, 0, 0 };
     double ipk_unused = 0;
     long n_end = (long) (T_END / PWM_T), n_d = (long) (T_DIST / PWM_T), n_settle = (long) (T_SETTLE / PWM_T);
@@ -662,7 +688,12 @@ static int npl;
 
 // the mechanics' nominal and range (on the motor shaft): see the page for the sources
 static double g_Jc = 1e-4;
-static double g_Jr = 4e-5, g_Jb = 4e-3, g_fdrive = 40.0, g_zeta = 0.15;
+// round 7: the nominal rotor 1e-4 kg m2 (the critic's estimate for a rotor of this size: 1-2.5e-4 [est]); the drivetrain
+// stiffness on the motor shaft from stand-build245's held wheel (fast_20261206_204724.csv: 890-937 counts, 36 A, at
+// speed 0 for 170 ms, erps 0 throughout; in this model today's drive holds at erps 0 from kc ~25 up: 10 creeps to 9
+// erps, 6 to 52, 2.5 runs away; at 25 the twist under 3.1 N m is 28 deg electrical, inside one sector);
+// L1W_KC sets it directly, L1W_FDRIVE (Hz, with the rotor inertia) as before
+static double g_Jr = 1e-4, g_Jb = 4e-3, g_fdrive = 0, g_kc = 25.0, g_zeta = 0.15;
 
 static void add_plant(double L, double Vdt, double r5, double k5, double ph5)
 {
@@ -676,7 +707,7 @@ static void add_plant(double L, double Vdt, double r5, double k5, double ph5)
     p->delta_p = 34.4 * DEG;                            // the pinned refit's delta
     p->Jr = g_Jr; p->Jb = g_Jb;
     double wn = TWO_PI * g_fdrive;
-    p->kc = g_Jr * wn * wn;
+    p->kc = g_fdrive > 0 ? g_Jr * wn * wn : g_kc;
     p->cc = 2 * g_zeta * sqrt(p->kc * g_Jr);
     p->Tfr = 0.02;
     p->Jc = g_Jc;
@@ -718,6 +749,11 @@ int main(int argc, char **argv)
     if (getenv("L1W_JB")) g_Jb = atof(getenv("L1W_JB"));
     if (getenv("L1W_JC")) g_Jc = atof(getenv("L1W_JC"));
     if (getenv("L1W_FDRIVE")) g_fdrive = atof(getenv("L1W_FDRIVE"));
+    if (getenv("L1W_KC")) g_kc = atof(getenv("L1W_KC"));
+    if (getenv("L1W_FF_TAU")) g_ff_tau = atof(getenv("L1W_FF_TAU"));
+    if (getenv("L1W_DAMP_B")) g_damp_b = atof(getenv("L1W_DAMP_B"));
+    if (getenv("L1W_DAMP_TAU")) g_damp_tau = atof(getenv("L1W_DAMP_TAU"));
+    if (getenv("L1W_DAMP_LP")) g_damp_lp = atof(getenv("L1W_DAMP_LP"));
     if (getenv("L1W_NOISE")) g_noise = atof(getenv("L1W_NOISE"));
     if (getenv("L1W_FW") && !strcmp(getenv("L1W_FW"), "sketch")) g_fw_design = 0;
     build_plants();
@@ -745,7 +781,10 @@ int main(int argc, char **argv)
     };
     int nctl = sizeof(ctl) / sizeof(ctl[0]);
     printf("l1w: %.0f erps; fast loops at 9.5 kHz %.0f Hz, 19 kHz %.0f Hz; compares written by %s; angle %s; Jr %.1e Jb %.1e drive %.0f Hz\n",
-           erps, fc9, fc19, wr1 ? "ISR1 (restructured)" : "ISR0 (today's structure)", tru ? "TRUE" : "the real PLL", g_Jr, g_Jb, g_fdrive);
+           erps, fc9, fc19, wr1 ? "ISR1 (restructured)" : "ISR0 (today's structure)", tru ? "TRUE" : "the real PLL", g_Jr, g_Jb,
+           g_fdrive > 0 ? g_fdrive : sqrt(g_kc / g_Jr) / TWO_PI);
+    printf("     kc %.1f N m / rad; feed-forward speed low-pass %.1f ms; damping B %.3f N m s / rad (slow speed %.0f ms)\n",
+           g_fdrive > 0 ? g_Jr * pow(TWO_PI * g_fdrive, 2) : g_kc, g_ff_tau * 1e3, g_damp_b, g_damp_tau * 1e3);
     for (int d = 0; d < D_COUNT; d++) {
         if (getenv("L1W_DIST") && atoi(getenv("L1W_DIST")) != d) continue;
         scen_t sc = { d, erps, 15.0 };
