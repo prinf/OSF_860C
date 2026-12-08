@@ -199,6 +199,9 @@ def extract(mp, ram_path, prefix):
                   adc_battery_current=r.u8(mi + MI_BATT_FILT), hall_calib_state=r.u8(a["hall_calib_state"]))
     hdr = bytearray(H.PAGE)
     struct.pack_into(H.HDR_FMT, hdr, 0, *[fields[k] for k in H.HDR_FIELDS])
+    # header version 2 (diag_analysis.h at 8ea7567, bytes 160..199): the lead at records 0, 64 ... 960, then the
+    # end values; trig_aux 0
+    struct.pack_into("<16HHHBxH", hdr, 160, *lead, fields["battery_voltage_x1000"], 0, fields["adc_battery_current"], 0)
     open(prefix + "_hdr.bin", "wb").write(bytes(hdr))
     open(prefix + "_buf.bin", "wb").write(buf)
     # the checks: drive on in every record, no gap (a flash page masks interrupts for 7-10 ms: a step of the
