@@ -358,16 +358,27 @@ static void glitch_run(int cure, double v, int kind, double frac, double *exc, u
     while (g_t < t_edge + frac * sector_s) pwm_period(v);
     int to = (kind == 3) ? (g_sector + 1) % 6 : (g_sector + 5) % 6;
     posif_irq((uint16_t) (uint64_t) (g_t * 1e6), sector_to_pattern[to]);
+    // HALL_DUMP_DIR: case 1 at 100 erps writes the PLL-minus-rotor angle per period (degrees, from the glitch on)
+    // for tools/foc_host/l1_loop.c (l1_glitch_today.txt / l1_glitch_cure.txt; the cure with fix (b))
+    FILE *dump = 0;
+    if (getenv("HALL_DUMP_DIR") && kind == 1 && v == 100 && cure <= 1) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/l1_glitch_%s.txt", getenv("HALL_DUMP_DIR"), cure ? "cure" : "today");
+        dump = fopen(path, "w");
+    }
     pwm_period(v);                                                   // ISR0 inside the glitch
+    if (dump) fprintf(dump, "%.3f\n", angle_err_deg() - err0);
     posif_irq((uint16_t) (uint64_t) (g_t * 1e6), sector_to_pattern[g_sector]);
     *exc = 0; *emax = 0;
-    double t_end = g_t + 0.03;
+    double t_end = g_t + (dump ? 0.1 : 0.03);
     while (g_t < t_end) {
         pwm_period(v);
         double e = angle_err_deg() - err0;
+        if (dump) fprintf(dump, "%.3f\n", e);
         if (fabs(e) > fabs(*exc)) *exc = e;
         unsigned er = pll_get_erps(); if (er > *emax) *emax = er;
     }
+    if (dump) fclose(dump);
 }
 
 static void case_glitches(void)
