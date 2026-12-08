@@ -460,6 +460,12 @@ ident_test: ident_test.py ident.py
 	@python3 ident_test.py | tail -1 | grep -xF 'ident_test (M37 review m3): ALL OK' || (python3 ident_test.py; exit 1)
 .PHONY: ident_test
 
+# M37 delta review E2: the build's flash bounds check (the top Makefile's POSTBUILD) on synthetic images: the linker's
+# 0x1000BC00 (read from linker.ld) and pitstop's identity read fail; 0x1000B000 is printed only
+flash_bounds_test: flash_bounds.py $(REPO)/bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld
+	@python3 flash_bounds.py --self-test | tail -1 | grep -xF 'flash_bounds self-test (M37 delta review E2): ALL OK' || (python3 flash_bounds.py --self-test; exit 1)
+.PHONY: flash_bounds_test
+
 # ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged
 ride_test: ride_test.c ride_test_page.h $(REPO)/foc_page.h $(REPO)/foc_page.c $(REPO)/foc_act.h crc16_extract.inc sin_table_extract.inc $(REPO)/diag_ride.h $(REPO)/diag_ride.c $(REPO)/diag_peak.h $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c
 	$(CC) $(CFLAGS) -o $@ ride_test.c $(REPO)/diag_ride.c $(REPO)/foc_shadow.c $(REPO)/diag_analysis.c $(REPO)/phase_trip.c $(REPO)/foc_page.c -lm
@@ -678,7 +684,7 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring variant_chain ident_test
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test
 	./capret_test
 	./math_test
 	./ped_test

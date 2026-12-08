@@ -753,10 +753,12 @@ static void test_low(void)
         memcpy(keep2, PG(s2), DIAG_PAGE_BYTES);
         // M37 delta review D1: the ride home in Part 2's OWN power-on (no power-cycle after the Save): trips, R and the law
         // counting, twenty standstills over 5 s - no trip page operation, both parts byte-identical; then power lost in
-        // every operation of a further save - both parts intact
+        // every operation of a further save - both parts intact. M37 delta review E1: these are AUTOMATIC saves (manual 0);
+        // until E1 they ran with save_manual still 1 from Part 2's Save, so "automatic saves rewrite the kept page" passed
+        save_manual = 0;
         for (unsigned j = 0; j < 20u; j++) {
             trips(j % 3u + 1u, 9000u + 100u * j); foc_rel.passes = 30u + j; tq_lim.in_force = 40u + j; z_tq_grade.ms_over = j;
-            CHECK(regp_save(&a, 5850 + j, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR
+            CHECK(save_manual == 0u && regp_save(&a, 5850 + j, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR
                   && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES) && !memcmp(PG(s2), keep2, DIAG_PAGE_BYTES),
                   "5h (D1): ride home without a power-cycle, save %u: a trip page operation (%ld operations) or a part changed", j, ops);
         }

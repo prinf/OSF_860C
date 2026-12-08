@@ -258,7 +258,11 @@ LINKER_SCRIPT=
 PREBUILD=
 
 # Custom post-build commands to run.
-POSTBUILD=
+# M37 delta review E2: every build prints its flash bounds and FAILS past a real one (tools/diag/flash_bounds.py): the
+# linker's 0x1000BC00 (the saved pages above) and the identity inside pitstop.sh's read 0x10008600 ... 0x1000AA00.
+# 0x1000B000 is printed, not enforced (only a 4 KB-sector flasher would make it matter; not seen). Reads the ELF only:
+# the image's bytes do not change
+POSTBUILD=python3 tools/diag/flash_bounds.py build/$(TARGET)/$(CONFIG)/$(APPNAME).elf $(VARIANT)
 
 
 ################################################################################

@@ -801,6 +801,8 @@ M = [
     # ---- M37 delta review D1 / D2 (build 401): the kept part, the Save's answer
     ('M37d1: a kept part rewritten by its own power-on', 'diag_store.c',
      [('            if (z_zz_ksum.kept) return diag_save_next(sv);', '            if (0) return diag_save_next(sv);')]),
+    ('M37d1: automatic saves rewrite the kept page', 'diag_store.c',
+     [('            if (z_zz_ksum.kept) return diag_save_next(sv);', '            if (z_zz_ksum.kept && sv->manual) return diag_save_next(sv);')]),
     ('M37d1: a part never marked kept', 'diag_store.c',
      [('                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];', '                    z_zz_ksum.kept = 0u;')]),
     ('M37d1: an unfrozen page marked kept', 'diag_store.c',

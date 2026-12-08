@@ -94,7 +94,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #elif DIAG_TQ_BOOT
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)";
 #elif DIAG_KSUM_VARIANT
-    " torque_law=mode-0-at-power-on k_sums=power-on(form 0x35; a Save freezes, kept)";      // 401: shorter (the image ends below 0x1000B000)
+    " torque_law=mode-0-at-power-on k_sums=power-on(form 0x35; a Save freezes, kept)";      // 401: shortened to end below 0x1000B000, which is not a limit (tools/diag/flash_bounds.py, review E2)
 #else
     " torque_law=mode-0-at-power-on";
 #endif
