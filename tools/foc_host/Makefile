@@ -1,0 +1,34 @@
+# tools/foc_host: L1's world (l1w) - the real PLL and hall block (../feel_sim's extracts), systick.c compiled whole in
+# build 409's variant, foc_act.c (the ride variant), the S2 motor model with mechanics. `make`, then `./out/l1w`.
+REPO := ../..
+FEEL := ../feel_sim
+OUT := out
+EXTRACTS := $(FEEL)/start_extract.inc $(FEEL)/pll_defines_extract.inc $(FEEL)/pll_extract.inc \
+            $(FEEL)/hall_isr_extract.inc $(FEEL)/hall_tables_extract.inc
+TODAY_FLAGS := -O1 -w -DDIAG_HOST -include l1w_variant409.h -I l1w_stubs -I $(REPO)
+
+all: $(OUT)/l1w
+
+$(EXTRACTS): $(REPO)/motor.c
+	$(MAKE) -C $(FEEL) $(notdir $@)
+
+# motor.c's i16_LUT_SINUS: the first table (the live one; the second is commented out), to its closing brace
+l1w_lut.inc: $(REPO)/motor.c l1w_lut.awk Makefile
+	awk -f l1w_lut.awk $(REPO)/motor.c > $@
+	python3 -c "import re,sys; n=len(re.findall(r'-?[0-9]+', open('$@').read().split('{',1)[1])); sys.exit(0 if n == 256 else 'l1w_lut.inc: %d values' % n)"
+
+$(OUT)/l1w_today.o: l1w_today.c l1w_today.h l1w_variant409.h $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/foc_rel.h \
+                    $(REPO)/foc_act.h $(REPO)/lead_trim.h $(wildcard l1w_stubs/*.h) Makefile
+	@mkdir -p $(OUT)
+	$(CC) $(TODAY_FLAGS) -c -o $@ l1w_today.c
+
+$(OUT)/l1w_focact.o: $(REPO)/foc_act.c $(REPO)/foc_act.h l1w_variant409.h Makefile
+	@mkdir -p $(OUT)
+	$(CC) $(TODAY_FLAGS) -Dfoc_act_step=foc_act_step_ride -Dfoc_act_hunt=foc_act_hunt_ride \
+	      -Dfoc_act_start_rule=foc_act_start_rule_ride -c -o $@ $(REPO)/foc_act.c
+
+$(OUT)/l1w: l1w.c l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
+	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ l1w.c $(OUT)/l1w_today.o \
+	      $(OUT)/l1w_focact.o -lm
+
+.PHONY: all
