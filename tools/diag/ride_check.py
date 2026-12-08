@@ -236,8 +236,17 @@ def ride385(rep, a, ident, summ, trips):
         print('        (tq_bind 0 does not count against the image: the pulls stayed under 650 - ride it again with your'
               ' usual hills)')
     q = s.i('tq_q_max') / 8.0
-    rep.check(q <= 715, 'tq_q_max', '%.1f counts (raw %d) at %d erps' % (q, s.i('tq_q_max'), s.i('tq_q_max_erps')),
-              '715 or less')
+    qv = '%.1f counts (raw %d) at %d erps' % (q, s.i('tq_q_max'), s.i('tq_q_max_erps'))
+    # the page (hub ruling 2026-12-08, after 373's read-out): above 715 with the law's ramp-down seen (down > 0) and no
+    # phase trip anywhere in the power-on is a margin finding, not a fault - the ride still counts
+    rr = summ.get(k)
+    no_trip = (s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0 and s.i('trip_count') == 0
+               and (rr is None or rr.i('trip_count') == 0))
+    if q > 715 and s.i('tq_down') > 0 and no_trip:
+        rep.line('LOOK', 'tq_q_max', qv + ' - above 715 with down %d and no phase trip: A MARGIN FINDING (how far a pull'
+                 ' ran past 650 before the ramp-down caught it), not a fault; the ride still counts' % s.i('tq_down'))
+    else:
+        rep.check(q <= 715, 'tq_q_max', qv, '715 or less (above 715 only with down above 0 and no phase trip: LOOK)')
     rep.check(s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0, 'phase trips in force / within 250 ms of binding',
               '%d / %d' % (s.i('tq_trips_in'), s.i('tq_trips_bind')), '0 / 0')
     r = summ.get(k)

@@ -118,7 +118,19 @@ def t385(base):
     expect('385 good', mk('g'), ['--ride', '385'], 0, ['PASS  level in force, path: level 650, path 2',
            'PASS  tq_q_max: 700.0 counts', 'ASK   the Save at the end: the display said "Saved hh:mm" with record 20',
            'ride_check 385: the record items PASS'])
-    expect('385 q over 715', mk('q', tq=dict(q_max=716 * 8)), ['--ride', '385'], 1, ['FAIL  tq_q_max: 716.0'])
+    # the page after 373's read-out: above 715 with down > 0 and no trip is a LOOK (margin), the ride counts
+    expect('385 q over 715, down, no trip', mk('q', tq=dict(q_max=716 * 8)), ['--ride', '385'], 0,
+           ['LOOK  tq_q_max: 716.0 counts', 'A MARGIN FINDING', 'the record items PASS'], ['FAIL  tq_q_max'])
+    expect('385 q 715 passes', mk('q715', tq=dict(q_max=715 * 8)), ['--ride', '385'], 0, ['PASS  tq_q_max: 715.0 counts'],
+           ['LOOK  tq_q_max'])
+    expect('385 q over 715, down 0', mk('q0', tq=dict(q_max=716 * 8, down=0)), ['--ride', '385'], 1,
+           ['FAIL  tq_q_max: 716.0'], ['LOOK  tq_q_max'])
+    expect('385 q over 715, a trip after binding', mk('qt', tq=dict(q_max=716 * 8, trips_bind=1)), ['--ride', '385'], 1,
+           ['FAIL  tq_q_max: 716.0'], ['LOOK  tq_q_max'])
+    expect('385 q over 715, a trip in the record', mk('qr', tq=dict(q_max=716 * 8), trips=(5000,)), ['--ride', '385'], 1,
+           ['FAIL  tq_q_max: 716.0'], ['LOOK  tq_q_max'])
+    expect('385 q over 715, a trip in the ride record only', mk('qrr', tq=dict(q_max=716 * 8), rec=dict(trip_count=1)),
+           ['--ride', '385'], 1, ['FAIL  tq_q_max: 716.0'], ['LOOK  tq_q_max'])
     expect('385 level 900', mk('l', tq=dict(level=900)), ['--ride', '385'], 1, ['FAIL  level in force, path: level 900'])
     expect('385 path 1', mk('p', tq=dict(path=1)), ['--ride', '385'], 1, ['FAIL  level in force, path: level 650, path 1'])
     expect('385 no binding', mk('b', tq=dict(bind=0)), ['--ride', '385'], 1, ['FAIL  tq_bind, tq_acted, tq_down: 0,',
