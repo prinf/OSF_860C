@@ -3,7 +3,9 @@
 """flash_bounds.py - the flash bounds of a built image, printed after every build (the top Makefile's POSTBUILD; M37
 delta review E2). Plain Python: reads the ELF itself.
 
-    python3 flash_bounds.py IMAGE.elf [VARIANT]      exit 0 = within the real bounds, 1 = not (the build fails)
+    python3 flash_bounds.py IMAGE.elf [VARIANT]      exit 0 = within the real bounds, 1 = not (the build fails, and the
+                                                     image's .hex / .bin / .elf are renamed to *.FAILED: a red build
+                                                     leaves no file to flash by name; M37 review F3)
     python3 flash_bounds.py --self-test              synthetic images (make test)
 
 THE BOUNDS
@@ -22,9 +24,14 @@ import re
 import struct
 import sys
 import tempfile
+import io
+import contextlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LINKER = os.path.join(HERE, '..', '..', 'bsps', 'TARGET_tsdz8_for_GPIO_TEST', 'TOOLCHAIN_GCC_ARM', 'linker.ld')
+TOP_MAKEFILE = os.path.join(HERE, '..', '..', 'Makefile')
+# M37 review F2: the hook that runs this after every build (the self-test fails without it)
+HOOK = re.compile(r'^POSTBUILD=python3 tools/diag/flash_bounds\.py build/\$\(TARGET\)/\$\(CONFIG\)/\$\(APPNAME\)\.elf \$\(VARIANT\)\s*$', re.M)
 IDENT_LO, IDENT_HI = 0x10008600, 0x10008600 + 0x2400     # pitstop.sh's identity read
 SECTOR_4K = 0x1000B000
 SRAM = 0x20000000
@@ -86,6 +93,23 @@ def check(path, variant, lend):
     return 1 if bad else 0
 
 
+def quarantine(path):
+    """M37 review F3: the outputs of a build that failed a bound are renamed to *.FAILED"""
+    stem = os.path.splitext(path)[0]
+    for ext in ('.hex', '.bin', '.elf'):
+        p = stem + ext
+        if os.path.isfile(p):
+            os.replace(p, p + '.FAILED')
+            print('flash_bounds: %s renamed to %s.FAILED (not to be flashed)' % (os.path.basename(p), os.path.basename(p)))
+
+
+def run(path, variant, lend):
+    rc = check(path, variant, lend)
+    if rc:
+        quarantine(path)
+    return rc
+
+
 def elf_bytes(load_end, ident):
     """a minimal ELF32: one PT_LOAD at 0x10001000 up to load_end, a symtab with diag_ident at ident (or none)"""
     strtab = b'\0diag_ident\0' if ident else b'\0'
@@ -112,6 +136,9 @@ def elf_bytes(load_end, ident):
 def self_test():
     lend = linker_end()
     fails = 0
+    if not HOOK.search(open(TOP_MAKEFILE).read()):
+        print('flash_bounds self-test: FAIL - the top Makefile has no POSTBUILD line running flash_bounds.py on the image')
+        fails += 1
     if lend != 0x1000BC00:
         print('flash_bounds self-test: FAIL - linker.ld\'s FLASH ends 0x%08X, not 0x1000BC00 (diag_store.h DIAG_LOW_BASE)' % lend)
         fails += 1
@@ -128,15 +155,25 @@ def self_test():
         for end, ident, want, text in cases:
             p = os.path.join(d, 't.elf')
             open(p, 'wb').write(elf_bytes(end, ident))
-            import io
-            import contextlib
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 rc = check(p, 'test', lend)
             if rc != want or text not in out.getvalue():
                 print('flash_bounds self-test: FAIL - end 0x%08X ident %s: exit %d (want %d)\n%s' % (end, ident, rc, want, out.getvalue()))
                 fails += 1
-    print('flash_bounds self-test (M37 delta review E2): %s' % ('ALL OK' if not fails else '%d FAILED' % fails))
+        # F3: a failing image's outputs are renamed, a passing one's are left
+        for end, want in ((0x1000BC01, 1), (0x1000A000, 0)):
+            stem = os.path.join(d, 'img%d' % want)
+            open(stem + '.elf', 'wb').write(elf_bytes(end, (0x1000A000 - 0x200, 0x100)))
+            open(stem + '.hex', 'w').write(':00000001FF\n')
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = run(stem + '.elf', 'test', lend)
+            gone = all(not os.path.exists(stem + e) and os.path.isfile(stem + e + '.FAILED') for e in ('.elf', '.hex'))
+            kept = all(os.path.isfile(stem + e) and not os.path.exists(stem + e + '.FAILED') for e in ('.elf', '.hex'))
+            if rc != want or not (gone if want else kept):
+                print('flash_bounds self-test: FAIL - F3: end 0x%08X exit %d, outputs %s' % (end, rc, 'renamed' if gone else 'kept' if kept else 'mixed'))
+                fails += 1
+    print('flash_bounds self-test (M37 delta review E2, review F2 / F3): %s' % ('ALL OK' if not fails else '%d FAILED' % fails))
     return 1 if fails else 0
 
 
@@ -146,7 +183,7 @@ def main(argv):
     if len(argv) not in (2, 3):
         print(__doc__)
         return 2
-    return check(argv[1], argv[2] if len(argv) == 3 else os.path.basename(argv[1]), linker_end())
+    return run(argv[1], argv[2] if len(argv) == 3 else os.path.basename(argv[1]), linker_end())
 
 
 if __name__ == '__main__':

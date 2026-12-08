@@ -462,8 +462,8 @@ ident_test: ident_test.py ident.py
 
 # M37 delta review E2: the build's flash bounds check (the top Makefile's POSTBUILD) on synthetic images: the linker's
 # 0x1000BC00 (read from linker.ld) and pitstop's identity read fail; 0x1000B000 is printed only
-flash_bounds_test: flash_bounds.py $(REPO)/bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld
-	@python3 flash_bounds.py --self-test | tail -1 | grep -xF 'flash_bounds self-test (M37 delta review E2): ALL OK' || (python3 flash_bounds.py --self-test; exit 1)
+flash_bounds_test: flash_bounds.py $(REPO)/bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld $(REPO)/Makefile
+	@python3 flash_bounds.py --self-test | tail -1 | grep -xF 'flash_bounds self-test (M37 delta review E2, review F2 / F3): ALL OK' || (python3 flash_bounds.py --self-test; exit 1)
 .PHONY: flash_bounds_test
 
 # ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged
