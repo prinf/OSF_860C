@@ -68,6 +68,8 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-ped   (M41: as reg-rel-limit-on, with the torque law in MODE 3 at
 #                                              power-on - Power mode's pedals act through it (the raise off), the lever
 #                                              is 373's plain ceiling at 900 - plus 405's pedal leg's record, build 409)
+#   make build CONFIG=Release VARIANT=reg-rel-limit-ped0   (M41 fallback: reg-rel-limit-ped with the pedals' start value
+#                                              start3 0 - no start value for a pedalled start - build 413)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -140,8 +142,14 @@ DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
 DIAG_VARIANT_TQ_BOOT := 4
+else ifeq ($(VARIANT),reg-rel-limit-ped0)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_TQ_BOOT := 5
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id

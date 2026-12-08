@@ -127,7 +127,7 @@
 // M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t) - reg-rel-limit-rec only (DIAG_TQ_BOOT 1); every other image
 // is built without it. A host test may set TQ_PED_REC itself (the same definition in diag.h)
 #ifndef TQ_PED_REC
-#if TQ_LIM_ON && defined(DIAG_TQ_BOOT) && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))     // M41: 409 too
+#if TQ_LIM_ON && defined(DIAG_TQ_BOOT) && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))     // M41: 409 / 413 too
 #define TQ_PED_REC              1
 #else
 #define TQ_PED_REC              0

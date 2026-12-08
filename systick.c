@@ -671,7 +671,7 @@ typedef char ksum_const_check[((KSUM_REL_OUT == (FOC_REL_F_ZONE | FOC_REL_F_ACTI
 #define TQ_LIM_LEVEL_BOOT_650   650u    // M37: reg-rel-limit-650's power-on level, counts
 #define TQ_LIM_START3_BOOT_PED  18u     // M41: reg-rel-limit-ped's mode-3 start value at power-on, duty steps
 typedef char tq_lim_start3_boot_check[(TQ_LIM_START3_BOOT_PED <= TQ_LIM_START3_MAX) ? 1 : -1];
-typedef char tq_lim_thr_fixed_check[(TQ_LIM_THR_FIXED == (DIAG_TQ_BOOT == 4)) ? 1 : -1];   // M41: the lever's rule follows the variant
+typedef char tq_lim_thr_fixed_check[(TQ_LIM_THR_FIXED == ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))) ? 1 : -1];   // M41: the lever's rule follows the variant
 typedef char tq_lim_level_650_check[((TQ_LIM_LEVEL_BOOT_650 >= TQ_LIM_LEVEL_MIN) && (TQ_LIM_LEVEL_BOOT_650 <= TQ_LIM_LEVEL_MAX)) ? 1 : -1];
 void tq_lim_boot(void)
 {
@@ -689,13 +689,16 @@ void tq_lim_boot(void)
     // mode 2; after any other reset mode 0. The path as limit-off's: nothing else differs from limit-off
     if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;
     tq_lim.path = TQ_LIM_PATH_RAMP;
-#elif DIAG_TQ_BOOT == 4
-    // M41, reg-rel-limit-ped: MODE 3 from a POWER-ON reset only (after any other reset mode 0, as limit-on's mode 2):
+#elif (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5)
+    // M41, reg-rel-limit-ped (4) and its fallback reg-rel-limit-ped0 (5: start3 left at 0, .bss - no start value for a
+    // pedalled start; review m1 of 409): MODE 3 from a POWER-ON reset only (after any other reset mode 0, as limit-on's mode 2):
     // Power mode's pedals act through the law (the level = min(demand, 900, 500 + 7 x erps)); the lever is mode 2's
     // ceiling (tq_lim.h TQ_LIM_THR_FIXED); the raise z_tq_up stays 0 (.bss: off); the pedals' start value start3 18
     if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT_SCALED;
     tq_lim.path = TQ_LIM_PATH_FF;           //   path 2, as limit-on's
+#if DIAG_TQ_BOOT == 4
     z_tq_start3 = TQ_LIM_START3_BOOT_PED;   //   the hub's ruling of 2026-12-08 (M41 point 6): the most the rule allows
+#endif
 #elif DIAG_TQ_BOOT
     // M30 (T3), reg-rel-limit-on (M37: and reg-rel-limit-650): acting from a POWER-ON reset only (review m30a m8); after any other reset (watchdog,
     // lockup, ...) mode 0 for that power-on, like the regulator (start RESTART). diag_boot read the reset reason first

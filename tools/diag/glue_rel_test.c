@@ -353,8 +353,8 @@ static void tq_pass(uint32_t fresh, uint32_t erps_f)
     i32_pll_velocity_filt_q8_8X1024 = (int32_t) (erps_f * LEAD_TRIM_VEL_PER_ERPS);
     tq_lim_pass();
 }
-#define BOOT_MODE ((DIAG_TQ_BOOT == 4) ? TQ_LIM_MODE_ACT_SCALED : (DIAG_TQ_BOOT >= 2) ? TQ_LIM_MODE_ACT : ((DIAG_TQ_BOOT == 1) ? TQ_LIM_MODE_DRY : TQ_LIM_MODE_OFF))   // M41: 4 = mode 3
-#define BOOT_START3 ((DIAG_TQ_BOOT == 4) ? 18u : 0u)                // M41: reg-rel-limit-ped's start3
+#define BOOT_MODE ((DIAG_TQ_BOOT >= 4) ? TQ_LIM_MODE_ACT_SCALED : (DIAG_TQ_BOOT >= 2) ? TQ_LIM_MODE_ACT : ((DIAG_TQ_BOOT == 1) ? TQ_LIM_MODE_DRY : TQ_LIM_MODE_OFF))   // M41: 4 = mode 3
+#define BOOT_START3 ((DIAG_TQ_BOOT == 4) ? 18u : 0u)                // M41: reg-rel-limit-ped's start3 (5, ped0: 0)
 #ifdef GLUE_TRACE_305
 #define GLUE_TQ_UP 0u                                               // (build 305's systick.c has no raise)
 #else
@@ -402,8 +402,8 @@ static void l_tq_wiring(void)
     // M31 item 3 (M4): out of command the demand is q's share of the level (x 256, at most 256; q raw = counts x 8):
     // q 6000 raw = 750 counts at level 900 -> 6000 x 32 / 900 = 213
     CHECK(tq_lim.thr_dem == 213u, "T1 (M4): out of command, q 750 counts at level 900: demand %u (want 213)", tq_lim.thr_dem);
-#if TQ_LIM_THR_FIXED
-    // M41 (reg-rel-limit-ped): the lever in command = the set level itself, at any lever position, not under the cap
+#if DIAG_TQ_BOOT >= 4
+    // M41 (reg-rel-limit-ped, -ped0; bound to the boot value, not to the switch - review R12): the lever in command = the set level itself, at any lever position, not under the cap
     tq_lim_thr_cmd = 1u; tq_pass(1, 120);
     CHECK((tq_lim.flags & TQ_LIM_F_ACT) && tq_lim.thr_on == 1u && tq_lim.thr_dem == 256u && tq_lim.level_used == 900u,
           "M41: the lever in command: flags %02x, thr_on %u, demand %u, level %u (want 256, 900)", tq_lim.flags, tq_lim.thr_on,
@@ -421,6 +421,11 @@ static void l_tq_wiring(void)
     tq_lim.level = 300; tq_pass(1, 10);
     CHECK(tq_lim.level_used == 300u, "M41: the lever at a set level 300: level %u", tq_lim.level_used);
     tq_lim.level = 900; tq_ped_dem = 0; ui16_motor_speed_erps = 120; ui16_adc_throttle = 736;
+    // M41 / 413: the start value the duty controller takes, from the power-on's start3: pedals 18 (409) / 0 (413, no
+    // start value); the lever mode 2's 30 in both
+    CHECK(tq_lim_start(&tq_lim, 0u, z_tq_start3, 1u, 1u) == BOOT_START3 && tq_lim_start(&tq_lim, 1u, z_tq_start3, 1u, 1u) == 30u,
+          "M41: start values: pedals %u (want %u), lever %u (want 30)", tq_lim_start(&tq_lim, 0u, z_tq_start3, 1u, 1u),
+          BOOT_START3, tq_lim_start(&tq_lim, 1u, z_tq_start3, 1u, 1u));
 #else
     tq_lim_thr_cmd = 1u; tq_pass(1, 120);
     CHECK((tq_lim.flags & TQ_LIM_F_ACT) && tq_lim.thr_on == 1u && tq_lim.thr_dem == 217u && tq_lim.level_used == (900u * 217u) >> 8,

@@ -26,7 +26,7 @@ MARK = b"OSF860C-DIAG "
 # the variant names (the top Makefile's VARIANT values, and "reg" / "reg-rel" of older builds), for file names that are
 # not in the build's own form
 KNOWN = ("ride", "stand", "trim", "reg", "reg-hold", "reg-edge", "reg-rel", "reg-rel-limit-off", "reg-rel-limit-rec",
-         "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-k", "reg-rel-math")
+         "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-limit-k", "reg-rel-math")
 
 
 def image_bytes(path):

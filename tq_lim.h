@@ -121,7 +121,7 @@
 // torque throttle, every other image. From DIAG_TQ_BOOT (diag_variant.h via diag.h, read before this file: systick.c
 // checks the two agree); a host test may set it
 #ifndef TQ_LIM_THR_FIXED
-#if defined(DIAG_TQ_BOOT) && (DIAG_TQ_BOOT == 4)
+#if defined(DIAG_TQ_BOOT) && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))     // M41: 409, 413
 #define TQ_LIM_THR_FIXED        1
 #else
 #define TQ_LIM_THR_FIXED        0

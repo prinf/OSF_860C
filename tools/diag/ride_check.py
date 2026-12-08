@@ -3,7 +3,7 @@
 """ride_check.py - a ride's read-out as pass / fail lines, straight from a pitstop dump (M37, after the E round: the hub's
 ruling of 2026-12-08). Each ride page's table "What the read-out must show for the ride to count" is one line per item.
 
-    python3 ride_check.py DUMPDIR --ride 385|405|401|409|373 [--session N] [--stand-session N | --no-stand]
+    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373 [--session N] [--stand-session N | --no-stand]
 
 DUMPDIR: a folder pitstop.sh wrote (ident.bin, flash_region.bin, flash_low.bin). The flash is decoded by decode.py (run
 here, its text parsed), so every value is the one the hub would read in decoded_*.txt. Each line starts with
@@ -40,8 +40,8 @@ MARK = b'OSF860C-DIAG '
 PASS_S = 0.005
 TRIP_FORM_OFFSET = 190
 EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limit-k', 373: 'reg-rel-limit-on',
-          409: 'reg-rel-limit-ped'}
-FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36}
+          409: 'reg-rel-limit-ped', 413: 'reg-rel-limit-ped0'}
+FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36, 413: 0x36}
 # 409 (M41): q above the level 900 by more than 385's margin (650 -> 715) is read as 385's: a margin finding with the
 # ramp-down seen and no trip, a fail otherwise [est: the margin is 385's, not measured at 900]
 Q_MAX_409 = 965
@@ -295,14 +295,14 @@ def ride405(rep, a, ident, summ, trips):
         rep.read('the gate (results, not conditions)', g[0].split('): ', 1)[-1])
 
 
-def ride409(rep, a, ident, summ, trips):
+def ride409(rep, a, ident, summ, trips, build=409):
     """M41: 373 with the law in mode 3 at power-on (Power mode's pedals act through it; the lever is 373's ceiling at
     900) and 405's pedal record (form 0x36). The record carries no mode byte: mode 3 for the whole power-on is read from
     ped_passes (counted only in modes 1 / 3) against the ride record's passes up to the same save."""
     k = newest(summ, a.session)
-    print('ride 409 (reg-rel-limit-ped), session %s' % k)
-    common(rep, 409, ident, summ, [k])
-    s = page_common(rep, 409, k, trips.get(k))
+    print('ride %d (%s), session %s' % (build, EXPECT[build], k))
+    common(rep, build, ident, summ, [k])
+    s = page_common(rep, build, k, trips.get(k))
     if s is None:
         return
     rep.check(s.i('tq_path') == 2 and s.i('tq_level_used') <= 900, 'path, level in force',
@@ -512,8 +512,8 @@ def main(argv):
         ride405(rep, a, ident, summ, trips)
     elif a.ride == 401:
         ride401(rep, a, ident, summ, trips, text)
-    elif a.ride == 409:
-        ride409(rep, a, ident, summ, trips)
+    elif a.ride in (409, 413):
+        ride409(rep, a, ident, summ, trips, a.ride)      # 413: 409 with start3 0, the same rows
     else:
         ride373(rep, a, ident, summ, trips)
     if a.ride == 373:

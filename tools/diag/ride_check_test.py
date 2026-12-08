@@ -206,6 +206,9 @@ def t409(base):
     expect('409 identity 405', mk('id', idt=ident(405, 'reg-rel-limit-rec')), ['--ride', '409'], 1,
            ['FAIL  identity on the controller'])
     expect('409 record of 405', mk('rb', build=405), ['--ride', '409'], 1, ['FAIL  record build, session 11: 405'])
+    expect('413 good', mk('g413', idt=ident(413, 'reg-rel-limit-ped0'), build=413), ['--ride', '413'], 0,
+           ['ride 413 (reg-rel-limit-ped0)', 'PASS  the pedals acted (ped_in): 20000', 'ride_check 413: the record items PASS'])
+    expect('413 is not 409', mk('i413'), ['--ride', '413'], 1, ['FAIL  identity on the controller', 'FAIL  record build, session 11: 409'])
 
 
 def t401(base):

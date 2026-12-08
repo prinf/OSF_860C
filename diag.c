@@ -93,6 +93,8 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " torque_law=MODE-2-AT-POWER-ON(path 2, LEVEL 650; latch)";
 #elif DIAG_TQ_BOOT == 4
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)";
+#elif DIAG_TQ_BOOT == 5
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 0, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)";
 #elif DIAG_TQ_BOOT
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)";
 #elif DIAG_KSUM_VARIANT

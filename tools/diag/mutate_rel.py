@@ -827,7 +827,7 @@ M = [
     ('M37m6: the Makefile maps 650 to boot 2', 'Makefile',
      [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 3\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
     ('M37m6: the pedal record compiled into other images', 'diag.h',
-     [('#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))', '#if TQ_LIM_ON && (DIAG_TQ_BOOT >= 1)')]),
+     [('#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))', '#if TQ_LIM_ON && (DIAG_TQ_BOOT >= 1)')]),
     ('M37m6: the k sums compiled into other images', 'diag_store.h',
      [('#if TQ_LIM_ON && defined(DIAG_KSUM_VARIANT) && DIAG_KSUM_VARIANT\n', '#if TQ_LIM_ON\n')]),
     ('M37m6: both records allowed together', 'diag_store.h',
@@ -861,13 +861,28 @@ M = [
     ('M41: build id 409 -> 410', 'diag.h',
      [('#define DIAG_BUILD_ID           409', '#define DIAG_BUILD_ID           410')]),
     ("M41: 409 without the pedal record (diag.h)", 'diag.h',
-     [('#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))', '#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)')]),
+     [('#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))', '#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 5))')]),
     ("M41: 409 without the pedal record (diag_store.h)", 'diag_store.h',
-     [('((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))', '(DIAG_TQ_BOOT == 1)')]),
+     [('((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))', '((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 5))')]),
     ('M41: the identity names level 650', 'diag.c',
      [('lever: plain ceiling, level 900; latch)', 'lever: plain ceiling, level 650; latch)')]),
     ('M41: the Makefile maps ped to boot 2', 'Makefile',
      [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 4\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
+    # ---- M41 fallback: reg-rel-limit-ped0 (DIAG_TQ_BOOT 5, build 413: 409 with start3 0); glue_rel_boot5, variant_chain
+    ('M41f: ped0 with start3 18', 'systick.c',
+     [('#if DIAG_TQ_BOOT == 4\n    z_tq_start3 = TQ_LIM_START3_BOOT_PED;', '#if DIAG_TQ_BOOT >= 4\n    z_tq_start3 = TQ_LIM_START3_BOOT_PED;')]),
+    ('M41f: 409 with start3 0', 'systick.c',
+     [('#if DIAG_TQ_BOOT == 4\n    z_tq_start3 = TQ_LIM_START3_BOOT_PED;', '#if DIAG_TQ_BOOT == 9\n    z_tq_start3 = TQ_LIM_START3_BOOT_PED;')]),
+    ('M41f: ped0 in mode 2', 'systick.c',
+     [('#elif (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5)\n', '#elif DIAG_TQ_BOOT == 4\n')]),
+    ('M41f: build id 413 -> 409', 'diag.h',
+     [('#define DIAG_BUILD_ID           413', '#define DIAG_BUILD_ID           409')]),
+    ('M41f: the identity of 413 says start3 18', 'diag.c',
+     [('start3 0, raise off', 'start3 18, raise off')]),
+    ('M41f: the Makefile maps ped0 to boot 4', 'Makefile',
+     [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 5\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 4\n')]),
+    ("M41f: ped0's record off", 'diag_store.h',
+     [('((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))', '((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))')]),
     # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
     ('M35: a division mismatch not counted', 'diag_math.c',
      [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
@@ -978,14 +993,15 @@ def verdict(src, name, f, edits):
     if err: return ('error', '%s: %s' % (name, err))
     open(p, 'w').write(s)
     try:
-        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 capret_test capret_ref.o capret_new.o store_test_rel_m33'
-                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4', d, BUILD_LIMIT_S)
+        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 capret_test capret_ref.o capret_new.o store_test_rel_m33'
+                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5', d, BUILD_LIMIT_S)
         if b.returncode != 0:
             return ('error', '%s: does not compile' % name)
         t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
         t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
         t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d); t7b = run('./glue_rel_boot1', d); t7c = run('./glue_rel_boot3', d)     # M37
         t7d = run('./glue_rel_boot4', d)                                    # M41
+        t7e = run('./glue_rel_boot5', d)                                    # M41 fallback
         t20 = run('rm -f tq_thr_fixed_test tq_thr_fixed_test_m28 && make -s tq_thr_fixed_test && ./tq_thr_fixed_test', d, BUILD_LIMIT_S)   # M41
         t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d, BUILD_LIMIT_S)
         # M33: the frame / hook test (its own build: a mutant it can not compile counts against it, as lube_rx8's), the
@@ -1004,7 +1020,7 @@ def verdict(src, name, f, edits):
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
-                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('glue_rel_boot4', t7d), ('lube_rx8', t8), ('capret_test', t9),
+                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('glue_rel_boot4', t7d), ('glue_rel_boot5', t7e), ('lube_rx8', t8), ('capret_test', t9),
                       ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13),
                       ('store_test_ped', t14), ('ped_wiring', t15), ('ksum_test', t16), ('store_test_ksum', t17),
                       ('ksum_wiring', t18), ('variant_chain', t19), ('tq_thr_fixed_test', t20)) if t.returncode != 0]
