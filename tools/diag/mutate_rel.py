@@ -271,9 +271,9 @@ M = [
      [('            dem = (q > 0) ? (((uint32_t) q << 5) / level) : 0u;      // (q <= 32767: no overflow)',
        '            dem = s->thr_dem; (void) q;')]),     # (M31b: retargeted - since M4 the '= 0' initialiser is dead, the mutant equivalent)
     ('M28: thr_on not counted', 'tq_lim.h',
-     [('            if (in_force && (s->thr_on < 65535u)) s->thr_on++;\n', '')]),
+     [('            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;\n            if (in_force && (s->thr_on < 65535u)) s->thr_on++;\n', '            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;\n')]),   # (M41: anchored on M28's line)
     ('M28: thr_on wraps', 'tq_lim.h',
-     [('            if (in_force && (s->thr_on < 65535u)) s->thr_on++;', '            if (in_force) s->thr_on++;')]),
+     [('            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;\n            if (in_force && (s->thr_on < 65535u)) s->thr_on++;', '            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;\n            if (in_force) s->thr_on++;')]),
     ('M28 lever: no top dead zone', 'tq_lim.h',
      [('uint32_t top = (hi - lo) - ((hi - lo) >> 6);', 'uint32_t top = (hi - lo);')]),
     ('M28 lever: no span guard', 'tq_lim.h',
@@ -306,9 +306,9 @@ M = [
     ('M29 start: the lowered value from the last pass\'s ACT (257\'s form)', 'tq_lim.h',
      [('return ((thr_cmd & 1u) || ped) ? ((start3', 'return (((thr_cmd & 1u) || ped) && (s->flags & TQ_LIM_F_ACT)) ? ((start3')]),
     ('M29 start: mode 2\'s setting not bounded', 'tq_lim.h',
-     [('return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;', 'return s->start2;')]),
+     [('    if (m == TQ_LIM_MODE_ACT) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;', '    if (m == TQ_LIM_MODE_ACT) return s->start2;')]),
     ('M29 start: mode 2\'s setting ignored', 'tq_lim.h',
-     [('return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;', 'return TQ_LIM_START_TODAY;')]),
+     [('    if (m == TQ_LIM_MODE_ACT) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;', '    if (m == TQ_LIM_MODE_ACT) return TQ_LIM_START_TODAY;')]),
     ('M29 start: mode 2\'s setting in mode 1 too', 'tq_lim.h',
      [('    if (m == TQ_LIM_MODE_ACT) return (s->start2', '    if ((m == TQ_LIM_MODE_ACT) || (m == TQ_LIM_MODE_DRY)) return (s->start2')]),
     ('M28 glue: the working bit read as the command', 'systick.c',
@@ -339,7 +339,7 @@ M = [
     ('M29 m3: the demand reset out of force (not held)', 'tq_lim.h',
      [('            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;', '            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;\n            if (!in_force) dem = 0;')]),
     ('M29 m3: thr_on counts out of force', 'tq_lim.h',
-     [('            if (in_force && (s->thr_on < 65535u)) s->thr_on++;', '            if (s->thr_on < 65535u) s->thr_on++;')]),
+     [('            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;\n            if (in_force && (s->thr_on < 65535u)) s->thr_on++;', '            else if (in_force) dem = ((y - dem) > r) ? dem + r : y;\n            if (s->thr_on < 65535u) s->thr_on++;')]),
     # ---- M29 (S1): the stall rule as I^2 x t (tq_lim.h; ebike_app.c's wiring is checked by its text in make test)
     ('M29 S1: the floor counts (>=)', 'tq_lim.h',
      [('    uint32_t grow = slow && (a2 > TQ_STALL_FLOOR2);', '    uint32_t grow = slow && (a2 >= TQ_STALL_FLOOR2);')]),
@@ -498,7 +498,7 @@ M = [
     ('M30 boot: limit-on starts in mode 1', 'systick.c',
      [('== FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;', '== FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;')]),
     ('M30 boot: limit-on on path 1', 'systick.c',
-     [('    tq_lim.path = TQ_LIM_PATH_FF;           //   path 2', '    tq_lim.path = TQ_LIM_PATH_RAMP;         //   path 2')]),
+     [('    tq_lim.path = TQ_LIM_PATH_FF;           //   path 2 (placeholder', '    tq_lim.path = TQ_LIM_PATH_RAMP;         //   path 2 (placeholder')]),
     ('M30 boot: limit-off starts acting', 'systick.c',
      [('#elif DIAG_TQ_BOOT\n    // M30 (T3), reg-rel-limit-on', '#elif 1\n    // M30 (T3), reg-rel-limit-on')]),
     ('M28 (T8): the feed-forward kept when the pass leaves force', 'tq_lim.h',
@@ -562,7 +562,7 @@ M = [
      [('    uint32_t x = diag_sv.gen[(uint8_t) diag_sv.cur_place] - 1u;', '    uint32_t x = diag_sv.gen[(uint8_t) diag_sv.cur_place] - 0u;')]),
     # ---- M34 commit 1: the pedals' demand in the law's level (tq_lim.h, systick.c, ebike_app.c)
     ('M34: no cap', 'tq_lim.h',
-     [('        if (level > cap) level = cap;\n    }', '    }')]),
+     [('        if (level > cap) level = cap;\n    }', '        ;\n    }')]),     # (M41: an empty statement, the lever's #if stays valid)
     ('M34: the cap flat at 500', 'tq_lim.h',
      [('#define TQ_LIM_CAP_SLOPE        7u', '#define TQ_LIM_CAP_SLOPE        0u')]),
     ('M34: the cap from 900', 'tq_lim.h',
@@ -865,7 +865,7 @@ M = [
     ("M41: 409 without the pedal record (diag_store.h)", 'diag_store.h',
      [('((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))', '((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 5))')]),
     ('M41: the identity names level 650', 'diag.c',
-     [('lever: plain ceiling, level 900; latch)', 'lever: plain ceiling, level 650; latch)')]),
+     [('start3 18, raise off; lever: plain ceiling, level 900; latch)', 'start3 18, raise off; lever: plain ceiling, level 650; latch)')]),
     ('M41: the Makefile maps ped to boot 2', 'Makefile',
      [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 4\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
     # ---- M41 fallback: reg-rel-limit-ped0 (DIAG_TQ_BOOT 5, build 413: 409 with start3 0); glue_rel_boot5, variant_chain
