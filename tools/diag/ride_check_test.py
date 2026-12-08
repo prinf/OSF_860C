@@ -181,6 +181,11 @@ def t401(base):
     expect('401 ratio 1.2', mk('r', k2=dict(batt=3000000)), ['--ride', '401'], 1, ['FAIL  mean battery current: Part 1 100.0,'
            ' Part 2 83.3 steps (1.20 x)'])
     expect('401 erps 16 % apart', mk('e', k2=dict(erps=4500000)), ['--ride', '401'], 1, ['FAIL  mean erps: Part 1 150.0, Part 2 125.0'])
+    # review of 9d66d09: kfit's rule (the faster at most 1.15 x the slower), the old "of Part 1's" passed this one
+    expect('401 Part 1 16 % faster', mk('e16', k2=dict(erps=4655172)), ['--ride', '401'], 1,
+           ['FAIL  mean erps: Part 1 150.0, Part 2 129.3 (the faster 16.0 % above the slower)', 'two mean speeds differ by over 15'])
+    expect('401 Part 2 15 % faster', mk('e15', k2=dict(erps=6210000)), ['--ride', '401'], 0,
+           ['PASS  mean erps: Part 1 150.0, Part 2 172.5 (the faster 15.0 % above the slower)'])
     expect('401 k_n short', mk('n', k1=dict(n=5999, batt=599900, erps=899850)), ['--ride', '401'], 1, ['FAIL  Part 1 k_n: 5999'])
     expect('401 s_rel 1 %', mk('sr', k1=dict(s_rel=10 ** 9)), ['--ride', '401'], 1, ['FAIL  Part 1 s_rel / s_em: 1.00 %'])
     expect('401 s_rel -1 %', mk('sr2', k2=dict(s_rel=-6 * 10 ** 8)), ['--ride', '401'], 1, ['FAIL  Part 2 s_rel / s_em: -1.00 %'])
@@ -188,15 +193,16 @@ def t401(base):
 
 
 def t373(base):
-    def mk(name, tq=None, trips=(), rec=None, latch=0):
+    def mk(name, tq=None, trips=(), rec=None, latch=0, extra=(), extra_ids=()):
         d = os.path.join(base, name)
         t = dict(in_force=3980 + 20000, bind=53 + 1000, acted=262 + 3000, ff_passes=40 + 10, ff_taken=11213 + 2560,
                  o0=5000, o2=200, q_max=950 * 8, q_erps=140, fall_max=9, level=600, down=30)
         t.update(tq or {})
         rr = dict(trip_count=len(trips), powered_ms=11500000)
         rr.update(rec or {})
-        dump(d, ident(373, 'reg-rel-limit-on'), [record(21, 50, 373, **rr), record(20, 47, 369)],
-             [trip_page(21, 50, 0x32, trips=trips, tq=t, latch=latch, grade=(1200, 30, 400, 0, 15), rel=(-3000, 100, 4, 0, 0))])
+        dump(d, ident(373, 'reg-rel-limit-on'), [record(21, 50, 373, **rr), record(20, 47, 369)] + list(extra),
+             [trip_page(21, 50, 0x32, trips=trips, tq=t, latch=latch, grade=(1200, 30, 400, 0, 15), rel=(-3000, 100, 4, 0, 0))]
+             + [trip_page(r_s, r_g, 0x32) for r_s, r_g in ((x[0], x[1]) for x in extra_ids)])
         return d
     expect('373 good', mk('g'), ['--ride', '373'], 0, [
         'the stand\'s power-on: session 21 (ASSUMED', 'PASS  the stand\'s counts inside this record',
@@ -204,8 +210,30 @@ def t373(base):
         'READ  feed-forward (the ride alone: the stand\'s taken out): 10 passes, 10.0 duty steps taken',
         'at or above 900 (over_2) 1.0 s', 'READ  q max: 950.0 counts at 140 erps - above the stand\'s 576.6: the ride\'s',
         'READ  fall_max: 9 erps in 5 ms - above the stand\'s 2: the ride\'s', 'READ  graded record (stand and ride): ms_over 1200',
-        'session 20: build 369', 'ride_check 373: no cut-out, no error, the law not latched, as reported'])
-    expect('373 no stand', mk('ns'), ['--ride', '373', '--no-stand'], 0, ['READ  law in force: 119.9 s'], ['ASSUMED'])
+        'session 20: build 369', 'ride_check 373: no cut-out, no error, the law not latched, as reported',
+        'one power-on for the stand and the ride: VERIFIED as far as the record can - session 21'], ['NOT VERIFIED', 'UNKNOWN'])
+    # review of 9d66d09: the one power-on is checked; when it is not shown, said at the top and the bottom, net values marked
+    nv = ['NOT VERIFIED: STAND AND RIDE MAY BE DIFFERENT POWER-ONS',
+          'READ  law in force (GROSS OR NET UNKNOWN: the stand\'s taken out, one power-on not verified): 100.0 s',
+          'READ  feed-forward (GROSS OR NET UNKNOWN', 'the stand\'s 576.6: the ride\'s [GROSS OR NET UNKNOWN]']
+    expect('373 stand power-on too short', mk('sh', rec=dict(powered_ms=3 * 3600 * 1000 - 1)), ['--ride', '373'], 0,
+           nv + ['with 3.0 h or more powered: none (want exactly session 21)'])
+    expect('373 two long 373 power-ons', mk('two', extra=[record(22, 52, 373, powered_ms=11000000)], extra_ids=[(22, 52)]), ['--ride', '373'], 0,
+           nv + ['with 3.0 h or more powered: 21, 22 (want exactly session 21)'])
+    expect('373 the long one is not the stand\'s', mk('oth', extra=[record(19, 45, 373, powered_ms=600000)], extra_ids=[(19, 45)]),
+           ['--ride', '373'], 1, ['with 3.0 h or more powered: 21 (want exactly session 19)', 'NOT VERIFIED: STAND',
+                                  'FAIL  the stand\'s counts inside this record'])
+    expect('373 given the long one', mk('giv', extra=[record(19, 45, 373, powered_ms=600000)], extra_ids=[(19, 45)]),
+           ['--ride', '373', '--stand-session', '21'], 0, ['VERIFIED as far as the record can - session 21'], ['NOT VERIFIED'])
+    d = mk('top', rec=dict(powered_ms=1800000))
+    got, out = run(d, '--ride', '373')
+    ls = out.splitlines()
+    if not (ls and ls[0] == '*** NOT VERIFIED: STAND AND RIDE MAY BE DIFFERENT POWER-ONS ***' and len(ls) > 1
+            and ls[-2] == ls[0] and out.count(ls[0]) == 2):
+        FAILS.append('373 banner first and before the last line')
+        print('FAIL 373 banner first and before the last line:\n' + out)
+    expect('373 no stand', mk('ns'), ['--ride', '373', '--no-stand'], 0, ['READ  law in force: 119.9 s'],
+           ['ASSUMED', 'NOT VERIFIED', 'VERIFIED'])
     expect('373 not the stand\'s power-on', mk('lo', tq=dict(in_force=100)), ['--ride', '373'], 1,
            ['FAIL  the stand\'s counts inside this record'])
     expect('373 a trip at 11:08', mk('t', trips=(10980000,)), ['--ride', '373'], 1,

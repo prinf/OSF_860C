@@ -19,6 +19,9 @@ ride-401-k-sums.md). The 373 ride of 2026-12-08 has no such table: --ride 373 pr
 (research/foc/ride-build373-2026-12-08, the chain slips about 11:08) with the stand's counts of that morning taken out
 (research/foc/stand-build373-2026-12-08: in force 19.9 s, binding 53, acted 262 ms, feed-forward 40 passes / 43.8 duty
 steps), and PASS / FAIL only for what Ivan reported: no cut-out (no phase trip), no error, the law not latched.
+That the stand and the ride were one power-on is checked as far as the record can: exactly one 373 power-on with 3 h or
+more powered, and it is the stand's. Otherwise the first and the second-to-last lines say NOT VERIFIED, and every value
+with the stand's counts taken out is marked GROSS OR NET UNKNOWN.
 
 The ride's power-on: the newest one that saved a ride record (the read-out's own power-on saves none unless the drive was
 on 10 s), or --session. For 401: the two FROZEN k pages, Part 1 the lower session.
@@ -43,6 +46,11 @@ STAND373 = dict(in_force=3980, bind=53, acted=262, ff_passes=40, ff_taken=round(
 # hall errors (motor.c hall_pattern_error_counter: a repeated pattern or one out of the forward sequence): no rule, a
 # "look at this" mark above every power-on of the 24 pitstop dumps of 2026-12-04 ... 07 (hub ruling 2026-12-08). Road
 # 604 ... 3,029 an hour (78's first power-on after its flash 6,523 an hour, but 298 in all), stand 72 ... 339
+ERPS_RATIO_MAX = 1.15       # 401: kfit.py's speed-band rule, the same number
+# 373: the stand (about 08:05-08:15) and the ride (back 11:29) in one power-on hold three hours or more of powered time
+# (review of 9d66d09: "none negative" passes for any real ride, so the one power-on is checked, and said when it is not)
+STAND_RIDE_MIN_MS = 3 * 3600 * 1000
+NOT_ONE = '*** NOT VERIFIED: STAND AND RIDE MAY BE DIFFERENT POWER-ONS ***'
 HALL_LOOK_COUNT = 300
 HALL_LOOK_RATE = 3100
 E_NAMES = {1: 'motor not init (every power-on)', 2: 'E02 torque sensor', 4: 'E03 cadence sensor', 8: 'E04 motor blocked',
@@ -109,6 +117,7 @@ class Report:
     def __init__(self):
         self.fails = []
         self.asks = []
+        self.banner = None      # 373: printed first and again before the last line
 
     def line(self, word, item, value, must=None):
         print('  %-5s %s: %s%s' % (word, item, value, ('  (must: %s)' % must) if must else ''))
@@ -298,8 +307,12 @@ def ride401(rep, a, ident, summ, trips, text):
     e = {k: sec[k].i('k_erps_sum') / float(sec[k].i('k_n')) if sec[k].i('k_n') else 0.0 for k in (p1, p2)}
     rep.check(b[p2] > 0 and b[p1] >= 1.3 * b[p2], 'mean battery current', 'Part 1 %.1f, Part 2 %.1f steps (%.2f x)'
               % (b[p1], b[p2], b[p1] / b[p2] if b[p2] else 0), 'Part 1 at least 1.3 x Part 2')
-    rep.check(e[p1] > 0 and abs(e[p1] - e[p2]) <= 0.15 * e[p1], 'mean erps', 'Part 1 %.1f, Part 2 %.1f (%.1f %% apart,'
-              ' of Part 1\'s)' % (e[p1], e[p2], 100 * abs(e[p1] - e[p2]) / e[p1] if e[p1] else 0), 'within 15 %')
+    # kfit's own rule (kfit.py: "the two mean speeds differ by over 15 %"): the faster at most 1.15 x the slower
+    # (review of 9d66d09: the rule "within 15 % of Part 1's" let a Part 1 15 ... 17.6 % faster pass where kfit refuses)
+    e_lo, e_hi = sorted((e[p1], e[p2]))
+    rep.check(e_lo > 0 and e_hi <= ERPS_RATIO_MAX * e_lo, 'mean erps', 'Part 1 %.1f, Part 2 %.1f (the faster %.1f %% above'
+              ' the slower)' % (e[p1], e[p2], 100 * (e_hi / e_lo - 1) if e_lo else 0),
+              'the faster at most 15 % above the slower (kfit\'s rule)')
     rep.ask('the record numbers', 'noted at "Saved": Part 1 %d, Part 2 %d?' % (display_no(sec[p1].i('trip_gen')),
                                                                             display_no(sec[p2].i('trip_gen'))))
     rep.ask('BMS Ah', 'noted at each point of the page')
@@ -316,9 +329,16 @@ def ride401(rep, a, ident, summ, trips, text):
 
 
 def ride373(rep, a, ident, summ, trips):
+    s373 = sorted(k for k, r in summ.items() if r.i('build_id') == 373)
+    stand = None if (a.no_stand or not s373) else (a.stand_session if a.stand_session is not None else s373[0])
+    # one power-on? exactly one 373 session long enough to hold both, and it is the one the counts come out of
+    covering = [k for k in s373 if summ[k].i('powered_ms') >= STAND_RIDE_MIN_MS]
+    one = stand is not None and covering == [stand]
+    if stand is not None and not one:
+        rep.banner = NOT_ONE
+        print(NOT_ONE)
     print('ride 373 (reg-rel-limit-on), 2026-12-08: the chain slips about 11:08 (a report: READ lines; PASS / FAIL only'
           ' for what Ivan reported - no cut-out, no error)')
-    s373 = sorted(k for k, r in summ.items() if r.i('build_id') == 373)
     print('  power-ons in the dump (ride records):')
     for k in sorted(summ):
         r = summ[k]
@@ -329,12 +349,17 @@ def ride373(rep, a, ident, summ, trips):
     if not s373:
         rep.check(False, 'a ride record of build 373', 'none', 'present')
         return
-    stand = None if a.no_stand else (a.stand_session if a.stand_session is not None else s373[0])
     if stand is not None:
         print('  the stand\'s power-on: session %d (%s); its counts are taken out of that session\'s law record'
               % (stand, 'given' if a.stand_session is not None else 'ASSUMED: the first 373 power-on in the dump - flashed'
                  ' 08:05, power-cycled once, no power-cycle between the stand and the ride; --stand-session N or'
                  ' --no-stand to change'))
+        print('  one power-on for the stand and the ride: %s' % (
+            'VERIFIED as far as the record can - session %d is the only 373 power-on with %.1f h or more powered (%.2f h)'
+            % (stand, STAND_RIDE_MIN_MS / 3600000.0, summ[stand].i('powered_ms') / 3600000.0) if one else
+            'NOT VERIFIED - 373 power-ons with %.1f h or more powered: %s (want exactly session %d); every value with the'
+            ' stand taken out is GROSS OR NET UNKNOWN' % (STAND_RIDE_MIN_MS / 3600000.0,
+                                                           ', '.join(str(k) for k in covering) or 'none', stand)))
     common(rep, 373, ident, summ, s373)
     for k in s373:
         tp = trips.get(k)
@@ -351,7 +376,9 @@ def ride373(rep, a, ident, summ, trips):
                       'net in force %d, bind %d, acted %d, ff passes %d, ff taken %d' % (net['in_force'], net['bind'],
                        net['acted'], net['ff_passes'], net['ff_taken']),
                       'none negative (else this is not the stand\'s power-on)')
-        tag = ' (the ride alone: the stand\'s taken out)' if k == stand else ''
+        unk = '' if one else ' [GROSS OR NET UNKNOWN]'
+        tag = ('' if k != stand else ' (the ride alone: the stand\'s taken out)' if one else
+               ' (GROSS OR NET UNKNOWN: the stand\'s taken out, one power-on not verified)')
         rep.read('law in force%s' % tag, '%.1f s; binding %d passes (%.1f s); acted %.3f s; down %d passes'
                  % (net['in_force'] * PASS_S, net['bind'], net['bind'] * PASS_S, net['acted'] / 1000.0, s.i('tq_down')))
         rep.read('feed-forward%s' % tag, '%d passes, %.1f duty steps taken' % (net['ff_passes'], net['ff_taken'] / 256.0))
@@ -361,10 +388,10 @@ def ride373(rep, a, ident, summ, trips):
         q = s.i('tq_q_max') / 8.0
         rep.read('q max', '%.1f counts at %d erps%s' % (q, s.i('tq_q_max_erps'),
                  (' - above the stand\'s %.1f: the ride\'s' % STAND373['q_max_counts'] if q > STAND373['q_max_counts']
-                  else ' - not above the stand\'s %.1f: may be the stand\'s' % STAND373['q_max_counts']) if k == stand else ''))
+                  else ' - not above the stand\'s %.1f: may be the stand\'s' % STAND373['q_max_counts']) + unk if k == stand else ''))
         fm = s.i('tq_fall_max')
         rep.read('fall_max', '%d erps in 5 ms%s' % (fm, (' - above the stand\'s %d: the ride\'s' % STAND373['fall_max']
-                 if fm > STAND373['fall_max'] else ' - not above the stand\'s %d' % STAND373['fall_max']) if k == stand else ''))
+                 if fm > STAND373['fall_max'] else ' - not above the stand\'s %d' % STAND373['fall_max']) + unk if k == stand else ''))
         rep.read('law level used / path', '%d / %d (the level was set back to 900 after the stand)'
                  % (s.i('tq_level_used'), s.i('tq_path')))
         rep.check(s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0, 'phase trips in force / within 250 ms of'
@@ -382,7 +409,7 @@ def ride373(rep, a, ident, summ, trips):
                 ms = int(m.group(2))
                 mins = 8 * 60 + 5 + ms // 60000         # whole minutes: no float truncation
                 rep.read('trip log entry %s' % m.group(1), 'at %.3f s since power-on%s' % (ms / 1000.0, (
-                    ' (about %02d:%02d if power-on was 08:05)' % (mins // 60, mins % 60)) if k == stand else ''))
+                    ' (about %02d:%02d if power-on was 08:05)' % (mins // 60, mins % 60)) + unk if k == stand else ''))
         r = summ[k]
         rep.read('phase peaks (stand and ride)', 'peak_all %s; samples per band %s: %s' % (
             r.f['peak_all'], '/'.join(['650-800', '800-1200', '1200-1400', '1400-1600', '1600-1800', '1800+']),
@@ -415,6 +442,8 @@ def main(argv):
     else:
         ride373(rep, a, ident, summ, trips)
     if a.ride == 373:
+        if rep.banner:
+            print(rep.banner)
         print('ride_check 373: %s' % ('no cut-out, no error, the law not latched, as reported' if not rep.fails else
                                        'NOT AS REPORTED - ' + '; '.join(rep.fails)))
     else:
