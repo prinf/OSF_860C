@@ -667,6 +667,41 @@ M = [
      [('    tq_lim.level = TQ_LIM_LEVEL_BOOT_650;', '    tq_lim.level = TQ_LIM_LEVEL_MAX;')]),
     ('M37: limit-650 recording, not acting', 'systick.c',
      [('#if DIAG_TQ_BOOT == 1\n    // M36', '#if (DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 3)\n    // M36')]),
+    # ---- M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_step, its wiring in systick.c, its page in diag_store.c)
+    ('M37c2: recorded in mode 2 too', 'tq_lim.h',
+     [('    if ((mode != TQ_LIM_MODE_DRY) && (mode != TQ_LIM_MODE_ACT_SCALED)) return;', '    if (mode == TQ_LIM_MODE_OFF) return;')]),
+    ('M37c2: the start window 100 passes', 'tq_lim.h',
+     [('if (in->fresh && (r->from_rest >= TQ_PED_START_PASSES)) {', 'if (in->fresh && (r->from_rest >= 100u)) {')]),
+    ('M37c2: the start window not reset at rest', 'tq_lim.h',
+     [('    r->from_rest = (in->erps == 0u) ? 0u :', '    r->from_rest = (in->erps == 1u) ? 0u :')]),
+    ('M37c2: the lever\'s passes counted as pedal passes', 'tq_lim.h',
+     [('    if ((s->flags & TQ_LIM_F_IN_FORCE) && !in->thr_cmd) {\n        r->ped_in++;', '    if (s->flags & TQ_LIM_F_IN_FORCE) {\n        r->ped_in++;')]),
+    ('M37c2: down counted from bind', 'tq_lim.h',
+     [('        if (s->flags & TQ_LIM_F_DOWN) r->ped_down++;', '        if (s->flags & TQ_LIM_F_BIND) r->ped_down++;')]),
+    ('M37c2: an overshoot of exactly 100 counted', 'tq_lim.h',
+     [('            if (d > (int32_t) TQ_PED_DQ_OVER) r->dq_over++;', '            if (d >= (int32_t) TQ_PED_DQ_OVER) r->dq_over++;')]),
+    ('M37c2: a stale mean taken', 'tq_lim.h',
+     [('if (in->fresh && (r->from_rest >= TQ_PED_START_PASSES)) {', 'if ((r->from_rest >= TQ_PED_START_PASSES)) {')]),
+    ('M37c2: the band on the larger speed', 'tq_lim.h',
+     [('            uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;\n            int16_t *m', '            uint32_t erps = (in->erps_f > in->erps) ? in->erps_f : in->erps;\n            int16_t *m')]),
+    ('M37c2: the overshoot against the uncapped demand', 'tq_lim.h',
+     [('            int32_t d = (int32_t) s->q / 8 - (int32_t) s->level_used;', '            int32_t d = (int32_t) s->q / 8 - (int32_t) in->ped_dem;')]),
+    ('M37c2: still from 250 ms', 'tq_lim.h',
+     [('        if ((since > TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;', '        if ((since >= TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;')]),
+    ('M37c2: counted with the brake', 'tq_lim.h',
+     [('    if (in->ped_dem && !in->brake && in->mode_ok) {', '    if (in->ped_dem && in->mode_ok) {')]),
+    ('M37c2: the reading-0 counter on a turning crank', 'tq_lim.h',
+     [('        if ((cad_ticks == 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;', '        if ((cad_ticks != 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;')]),
+    ('M37c2: hold_max not stopped at 65535', 'tq_lim.h',
+     [('r->hold_max = (uint16_t) ((since > 65535u) ? 65535u : since);', 'r->hold_max = (uint16_t) since;')]),
+    ('M37c2: the crank edge\'s ms not kept', 'systick.c',
+     [('            z_zz_ped_edge = ui32_ms_counter;', '            (void) 0;')]),
+    ('M37c2: the record\'s pass given the ms counter as the edge', 'systick.c',
+     [('ui32_ms_counter, z_zz_ped_edge, ui16_cadence_sensor_ticks);', 'ui32_ms_counter, ui32_ms_counter, ui16_cadence_sensor_ticks);')]),
+    ('M37c2: the record not copied into the page', 'diag_store.c',
+     [('            diag_copy_stable(t + DIAG_TRIP_PED_OFFSET, (const uint8_t *) &z_zz_ped, TQ_PED_RECORD_BYTES);    // M37 commit 2\n', '')]),
+    ('M37c2: the page not written for a demand with the cranks still', 'diag_store.c',
+     [('            rel_passes |= z_zz_ped.dem_still | z_zz_ped.dem_cad0;', '            rel_passes |= z_zz_ped.dem_cad0;')]),
     # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
     ('M35: a division mismatch not counted', 'diag_math.c',
      [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
@@ -754,6 +789,7 @@ BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off 
             ' && make -s capret_test store_m33_diff capret_wiring >/dev/null 2>&1 && ./capret_test >/dev/null'      # M33
             ' && make -s ped_test >/dev/null 2>&1 && ./ped_test >/dev/null'                                       # M34
             ' && make -s math_test >/dev/null 2>&1 && ./math_test >/dev/null'                                     # M35
+            ' && make -s store_test_ped_run ped_wiring >/dev/null 2>&1'                                            # M37 commit 2
             ' && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
 
 def apply(src, f, edits):
@@ -789,11 +825,14 @@ def verdict(src, name, f, edits):
         t11 = run('make -s capret_wiring', d)
         t12 = run('make -s ped_test && ./ped_test', d, BUILD_LIMIT_S)      # M34 (its ref from the baseline's git read)
         t13 = run('make -s math_test && ./math_test', d, BUILD_LIMIT_S)    # M35 part 3
+        t14 = run('make -s store_test_ped_run', d, BUILD_LIMIT_S)          # M37 commit 2 (make rebuilds it from the mutated copy)
+        t15 = run('make -s ped_wiring', d)                                  # M37 commit 2
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
                       ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('lube_rx8', t8), ('capret_test', t9),
-                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13)) if t.returncode != 0]
+                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13),
+                      ('store_test_ped', t14), ('ped_wiring', t15)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)

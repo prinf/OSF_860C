@@ -61,7 +61,8 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #                                              mode 2 (path 2, level 900) in limit-on; both may be ridden. M31: the names
 #                                              were reg-rel-stand / reg-rel-ride, read as "not for the road". Until M29: VARIANT=reg-rel)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-rec   (M36: as reg-rel-limit-off, with the torque law in mode 1 -
-#                                              recording only, never acting - after a power-on reset)
+#                                              recording only, never acting - after a power-on reset; M37 commit 2:
+#                                              plus the pedal leg's record in the trip page, build 389)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-650   (M37: as reg-rel-limit-on, with the law's level 650 counts at
 #                                              power-on instead of 900 - the ceiling binds in ordinary pulls)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on

@@ -43,6 +43,11 @@ volatile uint32_t ui32_wheel_speed_sensor_ticks_total = 0;
 volatile uint32_t ui32_pwm_ticks = 0;          // compteur soft 19kHz
 volatile uint32_t ui32_cadence_last_ticks[6] = {0};   // timestamps pédalage (codes 0..5)
 volatile uint32_t ui32_wheel_last_pwm_ticks = 0; // dernier front roue (ui32_pwm_ticks)
+#if TQ_PED_REC
+// M37 commit 2 (reg-rel-limit-rec only): the ms of the last FORWARD crank edge, for the pedal leg's record (tq_lim.h
+// tq_ped_t). Its name sorts after every other object: at the end of .bss, no RAM address of 377's moves
+uint32_t z_zz_ped_edge;
+#endif
 
 uint8_t lead_angle_multiplicator = 64;
 
@@ -220,6 +225,9 @@ void SysTick_Handler(void) {
                 }
             }
             ui32_last_cadence_ms = ui32_ms_counter;
+#if TQ_PED_REC
+            z_zz_ped_edge = ui32_ms_counter;       // M37 commit 2: a forward edge (the same moment the stop timeout restarts)
+#endif
         }
     }
 
@@ -648,6 +656,11 @@ diag_math_t z_zmath __attribute__((aligned(4)));    // M35 part 3 (diag_math.c):
 tq_grade_t z_tq_grade __attribute__((aligned(4)));
 typedef char tq_grade_check[((TQ_GRADE_STEP_MAX == ((((uint32_t) PWM_CYCLES_SECOND) / 1000u) << 8) / PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN)
     && (sizeof(tq_grade_t) == 12u)) ? 1 : -1];
+#if TQ_PED_REC
+// M37 commit 2 (reg-rel-limit-rec only): the pedal leg's record (tq_lim.h tq_ped_t), saved in the trip page (form 0x33).
+// Its name sorts last (after z_zmath and z_tq_*): at the end of .bss, no RAM address of 377's moves
+tq_ped_t z_zz_ped __attribute__((aligned(4)));
+#endif
 #define TQ_LIM_LEVEL_BOOT_650   650u    // M37: reg-rel-limit-650's power-on level, counts
 typedef char tq_lim_level_650_check[((TQ_LIM_LEVEL_BOOT_650 >= TQ_LIM_LEVEL_MIN) && (TQ_LIM_LEVEL_BOOT_650 <= TQ_LIM_LEVEL_MAX)) ? 1 : -1];
 void tq_lim_boot(void)
@@ -736,6 +749,9 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     uint32_t mode = tq_lim_mode(&tq_lim);
     uint8_t bind_trips = tq_lim.trips_bind;
     tq_lim_step(&tq_lim, &in);
+#if TQ_PED_REC
+    tq_ped_step(&z_zz_ped, &tq_lim, &in, mode, ui32_ms_counter, z_zz_ped_edge, ui16_cadence_sensor_ticks);  // M37 commit 2
+#endif
     uint32_t latch = tq_lim_latch(z_tq_grade.tq_latch, mode, tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);
     if (latch) {
         z_tq_grade.tq_latch = (uint8_t) latch;

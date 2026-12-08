@@ -281,6 +281,9 @@
 //   381 (M35 review fixes, stand only): reg-rel-math = 369 plus the self-check (no step while a Save runs and no Save
 //   page in the pass of a step: review M1; a stray step byte refused: r3; the dormant test inlined at the caller: r5)
 //   385 (M37, ride image): reg-rel-limit-650 = 373 with the law's level 650 counts at power-on (not 900); nothing else
+//   389 (M37 commit 2, ride image): reg-rel-limit-rec = 377 plus the pedal leg's record (tq_lim.h tq_ped_t: how far q
+//   runs above the pedals' demand, the law's down / bind on the pedals, a demand after the last forward crank edge) in
+//   the trip page, form 0x33 (bytes 203 ... 232); recording only, as 377. Every other image is built without it
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 3)
@@ -288,7 +291,7 @@
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           373
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 1)
-#define DIAG_BUILD_ID           377
+#define DIAG_BUILD_ID           389
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
 #define DIAG_BUILD_ID           369
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
@@ -352,6 +355,14 @@
 #error "DIAG_TQ_BOOT 1 / 2 / 3 are for reg-rel-limit-rec / reg-rel-limit-on / reg-rel-limit-650 only"
 #endif
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
+// M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t), reg-rel-limit-rec only (the same definition in diag_store.h)
+#ifndef TQ_PED_REC
+#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)
+#define TQ_PED_REC              1
+#else
+#define TQ_PED_REC              0
+#endif
+#endif
 // M29 item 1 (room for the torque work): reg-rel keeps the FOC shadow's sample and the extension page it feeds (the
 // high-speed cells), but not the shadow's published window (foc_shadow.mean / if_min / if_max / last_in / last_out
 // stay 0) nor the ride record's shadow cells (diag_ride.shadow, shadow_full stay 0; shadow_format = FOC_SH_FORMAT_NONE).

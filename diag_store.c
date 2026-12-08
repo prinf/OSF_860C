@@ -27,8 +27,15 @@ extern tq_grade_t z_tq_grade;                 // M29 item 6 (systick.c)
 #define DIAG_TQ_BYTES ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
 typedef char diag_tq_check[((DIAG_TRIP_TQ_OFFSET == DIAG_TRIP_REC_OFFSET + FOC_REL_RECORD_BYTES)
     && (DIAG_TRIP_GRADE_OFFSET == DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1u)
+#if TQ_PED_REC
+    && (DIAG_TRIP_PED_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + TQ_PED_RECORD_BYTES)
+    && (DIAG_TRIP_PED_OFFSET + TQ_PED_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+extern tq_ped_t z_zz_ped;                     // M37 commit 2 (systick.c)
+#else
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES)
     && (DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+#endif
 #endif
 
 uint16_t diag_crc(uint16_t crc, const uint8_t *p, uint16_t n)
@@ -357,6 +364,9 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             rel_passes |= tq_lim.in_force;
             rel_passes |= z_tq_grade.ms_over;           // M29 item 6: and when the graded ramp-down's record counted
             rel_passes |= z_tq_grade.tq_latch;          // M30 (review m30a m10): and when the torque law latched off
+#if TQ_PED_REC
+            rel_passes |= z_zz_ped.dem_still | z_zz_ped.dem_cad0;  // M37 commit 2: and when a demand outlived the cranks
+#endif
 #endif
             if ((rel_passes == 0u) && ((count == 0u) || (count == sv->trip_done))) return diag_save_next(sv);
 #else
@@ -383,6 +393,9 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             diag_copy_stable(t + DIAG_TRIP_TQ_OFFSET, DIAG_TQ_BYTES, TQ_LIM_RECORD_BYTES);    // M26: the torque law's record
             t[DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES] = DIAG_TRIP_TQ_FORM;      // M28: its form, in the checksum
             diag_copy_stable(t + DIAG_TRIP_GRADE_OFFSET, (const uint8_t *) &z_tq_grade, TQ_GRADE_RECORD_BYTES);    // M29 item 6
+#if TQ_PED_REC
+            diag_copy_stable(t + DIAG_TRIP_PED_OFFSET, (const uint8_t *) &z_zz_ped, TQ_PED_RECORD_BYTES);    // M37 commit 2
+#endif
 #endif
             uint16_t crc = diag_trip_crc(t, t + DIAG_TRIP_REC_OFFSET);
 #else

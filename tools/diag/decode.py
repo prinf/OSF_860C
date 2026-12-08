@@ -396,6 +396,11 @@ def decode_trip(tb, title, ram=False, build=None):
     # the checksum over +132 ... +202
     tq6 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and len(tb) >= 203
            and magic == TRIP_MAGIC and tb[190] == 0x32 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:203])) == crc)
+    # M37 commit 2 (build 389, reg-rel-limit-rec only): form 0x33 - 0x32's plus the pedal leg's record (tq_lim.h tq_ped_t)
+    # at +203 ... +232; the checksum over +132 ... +232
+    tq7 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and len(tb) >= 233
+           and magic == TRIP_MAGIC and tb[190] == 0x33 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:233])) == crc)
+    tq6 = tq6 or tq7
     tq5 = tq5 or tq6
     tq4 = tq4 or tq5
     tq3 = tq3 or tq4
@@ -443,21 +448,51 @@ def decode_trip(tb, title, ram=False, build=None):
         # the form: by the page's form byte when it checks; a RAM read (no checksum) by --build or the record's build
         b = build if build is not None else BUILD
         m28 = True if tq3 else (False if not ram else (None if (b is None or not tq2) else (b >= TQ_M28_BUILD)))
-        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32):
+        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32, 0x33):
             m28 = True
-        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32))
-        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32))
-        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] == 0x32)
+        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32, 0x33))
+        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32, 0x33))
+        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] in (0x32, 0x33))
+        m37 = tq7 or (ram and len(tb) >= 233 and tb[190] == 0x33)
         decode_tq(tb, 140, tq2, m28, m29)
-        if len(tb) >= 191 and tb[190] in (0x31, 0x32):
+        if len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33):
             print("       (build 297 on, M31: OUT OF COMMAND the demand follows the present current - q as a share of the level,"
                   " 256 = the level - so that the lever takes over from where the current is; tq_thr_dem at the save is that"
                   " share when the lever did not command then; until build 285 it read 0 out of command)")
         if m29:
-            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32), m31b)
+            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33), m31b)
         if m30:
             decode_tq_latch(tb[200])
+        if m37:
+            decode_ped(tb, 203)
     return valid or ram
+
+
+def decode_ped(b, off):
+    """M37 commit 2 (build 389, reg-rel-limit-rec, form 0x33): the pedal leg's record (tq_lim.h tq_ped_t bytes 0 ... 29), page
+    +203 ... +232: what the gate before the first acting pedal ride needs (hub research/road-experiments-second-look-
+    2026-12-08.md, the gate, item 2)."""
+    (passes, ped_in, ped_down, ped_bind, dq_over, dq_lo, dq_hi, still, cad0, hold) = struct.unpack_from("<IIIIIhhHHH", b, off)
+    print("  ped_passes = %d\n  ped_in = %d\n  ped_down = %d\n  ped_bind = %d\n  ped_dq_over = %d\n  ped_dq_max_lo = %d\n"
+          "  ped_dq_max_hi = %d\n  ped_dem_still = %d\n  ped_dem_cad0 = %d\n  ped_hold_max = %d"
+          % (passes, ped_in, ped_down, ped_bind, dq_over, dq_lo, dq_hi, still, cad0, hold))
+    print("    -> PEDAL LEG (build 389): %d passes in modes 1 / 3 (%.1f s: the record covers the power-on up to this save);"
+          " %d pedal passes in force (%.1f s)" % (passes, passes * PASS_S, ped_in, ped_in * PASS_S))
+    if ped_in:
+        print("       the law would ramp down in %d of them (%.2f %%) and set the step in %d (%.1f %%)"
+              % (ped_down, 100.0 * ped_down / ped_in, ped_bind, 100.0 * ped_bind / ped_in))
+    print("       q above the pedals' demand, outside the first second of a start: at most %d counts under 50 erps, %d from 50 erps"
+          " (0 = never above); %d passes more than 100 above" % (dq_lo, dq_hi, dq_over))
+    print("       a demand with no forward crank edge for over 250 ms: %d passes%s; with the cadence reading 0: %d passes%s;"
+          " the longest a demand stood after the last crank edge: %d ms%s"
+          % (still, " or more" if still == 65535 else "", cad0, " or more" if cad0 == 65535 else "", hold, " or more" if hold == 65535 else ""))
+    gate = [("down under 3 % of the pedal passes", ped_in > 0 and ped_down * 100 < 3 * ped_in),
+            ("q at most 100 above the demand outside starts", dq_lo <= 100 and dq_hi <= 100),
+            ("no demand with the cranks still (over 250 ms)", still == 0),
+            ("no demand with the cadence reading 0", cad0 == 0),
+            ("a demand never stood over 250 ms after the last crank edge", hold <= 250)]
+    print("       the gate's item 2 from this record (trips_bind: the law's record above; whether it was STEADY pedalling: the rider's"
+          " page): " + "; ".join("%s %s" % (t, "yes" if ok else "NO") for t, ok in gate))
 
 
 TQ_OVER = (500, 700, 900)
@@ -1107,7 +1142,7 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def region_base(region):

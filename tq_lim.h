@@ -351,6 +351,45 @@ static inline uint32_t tq_lim_raise_ok(const tq_lim_t *s, uint32_t setting, uint
         && !(rel_flags & TQ_LIM_REL_OUT);
 }
 
+// ---- M37 commit 2: THE PEDAL LEG'S RECORD ("how hard"), reg-rel-limit-rec only (TQ_PED_REC, diag_store.h): what the
+// gate before the first acting pedal ride needs (hub research/road-experiments-second-look-2026-12-08.md, "the gate",
+// item 2) - how far the current runs above the pedals' demand, how often the law would ramp down on the pedals, and
+// whether a demand outlives the cranks. Recording only: nothing here is read by the drive. Per 200 Hz pass in modes 1
+// and 3 (the modes in which the pedals' demand is the law's level), after tq_lim_step:
+//   PEDAL PASS   in force with the pedals commanding (no lever: TQ_LIM_F_IN_FORCE without thr_cmd, so ped_dem > 0);
+//                ped_in counts them, ped_down / ped_bind those with TQ_LIM_F_DOWN / TQ_LIM_F_BIND.
+//   OVERSHOOT    in a pedal pass with a fresh mean, TQ_PED_START_PASSES (1 s) or more after the hall speed was last 0
+//                (a start from rest): d = q / 8 - level_used (counts; the demand as the law used it, capped); the
+//                largest d per speed band (min(hall, filtered) under / from TQ_LIM_AMP_ERPS), and the passes with
+//                d > TQ_PED_DQ_OVER. A band's maximum stays 0 when q never ran above the demand there.
+//   AFTER THE CRANKS  in every pass with the pedals' demand > 0, no brake and a riding mode (mode_ok): `since` = ms from
+//                the last FORWARD crank edge (systick.c's cadence decoder; not the cadence reading, which times out
+//                only 341 ... 4270 ms after the cranks stop); dem_still counts the passes with since >
+//                TQ_PED_STILL_MS (the cranks still, e.g. feet resting with weight), dem_cad0 those with the cadence
+//                reading 0 ("assist without pedal rotation"), hold_max = the largest since (ms, stops at 65535).
+//   passes       every pass in modes 1 / 3 since power-on: with the trip page's session it says the record is the
+//                whole power-on's up to its save.
+#define TQ_PED_START_PASSES     200u    // 1 s: the first second of a start from rest is left out of the overshoot
+#define TQ_PED_DQ_OVER          100u    // counts: the gate's bound for q above the demand
+#define TQ_PED_STILL_MS         250u    // ms without a forward crank edge: the cranks still (the gate's 0.25 s)
+#define TQ_PED_RECORD_BYTES     30u     // bytes 0 ... 29 below, into the trip page (diag_store.h: page 203 ... 232)
+typedef struct {
+    uint32_t passes;        // 0: passes in mode 1 or 3 (the record's own pass count)
+    uint32_t ped_in;        // 4: pedal passes in force
+    uint32_t ped_down;      // 8: of them, the law would ramp down (step < 0)
+    uint32_t ped_bind;      // 12: of them, the law would set the step (step < the ramp-up step)
+    uint32_t dq_over;       // 16: pedal passes, outside starts, with q above the demand by more than TQ_PED_DQ_OVER
+    int16_t  dq_max_lo;     // 20: the largest q - demand (counts) outside starts, under TQ_LIM_AMP_ERPS
+    int16_t  dq_max_hi;     // 22: ... from TQ_LIM_AMP_ERPS to the edge
+    uint16_t dem_still;     // 24: passes with a demand and no forward crank edge for > TQ_PED_STILL_MS (stops at 65535)
+    uint16_t dem_cad0;      // 26: passes with a demand and the cadence reading 0 (stops at 65535)
+    uint16_t hold_max;      // 28: the longest a demand stood after the last forward crank edge, ms (stops at 65535)
+    // ---- working
+    uint8_t  from_rest;     // 30: passes since the hall speed was 0 (stops at 255)
+    uint8_t  res;           // 31
+} tq_ped_t;                 // 32 bytes
+typedef char tq_ped_size_check[(sizeof(tq_ped_t) == 32u) ? 1 : -1];
+
 #ifndef TQ_LIM_ISQRT
 uint32_t diag_isqrt32(uint32_t v);      // diag_analysis.c (non-static in reg-rel): floor(sqrt(v))
 #define TQ_LIM_ISQRT(v)         diag_isqrt32(v)
@@ -576,6 +615,35 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
     s->ff_due = (uint16_t) ff;                      // (<= 32 x 32 = 1024)
     s->flags = (uint8_t) f;
     return step;
+}
+
+// M37 commit 2: one pass of the pedal leg's record (above), after tq_lim_step. mode = the law's mode of this pass (as
+// read before the step); now_ms / edge_ms = the ms counter and the last forward crank edge's ms; cad_ticks = the
+// cadence period the reading is made from (0 = the reading is 0)
+static inline void tq_ped_step(tq_ped_t *r, const tq_lim_t *s, const tq_lim_in_t *in, uint32_t mode, uint32_t now_ms,
+                               uint32_t edge_ms, uint32_t cad_ticks)
+{
+    if ((mode != TQ_LIM_MODE_DRY) && (mode != TQ_LIM_MODE_ACT_SCALED)) return;
+    r->passes++;
+    r->from_rest = (in->erps == 0u) ? 0u : ((r->from_rest < 255u) ? (uint8_t) (r->from_rest + 1u) : 255u);
+    if ((s->flags & TQ_LIM_F_IN_FORCE) && !in->thr_cmd) {
+        r->ped_in++;
+        if (s->flags & TQ_LIM_F_DOWN) r->ped_down++;
+        if (s->flags & TQ_LIM_F_BIND) r->ped_bind++;
+        if (in->fresh && (r->from_rest >= TQ_PED_START_PASSES)) {
+            int32_t d = (int32_t) s->q / 8 - (int32_t) s->level_used;
+            uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;
+            int16_t *m = (erps < TQ_LIM_AMP_ERPS) ? &r->dq_max_lo : &r->dq_max_hi;
+            if (d > *m) *m = (int16_t) d;                       // (|d| < 4096 + 900)
+            if (d > (int32_t) TQ_PED_DQ_OVER) r->dq_over++;
+        }
+    }
+    if (in->ped_dem && !in->brake && in->mode_ok) {
+        uint32_t since = now_ms - edge_ms;
+        if ((since > TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;
+        if ((cad_ticks == 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;
+        if (since > r->hold_max) r->hold_max = (uint16_t) ((since > 65535u) ? 65535u : since);
+    }
 }
 #endif /* TQ_LIM_DECL_ONLY */
 #endif /* TQ_LIM_H_ */
