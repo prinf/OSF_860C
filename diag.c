@@ -26,6 +26,10 @@
 #if DIAG_MATH_CHECK
 #include "diag_math.h"          // M35 part 3: the self-check's step and a Save's page never in one pass (review M35 M1)
 #endif
+#if TQ_KSUM
+#include "ksum.h"               // M37 commit 4: a display Save freezes the k sums (systick.c z_zz_ksum)
+extern ksum_t z_zz_ksum;
+#endif
 
 // ---- motor.c / ebike_app.c state read here (not all of it is in a header) ----
 // (ADC_Bias_Iu / Iv / Iw, cordic_offset, irq1_max, ui16_angle_for_id_prev_q8_8, the battery readings and the
@@ -90,7 +94,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #elif DIAG_TQ_BOOT
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)";
 #elif DIAG_KSUM_VARIANT
-    " torque_law=mode-0-at-power-on k_sums=whole-power-on(trip page form 0x34)";
+    " torque_law=mode-0-at-power-on k_sums=whole-power-on(trip page form 0x35; a display Save freezes the part)";
 #else
     " torque_law=mode-0-at-power-on";
 #endif
@@ -811,6 +815,9 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
 #endif
         if (!do_sum && !do_cap) return ANS_NO_CAPTURE;
         if (!diag_standstill()) return ANS_NOT_STILL;
+#if TQ_KSUM
+        z_zz_ksum.frozen = 1u;          // M37 commit 4 (ksum.h FREEZE): the part ends here - an accepted display Save only
+#endif
         diag_ride_seal();
         diag_save_start(&diag_sv, do_sum, do_cap, arg, 1u, ui32_ms_counter);
         diag_state = ST_SAVING;

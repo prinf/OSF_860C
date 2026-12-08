@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""kfit.py - the counts per amp (k) from the k sums of two power-ons (M37 commit 3, build 393, reg-rel-limit-k).
+"""kfit.py - the counts per amp (k) from the k sums of two power-ons (M37 commits 3 / 4, build 397, reg-rel-limit-k).
 
     python3 kfit.py DECODED [DECODED ...] [--sessions A B] [--psi WB] [--amps-per-step A] [--volts-per-step V]
                     [--esw FRACTION] [--rc V_PER_COUNT]
 
 DECODED: decode.py's output of a read-out (one read-out holds both power-ons: the trip page keeps the last two), or two
 read-outs. Every block of "k_..." lines (decode.py decode_ksum) is taken with the trip_session printed before it; there
-must be exactly two power-ons with sums, or --sessions names them.
+must be exactly two FROZEN power-ons with sums (each part ended by a display Save), or --sessions names them. Either way
+a page that is not frozen, or two sessions that are not consecutive, make the result NOT A PASS.
 
 The balance per power-on j, summed over its gated passes (ksum.h; dt cancels):
     a x u x (1 - esw) x s_in  =  1.5 x 2 pi x (psi / k) x s_em  +  1.5 x (R / k^2) x s_cu
@@ -22,7 +23,7 @@ import math
 import re
 import sys
 
-FIELDS = ("k_s_in", "k_s_em", "k_s_cu", "k_s_rel", "k_n", "k_batt_sum", "k_erps_sum", "k_settle")
+FIELDS = ("k_s_in", "k_s_em", "k_s_cu", "k_s_rel", "k_n", "k_batt_sum", "k_erps_sum", "k_settle", "k_frozen")
 AMPS_PER_STEP = 0.16 * 25 / 27      # battery_scale.h: real amps = steps x 0.16 x 25 / 27 (the BMS Ah may re-pin it)
 VOLTS_PER_STEP = 0.0852             # the pack voltage scale checked against the BMS (the firmware's cut-offs keep 87 mV)
 PSI = 0.01526                       # Wb, the flux in use (ebike-docs research/road-k-from-laps-2026-12-08.md); pin it
@@ -96,10 +97,12 @@ def main(argv):
         bysession = {}
         for s, b in found:
             bysession[s] = b            # the same page decoded twice counts once
-        with_sums = [(s, b) for s, b in bysession.items() if b["k_n"] > 0]
+        with_sums = [(s, b) for s, b in bysession.items() if b["k_n"] > 0 and b["k_frozen"] == 1]
         if len(with_sums) != 2:
-            print("kfit: need exactly two power-ons with k sums (n > 0); found sessions %s - name two with --sessions"
-                  % [s for s, _ in with_sums])
+            print("kfit: need exactly two FROZEN power-ons with k sums (the two parts, each ended by a display Save); found"
+                  " frozen: sessions %s; not frozen: sessions %s - a part whose Save is missing may have been replaced by a"
+                  " later power-on; name two with --sessions only if you know what they are"
+                  % ([s for s, _ in with_sums], [s for s, b in bysession.items() if b["k_frozen"] != 1]))
             return 2
         with_sums.sort(key=lambda t: (t[0] is None, t[0]))
         names = [s for s, _ in with_sums]
@@ -108,6 +111,12 @@ def main(argv):
           % (a.psi, a.amps_per_step, a.volts_per_step, 100 * a.esw, 1000 * a.rc))
     bad = []
     means = []
+    for name, b in zip(names, pick):
+        if b["k_frozen"] != 1:
+            bad.append("session %s is not frozen: not a marked part (its display Save is missing; it may be a ride to or"
+                       " from the hill)" % name)
+    if None in names or sorted(names)[1] != sorted(names)[0] + 1:
+        bad.append("the sessions %s are not two consecutive power-ons: Part 1 and Part 2 follow each other" % names)
     for name, b in zip(names, pick):
         n = b["k_n"]
         if n == 0:

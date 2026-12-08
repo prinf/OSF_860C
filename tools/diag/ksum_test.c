@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * M37 commit 3: the k sums (ksum.h) on the host. Rows for each gate and the settle rule, the extremes of every input,
+ * M37 commit 3: the k sums (ksum.h) on the host. M37 commit 4: the freeze. Rows for each gate and the settle rule, the extremes of every input,
  * then random passes against a model written out here (not ksum_step), in 128-bit-safe arithmetic (long double is not
  * used: the model's sums are plain int64 / uint64 over passes whose bounds the header states).
  */
@@ -134,6 +134,23 @@ int main(void)
     ksum_step(&k, &in);
     CHECK(k.s_cu == 2ull * 4096 * 4096 && k.s_em == -219ll * 4096 && k.s_rel == 219ll * 4096, "both at -32768: s_cu %llu s_em %lld s_rel %lld",
           (unsigned long long) k.s_cu, (long long) k.s_em, (long long) k.s_rel);
+
+    // ---- M37 commit 4: frozen (a display Save ended the part): nothing changes any more, not the settle either
+    {
+        memset(&k, 0, sizeof(k));
+        in = good();
+        ksum_step(&k, &in);
+        k.frozen = 1u;
+        ksum_t before = k;
+        ksum_in_t f[3] = { good(), good(), good() };
+        f[1].target = 200;              // a target change: no settle while frozen
+        f[2].enabled = 0;
+        for (int i = 0; i < 300; i++) ksum_step(&k, &f[i % 3]);
+        CHECK(!memcmp(&k, &before, sizeof(k)), "frozen: a pass changed the record (n %u settle %u tgt %u wait %u)", k.n, k.settle, k.tgt, k.wait);
+        k.frozen = 0u;
+        ksum_step(&k, &f[0]);
+        CHECK(k.n == 2u, "unfrozen again: summed (the host's view; the firmware never clears it in a power-on)");
+    }
 
     // ---- random passes against the model
     srand(3701);

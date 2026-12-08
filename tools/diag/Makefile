@@ -389,21 +389,21 @@ store_test_ksum: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_s
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_KSUM=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
 store_test_ksum_run: store_test_ksum decode.py kfit.py kfit_test.py
 	@mkdir -p ksum && cd ksum && ../store_test_ksum > store_test_ksum.log 2>&1 || (cat store_test_ksum.log; exit 1)
-	@grep -q 'ALL OK' ksum/store_test_ksum.log && grep -q 'M37 commit 3: the k sums' ksum/store_test_ksum.log || (echo "ERROR: store_test_ksum"; tail -20 ksum/store_test_ksum.log; exit 1)
+	@grep -q 'ALL OK' ksum/store_test_ksum.log && grep -q 'M37 commit 3: the k sums' ksum/store_test_ksum.log && grep -q 'M37 commit 4: the freeze' ksum/store_test_ksum.log || (echo "ERROR: store_test_ksum"; tail -20 ksum/store_test_ksum.log; exit 1)
 	@python3 decode.py ksum/region_trip.bin --low ksum/low_trip.bin > ksum/decoded_trip_ksum.txt 2>&1 || (cat ksum/decoded_trip_ksum.txt; exit 1)
 	@for l in '  k_s_in = 1234567890123' '  k_s_em = 98765432101' '  k_s_cu = 5555555555555' '  k_s_rel = -4321' '  k_n = 36000' \
-	          '  k_batt_sum = 3600000' '  k_erps_sum = 5400000' '  k_settle = 777' '  rel_r_min = -1820' '  tq_latch = 1'; do \
-	  grep -qxF "$$l" ksum/decoded_trip_ksum.txt || { echo "ERROR: decode.py, the 0x34 trip page: no line \"$$l\""; exit 1; }; done
-	@grep -qF '    -> k SUMS (build 393): 36000 passes summed (180.0 s), 777 more gated out while settling' ksum/decoded_trip_ksum.txt \
+	          '  k_batt_sum = 3600000' '  k_erps_sum = 5400000' '  k_settle = 777' '  k_frozen = 1' '  rel_r_min = -1820' '  tq_latch = 1'; do \
+	  grep -qxF "$$l" ksum/decoded_trip_ksum.txt || { echo "ERROR: decode.py, the 0x35 trip page: no line \"$$l\""; exit 1; }; done
+	@grep -qF '    -> k SUMS (build 397): FROZEN by a display Save' ksum/decoded_trip_ksum.txt && grep -qF '       36000 passes summed (180.0 s), 777 more gated out while settling' ksum/decoded_trip_ksum.txt \
 	  && grep -qF 'battery reading 100.0 steps (14.81 A real), 150.0 erps, Iq 18289.9 counts' ksum/decoded_trip_ksum.txt \
 	  || (echo "ERROR: decode.py, the k sums' summary"; grep -F -A2 'k SUMS' ksum/decoded_trip_ksum.txt; exit 1)
-	@python3 kfit_test.py ksum > ksum/kfit_test.log 2>&1 && grep -qxF 'kfit_test (M37 commit 3): ALL OK' ksum/kfit_test.log || (cat ksum/kfit_test.log; exit 1)
-	@echo "store_test_ksum: ALL OK (the 0x34 trip page: the k sums at 203 ... 250 in the checksum, decoded field by field; kfit.py on known power-ons)"
+	@python3 kfit_test.py ksum > ksum/kfit_test.log 2>&1 && grep -qxF 'kfit_test (M37 commits 3 / 4): ALL OK' ksum/kfit_test.log || (cat ksum/kfit_test.log; exit 1)
+	@echo "store_test_ksum: ALL OK (the 0x35 trip page: the k sums at 203 ... 250 and the freeze byte at 251 in the checksum, the freeze on the real day, decoded field by field; kfit.py on known power-ons)"
 .PHONY: store_test_ksum_run
 # M37 commit 3: the k sums' wiring in systick.c, by its text (systick.c's pass is not run on the host with these
 # inputs): the step right after the law's pass and the pedal record's place, every input from its global, the object
 # defined once
-ksum_wiring: $(REPO)/systick.c
+ksum_wiring: $(REPO)/systick.c $(REPO)/diag.c
 	@grep -A19 -F '    tq_lim_step(&tq_lim, &in);' $(REPO)/systick.c | tr -d '\n' | grep -qF "#if TQ_KSUM    {   // M37 commit 3: the k sums (ksum.h), after the law's pass (its ACT flag); observe only        ksum_in_t ki;        ki.id = in.id;        ki.iq = in.iq;        ki.erps = in.erps;        ki.volt = ui16_adc_voltage;        ki.batt = ui8_adc_battery_current_filtered;        ki.target = ui8_controller_adc_battery_current_target;        ki.enabled = in.enabled;        ki.fresh = in.fresh;        ki.rel_flags = in.rel_flags;        ki.tq_flags = tq_lim.flags;        ksum_step(&z_zz_ksum, &ki);    }#endif" \
 	  && [ $$(grep -c 'ksum_step(' $(REPO)/systick.c) = 1 ] && [ $$(grep -c '^ksum_t z_zz_ksum' $(REPO)/systick.c) = 1 ] \
 	  && grep -q '^ksum_t z_zz_ksum __attribute__((aligned(8)));' $(REPO)/systick.c \
@@ -411,7 +411,12 @@ ksum_wiring: $(REPO)/systick.c
 	  && grep -qF '    in.erps = ui16_motor_speed_erps;' $(REPO)/systick.c && grep -qF '    in.enabled = ui8_motor_enabled;' $(REPO)/systick.c \
 	  && grep -qF '    in.rel_flags = foc_rel.flags;' $(REPO)/systick.c && grep -qF '    in.fresh = (uint8_t) fresh;' $(REPO)/systick.c \
 	  || (echo "ERROR: M37 commit 3 - the k sums' wiring in systick.c changed"; exit 1)
-	@echo "ksum_wiring (M37 commit 3): the k sums' step after the law's pass, its inputs, its object defined once"
+	@# M37 commit 4: the freeze is set by an accepted display Save only - after its standstill check, before the save
+	@# starts (manual 1) - and nowhere else (diag.c is not compiled on the host)
+	@grep -A5 -F '        if (!diag_standstill()) return ANS_NOT_STILL;' $(REPO)/diag.c | tr -d '\n' | grep -qF '        if (!diag_standstill()) return ANS_NOT_STILL;#if TQ_KSUM        z_zz_ksum.frozen = 1u;          // M37 commit 4 (ksum.h FREEZE): the part ends here - an accepted display Save only#endif        diag_ride_seal();        diag_save_start(&diag_sv, do_sum, do_cap, arg, 1u, ui32_ms_counter);' \
+	  && [ $$(cat $(REPO)/*.c $(REPO)/*.h | grep -c '[.>]frozen = ') = 1 ] \
+	  || (echo "ERROR: M37 commit 4 - the freeze's wiring in diag.c changed (or the freeze is set elsewhere)"; exit 1)
+	@echo "ksum_wiring (M37 commits 3 / 4): the k sums' step after the law's pass, its inputs, its object defined once; the freeze set by a display Save only"
 .PHONY: ksum_wiring
 
 # ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged

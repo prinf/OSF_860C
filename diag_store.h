@@ -200,11 +200,13 @@
 #define DIAG_TRIP_REC_BYTES  101u              // = 0x32's 71 + TQ_PED_RECORD_BYTES
 #define DIAG_TRIP_TQ_FORM    0x33u
 #elif TQ_KSUM
-// M37 commit 3 (reg-rel-limit-k only, form 0x34): 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at 203 ... 250,
-// in the checksum (132 ... 250); 251-255 stay 0xFF
+// M37 commit 3 (reg-rel-limit-k only): 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at 203 ... 250. M37
+// commit 4 (form 0x35; 0x34 was build 393's, never flashed): plus the freeze byte at 251 (1 = a display Save ended
+// this part, 0 = not), all in the checksum (132 ... 251); 252-255 stay 0xFF
 #define DIAG_TRIP_KSUM_OFFSET 203u             // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
-#define DIAG_TRIP_REC_BYTES  119u              // = 0x32's 71 + KSUM_RECORD_BYTES
-#define DIAG_TRIP_TQ_FORM    0x34u
+#define DIAG_TRIP_KFROZEN_OFFSET 251u          // = DIAG_TRIP_KSUM_OFFSET + KSUM_RECORD_BYTES
+#define DIAG_TRIP_REC_BYTES  120u              // = 0x32's 71 + KSUM_RECORD_BYTES + 1 (the freeze byte)
+#define DIAG_TRIP_TQ_FORM    0x35u
 #else
 #define DIAG_TRIP_REC_BYTES  71u               // = FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1 (the form byte) + TQ_GRADE_RECORD_BYTES
 #define DIAG_TRIP_TQ_FORM    0x32u             // M31b: 0x31's plus ms_above at 201 ... 202 (the checksum to 202);

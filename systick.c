@@ -663,7 +663,7 @@ tq_ped_t z_zz_ped __attribute__((aligned(4)));
 #endif
 #if TQ_KSUM
 #include "ksum.h"
-// M37 commit 3 (reg-rel-limit-k only): the k sums (ksum.h), saved in the trip page (form 0x34). Its name sorts last
+// M37 commit 3 (reg-rel-limit-k only): the k sums (ksum.h), saved in the trip page (form 0x35; M37 commit 4: frozen by a display Save, diag.c). Its name sorts last
 // (after z_zmath and z_tq_*): at the end of .bss, no RAM address of 369's moves
 ksum_t z_zz_ksum __attribute__((aligned(8)));
 typedef char ksum_const_check[((KSUM_REL_OUT == (FOC_REL_F_ZONE | FOC_REL_F_ACTIVE)) && (KSUM_TQ_ACT == TQ_LIM_F_ACT)) ? 1 : -1];

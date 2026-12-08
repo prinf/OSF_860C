@@ -11,6 +11,12 @@
  * so two power-ons at two current levels give psi / k and R / k^2 (tools/diag/kfit.py); psi is pinned apart (the
  * no-load top speed), the battery gain by the BMS's Ah.
  *
+ * FREEZE (M37 commit 4, build 397; hub ruling 2026-12-08, the no-clear rule): a Save from the display that is accepted
+ * sets `frozen`: nothing more is summed in that power-on, and the trip page carries byte 251 = 1 (form 0x35). The
+ * page's place (diag_store.c diag_kpick): this power-on's own page; else the oldest page that is not frozen; else (both
+ * frozen) a display Save takes the oldest frozen page and an automatic save writes no trip page. So a ride home and
+ * any number of power-cycles after two Saves leave both parts as they are.
+ *
  * Observe only: nothing here is read by the drive. One step per 200 Hz pass (systick.c tq_lim_pass, after the law's
  * pass). No hardware access and no globals: tools/diag/ksum_test.c compiles it on the host.
  *
@@ -42,7 +48,7 @@
 #define KSUM_TQ_ACT             0x80u   // the law's flag that gates a pass out (= TQ_LIM_F_ACT: checked in systick.c)
 #define KSUM_TGT_STEP           2u      // settle: a target change of MORE than 2 steps ...
 #define KSUM_SETTLE_PASSES      100u    //         ... gates out this pass and the next 99 (0.5 s at 200 Hz)
-#define KSUM_RECORD_BYTES       48u     // saved: bytes 0 ... 47 (the trip page, form 0x34, 203 ... 250)
+#define KSUM_RECORD_BYTES       48u     // saved: bytes 0 ... 47 (the trip page, form 0x35, 203 ... 250; the freeze byte at 251)
 
 typedef struct {
     uint64_t s_in;          //  0: Sum batt x volt (steps x steps; as diag_ride's energy_sum, gated)
@@ -56,7 +62,8 @@ typedef struct {
     // working state, not saved
     uint8_t  tgt;           // 48: the target the last settle started from
     uint8_t  wait;          // 49: settling passes left
-    uint8_t  res[6];
+    uint8_t  frozen;        // 50: M37 commit 4: a display Save ended this part - nothing more is summed in this power-on
+    uint8_t  res[5];
 } ksum_t;                   // 56 bytes (8-aligned)
 typedef char ksum_size_check[(sizeof(ksum_t) == 56u) ? 1 : -1];
 
@@ -74,6 +81,7 @@ typedef struct {
 
 static inline void ksum_step(ksum_t *k, const ksum_in_t *in)
 {
+    if (k->frozen) return;      // M37 commit 4: the part ended with a display Save (diag.c CMD_SAVE)
     uint32_t t = in->target, r = k->tgt;
     uint32_t d = (t > r) ? (t - r) : (r - t);
     if (d > KSUM_TGT_STEP) {

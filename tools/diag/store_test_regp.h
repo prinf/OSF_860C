@@ -28,14 +28,14 @@ tq_ped_t z_zz_ped __attribute__((aligned(4)));      // M37 commit 2: the pedal l
 #elif TQ_KSUM
 #include "ksum.h"
 ksum_t z_zz_ksum __attribute__((aligned(8)));       // M37 commit 3: the k sums (systick.c in the image)
-#define T_FORM 0x34u
-#define T_END 251u
+#define T_FORM 0x35u                                    // M37 commit 4: and the freeze byte at 251 (0x34 / 250: 393, never flashed)
+#define T_END 252u
 #else
 #define T_FORM 0x32u
 #define T_END 203u
 #endif
 #if TQ_KSUM
-typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES) ? 1 : -1];
+typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES + 1u) ? 1 : -1];
 #else
 typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + (TQ_PED_REC ? TQ_PED_RECORD_BYTES : 0u)) ? 1 : -1];
 #endif
@@ -113,6 +113,7 @@ static int regp_of(uint32_t session, uint32_t *marker)
     return found;
 }
 static uint16_t regp_build = 149;
+static uint8_t save_manual = 0;         // M37 commit 4: 1 = the save is a display Save (diag_save_t.manual)
 static uint8_t regp_save(diag_save_t *sv, uint32_t marker, long fail, long loss, long still_until)
 {
     memset(&ride, 0, sizeof(ride));
@@ -126,7 +127,7 @@ static uint8_t regp_save(diag_save_t *sv, uint32_t marker, long fail, long loss,
     regp.passes = 2u * marker; regp.passes_armed = marker; regp.passes_acting = marker; regp.entries = 3; regp.exits[3] = 2; regp.holds[9] = 77;
     regp.cell[1][0].n = marker; regp.cell[1][0].angle_sum = -(int32_t) (300u * marker); regp.angle_min = -728; regp.angle_max = 90;
     arm(fail, loss);
-    diag_save_start(sv, 1, 0, 0, 0, now_ms);
+    diag_save_start(sv, 1, 0, 0, save_manual, now_ms);
     return run_save(sv, still_until);
 }
 static void boot(diag_save_t *sv)
@@ -699,13 +700,102 @@ static void test_low(void)
                   "5g (M37c3): %s alone: the page with the sums at 203 (%ld operations)", k ? "settle" : "n", ops);
         }
         memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));
-        printf("  M37 commit 3: the k sums at page byte 203 (48 bytes), form 0x34, in the checksum to 250, bytes 251 ... 255\n"
-               "  erased; the page written for a summed or a settling pass alone, not for the working bytes alone\n");
+        printf("  M37 commit 3: the k sums at page byte 203 (48 bytes), form 0x35 (commit 4: the freeze byte at 251), in the\n"
+               "  checksum to 251, bytes 252 ... 255 erased; the page written for a summed or a settling pass alone, not for the\n"
+               "  working bytes alone\n");
 #endif
         printf("  M26-M31b: the torque law's record at page byte 140 (50 bytes), its form byte 0x32 at 190, the graded ramp-down's\n"
                "  record at 191 (9 bytes), the law's latch at 200 and ms_above at 201, in the checksum (each byte changed is caught), bytes 203 ... 255\n"
                "  erased; the page written for the law's record alone, the graded record alone and the latch alone, at every save;\n"
                "  not when nothing counted\n");
+    }
+#endif
+#if TQ_KSUM
+    // ---- 5h. M37 commit 4: the freeze (ksum.h FREEZE; hub ruling 2026-12-08, the no-clear rule), on the real day
+    {
+        wipe();
+        diag_save_t a;
+        uint8_t keep1[DIAG_PAGE_BYTES], keep2[DIAG_PAGE_BYTES];
+        memset(&foc_rel, 0, sizeof(foc_rel)); memset(&tq_lim, 0, sizeof(tq_lim)); memset(&z_tq_grade, 0, sizeof(z_tq_grade));
+#define KS(nn, fr) do { memset(&z_zz_ksum, 0, sizeof(z_zz_ksum)); z_zz_ksum.n = (nn); z_zz_ksum.s_in = 1000ull * (nn); \
+                        z_zz_ksum.s_em = 7 * (int64_t) (nn); z_zz_ksum.frozen = (fr); } while (0)
+#define PG(s) DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of((s), 0)))
+        // the ride to the hill: automatic saves only
+        boot_t(&a); trips(0, 0); KS(100u, 0u); save_manual = 0;
+        CHECK(regp_save(&a, 5801, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+              && PG(a.cur_session)[251] == 0u, "5h: the ride to the hill: its page, not frozen");
+        uint32_t s0 = a.cur_session;
+        // Part 1: an automatic save at a stop, then the display Save
+        boot_t(&a); trips(0, 0); KS(1000u, 0u);
+        CHECK(regp_save(&a, 5802, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+              && trip_of(s0, 0) >= 0 && PG(a.cur_session)[251] == 0u, "5h: Part 1's stop: its page on the free place, the ride to the hill kept");
+        uint32_t s1 = a.cur_session;
+        int p1 = trip_of(s1, 0);
+        KS(2000u, 1u); save_manual = 1;
+        CHECK(regp_save(&a, 5803, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s1, 0) == p1
+              && PG(s1)[251] == 1u && !memcmp(PG(s1) + 203u, &z_zz_ksum, KSUM_RECORD_BYTES), "5h: Part 1's Save: its own place, frozen");
+        memcpy(keep1, PG(s1), DIAG_PAGE_BYTES);
+        // the Save pressed again: the same place, the same sums (the sums are frozen in RAM)
+        CHECK(regp_save(&a, 5804, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s1, 0) == p1
+              && !memcmp(PG(s1) + 132u, keep1 + 132u, DIAG_PAGE_BYTES - 132u), "5h: a second Save in Part 1: the same place and record");
+        memcpy(keep1, PG(s1), DIAG_PAGE_BYTES);
+        // Part 2: automatic saves, then the display Save; the ride to the hill is replaced, Part 1 kept
+        boot_t(&a); trips(0, 0); KS(3000u, 0u); save_manual = 0;
+        CHECK(regp_save(&a, 5805, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s0, 0) < 0
+              && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES), "5h: Part 2's stop replaces the ride to the hill, Part 1 byte-identical");
+        uint32_t s2 = a.cur_session;
+        KS(4000u, 1u); save_manual = 1;
+        CHECK(regp_save(&a, 5806, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && PG(s2)[251] == 1u
+              && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES), "5h: Part 2's Save: frozen, Part 1 byte-identical");
+        memcpy(keep2, PG(s2), DIAG_PAGE_BYTES);
+        // the ride home, a shop stop and more: three power-ons with riding (sums, trips, R and the law counting) and
+        // standstills over 5 s (automatic saves), then a further automatic save - no trip page, both parts byte-identical
+        save_manual = 0;
+        for (unsigned k = 0; k < 3u; k++) {
+            boot_t(&a); trips(k, 7000u); KS(5000u + k, 0u);
+            foc_rel.passes = 10u + k; tq_lim.in_force = 20u + k; z_zz_ksum.settle = 3u;
+            for (unsigned j = 0; j < 2u; j++)
+                CHECK(regp_save(&a, 5810 + 2 * k + j, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR && trip_of(a.cur_session, 0) < 0
+                      && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES) && !memcmp(PG(s2), keep2, DIAG_PAGE_BYTES),
+                      "5h: ride home, power-on %u save %u: a trip page written (%ld operations) or a part changed", k, j, ops);
+        }
+        CHECK(regp_save(&a, 5820, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR
+              && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES) && !memcmp(PG(s2), keep2, DIAG_PAGE_BYTES), "5h: the further automatic save");
+        memset(&foc_rel, 0, sizeof(foc_rel)); memset(&tq_lim, 0, sizeof(tq_lim));
+        // a display Save with both frozen: the older part (Part 1) is replaced, Part 2 kept
+        boot_t(&a); trips(0, 0); KS(6000u, 1u); save_manual = 1;
+        CHECK(regp_save(&a, 5821, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s1, 0) < 0
+              && trip_of(a.cur_session, 0) == p1 && PG(a.cur_session)[251] == 1u && !memcmp(PG(s2), keep2, DIAG_PAGE_BYTES),
+              "5h: a Save with both parts frozen replaces the older (Part 1), Part 2 kept");
+        // a forgotten Save: Part 1 frozen, Part 2 automatic only; the ride home replaces Part 2, Part 1 kept
+        wipe();
+        save_manual = 0;
+        boot_t(&a); trips(0, 0); KS(1000u, 1u); save_manual = 1;
+        CHECK(regp_save(&a, 5830, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT, "5h: forgotten Save: Part 1 saved");
+        s1 = a.cur_session; memcpy(keep1, PG(s1), DIAG_PAGE_BYTES);
+        boot_t(&a); trips(0, 0); KS(3000u, 0u); save_manual = 0;
+        CHECK(regp_save(&a, 5831, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && PG(a.cur_session)[251] == 0u,
+              "5h: forgotten Save: Part 2 by automatic saves only, not frozen");
+        s2 = a.cur_session;
+        boot_t(&a); trips(0, 0); KS(5000u, 0u);
+        CHECK(regp_save(&a, 5832, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s2, 0) < 0
+              && trip_of(a.cur_session, 0) >= 0 && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES),
+              "5h: forgotten Save: the ride home replaces Part 2 (the decoder says not frozen), Part 1 byte-identical");
+        // a display Save whose trip page fails: not frozen in flash; the Save again writes it, frozen, on the same place
+        wipe();
+        boot_t(&a); trips(0, 0); KS(1000u, 1u); save_manual = 1;
+        uint8_t r = regp_save(&a, 5840, NPR, -1, -1);
+        CHECK(trip_of(a.cur_session, 0) < 0, "5h: the failed trip page is not valid (result %02X, %ld operations)", r, ops);
+        CHECK(regp_save(&a, 5841, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+              && PG(a.cur_session)[251] == 1u, "5h: the Save again: the page, frozen");
+#undef KS
+#undef PG
+        save_manual = 0;
+        memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));
+        printf("  M37 commit 4: the freeze - the ride to the hill replaced, Part 1 and Part 2 frozen by their Saves (a second Save:\n"
+               "  the same place and record), then three power-ons with riding and two automatic saves each and a further one: no\n"
+               "  trip page, both parts byte-identical; a Save with both frozen replaces the older; a forgotten Save: that part\n"
+               "  replaced by the ride home, the other kept; a failed trip page written frozen by the next Save\n");
     }
 #endif
         // ---- 5e. M25: the trip page written whole with the page routine (the block routine of this controller's ROM refuses
@@ -735,6 +825,7 @@ static void test_low(void)
 #if TQ_KSUM
             for (unsigned i = 0; i < sizeof(z_zz_ksum); i++) ((uint8_t *) &z_zz_ksum)[i] = (uint8_t) (0x6Du + 13u * i + k);
             z_zz_ksum.n = 0; z_zz_ksum.settle = 0;
+            z_zz_ksum.frozen = (uint8_t) (k & 1u);              // M37 commit 4: the freeze byte, 0 and 1
 #endif
 #endif
             uint8_t r = regp_save(&a, 5501u + k, -1, -1, -1);
@@ -758,6 +849,7 @@ static void test_low(void)
 #endif
 #if TQ_KSUM
             memcpy(want + 203u, &z_zz_ksum, KSUM_RECORD_BYTES);              // M37 commit 3: the k sums (not the working bytes)
+            want[251] = z_zz_ksum.frozen;                                    // M37 commit 4: the freeze byte
 #endif
 #endif
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), want, DIAG_PAGE_BYTES), "5e: %u trips: the page is not the expected image", ntrips[k]);
@@ -909,6 +1001,7 @@ static void test_low(void)
     z_zz_ksum.s_in = 1234567890123ull; z_zz_ksum.s_em = 98765432101ll; z_zz_ksum.s_cu = 5555555555555ull; z_zz_ksum.s_rel = -4321ll;
     z_zz_ksum.n = 36000u; z_zz_ksum.batt = 3600000u; z_zz_ksum.erps = 5400000u; z_zz_ksum.settle = 777u;
     z_zz_ksum.tgt = 0xEEu; z_zz_ksum.wait = 0xEEu;   // (working bytes: not saved)
+    z_zz_ksum.frozen = 1u;                           // M37 commit 4: a part ended by a display Save (page byte 251)
 #endif
 #endif
 #endif

@@ -286,11 +286,14 @@
 //   the trip page, form 0x33 (bytes 203 ... 232); recording only, as 377. Every other image is built without it
 //   393 (M37 commit 3, ride image): reg-rel-limit-k = 369 plus the k sums (ksum.h ksum_t: the electrical balance's sums
 //   over the whole power-on, gated) in the trip page, form 0x34 (bytes 203 ... 250); the law in mode 0 as 369. Every
-//   other image is built without them
+//   other image is built without them. Never flashed: retired by 397
+//   397 (M37 commit 4, ride image): reg-rel-limit-k = 393 plus the freeze (ksum.h FREEZE): an accepted display Save
+//   ends the part (no more summing in that power-on) and marks the page frozen (byte 251, form 0x35); automatic saves
+//   never freeze and never write over a frozen page; with both pages frozen a display Save replaces the older one
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_KSUM_VARIANT
-#define DIAG_BUILD_ID           393
+#define DIAG_BUILD_ID           397
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 3)
 #define DIAG_BUILD_ID           385
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)

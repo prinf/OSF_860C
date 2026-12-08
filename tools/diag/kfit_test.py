@@ -12,7 +12,7 @@ PSI, K, R = 0.01526, 26.0, 0.070            # the "truth": Wb, counts per amp, o
 APS, VPS = 0.16 * 25 / 27, 0.0852
 
 
-def power_on(session, cq, cd, erps, volt, n, settle, rel_frac=0.0):
+def power_on(session, cq, cd, erps, volt, n, settle, rel_frac=0.0, frozen=1):
     """the sums of n identical passes that satisfy the balance exactly (s_in rounded to an integer; batt chosen so)"""
     s_em = n * erps * cq
     s_cu = n * (cd * cd + cq * cq)
@@ -22,7 +22,7 @@ def power_on(session, cq, cd, erps, volt, n, settle, rel_frac=0.0):
     s_rel = int(rel_frac * s_em)
     return ("  trip_session = %d\n" % session
             + "  k_s_in = %d\n  k_s_em = %d\n  k_s_cu = %d\n  k_s_rel = %d\n  k_n = %d\n  k_batt_sum = %d\n  k_erps_sum = %d\n  k_settle = %d\n"
-            % (s_in, s_em, s_cu, s_rel, n, round(batt * n), erps * n, settle))
+            "  k_frozen = %d\n" % (s_in, s_em, s_cu, s_rel, n, round(batt * n), erps * n, settle, frozen))
 
 
 def run(args):
@@ -102,5 +102,26 @@ check(rc == 2 and "need exactly two" in out, "three power-ons refused", out)
 rc, out = run([f6, "--sessions", "8", "7", "--rc", "%.6f" % (R / K)])
 check(rc == 0 and "-> k = 26.00 counts per amp" in out, "three power-ons, two named", out)
 
-print("kfit_test (M37 commit 3): %s" % ("ALL OK" if not fails else "%d FAILED" % fails))
+# M37 commit 4: the freeze. The real day: the ride to the hill (not frozen, replaced), Part 1 and Part 2 frozen, a ride
+# home (not frozen) - only the frozen pair is taken; a missing Save is refused, also when named
+f7 = os.path.join(D, "kfit_day.txt")
+with open(f7, "w") as f:
+    f.write(power_on(6, 400, -10, 120, 600, 50000, 0, frozen=0) + hi + lo + power_on(9, 450, -10, 130, 600, 60000, 0, frozen=0))
+rc, out = run([f7, "--rc", "%.6f" % (R / K)])
+check(rc == 0 and "-> k = 26.00 counts per amp" in out and "session 7:" in out and "session 8:" in out,
+      "the two frozen parts taken among unfrozen rides", out)
+f8 = os.path.join(D, "kfit_nosave.txt")
+with open(f8, "w") as f:
+    f.write(hi + power_on(8, 330, -10, 150, 600, 36000, 300, frozen=0))     # Part 2's Save forgotten
+rc, out = run([f8])
+check(rc == 2 and "need exactly two FROZEN" in out and "not frozen: sessions [8]" in out, "a missing Save refused", out)
+rc, out = run([f8, "--sessions", "7", "8", "--rc", "%.6f" % (R / K)])
+check(rc == 1 and "session 8 is not frozen" in out and "NOT A PASS" in out, "a named unfrozen page is not a pass", out)
+f9 = os.path.join(D, "kfit_gap.txt")
+with open(f9, "w") as f:
+    f.write(hi + power_on(9, 330, -10, 150, 600, 36000, 300))              # two frozen, not consecutive
+rc, out = run([f9, "--rc", "%.6f" % (R / K)])
+check(rc == 1 and "not two consecutive power-ons" in out, "non-consecutive sessions are not a pass", out)
+
+print("kfit_test (M37 commits 3 / 4): %s" % ("ALL OK" if not fails else "%d FAILED" % fails))
 sys.exit(1 if fails else 0)

@@ -37,8 +37,9 @@ typedef char diag_tq_check[((DIAG_TRIP_TQ_OFFSET == DIAG_TRIP_REC_OFFSET + FOC_R
 extern tq_ped_t z_zz_ped;                     // M37 commit 2 (systick.c)
 #elif TQ_KSUM
     && (DIAG_TRIP_KSUM_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
-    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES)
-    && (DIAG_TRIP_KSUM_OFFSET + KSUM_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+    && (DIAG_TRIP_KFROZEN_OFFSET == DIAG_TRIP_KSUM_OFFSET + KSUM_RECORD_BYTES)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES + 1u)
+    && (DIAG_TRIP_KFROZEN_OFFSET < DIAG_PAGE_BYTES)) ? 1 : -1];
 extern ksum_t z_zz_ksum;                      // M37 commit 3 (systick.c)
 #else
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES)
@@ -251,6 +252,30 @@ static uint8_t diag_page_pick(const uint32_t *addr, uint32_t n, uint32_t magic, 
     }
     return (uint8_t) best;
 }
+#if TQ_KSUM
+// M37 commit 4 (reg-rel-limit-k only; ksum.h FREEZE): the trip page's place. This power-on's own page; else the oldest
+// page that is not frozen (a page that does not check - erased, another form, power lost - counts as session 0, not
+// frozen); else (both frozen) the oldest frozen page for a display Save, and none for an automatic save. Returns the
+// place, or DIAG_KPICK_NONE
+#define DIAG_KPICK_NONE 0xFFu
+static uint8_t diag_kpick(const uint32_t *addr, uint32_t session, uint8_t manual)
+{
+    uint32_t best = DIAG_KPICK_NONE, best_s = 0xFFFFFFFFu, fbest = 0, fbest_s = 0xFFFFFFFFu;
+    for (uint32_t p = 0; p < DIAG_TRIP_PLACES; p++) {
+        const uint8_t *fp = DIAG_FLASH_PTR(addr[p]);
+        uint32_t ok = (rd32(addr[p]) == DIAG_TRIP_MAGIC) && (diag_trip_crc(fp, fp + DIAG_TRIP_REC_OFFSET) == rd16(addr[p] + DIAG_TRIP_CRC_OFFSET));
+        uint32_t s = ok ? rd32(addr[p] + 4u) : 0u;
+        if (s > session) s = 0;
+        if (s == session) return (uint8_t) p;
+        uint32_t frozen = (s != 0u) && (fp[DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES] == DIAG_TRIP_TQ_FORM) && (fp[DIAG_TRIP_KFROZEN_OFFSET] == 1u);
+        if (frozen) {
+            if (s < fbest_s) { fbest_s = s; fbest = p; }
+        } else if (s < best_s) { best_s = s; best = p; }
+    }
+    if (best != DIAG_KPICK_NONE) return (uint8_t) best;
+    return manual ? (uint8_t) fbest : (uint8_t) DIAG_KPICK_NONE;
+}
+#endif
 #endif
 
 uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride_t *ride, diag_header_t *hdr, const uint8_t *buf)
@@ -388,7 +413,14 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             // The drive is off at a save, so no trip is added meanwhile; if one were, the count tells and the seal is done
             // again (below)
             static const uint32_t trip_addr[DIAG_TRIP_PLACES] = { DIAG_TRIP_ADDR(0u), DIAG_TRIP_ADDR(1u) };
+#if TQ_KSUM
+            // M37 commit 4: never over a frozen part but by a display Save; both frozen and automatic: no trip page
+            uint8_t kp = diag_kpick(trip_addr, ride->session, sv->manual);
+            if (kp == DIAG_KPICK_NONE) return diag_save_next(sv);
+            sv->trip_place = kp;
+#else
             sv->trip_place = diag_page_pick(trip_addr, DIAG_TRIP_PLACES, DIAG_TRIP_MAGIC, ride->session, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u);
+#endif
             uint8_t *t = (uint8_t *) sv->trip;
             sv->trip[0] = DIAG_TRIP_MAGIC;
             sv->trip[1] = ride->session;
@@ -409,6 +441,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
 #endif
 #if TQ_KSUM
             diag_copy_stable(t + DIAG_TRIP_KSUM_OFFSET, (const uint8_t *) &z_zz_ksum, KSUM_RECORD_BYTES);    // M37 commit 3
+            t[DIAG_TRIP_KFROZEN_OFFSET] = z_zz_ksum.frozen ? 1u : 0u;        // M37 commit 4: the freeze, in the checksum
 #endif
 #endif
             uint16_t crc = diag_trip_crc(t, t + DIAG_TRIP_REC_OFFSET);
