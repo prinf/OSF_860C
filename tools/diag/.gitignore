@@ -87,6 +87,7 @@ ref305/
 glue_rel_boot2
 glue_rel_boot1
 glue_rel_boot0
+glue_rel_boot3
 capret_*.inc
 capret_ref.o
 capret_new.o
