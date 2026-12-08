@@ -22,6 +22,9 @@
 #include "systick.h"
 #include "common.h"
 #include <string.h>
+#if DIAG_MATH_CHECK
+#include "diag_math.h"          // M35 part 3: the self-check's step and a Save's page never in one pass (review M35 M1)
+#endif
 
 // ---- motor.c / ebike_app.c state read here (not all of it is in a header) ----
 // (ADC_Bias_Iu / Iv / Iw, cordic_offset, irq1_max, ui16_angle_for_id_prev_q8_8, the battery readings and the
@@ -196,6 +199,9 @@ static uint8_t diag_capture_held = 0;
 // before each page then reads fresh values. A save of the summary takes about 0.2 s, a
 // capture about 2.1 s more.
 static diag_save_t diag_sv;
+#if DIAG_MATH_CHECK
+uint32_t diag_save_running(void) { return diag_sv.phase != 0u; }     // review M35 M1 (diag_math.h)
+#endif
 #if DIAG_CAPTURE_RETIRED
 // M33: no result is ever made. Since the gen commit (2026-12-07, specs/display-motor-contract.md) byte 3 of the type-5
 // reply carries instead the SAVE NUMBER of the latest ride record written in this power-on - by a pressed or an
@@ -1028,6 +1034,9 @@ void diag_task(void)
     default:
         break;
     }
+#endif
+#if DIAG_MATH_CHECK
+    if (!diag_math_page_ok()) return;   // review M35 M1: no Save page (nor a start) in the pass that ran a check step
 #endif
     // saving: a running save goes on; else the summary saves itself at a stop
     if (diag_sv.phase != 0u) {

@@ -277,7 +277,11 @@
 //   369 / 373 / 377 (M36, ride images): 353 / 357 without the MATH self-check (DIAG_MATH_CHECK 0, diag_math.c not
 //   linked); 369 reg-rel-limit-off, 373 reg-rel-limit-on, 377 reg-rel-limit-rec (NEW: the torque law in mode 1 -
 //   recording only, never acting - at a power-on reset; otherwise 369)
-#if DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
+//   381 (M35 review fixes, stand only): reg-rel-math = 369 plus the self-check (no step while a Save runs and no Save
+//   page in the pass of a step: review M1; a stray step byte refused: r3; the dormant test inlined at the caller: r5)
+#if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
+#define DIAG_BUILD_ID           381
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           373
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 1)
 #define DIAG_BUILD_ID           377
@@ -320,10 +324,15 @@
 #define DIAG_REG_REL            0
 #endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)       // (the same definition in diag_store.h)
-// M35 part 3: the MATH unit's self-check on request (diag_math.h, z_zmath), reg-rel images only (builds 361 / 365).
-// M36: OFF - not in any ridden image. To build it again, set it to (DIAG_BUILD && DIAG_REG_VARIANT && DIAG_REG_REL) AND
-// remove diag_math.c from CY_IGNORE in the Makefile (an empty diag_math.o still changes the link order)
-#define DIAG_MATH_CHECK         0
+// M35 part 3: the MATH unit's self-check on request (diag_math.h, z_zmath). M36: in the stand-only image reg-rel-math
+// alone (VARIANT=reg-rel-math: DIAG_MATH_VARIANT 1; the Makefile links diag_math.c only there), never in a ridden one
+#ifndef DIAG_MATH_VARIANT
+#define DIAG_MATH_VARIANT       0
+#endif
+#define DIAG_MATH_CHECK         (DIAG_BUILD && DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT)
+#if DIAG_MATH_VARIANT && !(DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 0))
+#error "DIAG_MATH_VARIANT is reg-rel-math only (reg-rel-limit-off plus the self-check)"
+#endif
 // M30 (T3): the torque law's state at power-on, one compile-time choice (diag_variant.h: VARIANT=reg-rel-limit-off 0,
 // reg-rel-limit-on 2, M36: reg-rel-limit-rec 1; a host test may set it): 0 = mode 0 as before; 2 = mode 2 with path 2
 // and level 900 (PLACEHOLDERS until the stand rules); 1 = mode 1, recording only (path 1, as limit-off). systick.c

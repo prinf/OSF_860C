@@ -198,9 +198,12 @@ ped_new.o: ped_tu.c ped_world.h ped_new.inc ped_map.inc $(REPO)/tq_lim.h
 	$(CC) $(CFLAGS) -w -DTAG=new -DPED_SRC='"ped_new.inc"' -c -o $@ ped_tu.c
 # M35 part 3: the MATH unit's self-check (diag_math.c, unchanged) against a model of the unit (math_test.c); the table
 # Park and the isqrt are the firmware's (diag_analysis.c, sin_table from motor.c)
-math_test: math_test.c math_variant.h $(REPO)/diag_math.c $(REPO)/diag_math.h $(REPO)/diag_analysis.c sin_table_extract.inc Makefile
+math_test: math_test.c math_variant.h $(REPO)/diag.c $(REPO)/diag_math.c $(REPO)/diag_math.h $(REPO)/diag_analysis.c sin_table_extract.inc Makefile
 	printf '#include <stdint.h>\n#include "sin_table_extract.inc"\n' > math_sin.c
 	$(CC) $(CFLAGS) -include math_variant.h -o $@ math_test.c $(REPO)/diag_math.c $(REPO)/diag_analysis.c math_sin.c -lm
+	@awk '/^void diag_task\(void\)/ {f=1} f && /diag_math_page_ok\(\)\) return;/ {g=NR} f && /diag_save_poll\(\);/ {p=NR} f && /^\}/ {exit} END {exit !(g && p && g < p)}' $(REPO)/diag.c \
+	  || (echo "ERROR: diag_task's self-check gate (review M35 M1) is missing or not before the Save"; rm -f $@; exit 1)
+	@grep -q 'diag_math_page_ok\|diag_save_running' $(REPO)/diag.c || (echo "ERROR: diag.c has no self-check gate"; rm -f $@; exit 1)
 ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
 	$(CC) $(CFLAGS) -o $@ ped_test.c ped_ref.o ped_new.o
 	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /case CHAIN_LUBE_MODE:/{c=1} f && c && /if \(ui8_riding_mode != POWER_ASSIST_MODE\) tq_ped_dem = 0;/{a=1} f && /DEFAULT_RAMP_DOWN_INVERSE_TESTING;/{t=1} f && t && /^\t\ttq_ped_dem = 0;/{b=1} f && /^}/{exit} END{exit !(a && b)}' $(REPO)/ebike_app.c \
@@ -218,15 +221,19 @@ mutate_rel:
 
 # M35 review r1: CI-style - HEAD exported (git archive, no untracked or generated file) to a directory on disk and
 # `make test` run there, with this repo's history for the differentials (GITREPO). Run it after the commit and before
-# every review request. The copy is removed after a pass and kept (its path printed) after a failure.
+# every review request. The copy is removed after a pass and kept (its path printed) after a failure. Review M36 o1: it
+# FAILS, loudly, if any differential fell back for lack of history (ped_test against itself, M32 skipped, the vendored
+# foc_v2 references) - a pass means every comparison ran against its real base commit.
 TEST_CLEAN_DIR := $(HOME)/.cache/osf-test-clean/$(shell date +%Y%m%d-%H%M%S)-$(shell git -C $(REPO) rev-parse --short HEAD)
 test-clean:
 	mkdir -p $(TEST_CLEAN_DIR)
 	git -C $(REPO) archive HEAD | tar -x -C $(TEST_CLEAN_DIR)
-	if nice -n 10 $(MAKE) -C $(TEST_CLEAN_DIR)/tools/diag test GITREPO=$(abspath $(REPO)) > $(TEST_CLEAN_DIR).log 2>&1; then \
+	if nice -n 10 $(MAKE) -C $(TEST_CLEAN_DIR)/tools/diag test GITREPO=$(abspath $(REPO)) > $(TEST_CLEAN_DIR).log 2>&1 \
+	   && ! grep -q 'no git history\|no git repository\|SKIPPED\|compares the working tree with itself' $(TEST_CLEAN_DIR).log; then \
 	  echo "test-clean: HEAD $$(git -C $(REPO) rev-parse --short HEAD) passes make test in a clean copy ($$(grep -c 'ALL OK' $(TEST_CLEAN_DIR).log) ALL OK lines)"; \
 	  rm -rf $(TEST_CLEAN_DIR); \
-	else echo "test-clean: FAILED - copy kept in $(TEST_CLEAN_DIR), log $(TEST_CLEAN_DIR).log"; tail -15 $(TEST_CLEAN_DIR).log; exit 1; fi
+	else echo "test-clean: FAILED (a test failed, or a differential fell back for lack of history) - copy kept in $(TEST_CLEAN_DIR), log $(TEST_CLEAN_DIR).log"; \
+	  grep 'no git history\|no git repository\|SKIPPED\|compares the working tree with itself' $(TEST_CLEAN_DIR).log | head -5; tail -15 $(TEST_CLEAN_DIR).log; exit 1; fi
 .PHONY: test-clean
 
 # M22: proof (d) - update_duty_cycle of reg-rel executed (systick.c whole, FOC_REL_ON)
@@ -450,7 +457,7 @@ park_guard.ok: $(REPO)/motor.c Makefile
 FOC_BRANCH := foc_v2
 PARK_AWK := '/inline int16_t mult_q15\(int16_t a, int16_t b\)/{f=1} f{print} f&&/^}/{n++} n==2{exit}'
 INVPARK_AWK := '/inline void inverse_park_q15\(/{f=1} f{print} f&&/^}/{n++} n==2{exit}'
-HAVE_FOC_BRANCH := $(shell git -C $(REPO) rev-parse -q --verify $(FOC_BRANCH)^{commit} >/dev/null 2>&1 && echo yes)
+HAVE_FOC_BRANCH := $(shell git -C $(GITREPO) rev-parse -q --verify $(FOC_BRANCH)^{commit} >/dev/null 2>&1 && echo yes)
 
 svm_table_extract.inc: $(REPO)/motor.c Makefile
 	awk '/^static const int16_t i16_LUT_SINUS\[256\] = \{/{f=1} f{print} f && /^\};/{exit}' $< > $@
@@ -460,17 +467,17 @@ ifeq ($(HAVE_FOC_BRANCH),yes)
 park_extract.inc: $(REPO)/motor.c foc_v2_park.ref Makefile
 	awk $(PARK_AWK) $< > $@
 	@grep -q "int16_t Iq_tmp = mult_q15(Ibeta, cos_t) - mult_q15(Ialpha, sin_t);" $@ || (echo "ERROR: Park extraction from motor.c failed"; rm -f $@; exit 1)
-	@git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(PARK_AWK) | cmp -s - $@ || (echo "ERROR: mult_q15 / park_transform_q15 differ between this branch and $(FOC_BRANCH)"; rm -f $@; exit 1)
+	@git -C $(GITREPO) show $(FOC_BRANCH):motor.c | awk $(PARK_AWK) | cmp -s - $@ || (echo "ERROR: mult_q15 / park_transform_q15 differ between this branch and $(FOC_BRANCH)"; rm -f $@; exit 1)
 	@cmp -s foc_v2_park.ref $@ || echo "WARNING: foc_v2_park.ref is not $(FOC_BRANCH)'s text any more - refresh it with make foc_v2_refs"
 
 foc_v2_extract.inc: foc_v2_inverse_park.ref Makefile
-	git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(INVPARK_AWK) > $@
+	git -C $(GITREPO) show $(FOC_BRANCH):motor.c | awk $(INVPARK_AWK) > $@
 	@grep -q "svpwm_center_clamp" $@ && grep -q "define SQRT3_OVER_2_Q15" $@ || (echo "ERROR: extraction from $(FOC_BRANCH):motor.c failed"; rm -f $@; exit 1)
 	@cmp -s foc_v2_inverse_park.ref $@ || echo "WARNING: foc_v2_inverse_park.ref is not $(FOC_BRANCH)'s text any more - refresh it with make foc_v2_refs"
 
 foc_v2_refs:
-	git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(PARK_AWK) > foc_v2_park.ref
-	git -C $(REPO) show $(FOC_BRANCH):motor.c | awk $(INVPARK_AWK) > foc_v2_inverse_park.ref
+	git -C $(GITREPO) show $(FOC_BRANCH):motor.c | awk $(PARK_AWK) > foc_v2_park.ref
+	git -C $(GITREPO) show $(FOC_BRANCH):motor.c | awk $(INVPARK_AWK) > foc_v2_inverse_park.ref
 else
 # no git here, or no branch foc_v2 (a `git archive` export): the vendored extracts of foc_v2
 park_extract.inc: $(REPO)/motor.c foc_v2_park.ref Makefile

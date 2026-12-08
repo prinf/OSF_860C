@@ -51,7 +51,8 @@ typedef struct {
     uint32_t bad_a, bad_b;          // 20: the first mismatch's inputs (division: dividend, divisor; rotation: al | be << 16,
                                     //     angle; vectoring: id | iq << 16, 0)
     uint8_t  bad_g;                 // 28: its group (255: none)
-    uint8_t  spare[3];              // 29
+    uint8_t  ran;                   // 29: 1 after a step, until diag_task has seen it (review M35 M1)
+    uint8_t  spare[2];              // 30
     uint16_t rot_dmax;              // 32: the largest |CORDIC - table| in the Park transform, counts (Id or Iq)
     uint16_t vec_dmax;              // 34: the largest |CORDIC - isqrt| in the magnitude, counts
     uint16_t t_min[DM_T_KINDS];     // 36: MCLK cycles (32 MHz), the smallest
@@ -59,6 +60,21 @@ typedef struct {
     uint32_t seed;                  // 64: the case generator's state (here, not a static: no other object moves)
 } diag_math_t;                      // 68 bytes
 
-void diag_math_poll(uint32_t standstill);
+extern diag_math_t z_zmath;         // systick.c (the last object in .bss); the host test defines its own
+
+// Review M35 M1: a step (3 - 4.5 ms) and a Save's flash page (up to 10.5 ms) never fall into one main-loop pass, where
+// the watchdog (15.26 ms) is served only once: no step while a Save is in any phase (the run waits), and diag_task
+// writes no page in the pass that ran a step.
+uint32_t diag_save_running(void);   // diag.c: a Save in any phase
+uint32_t diag_math_page_ok(void);   // for diag_task: 0 (and the mark cleared) in the pass that ran a step
+
+void diag_math_run(uint32_t standstill);
+// Called from the main loop every 100 ms. standstill: the PWM off and the hall speed 0.
+// Review M35 r5: the dormant path is these two loads, inlined at the caller; diag_math_run's frame only when needed.
+static inline void diag_math_poll(uint32_t standstill)
+{
+    if ((z_zmath.state != DM_RUNNING) && !z_zmath.req) return;
+    diag_math_run(standstill);
+}
 
 #endif /* DIAG_MATH_H_ */

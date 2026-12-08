@@ -14,9 +14,8 @@ uint32_t diag_isqrt32(uint32_t v);      // diag_analysis.c (reg-rel: non-static)
 
 typedef char diag_math_size_check[(sizeof(diag_math_t) == 68u) ? 1 : -1];
 
-// defined in systick.c after z_tq_up_target: the linker keeps the objects' order (linker.ld: *(.bss*), unsorted) and
-// systick.o's z_ objects come last, so it takes the end of .bss and no RAM address moves
-extern diag_math_t z_zmath;
+// z_zmath is defined in systick.c after z_tq_up_target: the linker keeps the objects' order (linker.ld: *(.bss*),
+// unsorted) and systick.o's z_ objects come last, so it takes the end of .bss and no RAM address moves
 
 #define DM_INV_K_Q15    19899   // 1 / 1.646760 (the circular CORDIC gain) x 32768: 0.607269, 2.6e-5 high
 
@@ -189,15 +188,24 @@ static void dm_case(uint32_t g, uint32_t i)
     if (m->n[g] != 65535u) m->n[g]++;
 }
 
-// Called from the main loop every 100 ms. standstill: the PWM off and the hall speed 0
-void diag_math_poll(uint32_t standstill)
+uint32_t diag_math_page_ok(void)
+{
+    if (z_zmath.ran) { z_zmath.ran = 0; return 0u; }
+    return 1u;
+}
+
+// diag_math_poll (diag_math.h) when a run is under way or requested
+void diag_math_run(uint32_t standstill)
 {
     diag_math_t *m = &z_zmath;
     if (m->state == DM_RUNNING) {
         if (!standstill) { m->state = DM_REFUSED; return; }
+        if (diag_save_running()) return;                    // review M35 M1: the run waits for the Save
+        if (m->step >= DM_GROUPS * DM_STEPS_PER_G) { m->state = DM_REFUSED; return; }   // review M35 r3: a stray step byte
         uint32_t g = m->step / DM_STEPS_PER_G;
         uint32_t base = (m->step % DM_STEPS_PER_G) * DM_STEP_CASES;
         for (uint32_t i = 0; i < DM_STEP_CASES; i++) dm_case(g, base + i);
+        m->ran = 1;                                         // review M35 M1: no Save page in this pass (diag_task)
         if (++m->step >= DM_GROUPS * DM_STEPS_PER_G) {
 #ifndef DIAG_HOST
             MATH->CON = 0x6Au;          // main.c's setting back (circular rotation, MPS 2): nothing reads it today
