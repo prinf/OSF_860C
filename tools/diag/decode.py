@@ -495,9 +495,9 @@ def decode_ped(b, off, chances=False):
     if chances:
         print("  ped_free_still = %d" % free_still)
     print("    -> PEDAL LEG (build %s): %d passes in modes 1 / 3 (%.1f s: the record covers the power-on up to this save);"
-          " %d pedal passes in force (%.1f s)" % ("405" if chances else "389", passes, passes * PASS_S, ped_in, ped_in * PASS_S))
+          " %d pedal passes in force (%.1f s)" % ("405 / 409" if chances else "389", passes, passes * PASS_S, ped_in, ped_in * PASS_S))
     if ped_in:
-        print("       the law would ramp down in %d of them (%.2f %%) and set the step in %d (%.1f %%)"
+        print("       the law would ramp down (409: did) in %d of them (%.2f %%) and set the step in %d (%.1f %%)"
               % (ped_down, 100.0 * ped_down / ped_in, ped_bind, 100.0 * ped_bind / ped_in))
     print("       q above the pedals' demand, outside the first second of a start: at most %d counts under 50 erps, %d from 50 erps"
           " (0 = never above); %d passes more than 100 above" % (dq_lo, dq_hi, dq_over))
@@ -1191,7 +1191,7 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def region_base(region):

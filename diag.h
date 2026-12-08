@@ -297,10 +297,15 @@
 //   405 (M37 review M2, ride image): reg-rel-limit-rec = 389 plus free_still (tq_lim.h tq_ped_t): the passes with no
 //   brake, a riding mode and the cranks still over 250 ms, demand or not - 0 says the after-the-cranks items were not
 //   measured. Trip page form 0x36 (bytes 203 ... 234). 405 supersedes 389; decode.py still reads 389's form 0x33
+//   409 (M41, ride image): reg-rel-limit-ped = 373 with the torque law in MODE 3 at a power-on reset (Power mode's
+//   pedals: the level = min(the pedals' demand, 900, 500 + 7 x erps); the raise off; mode 3's pedal start value start3
+//   18) and the lever as 373's plain ceiling at 900 (TQ_LIM_THR_FIXED), plus 405's pedal leg's record (form 0x36)
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_KSUM_VARIANT
 #define DIAG_BUILD_ID           401
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 4)
+#define DIAG_BUILD_ID           409
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 3)
 #define DIAG_BUILD_ID           385
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
@@ -363,16 +368,17 @@
 #ifndef DIAG_TQ_BOOT
 #define DIAG_TQ_BOOT            0
 #endif
-#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 1) && (DIAG_TQ_BOOT != 2) && (DIAG_TQ_BOOT != 3)
-#error "DIAG_TQ_BOOT is 0 (the law off at power-on), 1 (recording, reg-rel-limit-rec), 2 (acting, reg-rel-limit-on) or 3 (acting at level 650, reg-rel-limit-650)"
+#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 1) && (DIAG_TQ_BOOT != 2) && (DIAG_TQ_BOOT != 3) && (DIAG_TQ_BOOT != 4)
+#error "DIAG_TQ_BOOT is 0 (the law off at power-on), 1 (recording, reg-rel-limit-rec), 2 (acting, reg-rel-limit-on), 3 (acting at level 650, reg-rel-limit-650) or 4 (mode 3, reg-rel-limit-ped)"
 #endif
 #if (DIAG_TQ_BOOT != 0) && !(DIAG_REG_VARIANT && DIAG_REG_REL)
-#error "DIAG_TQ_BOOT 1 / 2 / 3 are for reg-rel-limit-rec / reg-rel-limit-on / reg-rel-limit-650 only"
+#error "DIAG_TQ_BOOT 1 / 2 / 3 / 4 are for reg-rel-limit-rec / reg-rel-limit-on / reg-rel-limit-650 / reg-rel-limit-ped only"
 #endif
+// M41: reg-rel-limit-ped's lever = 373's plain ceiling: tq_lim.h's TQ_LIM_THR_FIXED, from DIAG_TQ_BOOT 4 (systick.c checks)
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
 // M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t), reg-rel-limit-rec only (the same definition in diag_store.h)
 #ifndef TQ_PED_REC
-#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)
+#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))     // M41: 409 carries 405's record
 #define TQ_PED_REC              1
 #else
 #define TQ_PED_REC              0

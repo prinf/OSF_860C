@@ -827,13 +827,47 @@ M = [
     ('M37m6: the Makefile maps 650 to boot 2', 'Makefile',
      [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 3\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
     ('M37m6: the pedal record compiled into other images', 'diag.h',
-     [('#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)\n', '#if TQ_LIM_ON && (DIAG_TQ_BOOT >= 1)\n')]),
+     [('#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))', '#if TQ_LIM_ON && (DIAG_TQ_BOOT >= 1)')]),
     ('M37m6: the k sums compiled into other images', 'diag_store.h',
      [('#if TQ_LIM_ON && defined(DIAG_KSUM_VARIANT) && DIAG_KSUM_VARIANT\n', '#if TQ_LIM_ON\n')]),
     ('M37m6: both records allowed together', 'diag_store.h',
      [('#if TQ_KSUM && TQ_PED_REC\n', '#if 0\n')]),
     ('M37m6: the decoder reads s_em unsigned', 'tools/diag/decode.py',
      [('struct.unpack_from("<QqQqIIII", b, off)', 'struct.unpack_from("<QQQqIIII", b, off)')]),
+    # ---- M41: reg-rel-limit-ped (DIAG_TQ_BOOT 4): mode 3 at power-on, start3 18, the raise off, the lever as 373's
+    # ceiling (TQ_LIM_THR_FIXED), 405's record; glue_rel_boot4, tq_thr_fixed_test, variant_chain. (The switch tied to
+    # another boot value does not compile: systick.c's tq_lim_thr_fixed_check - not a mutation this run can score)
+    ('M41: limit-ped in mode 2 at power-on', 'systick.c',
+     [('FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT_SCALED;', 'FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;')]),
+    ('M41: limit-ped in mode 3 after any reset', 'systick.c',
+     [('    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT_SCALED;', '    tq_lim.mode = TQ_LIM_MODE_ACT_SCALED;')]),
+    ('M41: limit-ped on path 1', 'systick.c',
+     [('    tq_lim.path = TQ_LIM_PATH_FF;           //   path 2, as limit-on\'s', '    tq_lim.path = TQ_LIM_PATH_RAMP;           //   path 2, as limit-on\'s')]),
+    ('M41: limit-ped start3 0', 'systick.c',
+     [('    z_tq_start3 = TQ_LIM_START3_BOOT_PED;', '    (void) 0;')]),
+    ('M41: limit-ped with the raise on', 'systick.c',
+     [('    z_tq_start3 = TQ_LIM_START3_BOOT_PED;', '    z_tq_start3 = TQ_LIM_START3_BOOT_PED; z_tq_up = 1;')]),
+    ("M41: the lever's level under full", 'tq_lim.h',
+     [('            dem = 256u;                                 // M41', '            dem = 255u;                                 // M41')]),
+    ("M41: the lever's level capped at 500 + 7 x erps", 'tq_lim.h',
+     [('        if (!in->thr_cmd)                               // M41', '        if (1)                                          // M41')]),
+    ("M41: the pedals' level not capped", 'tq_lim.h',
+     [('        if (!in->thr_cmd)                               // M41', '        if (0)                                          // M41')]),
+    ("M41: a lever start at start3", 'tq_lim.h',
+     [('    if ((m == TQ_LIM_MODE_ACT_SCALED) && (thr_cmd & 1u)) return (s->start2', '    if (0 && (thr_cmd & 1u)) return (s->start2')]),
+    ("M41: the lever's passes not counted", 'tq_lim.h',
+     [('            dem = 256u;                                 // M41: the lever\'s command is the set level (mode 2\'s ceiling)\n            if (in_force && (s->thr_on < 65535u)) s->thr_on++;',
+       '            dem = 256u;                                 // M41: the lever\'s command is the set level (mode 2\'s ceiling)')]),
+    ('M41: build id 409 -> 410', 'diag.h',
+     [('#define DIAG_BUILD_ID           409', '#define DIAG_BUILD_ID           410')]),
+    ("M41: 409 without the pedal record (diag.h)", 'diag.h',
+     [('#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))', '#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)')]),
+    ("M41: 409 without the pedal record (diag_store.h)", 'diag_store.h',
+     [('((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4))', '(DIAG_TQ_BOOT == 1)')]),
+    ('M41: the identity names level 650', 'diag.c',
+     [('lever: plain ceiling, level 900; latch)', 'lever: plain ceiling, level 650; latch)')]),
+    ('M41: the Makefile maps ped to boot 2', 'Makefile',
+     [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 4\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
     # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
     ('M35: a division mismatch not counted', 'diag_math.c',
      [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
@@ -944,13 +978,15 @@ def verdict(src, name, f, edits):
     if err: return ('error', '%s: %s' % (name, err))
     open(p, 'w').write(s)
     try:
-        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 capret_test capret_ref.o capret_new.o store_test_rel_m33'
-                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3', d, BUILD_LIMIT_S)
+        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 capret_test capret_ref.o capret_new.o store_test_rel_m33'
+                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4', d, BUILD_LIMIT_S)
         if b.returncode != 0:
             return ('error', '%s: does not compile' % name)
         t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
         t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
         t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d); t7b = run('./glue_rel_boot1', d); t7c = run('./glue_rel_boot3', d)     # M37
+        t7d = run('./glue_rel_boot4', d)                                    # M41
+        t20 = run('rm -f tq_thr_fixed_test tq_thr_fixed_test_m28 && make -s tq_thr_fixed_test && ./tq_thr_fixed_test', d, BUILD_LIMIT_S)   # M41
         t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d, BUILD_LIMIT_S)
         # M33: the frame / hook test (its own build: a mutant it can not compile counts against it, as lube_rx8's), the
         # save differential, the wiring checked by its text
@@ -968,10 +1004,10 @@ def verdict(src, name, f, edits):
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
-                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('lube_rx8', t8), ('capret_test', t9),
+                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('glue_rel_boot4', t7d), ('lube_rx8', t8), ('capret_test', t9),
                       ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13),
                       ('store_test_ped', t14), ('ped_wiring', t15), ('ksum_test', t16), ('store_test_ksum', t17),
-                      ('ksum_wiring', t18), ('variant_chain', t19)) if t.returncode != 0]
+                      ('ksum_wiring', t18), ('variant_chain', t19), ('tq_thr_fixed_test', t20)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)

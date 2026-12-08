@@ -88,6 +88,9 @@ glue_rel_boot2
 glue_rel_boot1
 glue_rel_boot0
 glue_rel_boot3
+glue_rel_boot4
+tq_thr_fixed_test
+tq_thr_fixed_test_m28
 capret_*.inc
 capret_ref.o
 capret_new.o

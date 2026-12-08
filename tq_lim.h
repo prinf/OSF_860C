@@ -114,6 +114,19 @@
 // larger target is used while the law may act on the pedals (tq_lim_raise_ok); 80 rpm and up: today's formula exactly
 #define TQ_PED_RAISE_RPM        80u
 #define TQ_PED_RAISE_ADD        12u
+// M41 (reg-rel-limit-ped, the hub's ruling of 2026-12-08: one new acting behaviour per ride): TQ_LIM_THR_FIXED 1 = in
+// mode 3 the ADC lever's command is the set level itself (not level x the lever's curve, not under the cap) and a lever
+// start takes mode 2's start value - with the lever the law is 373's plain ceiling; the pedals are mode 3's. "The larger
+// of lever and pedals" still holds (the pedals are bounded by the level), so nothing is cut at a hand-over. 0 = M28's
+// torque throttle, every other image. From DIAG_TQ_BOOT (diag_variant.h via diag.h, read before this file: systick.c
+// checks the two agree); a host test may set it
+#ifndef TQ_LIM_THR_FIXED
+#if defined(DIAG_TQ_BOOT) && (DIAG_TQ_BOOT == 4)
+#define TQ_LIM_THR_FIXED        1
+#else
+#define TQ_LIM_THR_FIXED        0
+#endif
+#endif
 
 // ---- flags (tq_lim_t.flags, this pass)
 #define TQ_LIM_F_IN_FORCE       0x01u
@@ -495,6 +508,9 @@ static inline uint32_t tq_lim_start(const tq_lim_t *s, uint32_t thr_cmd, uint32_
 {
     uint32_t m = tq_lim_mode(s);
     if (!mode_ok) return TQ_LIM_START_TODAY;
+#if TQ_LIM_THR_FIXED
+    if ((m == TQ_LIM_MODE_ACT_SCALED) && (thr_cmd & 1u)) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;
+#endif
     if (m == TQ_LIM_MODE_ACT_SCALED) return ((thr_cmd & 1u) || ped) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;
     if (m == TQ_LIM_MODE_ACT) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;
     return TQ_LIM_START_TODAY;
@@ -547,6 +563,10 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
         uint32_t ped = in->ped_dem;
         if (ped > level) ped = level;                   // (the level setting, 300 ... 900, bounds the pedals too)
         if (in->thr_cmd) {
+#if TQ_LIM_THR_FIXED
+            dem = 256u;                                 // M41: the lever's command is the set level (mode 2's ceiling)
+            if (in_force && (s->thr_on < 65535u)) s->thr_on++;
+#else
             uint32_t y = tq_lim_thr_curve(tq_lim_thr_pos(in->thr_raw, in->thr_lo, in->thr_hi), tq_lim_thr_half(s));
             uint32_t r = tq_lim_thr_rise(s);
             dem = s->thr_dem;                           // (a poked value above 256: y <= it, so it falls to y)
@@ -556,6 +576,7 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
             if (y <= dem) dem = y;
             else if (in_force) dem = ((y - dem) > r) ? dem + r : y;
             if (in_force && (s->thr_on < 65535u)) s->thr_on++;
+#endif
         } else {
             if (!ped) in_force = 0;                     // the virtual throttle, the lever at rest, no pedal demand: no limit
             // M31 item 3 (M4 of the M28 review): out of command the demand FOLLOWS THE PRESENT CURRENT - q as a share of
@@ -571,6 +592,9 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
         uint32_t lev = in->thr_cmd ? ((level * dem) >> 8) : 0u;
         level = (ped > lev) ? ped : lev;
         uint32_t cap = TQ_LIM_CAP_BASE + TQ_LIM_CAP_SLOPE * erps;
+#if TQ_LIM_THR_FIXED
+        if (!in->thr_cmd)                               // M41: the lever's ceiling is not capped (373's is not)
+#endif
         if (level > cap) level = cap;
     }
     if (in_force && (mode >= TQ_LIM_MODE_ACT)) f |= TQ_LIM_F_ACT;

@@ -258,6 +258,9 @@ glue_rel_boot0: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc1
 # M37: reg-rel-limit-650's power-on state (mode 2, path 2, level 650 instead of 900)
 glue_rel_boot3: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=3 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# M41: reg-rel-limit-ped's power-on state (mode 3, start3 18) and its lever (TQ_LIM_THR_FIXED from diag.h: the plain ceiling)
+glue_rel_boot4: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
 # M32: this test against build 305's systick.c / tq_lim.h: the traces for the differential. M38: the two files are
 # vendored in ref305_src/ (the lost commit 30bff86's, see its README), so the differential runs without git history;
@@ -273,6 +276,11 @@ glue_rel_305: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_
 glue_rel_off: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/foc_rel.h $(REPO)/foc_act.h $(wildcard ../lead_sim/stubs/*.h) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DTQ_LIM_ON=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 
+# M41: reg-rel-limit-ped's lever (TQ_LIM_THR_FIXED 1) = 373's law (mode 2) on the same inputs; with the switch 0 the same
+# test must fail (it tells M28's torque throttle from the plain ceiling)
+tq_thr_fixed_test: tq_thr_fixed_test.c $(REPO)/tq_lim.h Makefile
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -DTQ_LIM_THR_FIXED=1 -I $(REPO) -o $@ tq_thr_fixed_test.c
+	$(CC) -O2 -g -w -DDIAG_HOST -DTQ_LIM_THR_FIXED=0 -I $(REPO) -o $@_m28 tq_thr_fixed_test.c
 # M26: the torque law's rule (tq_lim.h), every gate row, the settings poked, the edge, the record, random invariants
 tq_test: tq_test.c $(REPO)/tq_lim.h $(REPO)/ebike_app.c $(REPO)/systick.c Makefile
 	@# M29 (S1): ebike_app.c is not compiled on the host - the stall rule's call is checked by its text: the E04 bit after
@@ -367,7 +375,7 @@ store_test_ped_run: store_test_ped decode.py
 	          '  rel_r_min = -1820' '  tq_latch = 1'; do \
 	  grep -qxF "$$l" ped/decoded_trip_ped.txt || { echo "ERROR: decode.py, the 0x36 trip page: no line \"$$l\""; exit 1; }; done
 	@grep -qF 'down under 3 % of the pedal passes yes; q at most 100 above the demand outside starts NO; no demand with the cranks still (over 250 ms) NO' ped/decoded_trip_ped.txt \
-	  && grep -qF 'PEDAL LEG (build 405)' ped/decoded_trip_ped.txt && grep -qF 'cranks still over 250 ms): 5000 passes (25.0 s)' ped/decoded_trip_ped.txt \
+	  && grep -qF 'PEDAL LEG (build 405 / 409)' ped/decoded_trip_ped.txt && grep -qF 'cranks still over 250 ms): 5000 passes (25.0 s)' ped/decoded_trip_ped.txt \
 	  || (echo "ERROR: decode.py, the pedal gate's verdicts"; grep -F 'gate' ped/decoded_trip_ped.txt; exit 1)
 	@# M37 review M2 / m6: the gate's edges (3 % down, 250 ms) and the after-the-cranks items: NOT MEASURED in 0x36 with no
 	@# chance, "or not measured" in 389's 0x33
@@ -690,7 +698,7 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
 	./capret_test
 	./math_test
 	./ped_test
@@ -704,6 +712,10 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	./glue_rel_boot1
 	./glue_rel_boot0
 	./glue_rel_boot3
+	./glue_rel_boot4
+	./tq_thr_fixed_test
+	@if ./tq_thr_fixed_test_m28 >/dev/null; then echo "tq_thr_fixed_test: FAIL: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence holds"; exit 1; fi
+	@echo "tq_thr_fixed_test: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence fails, as it must"
 	mkdir -p rel && cd rel && ../store_test_rel > store_test_rel.log 2>&1 || (cat store_test_rel.log; exit 1)
 	@grep -q 'ALL OK' rel/store_test_rel.log && echo 'store_test_rel: ALL OK'
 	python3 decode.py rel/region_trip.bin --low rel/low_trip.bin > rel/decoded_trip_rel.txt 2>&1 || (cat rel/decoded_trip_rel.txt; exit 1)
@@ -878,7 +890,7 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ped ksum ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok variant_chain.log
+	rm -rf rel ped ksum ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 tq_thr_fixed_test tq_thr_fixed_test_m28 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok variant_chain.log
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs

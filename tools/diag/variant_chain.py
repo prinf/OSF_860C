@@ -33,6 +33,9 @@ TABLE = {
     'reg-rel-limit-rec': (405, 1, 1, 0, 0x36, 103, ' torque_law=mode-1-RECORDING-at-power-on(never acts)'),
     'reg-rel-limit-on':  (373, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'),
     'reg-rel-limit-650': (385, 3, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, LEVEL 650; latch)'),
+    'reg-rel-limit-ped': (409, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+                                                   ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
+                                                   ' ped_record=RECORDING(form 0x36)'),
     'reg-rel-limit-k':   (401, 0, 0, 1, 0x35, 120, ' torque_law=mode-0-at-power-on k_sums=power-on(form 0x35; a Save'
                                                    ' freezes, kept)'),
     'reg-rel-math':      (381, 0, 0, 0, 0x32, 71, ' torque_law=mode-0-at-power-on'),
@@ -104,7 +107,7 @@ def main():
     mmax = re.search(r'^#define TQ_LIM_LEVEL_MAX\s+(\d+)u', tq_lim_h, re.M)
     if not (m650 and mmax):
         fail('the boot levels were not found (systick.c TQ_LIM_LEVEL_BOOT_650, tq_lim.h TQ_LIM_LEVEL_MAX)')
-    boot_level = {2: int(mmax.group(1)), 3: int(m650.group(1))}
+    boot_level = {2: int(mmax.group(1)), 3: int(m650.group(1)), 4: int(mmax.group(1))}
     if not re.search(r'#if DIAG_TQ_BOOT == 3\n\s+tq_lim\.level = TQ_LIM_LEVEL_BOOT_650;.*?#else\n\s+tq_lim\.level = '
                      r'TQ_LIM_LEVEL_MAX;', systick, re.S):
         fail("systick.c's tq_lim_boot no longer sets level 650 for boot 3 and TQ_LIM_LEVEL_MAX otherwise")

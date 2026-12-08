@@ -173,6 +173,41 @@ def t405(base):
     expect('405 form 0x32', mk('f', form=0x32), ['--ride', '405'], 1, ['FAIL  trip page form, session 9: 0x32'])
 
 
+def t409(base):
+    good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
+    def mk(name, ped=None, tq=None, form=0x36, rec=None, latch=0, idt=None, build=409):
+        d = os.path.join(base, name)
+        dump(d, idt or ident(409, 'reg-rel-limit-ped'), [record(11, 40, build, **(rec or {}))],
+             [trip_page(11, 40, form, tq=dict(good, **(tq or {})), latch=latch,
+                        ped=dict(ped or {}) if form == 0x36 else None)])
+        return d
+    expect('409 good', mk('g'), ['--ride', '409'], 0, ['PASS  path, level in force: path 2, level 700',
+           'PASS  the law in mode 3 all the power-on (ped_passes): 360000', 'PASS  the pedals acted (ped_in): 20000',
+           'PASS  tq_q_max: 880.0 counts', 'READ  the law (pedals and lever): in force 200.0 s',
+           "READ  the pedals' leg: binding in 500, ramping down in 100 of 20000", 'READ  a demand after the cranks',
+           'ASK   ridden in Power mode', 'ride_check 409: the record items PASS'])
+    expect('409 not mode 3 (no power-on reset)', mk('m0', ped=dict(passes=0, ped_in=0)), ['--ride', '409'], 1,
+           ['FAIL  the law in mode 3 all the power-on (ped_passes): 0', 'FAIL  the pedals acted (ped_in): 0'])
+    expect('409 pedals not in force (not Power mode)', mk('pi', ped=dict(ped_in=6000)), ['--ride', '409'], 1,
+           ['FAIL  the pedals acted (ped_in): 6000'])
+    expect('409 level 901', mk('l', tq=dict(level=901)), ['--ride', '409'], 1, ['FAIL  path, level in force: path 2, level 901'])
+    expect('409 path 1', mk('p', tq=dict(path=1)), ['--ride', '409'], 1, ['FAIL  path, level in force: path 1'])
+    expect('409 q 965 passes', mk('q', tq=dict(q_max=965 * 8)), ['--ride', '409'], 0, ['PASS  tq_q_max: 965.0'])
+    expect('409 q over 965, down, no trip', mk('q2', tq=dict(q_max=966 * 8)), ['--ride', '409'], 0,
+           ['LOOK  tq_q_max: 966.0', 'A MARGIN FINDING'], ['FAIL  tq_q_max'])
+    expect('409 q over 965, down 0', mk('q3', tq=dict(q_max=966 * 8, down=0)), ['--ride', '409'], 1, ['FAIL  tq_q_max: 966.0'])
+    expect('409 q over 965, a trip in the ride record', mk('q4', tq=dict(q_max=966 * 8), rec=dict(trip_count=1)),
+           ['--ride', '409'], 1, ['FAIL  tq_q_max: 966.0'])
+    expect('409 trip bind', mk('tb', tq=dict(trips_bind=1)), ['--ride', '409'], 1,
+           ['FAIL  phase trips in force / within 250 ms of binding: 0 / 1'])
+    expect('409 latch', mk('la', latch=1), ['--ride', '409'], 1, ['FAIL  tq_latch, session 11: 1'])
+    expect('409 peak 1300', mk('pk', rec=dict(peaks=(900, 1300, 1000))), ['--ride', '409'], 1, ['FAIL  phase peaks'])
+    expect('409 form 0x32', mk('f', form=0x32), ['--ride', '409'], 1, ['FAIL  trip page form, session 11: 0x32'])
+    expect('409 identity 405', mk('id', idt=ident(405, 'reg-rel-limit-rec')), ['--ride', '409'], 1,
+           ['FAIL  identity on the controller'])
+    expect('409 record of 405', mk('rb', build=405), ['--ride', '409'], 1, ['FAIL  record build, session 11: 405'])
+
+
 def t401(base):
     def mk(name, k1=None, k2=None, s=(4, 5), extra=None):
         d = os.path.join(base, name)
@@ -259,6 +294,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='ride_check_test.') as base:
         t385(base)
         t405(base)
+        t409(base)
         t401(base)
         t373(base)
         expect('missing file', os.path.join(base, 'nothing'), ['--ride', '385'], 1, ['ERROR - not in the dump'])

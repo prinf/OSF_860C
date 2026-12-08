@@ -3,7 +3,7 @@
 """ride_check.py - a ride's read-out as pass / fail lines, straight from a pitstop dump (M37, after the E round: the hub's
 ruling of 2026-12-08). Each ride page's table "What the read-out must show for the ride to count" is one line per item.
 
-    python3 ride_check.py DUMPDIR --ride 385|405|401|373 [--session N] [--stand-session N | --no-stand]
+    python3 ride_check.py DUMPDIR --ride 385|405|401|409|373 [--session N] [--stand-session N | --no-stand]
 
 DUMPDIR: a folder pitstop.sh wrote (ident.bin, flash_region.bin, flash_low.bin). The flash is decoded by decode.py (run
 here, its text parsed), so every value is the one the hub would read in decoded_*.txt. Each line starts with
@@ -15,7 +15,7 @@ and the last line says whether the record items let the ride count. Exit 0 = eve
 fails, 2 = the dump cannot be read.
 
 The ride pages: ebike-docs research/m37-rides-2026-12-08 (ride-385-limit-650.md, ride-405-pedal-record.md,
-ride-401-k-sums.md). The 373 ride of 2026-12-08 has no such table: --ride 373 prints what the hub's notes ask for
+ride-401-k-sums.md, ride-409-pedals-act.md). The 373 ride of 2026-12-08 has no such table: --ride 373 prints what the hub's notes ask for
 (research/foc/ride-build373-2026-12-08, the chain slips about 11:08) with the stand's counts of that morning taken out
 (research/foc/stand-build373-2026-12-08: in force 19.9 s, binding 53, acted 262 ms, feed-forward 40 passes / 43.8 duty
 steps), and PASS / FAIL only for what Ivan reported: no cut-out (no phase trip), no error, the law not latched.
@@ -39,8 +39,13 @@ KFIT = os.path.join(HERE, 'kfit.py')
 MARK = b'OSF860C-DIAG '
 PASS_S = 0.005
 TRIP_FORM_OFFSET = 190
-EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limit-k', 373: 'reg-rel-limit-on'}
-FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32}
+EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limit-k', 373: 'reg-rel-limit-on',
+          409: 'reg-rel-limit-ped'}
+FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36}
+# 409 (M41): q above the level 900 by more than 385's margin (650 -> 715) is read as 385's: a margin finding with the
+# ramp-down seen and no trip, a fail otherwise [est: the margin is 385's, not measured at 900]
+Q_MAX_409 = 965
+PED_IN_409 = 6000           # 30 s of pedalling in force: the pedals acted (405's rule)
 # the stand of 2026-12-08 08:05 on 373, T-a (research/foc/stand-build373-2026-12-08/README.md)
 STAND373 = dict(in_force=3980, bind=53, acted=262, ff_passes=40, ff_taken=round(43.8 * 256), q_max_counts=576.6, fall_max=2)
 # hall errors (motor.c hall_pattern_error_counter: a repeated pattern or one out of the forward sequence): no rule, a
@@ -290,6 +295,65 @@ def ride405(rep, a, ident, summ, trips):
         rep.read('the gate (results, not conditions)', g[0].split('): ', 1)[-1])
 
 
+def ride409(rep, a, ident, summ, trips):
+    """M41: 373 with the law in mode 3 at power-on (Power mode's pedals act through it; the lever is 373's ceiling at
+    900) and 405's pedal record (form 0x36). The record carries no mode byte: mode 3 for the whole power-on is read from
+    ped_passes (counted only in modes 1 / 3) against the ride record's passes up to the same save."""
+    k = newest(summ, a.session)
+    print('ride 409 (reg-rel-limit-ped), session %s' % k)
+    common(rep, 409, ident, summ, [k])
+    s = page_common(rep, 409, k, trips.get(k))
+    if s is None:
+        return
+    rep.check(s.i('tq_path') == 2 and s.i('tq_level_used') <= 900, 'path, level in force',
+              'path %d, level %d at the last pass in force' % (s.i('tq_path'), s.i('tq_level_used')),
+              'path 2, level 900 or less (the pedals\' level: min(demand, 900, 500 + 7 x erps); the lever\'s: 900)')
+    r = summ.get(k)
+    if r is not None and r.i('gen') == s.i('trip_gen') and r.i('passes'):
+        x = s.i('ped_passes') / float(r.i('passes'))
+        rep.check(0.9 <= x <= 1.1, 'the law in mode 3 all the power-on (ped_passes)', '%d = %.1f s, %.0f %% of the power-on\'s'
+                  ' passes up to the same save' % (s.i('ped_passes'), s.i('ped_passes') * PASS_S, 100 * x),
+                  '90 ... 110 % (0: not a real power-on - mode 0, the experiment did not run)')
+    else:
+        rep.read('ped_passes', '%d = %.1f s (the ride record of another save: compare by hand with the time on)'
+                 % (s.i('ped_passes'), s.i('ped_passes') * PASS_S))
+    rep.check(s.i('ped_in') > PED_IN_409, 'the pedals acted (ped_in)', '%d (%.1f s pedalling in force)'
+              % (s.i('ped_in'), s.i('ped_in') * PASS_S), 'above %d (30 s; only in Power mode)' % PED_IN_409)
+    q = s.i('tq_q_max') / 8.0
+    qv = '%.1f counts (raw %d) at %d erps' % (q, s.i('tq_q_max'), s.i('tq_q_max_erps'))
+    no_trip = (s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0 and s.i('trip_count') == 0
+               and (r is None or r.i('trip_count') == 0))
+    if q > Q_MAX_409 and s.i('tq_down') > 0 and no_trip:
+        rep.line('LOOK', 'tq_q_max', qv + ' - above %d with down %d and no phase trip: A MARGIN FINDING, not a fault; the'
+                 ' ride still counts' % (Q_MAX_409, s.i('tq_down')))
+    else:
+        rep.check(q <= Q_MAX_409, 'tq_q_max', qv, '%d or less (above only with down above 0 and no phase trip: LOOK)'
+                  % Q_MAX_409)
+    rep.check(s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0, 'phase trips in force / within 250 ms of binding',
+              '%d / %d' % (s.i('tq_trips_in'), s.i('tq_trips_bind')), '0 / 0')
+    if r is not None:
+        p = ints(r.f['peak_all'])
+        rep.check(max(p) < 1300, 'phase peaks', ' / '.join(map(str, p)), 'under 1,300')
+    ped_in = s.i('ped_in')
+    rep.read('the law (pedals and lever)', 'in force %.1f s, binding %.1f s, ramping down %.1f s, acted %.3f s; the lever'
+             ' in command %.1f s' % (s.i('tq_in_force') * PASS_S, s.i('tq_bind') * PASS_S, s.i('tq_down') * PASS_S,
+                                     s.i('tq_acted') / 1000.0, s.i('tq_thr_on') * PASS_S))
+    rep.read('the pedals\' leg', 'binding in %d, ramping down in %d of %d pedal passes (%.1f %% / %.2f %%); q above the'
+             ' demand at most %d (under 50 erps) / %d counts, %d passes over 100 above'
+             % (s.i('ped_bind'), s.i('ped_down'), ped_in, 100.0 * s.i('ped_bind') / ped_in if ped_in else 0,
+                100.0 * s.i('ped_down') / ped_in if ped_in else 0, s.i('ped_dq_max_lo'), s.i('ped_dq_max_hi'),
+                s.i('ped_dq_over')))
+    rep.read('a demand after the cranks', 'with the cranks still over 250 ms %d passes, cadence 0 %d, the longest %d ms after'
+             ' the last crank edge; chances (no brake, cranks still) %d passes' % (s.i('ped_dem_still'), s.i('ped_dem_cad0'),
+                                                                                    s.i('ped_hold_max'), s.i('ped_free_still')))
+    rep.ask('ridden in Power mode', 'the experiment acts only there; and an M click to the other mode felt as 369 (no'
+            ' ceiling)?')
+    if r is not None:
+        rep.ask('the Save at the end', '"Saved hh:mm" with record %d? (the newest record of session %d); drive on %.1f s'
+                ' of %.1f s powered' % (display_no(r.i('gen')), k, r.i('passes_on') * PASS_S, r.i('powered_ms') / 1000.0))
+    rep.ask("rider's word", 'smooth; steady assist weaker than usual (up to about 15 %) is to be noted, not a fault')
+
+
 def ride401(rep, a, ident, summ, trips, text):
     frozen = sorted(k for k, (s, form) in trips.items() if form == 0x35 and s.has('k_frozen') and s.i('k_frozen') == 1)
     print('ride 401 (reg-rel-limit-k), frozen k pages of sessions %s' % frozen)
@@ -430,7 +494,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('dumpdir')
     ap.add_argument('--ride', type=int, required=True, choices=sorted(EXPECT))
-    ap.add_argument('--session', type=int, help='385 / 405: the ride\'s power-on (default: the newest that saved)')
+    ap.add_argument('--session', type=int, help='385 / 405 / 409: the ride\'s power-on (default: the newest that saved)')
     ap.add_argument('--stand-session', type=int, help='373: the stand\'s power-on (default: the first 373 one)')
     ap.add_argument('--no-stand', action='store_true', help='373: take no stand counts out')
     a = ap.parse_args(argv[1:])
@@ -448,6 +512,8 @@ def main(argv):
         ride405(rep, a, ident, summ, trips)
     elif a.ride == 401:
         ride401(rep, a, ident, summ, trips, text)
+    elif a.ride == 409:
+        ride409(rep, a, ident, summ, trips)
     else:
         ride373(rep, a, ident, summ, trips)
     if a.ride == 373:

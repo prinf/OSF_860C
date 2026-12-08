@@ -353,7 +353,13 @@ static void tq_pass(uint32_t fresh, uint32_t erps_f)
     i32_pll_velocity_filt_q8_8X1024 = (int32_t) (erps_f * LEAD_TRIM_VEL_PER_ERPS);
     tq_lim_pass();
 }
-#define BOOT_MODE ((DIAG_TQ_BOOT >= 2) ? TQ_LIM_MODE_ACT : ((DIAG_TQ_BOOT == 1) ? TQ_LIM_MODE_DRY : TQ_LIM_MODE_OFF))
+#define BOOT_MODE ((DIAG_TQ_BOOT == 4) ? TQ_LIM_MODE_ACT_SCALED : (DIAG_TQ_BOOT >= 2) ? TQ_LIM_MODE_ACT : ((DIAG_TQ_BOOT == 1) ? TQ_LIM_MODE_DRY : TQ_LIM_MODE_OFF))   // M41: 4 = mode 3
+#define BOOT_START3 ((DIAG_TQ_BOOT == 4) ? 18u : 0u)                // M41: reg-rel-limit-ped's start3
+#ifdef GLUE_TRACE_305
+#define GLUE_TQ_UP 0u                                               // (build 305's systick.c has no raise)
+#else
+#define GLUE_TQ_UP z_tq_up
+#endif
 #define BOOT_PATH ((DIAG_TQ_BOOT >= 2) ? TQ_LIM_PATH_FF : TQ_LIM_PATH_RAMP)
 #define BOOT_LEVEL ((DIAG_TQ_BOOT == 3) ? 650u : 900u)      // M37: reg-rel-limit-650
 static void l_tq_wiring(void)
@@ -367,7 +373,8 @@ static void l_tq_wiring(void)
     CHECK(tq_lim.mode == BOOT_MODE && tq_lim.level == BOOT_LEVEL && tq_lim.gain == 21u
           && tq_lim.path == BOOT_PATH && z_tq_grade.tq_latch == 0u && z_tq_grade.gain == 0u
           && tq_lim.ff_k == 220u && tq_lim.ff_max == 16u && tq_lim.step == TQ_LIM_NO_LIMIT && tq_lim.since_bind == 255u
-          && tq_lim.thr_half == 128u && tq_lim.thr_rise == 4u && tq_lim.start2 == 30u && tq_lim_stall == 8u && z_tq_start3 == 0u,
+          && tq_lim.thr_half == 128u && tq_lim.thr_rise == 4u && tq_lim.start2 == 30u && tq_lim_stall == 8u && z_tq_start3 == BOOT_START3
+          && GLUE_TQ_UP == 0u,                                   // M41: the raise off at power-on in every image
           "T1: start values: mode %u level %u gain %u path %u ff_k %u ff_max %u", tq_lim.mode, tq_lim.level, tq_lim.gain,
           tq_lim.path, tq_lim.ff_k, tq_lim.ff_max);
     // M30 (review m30a m8): after a reset that was not a power-on, mode 0 in both images (the path as chosen)
@@ -395,6 +402,26 @@ static void l_tq_wiring(void)
     // M31 item 3 (M4): out of command the demand is q's share of the level (x 256, at most 256; q raw = counts x 8):
     // q 6000 raw = 750 counts at level 900 -> 6000 x 32 / 900 = 213
     CHECK(tq_lim.thr_dem == 213u, "T1 (M4): out of command, q 750 counts at level 900: demand %u (want 213)", tq_lim.thr_dem);
+#if TQ_LIM_THR_FIXED
+    // M41 (reg-rel-limit-ped): the lever in command = the set level itself, at any lever position, not under the cap
+    tq_lim_thr_cmd = 1u; tq_pass(1, 120);
+    CHECK((tq_lim.flags & TQ_LIM_F_ACT) && tq_lim.thr_on == 1u && tq_lim.thr_dem == 256u && tq_lim.level_used == 900u,
+          "M41: the lever in command: flags %02x, thr_on %u, demand %u, level %u (want 256, 900)", tq_lim.flags, tq_lim.thr_on,
+          tq_lim.thr_dem, tq_lim.level_used);
+    ui16_adc_throttle = 216; tq_pass(1, 120);
+    CHECK(tq_lim.level_used == 900u, "M41: a low lever: level %u (want 900)", tq_lim.level_used);
+    ui16_motor_speed_erps = 10; tq_pass(1, 10);
+    CHECK(tq_lim.level_used == 900u, "M41: the lever at 10 erps: level %u (want 900: the cap 570 is the pedals' only)", tq_lim.level_used);
+    tq_ped_dem = 400; tq_lim_thr_cmd = 0u; tq_pass(1, 10);
+    CHECK(tq_lim.level_used == 400u && (tq_lim.flags & TQ_LIM_F_ACT), "M41: the pedals alone at 10 erps: level %u (want 400)", tq_lim.level_used);
+    tq_ped_dem = 800; tq_pass(1, 10);
+    CHECK(tq_lim.level_used == 570u, "M41: the pedals alone at 10 erps, demand 800: level %u (want the cap 570)", tq_lim.level_used);
+    tq_lim_thr_cmd = 1u; tq_pass(1, 10);
+    CHECK(tq_lim.level_used == 900u, "M41: lever and pedals: level %u (want 900, the larger)", tq_lim.level_used);
+    tq_lim.level = 300; tq_pass(1, 10);
+    CHECK(tq_lim.level_used == 300u, "M41: the lever at a set level 300: level %u", tq_lim.level_used);
+    tq_lim.level = 900; tq_ped_dem = 0; ui16_motor_speed_erps = 120; ui16_adc_throttle = 736;
+#else
     tq_lim_thr_cmd = 1u; tq_pass(1, 120);
     CHECK((tq_lim.flags & TQ_LIM_F_ACT) && tq_lim.thr_on == 1u && tq_lim.thr_dem == 217u && tq_lim.level_used == (900u * 217u) >> 8,
           "T1: the lever in command (from q 750 counts: 213 + the rise 4): flags %02x, thr_on %u, demand %u", tq_lim.flags, tq_lim.thr_on, tq_lim.thr_dem);
@@ -421,6 +448,7 @@ static void l_tq_wiring(void)
     tq_lim.thr_dem = 256; ui8_throttle_min = 46; ui8_throttle_max = 114; tq_pass(1, 120);    // the max at 456: full
     CHECK(tq_lim.thr_dem == 256u, "T1: the max: demand %u", tq_lim.thr_dem);
     ui8_throttle_max = 184;
+#endif
     tq_on(); tq_lim.mode = TQ_LIM_MODE_ACT; tq_lim_thr_cmd = 1u; ui16_adc_throttle = 736; tq_lim.level = 300; tq_pass(1, 120);
     CHECK(tq_lim.thr_on == 0u, "T1: mode 2 counts the lever");
     static const char *row[] = { "drive disabled", "brake", "duty target under its top", "testing mode", "R's ZONE", "R's ACTIVE",
