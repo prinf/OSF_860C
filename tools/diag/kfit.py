@@ -145,8 +145,11 @@ def main(argv):
         bad.append("the sessions %s are not two consecutive power-ons: Part 1 and Part 2 follow each other" % names)
     # M37 delta review D4: two frozen pages of consecutive sessions can still be the wrong pair (a Save on the way to the
     # hill, then Part 1): the record numbers noted at the two Saves are the check
+    # (the display shows the record number as ((gen - 1) mod 255) + 1: diag.c diag_gen_byte)
+    def shown(g):
+        return "%s (the display showed %d)" % (g, (g - 1) % 255 + 1) if g else "%s" % g
     print("  USED: %s - compare with the record numbers noted at the two Saves (Part 1 the lower)"
-          % "; ".join("session %s, record number %s" % (n_, b_.get("gen")) for n_, b_ in sorted(
+          % "; ".join("session %s, record number %s" % (n_, shown(b_.get("gen"))) for n_, b_ in sorted(
               zip(names, pick), key=lambda t: (t[0] is None, t[0]))))
     for name, b in zip(names, pick):
         n = b["k_n"]

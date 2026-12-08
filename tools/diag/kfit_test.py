@@ -127,10 +127,16 @@ check(rc == 1 and "not two consecutive power-ons" in out, "non-consecutive sessi
 
 # M37 delta review D4: the sessions and record numbers used are printed (the rider's noted numbers are the check)
 rc, out = run([f7, "--rc", "%.6f" % (R / K)])
-check("USED: session 7, record number 61; session 8, record number 64 - compare with the record numbers noted" in out,
+check("USED: session 7, record number 61 (the display showed 61); session 8, record number 64 (the display showed 64) - compare" in out,
       "the record numbers used printed", out)
 rc, out = run([f6, "--sessions", "8", "7", "--rc", "%.6f" % (R / K)])
-check("USED: session 7, record number 61; session 8, record number 64" in out, "named sessions: printed in order", out)
+check("USED: session 7, record number 61 (the display showed 61); session 8, record number 64" in out, "named sessions: printed in order", out)
+f12 = os.path.join(D, "kfit_gen.txt")
+with open(f12, "w") as f:
+    f.write(power_on(7, 700, -20, 150, 590, 36000, 400, gen=300) + power_on(8, 330, -10, 150, 600, 36000, 300, gen=256))
+rc, out = run([f12, "--rc", "%.6f" % (R / K)])
+check("record number 300 (the display showed 45); session 8, record number 256 (the display showed 1)" in out,
+      "the display's byte: ((gen - 1) mod 255) + 1", out)
 
 # M37 review m1 / m2
 truth_rc = "%.6f" % (R / K)
