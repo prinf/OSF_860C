@@ -294,4 +294,16 @@ endif
 
 $(info Tools Directory: $(CY_TOOLS_DIR))
 
+# M39: the build stops when the BSP's generated configuration sources are not the committed ones, or when this build
+# would regenerate them (a fresh clone: design.modus newer than cycfg.timestamp) - see tools/bsp_guard.sh. It runs
+# before start.mk, so before the configurator. BSP_GUARD=off skips it (after a deliberate change of design.modus).
+_BSP_GUARD_GOALS := $(filter build all program qbuild qprogram build_proj qbuild_proj program_proj qprogram_proj,$(or $(MAKECMDGOALS),all))
+ifneq ($(_BSP_GUARD_GOALS),)
+ifneq ($(BSP_GUARD),off)
+ifneq ($(shell sh "$(CURDIR)/tools/bsp_guard.sh" "$(CURDIR)" "$(CY_TOOLS_DIR)" && echo ok),ok)
+$(error the BSP configuration sources are not the committed ones - see the message above)
+endif
+endif
+endif
+
 include $(CY_TOOLS_DIR)/make/start.mk

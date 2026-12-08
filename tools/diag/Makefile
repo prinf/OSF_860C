@@ -517,6 +517,25 @@ $(REPO)/diag_variant.h:
 	    '\043endif' '\043define DIAG_DERIVED_WHEEL_SPEED 0' '\043define DIAG_TRIM_MODE_DEFAULT 0' '\043define DIAG_REG_VARIANT 0' \
 	    '\043define DIAG_REG_EDGE 0' '\043define DIAG_REG_REL 0' '\043define DIAG_VARIANT_NAME "ride"' '\043endif' > $@
 
+# M39: the firmware build's guard (tools/bsp_guard.sh), on a copy of its inputs: it passes with the committed files, and
+# it stops a build for a design.modus newer than cycfg.timestamp (a fresh clone) and for a changed generated file
+BSP_C := bsps/TARGET_tsdz8_for_GPIO_TEST/config
+BSP_T := bsp_guard_t/$(BSP_C)
+bsp_guard_test: $(REPO)/tools/bsp_guard.sh $(REPO)/tools/bsp_generated.sha256
+	@rm -rf bsp_guard_t; mkdir -p bsp_guard_t
+	@cd $(REPO) && cp -p --parents tools/bsp_guard.sh tools/bsp_generated.sha256 $(BSP_C)/design.modus $(BSP_C)/GeneratedSource/cycfg* $(abspath bsp_guard_t)
+	@touch -r $(BSP_T)/GeneratedSource/cycfg.timestamp $(BSP_T)/design.modus
+	@sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg0 || (echo "ERROR: bsp_guard.sh stops a build from the committed files"; cat bsp_guard_t/msg0; exit 1)
+	@touch -d '+1 hour' $(BSP_T)/design.modus
+	@! sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg1 || (echo "ERROR: bsp_guard.sh lets a fresh clone's build regenerate the BSP"; exit 1)
+	@grep -q 'design.modus is NEWER' bsp_guard_t/msg1 && grep -q 'git checkout -- $(BSP_C)/GeneratedSource' bsp_guard_t/msg1 && grep -q 'touch -r $(BSP_C)/GeneratedSource/cycfg.timestamp $(BSP_C)/design.modus' bsp_guard_t/msg1 \
+	  || (echo "ERROR: bsp_guard.sh's message lacks the cause or the two fix commands"; cat bsp_guard_t/msg1; exit 1)
+	@touch -r $(BSP_T)/GeneratedSource/cycfg.timestamp $(BSP_T)/design.modus; echo '/* changed */' >> $(BSP_T)/GeneratedSource/cycfg_pins.c
+	@! sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg2 || (echo "ERROR: bsp_guard.sh lets a build use a changed generated file"; exit 1)
+	@grep -q 'cycfg_pins.c: FAILED' bsp_guard_t/msg2 && ! grep -q 'design.modus is NEWER' bsp_guard_t/msg2 || (echo "ERROR: bsp_guard.sh names the wrong cause"; cat bsp_guard_t/msg2; exit 1)
+	@rm -rf bsp_guard_t; echo "bsp_guard_test: ALL OK (passes as committed; stops a fresh clone's build and a changed generated file)"
+.PHONY: bsp_guard_test
+
 # M30 (M24 item 1): the rx[8] range check - the chain-lube host check compiles ebike_app.c's frame half verbatim and runs
 # every value 0 ... 255 through it (section [0]); and the reply's status bits wired into the frame (by text)
 lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
@@ -533,7 +552,7 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 bsp_guard_test
 	./capret_test
 	./math_test
 	./ped_test
@@ -719,7 +738,7 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ref305 rel_m33_a rel_m33_b; rm -f math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf rel ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs
