@@ -419,6 +419,21 @@ ksum_wiring: $(REPO)/systick.c $(REPO)/diag.c
 	@echo "ksum_wiring (M37 commits 3 / 4): the k sums' step after the law's pass, its inputs, its object defined once; the freeze set by a display Save only"
 .PHONY: ksum_wiring
 
+# M37 review m6: the chain the hub relies on to know what is on the bike - VARIANT name -> diag_variant.h -> build id,
+# TQ_PED_REC / TQ_KSUM (diag.h and diag_store.h's own copies) -> the identity text -> the boot level it names -> the trip
+# page form; the pinned table is in variant_chain.py. It runs the top Makefile's variant block and compiles in a
+# temporary folder (the repo's diag_variant.h is not touched); its log is removed when it passes
+variant_chain: variant_chain.py $(REPO)/Makefile $(REPO)/diag.h $(REPO)/diag.c $(REPO)/diag_store.h $(REPO)/systick.c $(REPO)/tq_lim.h
+	@python3 variant_chain.py $(REPO) > variant_chain.log 2>&1 && grep -qxF 'variant_chain (M37 review m6): ALL OK' variant_chain.log \
+	  && tail -1 variant_chain.log && rm -f variant_chain.log || (cat variant_chain.log; exit 1)
+.PHONY: variant_chain
+
+# M37 review m3: ident.py reads an identity at any length (385's and 397's are over 300 characters) and checks the
+# file name's variant for every variant (synthetic images in a temporary folder)
+ident_test: ident_test.py ident.py
+	@python3 ident_test.py | tail -1 | grep -xF 'ident_test (M37 review m3): ALL OK' || (python3 ident_test.py; exit 1)
+.PHONY: ident_test
+
 # ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged
 ride_test: ride_test.c ride_test_page.h $(REPO)/foc_page.h $(REPO)/foc_page.c $(REPO)/foc_act.h crc16_extract.inc sin_table_extract.inc $(REPO)/diag_ride.h $(REPO)/diag_ride.c $(REPO)/diag_peak.h $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c
 	$(CC) $(CFLAGS) -o $@ ride_test.c $(REPO)/diag_ride.c $(REPO)/foc_shadow.c $(REPO)/diag_analysis.c $(REPO)/phase_trip.c $(REPO)/foc_page.c -lm
@@ -637,7 +652,7 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring variant_chain ident_test
 	./capret_test
 	./math_test
 	./ped_test
@@ -825,7 +840,7 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ped ksum ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf rel ped ksum ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok variant_chain.log
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs

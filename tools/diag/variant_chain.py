@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""M37 review m6: the chain the hub relies on to know what is on the bike.
+
+    VARIANT name (the top Makefile)  ->  diag_variant.h (DIAG_TQ_BOOT, DIAG_KSUM_VARIANT, ...)
+    ->  diag.h (DIAG_BUILD_ID, TQ_PED_REC, TQ_KSUM)  ->  diag.c's identity text (diag_ident)
+    ->  the boot level the identity names (systick.c TQ_LIM_LEVEL_BOOT_650 / tq_lim.h TQ_LIM_LEVEL_MAX)
+    ->  diag_store.h's own copies of TQ_PED_REC / TQ_KSUM (diag_store.c does not include diag.h) and the trip page form
+        (and its checksummed length) each image writes; with both switches forced on, diag_store.h must not compile
+
+For every variant the Makefile knows, this runs the Makefile's own variant block (copied out of the top Makefile, so a
+change there is tested as written) in a scratch folder, compiles diag.h and diag.c's identity block on the host against
+the diag_variant.h it wrote, and compares what comes out with the pinned table below. The repo's own diag_variant.h is
+not touched (diag.h is copied next to the scratch one, so its #include "diag_variant.h" finds that one).
+
+Usage: variant_chain.py <repo>      prints "variant_chain (M37 review m6): ALL OK" or exits 1
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+# variant: (build id, DIAG_TQ_BOOT, TQ_PED_REC, TQ_KSUM, trip page form (0: no torque-law page), its checksummed
+#           record bytes, the torque-law / sums text the identity must end with, or None)
+TABLE = {
+    'ride':              (282, 0, 0, 0, 0x00, 0, None),
+    'stand':             (283, 0, 0, 0, 0x00, 0, None),
+    'trim':              (284, 0, 0, 0, 0x00, 0, None),
+    'reg-hold':          (289, 0, 0, 0, 0x00, 0, None),
+    'reg-edge':          (293, 0, 0, 0, 0x00, 0, None),
+    'reg-rel-limit-off': (369, 0, 0, 0, 0x32, 71, ' torque_law=mode-0-at-power-on'),
+    'reg-rel-limit-rec': (389, 1, 1, 0, 0x33, 101, ' torque_law=mode-1-RECORDING-at-power-on(never acts)'),
+    'reg-rel-limit-on':  (373, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'),
+    'reg-rel-limit-650': (385, 3, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, LEVEL 650; latch)'),
+    'reg-rel-limit-k':   (397, 0, 0, 1, 0x35, 120, ' torque_law=mode-0-at-power-on k_sums=whole-power-on(trip page form'
+                                                   ' 0x35; a display Save freezes the part)'),
+    'reg-rel-math':      (381, 0, 0, 0, 0x32, 71, ' torque_law=mode-0-at-power-on'),
+}
+
+CHAIN_C = r'''
+#include <stdio.h>
+#include "diag.h"
+#include "ident.inc"
+int main(void)
+{
+    printf("build=%d\nboot=%d\nped=%d\nksum=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM);
+    printf("ident=%s\n", diag_ident);
+    return 0;
+}
+'''
+
+# diag_store.h as diag_store.c sees it: under DIAG_HOST it does not include diag_variant.h itself
+STORE_C = r'''
+#include <stdio.h>
+#include "diag_variant.h"
+#include "diag_store.h"
+#ifndef DIAG_TRIP_TQ_FORM
+#define DIAG_TRIP_TQ_FORM 0u
+#define DIAG_TRIP_REC_BYTES 0u
+#endif
+int main(void)
+{
+    printf("s_ped=%d\ns_ksum=%d\nform=%u\nrec=%u\n", (int) TQ_PED_REC, (int) TQ_KSUM, (unsigned) DIAG_TRIP_TQ_FORM,
+           (unsigned) DIAG_TRIP_REC_BYTES);
+    return 0;
+}
+'''
+
+
+def fail(msg):
+    print('variant_chain: FAIL: ' + msg)
+    sys.exit(1)
+
+
+def main():
+    if len(sys.argv) != 2:
+        fail('usage: variant_chain.py <repo>')
+    repo = os.path.abspath(sys.argv[1])
+    mk = open(os.path.join(repo, 'Makefile')).read()
+    diag_c = open(os.path.join(repo, 'diag.c')).read()
+    systick = open(os.path.join(repo, 'systick.c')).read()
+    tq_lim_h = open(os.path.join(repo, 'tq_lim.h')).read()
+
+    # every variant the Makefile maps must be in the table, and no other
+    names = re.findall(r'^(?:else )?ifeq \(\$\(VARIANT\),([a-z0-9-]+)\)', mk, re.M)
+    if sorted(names) != sorted(TABLE):
+        fail('the Makefile maps %s, the table pins %s' % (sorted(names), sorted(TABLE)))
+
+    # the Makefile's variant block, as written: from 'VARIANT ?=' up to the stamp's use
+    m = re.search(r'^VARIANT \?=.*?(?=^ifeq \(\$\(DIAG_VARIANT_STAMP\),\)$)', mk, re.M | re.S)
+    if not m:
+        fail('the variant block was not found in the top Makefile')
+    block = m.group(0) + 'all:\n\t@echo stamp=$(DIAG_VARIANT_STAMP)\n'
+
+    # diag.c's identity block: from DIAG_STR2 to the #endif after the last 'lead_trim=' branch
+    m = re.search(r'^#define DIAG_STR2\(x\) #x$.*?lead_trim=present\(mode 0\)";\n#endif\n', diag_c, re.M | re.S)
+    if not m:
+        fail("diag.c's identity block was not found")
+    ident_inc = m.group(0)
+
+    # the boot levels the identity texts name, from the code that sets them
+    m650 = re.search(r'^#define TQ_LIM_LEVEL_BOOT_650\s+(\d+)u', systick, re.M)
+    mmax = re.search(r'^#define TQ_LIM_LEVEL_MAX\s+(\d+)u', tq_lim_h, re.M)
+    if not (m650 and mmax):
+        fail('the boot levels were not found (systick.c TQ_LIM_LEVEL_BOOT_650, tq_lim.h TQ_LIM_LEVEL_MAX)')
+    boot_level = {2: int(mmax.group(1)), 3: int(m650.group(1))}
+    if not re.search(r'#if DIAG_TQ_BOOT == 3\n\s+tq_lim\.level = TQ_LIM_LEVEL_BOOT_650;.*?#else\n\s+tq_lim\.level = '
+                     r'TQ_LIM_LEVEL_MAX;', systick, re.S):
+        fail("systick.c's tq_lim_boot no longer sets level 650 for boot 3 and TQ_LIM_LEVEL_MAX otherwise")
+
+    cc = os.environ.get('HOSTCC', 'gcc')
+    errors = []
+    ids = {}
+    with tempfile.TemporaryDirectory(prefix='variant_chain.') as d:
+        open(os.path.join(d, 'v.mk'), 'w').write(block)
+        shutil.copy(os.path.join(repo, 'diag.h'), d)
+        shutil.copy(os.path.join(repo, 'diag_store.h'), d)
+        open(os.path.join(d, 'ident.inc'), 'w').write(ident_inc)
+        open(os.path.join(d, 'chain.c'), 'w').write(CHAIN_C)
+        open(os.path.join(d, 'store.c'), 'w').write(STORE_C)
+        exe = os.path.join(d, 'chain')
+        sexe = os.path.join(d, 'store')
+        inc = ['-DDIAG_HOST', '-w', '-I', d, '-I', repo, '-I', os.path.join(repo, 'tools', 'lead_sim', 'stubs')]
+        for v in sorted(TABLE):
+            r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v], cwd=d, capture_output=True, text=True)
+            if r.returncode != 0:
+                errors.append('%s: make: %s' % (v, (r.stderr or r.stdout).strip()[:200]))
+                continue
+            r = subprocess.run([cc] + inc + ['-o', exe, os.path.join(d, 'chain.c')], capture_output=True, text=True)
+            r2 = subprocess.run([cc] + inc + ['-o', sexe, os.path.join(d, 'store.c')], capture_output=True, text=True)
+            if r.returncode != 0 or r2.returncode != 0:
+                errors.append('%s: compile: %s' % (v, (r.stderr + r2.stderr).strip()[:300]))
+                continue
+            out = subprocess.run([exe], capture_output=True, text=True).stdout
+            out += subprocess.run([sexe], capture_output=True, text=True).stdout
+            got = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
+            build, boot, ped, ksum, form, rec, law = TABLE[v]
+            want = {'build': str(build), 'boot': str(boot), 'ped': str(ped), 'ksum': str(ksum),
+                    's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec)}
+            for key, val in want.items():
+                if got.get(key) != val:
+                    errors.append('%s: %s is %s, pinned %s' % (v, key, got.get(key), val))
+            ident = got.get('ident', '')
+            head = 'OSF860C-DIAG build=%d variant=%s ' % (build, v)
+            if not ident.startswith(head):
+                errors.append('%s: the identity starts %r, not %r' % (v, ident[:60], head))
+            if law is None:
+                if 'torque_law=' in ident or 'k_sums=' in ident:
+                    errors.append('%s: the identity names a torque law or sums: %r' % (v, ident))
+            elif not ident.endswith(law):
+                errors.append('%s: the identity ends %r, not %r' % (v, ident[-len(law) - 10:], law))
+            if ('k_sums=' in ident) != bool(ksum):
+                errors.append('%s: k_sums in the identity does not follow TQ_KSUM' % v)
+            if ('RECORDING' in ident) != bool(ped):
+                errors.append('%s: RECORDING in the identity does not follow TQ_PED_REC' % v)
+            lv = re.search(r'(?i)level (\d+)', ident)
+            if boot in boot_level:
+                if not lv or int(lv.group(1)) != boot_level[boot]:
+                    errors.append('%s: boot %d sets level %d, the identity says %s'
+                                  % (v, boot, boot_level[boot], lv.group(0) if lv else 'none'))
+            elif lv:
+                errors.append('%s: boot %d acts at no level, the identity names %s' % (v, boot, lv.group(0)))
+            if build in ids:
+                errors.append('%s: build id %d is also %s' % (v, build, ids[build]))
+            ids[build] = v
+            print('  %-18s build %d  boot %d  ped %d  ksum %d  form 0x%02x  %s' % (v, build, boot, ped, ksum, form,
+                  'ok' if not [e for e in errors if e.startswith(v + ':')] else 'WRONG'))
+        # the k sums and the pedal leg's record share the trip page's bytes 203...: both on must not compile
+        for v in ('reg-rel-limit-k', 'reg-rel-limit-rec'):
+            subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v], cwd=d, capture_output=True, text=True)
+            r = subprocess.run([cc] + inc + ['-DTQ_PED_REC=1', '-DTQ_KSUM=1', '-o', sexe, os.path.join(d, 'store.c')],
+                               capture_output=True, text=True)
+            if r.returncode == 0 or 'do not both fit in the trip page' not in r.stderr:
+                errors.append('%s: diag_store.h compiles with TQ_PED_REC and TQ_KSUM both on' % v)
+    if errors:
+        for e in errors:
+            print('  ' + e)
+        fail('%d mismatches' % len(errors))
+    print('variant_chain (M37 review m6): ALL OK')
+
+
+if __name__ == '__main__':
+    main()
