@@ -72,6 +72,25 @@ hall_tables_extract.inc: $(REPO)/motor.c Makefile
 pll_sim: pll_harness.c start_extract.inc pll_defines_extract.inc pll_extract.inc hall_isr_extract.inc hall_tables_extract.inc $(REPO)/motor.h
 	$(CC) $(CFLAGS) -o $@ pll_harness.c -lm
 
+# hall_cure_sim (A1 / H4 of the fast-loop plan, 2026-12-09): the hall timestamp cure's gate in front of the same
+# REAL hall block and PLL as pll_sim. hall_cure_mut builds each mutation into out/ and requires that each fails a case.
+HALL_CURE_DEPS := hall_cure_harness.c start_extract.inc pll_defines_extract.inc pll_extract.inc hall_isr_extract.inc \
+                  hall_tables_extract.inc $(REPO)/motor.h
+# MUT_NO_RULE3 is left out on purpose: it survives, because rule 4 makes the same re-anchor a quarter sector later and
+# no case tells the two apart (2026-12-09). The finding is to drop rule 3 from the proposal, not to keep a dead rule.
+HALL_CURE_MUTS := MUT_NO_RULE1 MUT_NO_RULE2 MUT_NO_RULE4 MUT_NO_TRACK MUT_K_HALF MUT_K_DOUBLE \
+                  MUT_NO_CLEAR MUT_NO_VALID_CLEAR
+
+hall_cure_sim: $(HALL_CURE_DEPS)
+	$(CC) $(CFLAGS) -o $@ hall_cure_harness.c -lm
+
+hall_cure_mut: $(HALL_CURE_DEPS)
+	@mkdir -p $(OUT); s=0; for m in $(HALL_CURE_MUTS); do \
+	  $(CC) $(CFLAGS) -D$$m -o $(OUT)/hall_cure_$$m hall_cure_harness.c -lm || exit 1; \
+	  n=$$($(OUT)/hall_cure_$$m | grep -c '^    FAIL:'); \
+	  if [ $$n -eq 0 ]; then echo "$$m: SURVIVED"; s=1; else echo "$$m: killed ($$n failing checks)"; fi; \
+	done; exit $$s
+
 # limit_sim (pre-flash pass 2026-11-04): get_battery_voltage() and the M-10 power-limit block of
 # communications_process_packages(), from the configured test to the E07 threshold and its brace
 voltage_extract.inc: $(REPO)/ebike_app.c Makefile
