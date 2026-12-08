@@ -202,8 +202,22 @@ typedef struct {
     double delta_c;           // the controller's frame correction (the firmware's 33 deg)
 } fast_cfg_t;
 
+// field weakening (step 4): 1 = the design below (default), 0 = round 6's sketch (L1W_FW=sketch)
+static int g_fw_design = 1;
+#define FW_VMARGIN   (getenv("L1W_FW_MARGIN") ? atof(getenv("L1W_FW_MARGIN")) : 0.92)     // the voltage circle used: 92 % of the modulator's reach (8 % for the loop's own action)
+#define FW_ID_MAX    30.0     // the most negative Id_ref, A
+#define FW_I_MAX     35.0     // the current circle, A: Iq_ref is cut to sqrt(I_MAX^2 - Id_ref^2)
+#define FW_K_TRIM    300.0    // the trim's integral gain, A per volt-second of demand over the circle
+#define FW_TRIM_MAX  10.0     // the trim's reach either way, A
+#define FW_W_TAU     (getenv("L1W_FW_TAU") ? atof(getenv("L1W_FW_TAU")) : 10e-3)     // the low-pass on the PLL's speed for the feed-forward, s (a hall glitch moves the PLL's
+                              // speed for a period or two; at 2 ms the glitch still costs 10-15 A of Iq at 200 erps
+                              // through Id_ref, at 10 ms 4-6 A; the bike's own speed changes are slower than 10 ms)
+#define FW_VDT       1.76     // the controller's dead-time voltage (the refit's): its fundamental, 4 / pi x Vdt, and
+                              // the R drop come off the circle in the feed-forward
+
 typedef struct {
     double xd, xq, id_fw;
+    double w_fw;              // the speed the field weakening uses: the PLL's, low-passed (FW_W_TAU)
     double vd, vq;            // the last output (d integrator's voltage etc. for the check)
     int sat_periods;
     int pend_valid; double pend_angle, pend_duty; int pend_off[3];   // waiting for ISR0 (write_isr1 = 0)
@@ -217,13 +231,30 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
     double kp = c->L * wc, ki = c->R * wc;
     cplx idq = i_ab * cexp(-I * th_hat);
     double id = creal(idq), iq = cimag(idq);
+    double vm = V_PER_DUTY * 255.0 * 0.97;
     double id_ref = id_ref_in + f->id_fw;
+    if (g_fw_design) {
+        // Id_ref from the voltage circle (steady state, R neglected): (w L iq)^2 + (w (psi + L id))^2 <= Vlim^2, so
+        // id <= (sqrt((Vlim / w)^2 - (L iq)^2) - psi) / L; plus a slow trim on the measured demand (f->id_fw), so an
+        // error in L, psi or the speed is taken out; then the current circle cuts Iq_ref
+        f->w_fw += (w_hat - f->w_fw) * (Ts / FW_W_TAU < 1 ? Ts / FW_W_TAU : 1);
+        double vlim = FW_VMARGIN * vm - 4.0 / M_PI * FW_VDT - c->R * hypot(iq_ref, 10.0), w = fabs(f->w_fw), id_ff = 0;
+        if (w > 1.0) {
+            double a = (vlim / w) * (vlim / w) - (c->L * iq_ref) * (c->L * iq_ref);
+            id_ff = a > 0 ? (sqrt(a) - c->psi) / c->L : -FW_ID_MAX;
+            if (id_ff > 0) id_ff = 0;
+        }
+        id_ref = sat(id_ref_in + id_ff + f->id_fw, -FW_ID_MAX, 0.0);
+        if (id_ref_in > 0) id_ref = id_ref_in;           // (the fixed-vector case: a positive d current, no weakening)
+        double iq_max = sqrt(FW_I_MAX * FW_I_MAX - id_ref * id_ref);
+        iq_ref = sat(iq_ref, -iq_max, iq_max);
+    }
     double ed = id_ref - id, eq = iq_ref - iq;
     double vd_ff = -w_hat * c->L * iq;
     double vq_ff = w_hat * c->L * id + w_hat * c->psi;
     double vd = kp * ed + f->xd + vd_ff;
     double vq = kp * eq + f->xq + vq_ff;
-    double vm = V_PER_DUTY * 255.0 * 0.97, mag = hypot(vd, vq);
+    double mag = hypot(vd, vq);
     int saturated = mag > vm;
     if (saturated) {
         double vd_c = sat(vd, -vm, vm);
@@ -234,9 +265,17 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
     if (!saturated || eq * f->xq < 0) f->xq += ki * eq * Ts;
     f->xd = sat(f->xd, -vm, vm); f->xq = sat(f->xq, -vm, vm);
     double want = hypot(kp * ed + f->xd + vd_ff, kp * eq + f->xq + vq_ff);
-    if (want > 0.95 * vm) f->id_fw -= 2000.0 * Ts * (want / vm - 0.95);
-    else if (want < 0.90 * vm) f->id_fw += 400.0 * Ts;
-    f->id_fw = sat(f->id_fw, -30.0, 0.0);
+    if (g_fw_design) {
+        // the trim: integrate the demand over the circle; bleed back toward 0 under it (only as far as the trim is
+        // negative: it never pushes Id_ref positive)
+        double over = want - FW_VMARGIN * vm;
+        if (over > 0 || f->id_fw < 0) f->id_fw -= FW_K_TRIM * over * Ts;
+        f->id_fw = sat(f->id_fw, -FW_TRIM_MAX, over > 0 ? 0.0 : 0.0);
+    } else {
+        if (want > 0.95 * vm) f->id_fw -= 2000.0 * Ts * (want / vm - 0.95);
+        else if (want < 0.90 * vm) f->id_fw += 400.0 * Ts;
+        f->id_fw = sat(f->id_fw, -30.0, 0.0);
+    }
     f->sat_periods = saturated ? f->sat_periods + 1 : 0;
     f->vd = vd; f->vq = vq;
     // the voltage vector's angle at the middle of the period(s) it applies in; the table index that gives it
@@ -356,6 +395,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         if (ctrl == 0 && app.enabled) l1w_set_duty((uint16_t) (sat(dv / V_PER_DUTY, 0, 254) * 256));
     }
     fast_t f; memset(&f, 0, sizeof(f));
+    f.w_fw = TWO_PI * sc->erps0;
     int off_now[3] = { 0, 0, 0 }, off_next[3] = { 0, 0, 0 };
     double ipk_unused = 0;
     long n_end = (long) (T_END / PWM_T), n_d = (long) (T_DIST / PWM_T), n_settle = (long) (T_SETTLE / PWM_T);
@@ -521,6 +561,10 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         cplx idq = im_true * cexp(-I * th_s);
         double iq = cimag(idq), id = creal(idq);
         double tgt = (sc->dist == D_FIXED_VECTOR) ? id_ref : iq_ref;
+        // today has no current reference of its own (the law sets a level, the duty follows): its error is taken
+        // against its own mean over the 20 ms before the disturbance, except where the reference itself steps
+        if (ctrl == 0 && n >= n_d && n_pre && sc->dist != D_RELEASE && sc->dist != D_HELD_STEP && sc->dist != D_FIXED_VECTOR)
+            tgt = sum_pre / n_pre;
         double val = (sc->dist == D_FIXED_VECTOR) ? id : iq;
         if (n >= n_d - (long) (0.02 / PWM_T) && n < n_d) {
             sum_pre += val; te_pre += te; n_pre++;
@@ -675,6 +719,7 @@ int main(int argc, char **argv)
     if (getenv("L1W_JC")) g_Jc = atof(getenv("L1W_JC"));
     if (getenv("L1W_FDRIVE")) g_fdrive = atof(getenv("L1W_FDRIVE"));
     if (getenv("L1W_NOISE")) g_noise = atof(getenv("L1W_NOISE"));
+    if (getenv("L1W_FW") && !strcmp(getenv("L1W_FW"), "sketch")) g_fw_design = 0;
     build_plants();
     const char *mode = argc > 1 ? argv[1] : "dist";
     if (!strcmp(mode, "frames")) {
