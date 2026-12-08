@@ -808,7 +808,7 @@ M = [
     ('M37d1: an unfrozen page marked kept', 'diag_store.c',
      [('                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];', '                    z_zz_ksum.kept = 1u;')]),
     ('M37d1: kept before the page is written', 'diag_store.c',
-     [('            if (still) {\n                sv->trip_done = 0;', '            z_zz_ksum.kept = z_zz_ksum.frozen;\n            if (still) {\n                sv->trip_done = 0;')]),
+     [('            if (still) {\n                sv->trip_done = 0;', '#if TQ_KSUM\n            z_zz_ksum.kept = z_zz_ksum.frozen;\n#endif\n            if (still) {\n                sv->trip_done = 0;')]),
     ('M37d2: a Save with nothing summed writes no page', 'diag_store.c',
      [('            rel_passes |= z_zz_ksum.frozen;', '            rel_passes |= 0u;')]),
     ('M37d2: Saved without a kept part', 'diag.c',
