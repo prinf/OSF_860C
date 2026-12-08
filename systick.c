@@ -657,7 +657,7 @@ tq_grade_t z_tq_grade __attribute__((aligned(4)));
 typedef char tq_grade_check[((TQ_GRADE_STEP_MAX == ((((uint32_t) PWM_CYCLES_SECOND) / 1000u) << 8) / PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN)
     && (sizeof(tq_grade_t) == 12u)) ? 1 : -1];
 #if TQ_PED_REC
-// M37 commit 2 (reg-rel-limit-rec only): the pedal leg's record (tq_lim.h tq_ped_t), saved in the trip page (form 0x33).
+// M37 commit 2 (reg-rel-limit-rec only): the pedal leg's record (tq_lim.h tq_ped_t), saved in the trip page (form 0x33; M37 review M2: form 0x36, build 405).
 // Its name sorts last (after z_zmath and z_tq_*): at the end of .bss, no RAM address of 377's moves
 tq_ped_t z_zz_ped __attribute__((aligned(4)));
 #endif

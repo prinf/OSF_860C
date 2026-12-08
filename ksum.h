@@ -16,6 +16,11 @@
  * page's place (diag_store.c diag_kpick): this power-on's own page; else the oldest page that is not frozen; else (both
  * frozen) a display Save takes the oldest frozen page and an automatic save writes no trip page. So a ride home and
  * any number of power-cycles after two Saves leave both parts as they are.
+ * KEPT (M37 delta review D1 / D2): once this power-on's page has been written with the freeze byte and the ROM's
+ * program-verify passed, `kept` is set and the trip page step does nothing more in this power-on - no erase, no
+ * program - so riding on without a power-cycle never puts the only copy of the part at risk again. While `kept` is
+ * not set (the page was skipped - the wheel moved - or failed), the next save writes it again. A display Save ends in
+ * "Save failed" (state 7) unless `kept` is set at its end, so the display's word "Saved" means the part is in flash.
  *
  * Observe only: nothing here is read by the drive. One step per 200 Hz pass (systick.c tq_lim_pass, after the law's
  * pass). No hardware access and no globals: tools/diag/ksum_test.c compiles it on the host.
@@ -63,7 +68,10 @@ typedef struct {
     uint8_t  tgt;           // 48: the target the last settle started from
     uint8_t  wait;          // 49: settling passes left
     uint8_t  frozen;        // 50: M37 commit 4: a display Save ended this part - nothing more is summed in this power-on
-    uint8_t  res[5];
+    uint8_t  kept;          // 51: M37 delta review D1: this power-on's page is written frozen and verified - no more
+                            //     trip page operation in this power-on (diag_store.c); a display Save says "Saved"
+                            //     only with it set (D2, diag.c diag_save_poll)
+    uint8_t  res[4];
 } ksum_t;                   // 56 bytes (8-aligned)
 typedef char ksum_size_check[(sizeof(ksum_t) == 56u) ? 1 : -1];
 

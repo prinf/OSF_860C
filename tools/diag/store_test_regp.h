@@ -20,11 +20,12 @@ tq_lim_t tq_lim __attribute__((aligned(4)));       // M26: the torque law (systi
 #define TQ_REC ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
 tq_grade_t z_tq_grade __attribute__((aligned(4)));  // M29 item 6: the graded ramp-down's record (systick.c in the image)
 // M37 commit 2: the trip page's form and the end of its checksummed span (re-typed: 0x32 to 202; with the pedal leg's
-// record, store_test_ped, 0x33 to 232; M37 commit 3: with the k sums, store_test_ksum, 0x34 to 250)
+// record, store_test_ped, 0x33 to 232 - M37 review M2: 0x36 to 234; M37 commit 3: with the k sums, store_test_ksum, 0x34
+// to 250)
 #if TQ_PED_REC
 tq_ped_t z_zz_ped __attribute__((aligned(4)));      // M37 commit 2: the pedal leg's record (systick.c in the image)
-#define T_FORM 0x33u
-#define T_END 233u
+#define T_FORM 0x36u                                    // M37 review M2: free_still at 233 (0x33 / 232: build 389)
+#define T_END 235u
 #elif TQ_KSUM
 #include "ksum.h"
 ksum_t z_zz_ksum __attribute__((aligned(8)));       // M37 commit 3: the k sums (systick.c in the image)
@@ -682,7 +683,7 @@ static void test_low(void)
                   "5g (M37): %s alone: the page with the record at 203 (%ld operations)", k ? "dem_cad0" : "dem_still", ops);
         }
         memset(&z_zz_ped, 0, sizeof(z_zz_ped));
-        printf("  M37 commit 2: the pedal leg's record at page byte 203 (30 bytes), form 0x33, in the checksum to 232, bytes 233 ...\n"
+        printf("  M37 commit 2: the pedal leg's record at page byte 203 (M37 review M2: 32 bytes, form 0x36), in the checksum to 234, bytes 235 ...\n"
                "  255 erased; the page written for a demand after the cranks alone (dem_still, dem_cad0), not for passes alone\n");
 #endif
 #if TQ_KSUM
@@ -729,25 +730,49 @@ static void test_low(void)
         boot_t(&a); trips(0, 0); KS(1000u, 0u);
         CHECK(regp_save(&a, 5802, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
               && trip_of(s0, 0) >= 0 && PG(a.cur_session)[251] == 0u, "5h: Part 1's stop: its page on the free place, the ride to the hill kept");
-        uint32_t s1 = a.cur_session;
+        volatile uint32_t s1 = a.cur_session;     // (volatile: the power-loss loop below uses setjmp)
         int p1 = trip_of(s1, 0);
         KS(2000u, 1u); save_manual = 1;
         CHECK(regp_save(&a, 5803, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s1, 0) == p1
               && PG(s1)[251] == 1u && !memcmp(PG(s1) + 203u, &z_zz_ksum, KSUM_RECORD_BYTES), "5h: Part 1's Save: its own place, frozen");
         memcpy(keep1, PG(s1), DIAG_PAGE_BYTES);
-        // the Save pressed again: the same place, the same sums (the sums are frozen in RAM)
-        CHECK(regp_save(&a, 5804, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s1, 0) == p1
-              && !memcmp(PG(s1) + 132u, keep1 + 132u, DIAG_PAGE_BYTES - 132u), "5h: a second Save in Part 1: the same place and record");
+        // the Save pressed again (M37 delta review D1: the part is kept - written frozen and verified): no trip page
+        // operation, the page byte-identical
+        CHECK(z_zz_ksum.kept == 1u, "5h: Part 1's Save: not marked kept");
+        CHECK(regp_save(&a, 5804, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR && trip_of(s1, 0) == p1
+              && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES), "5h: a second Save in Part 1: no trip page operation (%ld), the page byte-identical", ops);
         memcpy(keep1, PG(s1), DIAG_PAGE_BYTES);
         // Part 2: automatic saves, then the display Save; the ride to the hill is replaced, Part 1 kept
         boot_t(&a); trips(0, 0); KS(3000u, 0u); save_manual = 0;
         CHECK(regp_save(&a, 5805, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(s0, 0) < 0
               && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES), "5h: Part 2's stop replaces the ride to the hill, Part 1 byte-identical");
-        uint32_t s2 = a.cur_session;
+        volatile uint32_t s2 = a.cur_session;
         KS(4000u, 1u); save_manual = 1;
         CHECK(regp_save(&a, 5806, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && PG(s2)[251] == 1u
               && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES), "5h: Part 2's Save: frozen, Part 1 byte-identical");
         memcpy(keep2, PG(s2), DIAG_PAGE_BYTES);
+        // M37 delta review D1: the ride home in Part 2's OWN power-on (no power-cycle after the Save): trips, R and the law
+        // counting, twenty standstills over 5 s - no trip page operation, both parts byte-identical; then power lost in
+        // every operation of a further save - both parts intact
+        for (unsigned j = 0; j < 20u; j++) {
+            trips(j % 3u + 1u, 9000u + 100u * j); foc_rel.passes = 30u + j; tq_lim.in_force = 40u + j; z_tq_grade.ms_over = j;
+            CHECK(regp_save(&a, 5850 + j, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR
+                  && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES) && !memcmp(PG(s2), keep2, DIAG_PAGE_BYTES),
+                  "5h (D1): ride home without a power-cycle, save %u: a trip page operation (%ld operations) or a part changed", j, ops);
+        }
+        {
+            static diag_save_t sl;
+            for (volatile long loss = 0; loss < NPR; loss++) {
+                sl = a;
+                if (setjmp(power_lost) == 0) {
+                    (void) regp_save(&sl, 5880, -1, loss, -1);
+                    CHECK(0, "5h (D1): power was not lost (operation %ld)", loss);
+                }
+                CHECK(trip_of(s1, 0) >= 0 && trip_of(s2, 0) >= 0 && !memcmp(PG(s1), keep1, DIAG_PAGE_BYTES)
+                      && !memcmp(PG(s2), keep2, DIAG_PAGE_BYTES), "5h (D1): power lost in operation %ld of a later save: a part changed", loss);
+            }
+        }
+        z_tq_grade.ms_over = 0;
         // the ride home, a shop stop and more: three power-ons with riding (sums, trips, R and the law counting) and
         // standstills over 5 s (automatic saves), then a further automatic save - no trip page, both parts byte-identical
         save_manual = 0;
@@ -786,8 +811,42 @@ static void test_low(void)
         boot_t(&a); trips(0, 0); KS(1000u, 1u); save_manual = 1;
         uint8_t r = regp_save(&a, 5840, NPR, -1, -1);
         CHECK(trip_of(a.cur_session, 0) < 0, "5h: the failed trip page is not valid (result %02X, %ld operations)", r, ops);
+        CHECK(z_zz_ksum.kept == 0u, "5h: a failed trip page marked kept");
         CHECK(regp_save(&a, 5841, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
               && PG(a.cur_session)[251] == 1u, "5h: the Save again: the page, frozen");
+        // M37 delta review D1: kept from here - a third save does no trip page operation
+        memcpy(keep1, PG(a.cur_session), DIAG_PAGE_BYTES);
+        CHECK(z_zz_ksum.kept == 1u && regp_save(&a, 5842, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR
+              && !memcmp(PG(a.cur_session), keep1, DIAG_PAGE_BYTES), "5h (D1): after the retry the part is kept (%ld operations)", ops);
+        // the wheel moved before the trip page: not written, not kept; the next save writes it
+        wipe();
+        boot_t(&a); trips(0, 0); KS(1000u, 1u); save_manual = 1;
+        (void) regp_save(&a, 5843, -1, -1, NPR);
+        CHECK(trip_of(a.cur_session, 0) < 0 && z_zz_ksum.kept == 0u, "5h (D2): the wheel moved before the trip page: written or kept (%ld operations)", ops);
+        CHECK(regp_save(&a, 5844, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && PG(a.cur_session)[251] == 1u
+              && z_zz_ksum.kept == 1u, "5h (D2): the Save again after the wheel moved: written frozen, kept");
+        // M37 delta review D2: a Save with nothing summed and nothing settling still writes its page (frozen) and is kept
+        wipe();
+        boot_t(&a); trips(0, 0); KS(0u, 1u); save_manual = 1;
+        CHECK(regp_save(&a, 5845, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+              && PG(a.cur_session)[251] == 1u && z_zz_ksum.kept == 1u, "5h (D2): a Save with nothing summed: its page, frozen, kept (%ld operations)", ops);
+        // a page of a LATER session than the running one counts as free, frozen or not (the ride records wiped while
+        // the image is on the bike: the protection is gone): two frozen parts of sessions 4 and 5, the ride records
+        // erased, the next power-on (session 1) writes its page over one of them
+        wipe();
+        save_manual = 0;
+        for (unsigned k = 0; k < 3u; k++) { boot_t(&a); trips(0, 0); KS(100u, 0u); (void) regp_save(&a, 5846 + k, -1, -1, -1); }
+        save_manual = 1;
+        boot_t(&a); trips(0, 0); KS(1000u, 1u); (void) regp_save(&a, 5850, -1, -1, -1); s1 = a.cur_session;
+        boot_t(&a); trips(0, 0); KS(2000u, 1u); (void) regp_save(&a, 5851, -1, -1, -1); s2 = a.cur_session;
+        CHECK(PG(s1)[251] == 1u && PG(s2)[251] == 1u && s1 >= 2u, "5h: two frozen parts for the later-session case (sessions %u, %u)", (unsigned) s1, (unsigned) s2);
+        memset(&diag_host_flash[DIAG_SUM_BASE - DIAG_FLASH_START], 0xFF, DIAG_SUM_PLACES * DIAG_RIDE_BYTES);      // the ride records erased
+        save_manual = 0;
+        boot_t(&a); trips(0, 0); KS(100u, 0u);
+        CHECK(a.cur_session < s1 && regp_save(&a, 5852, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT
+              && trip_of(a.cur_session, 0) >= 0 && ((trip_of(s1, 0) < 0) != (trip_of(s2, 0) < 0)),
+              "5h: frozen pages of later sessions (%u, %u; running %u) count as free (%ld operations)", (unsigned) s1, (unsigned) s2,
+              (unsigned) a.cur_session, ops);
 #undef KS
 #undef PG
         save_manual = 0;
@@ -795,7 +854,11 @@ static void test_low(void)
         printf("  M37 commit 4: the freeze - the ride to the hill replaced, Part 1 and Part 2 frozen by their Saves (a second Save:\n"
                "  the same place and record), then three power-ons with riding and two automatic saves each and a further one: no\n"
                "  trip page, both parts byte-identical; a Save with both frozen replaces the older; a forgotten Save: that part\n"
-               "  replaced by the ride home, the other kept; a failed trip page written frozen by the next Save\n");
+               "  replaced by the ride home, the other kept; a failed trip page written frozen by the next Save\n"
+               "  M37 delta review D1 / D2: a part written frozen and verified is KEPT - no more trip page operation in that\n"
+               "  power-on (a second Save, twenty automatic saves of the ride home without a power-cycle, power lost in every\n"
+               "  operation of a later save: both parts byte-identical); not kept after a failed page or a move before it (the\n"
+               "  next save writes it); a Save with nothing summed writes its page; pages of later sessions count as free\n");
     }
 #endif
         // ---- 5e. M25: the trip page written whole with the page routine (the block routine of this controller's ROM refuses
@@ -826,6 +889,7 @@ static void test_low(void)
             for (unsigned i = 0; i < sizeof(z_zz_ksum); i++) ((uint8_t *) &z_zz_ksum)[i] = (uint8_t) (0x6Du + 13u * i + k);
             z_zz_ksum.n = 0; z_zz_ksum.settle = 0;
             z_zz_ksum.frozen = (uint8_t) (k & 1u);              // M37 commit 4: the freeze byte, 0 and 1
+            z_zz_ksum.kept = 0u;                                // M37 delta review D1: not yet written in this power-on
 #endif
 #endif
             uint8_t r = regp_save(&a, 5501u + k, -1, -1, -1);
@@ -995,6 +1059,8 @@ static void test_low(void)
     memset(&z_zz_ped, 0, sizeof(z_zz_ped));         // M37 commit 2: the pedal leg's record for decode.py's check (Makefile)
     z_zz_ped.passes = 360000u; z_zz_ped.ped_in = 2000u; z_zz_ped.ped_down = 40u; z_zz_ped.ped_bind = 300u; z_zz_ped.dq_over = 7u;
     z_zz_ped.dq_max_lo = -12; z_zz_ped.dq_max_hi = 133; z_zz_ped.dem_still = 9u; z_zz_ped.dem_cad0 = 4u; z_zz_ped.hold_max = 1875u;
+    z_zz_ped.free_still = 5000u;                     // M37 review M2: the chances (25 s)
+    z_zz_ped.from_rest = 0xEEu;                      // (working byte: not saved)
 #endif
 #if TQ_KSUM
     memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));       // M37 commit 3: the k sums for decode.py's check (Makefile)

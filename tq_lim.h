@@ -367,12 +367,17 @@ static inline uint32_t tq_lim_raise_ok(const tq_lim_t *s, uint32_t setting, uint
 //                only 341 ... 4270 ms after the cranks stop); dem_still counts the passes with since >
 //                TQ_PED_STILL_MS (the cranks still, e.g. feet resting with weight), dem_cad0 those with the cadence
 //                reading 0 ("assist without pedal rotation"), hold_max = the largest since (ms, stops at 65535).
+//                M37 review M2 (build 405, form 0x36): free_still counts every pass with no brake, a riding mode and
+//                since > TQ_PED_STILL_MS, demand or not - the chances the measure had (coasting or standing with the
+//                cranks still and the brake released). 0 = NOT MEASURED: dem_still, dem_cad0 and hold_max at 0 then say
+//                nothing (a real stop is braked, and the brake gates the measure out).
 //   passes       every pass in modes 1 / 3 since power-on: with the trip page's session it says the record is the
 //                whole power-on's up to its save.
 #define TQ_PED_START_PASSES     200u    // 1 s: the first second of a start from rest is left out of the overshoot
 #define TQ_PED_DQ_OVER          100u    // counts: the gate's bound for q above the demand
 #define TQ_PED_STILL_MS         250u    // ms without a forward crank edge: the cranks still (the gate's 0.25 s)
-#define TQ_PED_RECORD_BYTES     30u     // bytes 0 ... 29 below, into the trip page (diag_store.h: page 203 ... 232)
+#define TQ_PED_RECORD_BYTES     32u     // bytes 0 ... 31 below, into the trip page (diag_store.h: page 203 ... 234; M37
+                                        // review M2: 30 to 232 in build 389, form 0x33)
 typedef struct {
     uint32_t passes;        // 0: passes in mode 1 or 3 (the record's own pass count)
     uint32_t ped_in;        // 4: pedal passes in force
@@ -384,11 +389,13 @@ typedef struct {
     uint16_t dem_still;     // 24: passes with a demand and no forward crank edge for > TQ_PED_STILL_MS (stops at 65535)
     uint16_t dem_cad0;      // 26: passes with a demand and the cadence reading 0 (stops at 65535)
     uint16_t hold_max;      // 28: the longest a demand stood after the last forward crank edge, ms (stops at 65535)
+    uint16_t free_still;    // 30: M37 review M2: passes with no brake, a riding mode and no forward crank edge for >
+                            //     TQ_PED_STILL_MS, demand or not (stops at 65535): 0 = the three above not measured
     // ---- working
-    uint8_t  from_rest;     // 30: passes since the hall speed was 0 (stops at 255)
-    uint8_t  res;           // 31
-} tq_ped_t;                 // 32 bytes
-typedef char tq_ped_size_check[(sizeof(tq_ped_t) == 32u) ? 1 : -1];
+    uint8_t  from_rest;     // 32: passes since the hall speed was 0 (stops at 255)
+    uint8_t  res[3];        // 33
+} tq_ped_t;                 // 36 bytes
+typedef char tq_ped_size_check[(sizeof(tq_ped_t) == 36u) ? 1 : -1];
 
 #ifndef TQ_LIM_ISQRT
 uint32_t diag_isqrt32(uint32_t v);      // diag_analysis.c (non-static in reg-rel): floor(sqrt(v))
@@ -638,11 +645,14 @@ static inline void tq_ped_step(tq_ped_t *r, const tq_lim_t *s, const tq_lim_in_t
             if (d > (int32_t) TQ_PED_DQ_OVER) r->dq_over++;
         }
     }
-    if (in->ped_dem && !in->brake && in->mode_ok) {
+    if (!in->brake && in->mode_ok) {
         uint32_t since = now_ms - edge_ms;
-        if ((since > TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;
-        if ((cad_ticks == 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;
-        if (since > r->hold_max) r->hold_max = (uint16_t) ((since > 65535u) ? 65535u : since);
+        if ((since > TQ_PED_STILL_MS) && (r->free_still < 65535u)) r->free_still++;    // M37 review M2: a chance
+        if (in->ped_dem) {
+            if ((since > TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;
+            if ((cad_ticks == 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;
+            if (since > r->hold_max) r->hold_max = (uint16_t) ((since > 65535u) ? 65535u : since);
+        }
     }
 }
 #endif /* TQ_LIM_DECL_ONLY */

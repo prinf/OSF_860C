@@ -386,6 +386,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             // the trip page follows in two more steps (M19g; M25: seal, page) - only with trips in the log, and only when this power-on's
             // page does not already hold this count (hub, 2026-12-05): a power-on without trips keeps the earlier pages
             if (!sv->trip) return diag_save_next(sv);
+#if TQ_KSUM
+            // M37 delta review D1: this power-on's part is in flash, frozen and verified - no more trip page operation
+            // in this power-on (no erase, no program of the only copy)
+            if (z_zz_ksum.kept) return diag_save_next(sv);
+#endif
             uint8_t count = ((const uint8_t *) sv->trip)[DIAG_TRIP_COUNT_OFFSET];
 #if FOC_REL_ON
             // reg-rel (M22): also written when the release regime acted (its passes are not 0) - then at every save
@@ -402,6 +407,8 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
 #endif
 #if TQ_KSUM
             rel_passes |= z_zz_ksum.n | z_zz_ksum.settle;  // M37 commit 3: and when a pass was summed (or settling)
+            rel_passes |= z_zz_ksum.frozen;     // M37 delta review D2: and after a display Save, so that a Save always
+                                                // writes its part (a Save with nothing summed would else say "failed")
 #endif
 #endif
             if ((rel_passes == 0u) && ((count == 0u) || (count == sv->trip_done))) return diag_save_next(sv);
@@ -467,6 +474,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
                         && (((const uint8_t *) sv->trip)[DIAG_TRIP_COUNT_OFFSET] == sv->trip_sealed)) {
                     sv->trip_done = sv->trip_sealed;
                     if (sv->trip_saves < 255u) sv->trip_saves++;
+#if TQ_KSUM
+                    // M37 delta review D1: written and verified (ProgramVerifyPage) with the freeze byte (1; else 0: not
+                    // kept): kept. Never back to 0 - once kept, this step is not reached again in the power-on
+                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];
+#endif
                 }
                 sv->last_ms = now_ms;
             }

@@ -127,7 +127,29 @@ M = [
     ('M26: a gain under the minimum accepted', 'tq_lim.h',
      [('return (g < TQ_LIM_GAIN_MIN) ? TQ_LIM_GAIN_MIN :', 'return (0) ? TQ_LIM_GAIN_MIN :')]),
     ('M26: the edge on the larger speed', 'tq_lim.h',
-     [('uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;', 'uint32_t erps = (in->erps_f > in->erps) ? in->erps_f : in->erps;')]),
+     [('    uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;\n    if (erps < TQ_LIM_ERPS_IN)',
+       '    uint32_t erps = (in->erps_f > in->erps) ? in->erps_f : in->erps;\n    if (erps < TQ_LIM_ERPS_IN)')]),
+    ('M37m6: the pedal record\'s bands on the larger speed', 'tq_lim.h',
+     [('            uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;\n            int16_t *m',
+       '            uint32_t erps = (in->erps_f > in->erps) ? in->erps_f : in->erps;\n            int16_t *m')]),
+    ('M37m6: the pedal record\'s band edge', 'tq_lim.h',
+     [('int16_t *m = (erps < TQ_LIM_AMP_ERPS)', 'int16_t *m = (erps <= TQ_LIM_AMP_ERPS)')]),
+    ('M37m6: the overshoot without the fresh test', 'tq_lim.h',
+     [('if (in->fresh && (r->from_rest >= TQ_PED_START_PASSES)) {', 'if ((r->from_rest >= TQ_PED_START_PASSES)) {')]),
+    ('M37M2: free_still never counted', 'tq_lim.h',
+     [('        if ((since > TQ_PED_STILL_MS) && (r->free_still < 65535u)) r->free_still++;', '        (void) since;')]),
+    ('M37M2: free_still at 250 ms', 'tq_lim.h',
+     [('        if ((since > TQ_PED_STILL_MS) && (r->free_still < 65535u))', '        if ((since >= TQ_PED_STILL_MS) && (r->free_still < 65535u))')]),
+    ('M37M2: free_still not saved', 'tq_lim.h',
+     [('#define TQ_PED_RECORD_BYTES     32u', '#define TQ_PED_RECORD_BYTES     30u')]),
+    ('M37M2: form 0x33 kept', 'diag_store.h',
+     [('#define DIAG_TRIP_TQ_FORM    0x36u', '#define DIAG_TRIP_TQ_FORM    0x33u')]),
+    ('M37M2: the decoder calls nothing measured a pass', 'tools/diag/decode.py',
+     [('after = "yes" if chances and free_still else ("NOT MEASURED" if chances', 'after = "yes" if chances else ("NOT MEASURED" if chances')]),
+    ('M37m6: the decoder\'s 3 % edge', 'tools/diag/decode.py',
+     [('ped_down * 100 < 3 * ped_in', 'ped_down * 100 <= 3 * ped_in')]),
+    ('M37m6: the decoder\'s 250 ms edge', 'tools/diag/decode.py',
+     [('after the last crank edge", hold <= 250, after)', 'after the last crank edge", hold < 250, after)')]),
     ('M26: the edge without its band (out at 220)', 'tq_lim.h',
      [('else if (erps >= TQ_LIM_ERPS_OUT) f &= ~TQ_LIM_F_BELOW_EDGE;', 'else f &= ~TQ_LIM_F_BELOW_EDGE;')]),
     ("M26: in force in R's zone / while R is active", 'tq_lim.h',
@@ -689,7 +711,7 @@ M = [
     ('M37c2: still from 250 ms', 'tq_lim.h',
      [('        if ((since > TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;', '        if ((since >= TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;')]),
     ('M37c2: counted with the brake', 'tq_lim.h',
-     [('    if (in->ped_dem && !in->brake && in->mode_ok) {', '    if (in->ped_dem && in->mode_ok) {')]),
+     [('    if (!in->brake && in->mode_ok) {\n        uint32_t since', '    if (in->mode_ok) {\n        uint32_t since')]),      # (M37 review M2: also free_still)
     ('M37c2: the reading-0 counter on a turning crank', 'tq_lim.h',
      [('        if ((cad_ticks == 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;', '        if ((cad_ticks != 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;')]),
     ('M37c2: hold_max not stopped at 65535', 'tq_lim.h',
@@ -778,6 +800,43 @@ M = [
      [('            uint8_t kp = diag_kpick(trip_addr, ride->session, sv->manual);', '            uint8_t kp = diag_kpick(trip_addr, ride->session, 1u);')]),
     ('M37c4: the freeze byte outside the checksum', 'diag_store.h',
      [('#define DIAG_TRIP_REC_BYTES  120u ', '#define DIAG_TRIP_REC_BYTES  119u ')]),
+    ('M37c4: a page of a later session not free in the k pick', 'diag_store.c',
+     [('        if (s > session) s = 0;\n        if (s == session) return (uint8_t) p;\n        uint32_t frozen',
+       '        if (s == session) return (uint8_t) p;\n        uint32_t frozen')]),
+    # ---- M37 delta review D1 / D2 (build 401): the kept part, the Save's answer
+    ('M37d1: a kept part rewritten by its own power-on', 'diag_store.c',
+     [('            if (z_zz_ksum.kept) return diag_save_next(sv);', '            if (0) return diag_save_next(sv);')]),
+    ('M37d1: a part never marked kept', 'diag_store.c',
+     [('                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];', '                    z_zz_ksum.kept = 0u;')]),
+    ('M37d1: an unfrozen page marked kept', 'diag_store.c',
+     [('                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];', '                    z_zz_ksum.kept = 1u;')]),
+    ('M37d1: kept before the page is written', 'diag_store.c',
+     [('            if (still) {\n                sv->trip_done = 0;', '            z_zz_ksum.kept = z_zz_ksum.frozen;\n            if (still) {\n                sv->trip_done = 0;')]),
+    ('M37d2: a Save with nothing summed writes no page', 'diag_store.c',
+     [('            rel_passes |= z_zz_ksum.frozen;', '            rel_passes |= 0u;')]),
+    ('M37d2: Saved without a kept part', 'diag.c',
+     [('    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;', '    if (manual && !z_zz_ksum.kept) r |= 0u;')]),
+    ('M37d2: an automatic save answers the display', 'diag.c',
+     [('    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;', '    if (!z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;')]),
+    # ---- M37 review m6: the identity chain (variant name -> boot value -> build id -> identity text -> boot level)
+    ('M37m6: build id of boot 3', 'diag.h',
+     [('#define DIAG_BUILD_ID           385', '#define DIAG_BUILD_ID           386')]),
+    ('M37m6: build id of the k image 401 -> 369', 'diag.h',
+     [('#define DIAG_BUILD_ID           401', '#define DIAG_BUILD_ID           369')]),
+    ('M37m6: the identity branch of boot 3', 'diag.c',
+     [('#elif DIAG_TQ_BOOT == 3\n', '#elif DIAG_TQ_BOOT == 4\n')]),
+    ('M37m6: the identity text LEVEL 600', 'diag.c',
+     [('LEVEL 650; latch)', 'LEVEL 600; latch)')]),
+    ('M37m6: the Makefile maps 650 to boot 2', 'Makefile',
+     [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 3\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
+    ('M37m6: the pedal record compiled into other images', 'diag.h',
+     [('#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)\n', '#if TQ_LIM_ON && (DIAG_TQ_BOOT >= 1)\n')]),
+    ('M37m6: the k sums compiled into other images', 'diag_store.h',
+     [('#if TQ_LIM_ON && defined(DIAG_KSUM_VARIANT) && DIAG_KSUM_VARIANT\n', '#if TQ_LIM_ON\n')]),
+    ('M37m6: both records allowed together', 'diag_store.h',
+     [('#if TQ_KSUM && TQ_PED_REC\n', '#if 0\n')]),
+    ('M37m6: the decoder reads s_em unsigned', 'tools/diag/decode.py',
+     [('struct.unpack_from("<QqQqIIII", b, off)', 'struct.unpack_from("<QQQqIIII", b, off)')]),
     # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
     ('M35: a division mismatch not counted', 'diag_math.c',
      [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
@@ -867,6 +926,7 @@ BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off 
             ' && make -s math_test >/dev/null 2>&1 && ./math_test >/dev/null'                                     # M35
             ' && make -s store_test_ped_run ped_wiring >/dev/null 2>&1'                                            # M37 commit 2
             ' && make -s ksum_test store_test_ksum_run ksum_wiring >/dev/null 2>&1 && ./ksum_test >/dev/null'     # M37 commit 3
+            ' && make -s variant_chain >/dev/null 2>&1'                                                       # M37 review m6
             ' && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
 
 def apply(src, f, edits):
@@ -907,13 +967,14 @@ def verdict(src, name, f, edits):
         t16 = run('make -s ksum_test && ./ksum_test', d, BUILD_LIMIT_S)    # M37 commit 3
         t17 = run('make -s store_test_ksum_run', d, BUILD_LIMIT_S)         # M37 commit 3 (make rebuilds it from the mutated copy)
         t18 = run('make -s ksum_wiring', d)                                 # M37 commit 3
+        t19 = run('make -s variant_chain', d, BUILD_LIMIT_S)               # M37 review m6
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
                       ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('lube_rx8', t8), ('capret_test', t9),
                       ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13),
                       ('store_test_ped', t14), ('ped_wiring', t15), ('ksum_test', t16), ('store_test_ksum', t17),
-                      ('ksum_wiring', t18)) if t.returncode != 0]
+                      ('ksum_wiring', t18), ('variant_chain', t19)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)
@@ -926,7 +987,13 @@ def main():
     ap.add_argument('--jobs', '-j', type=int, default=max(2, min(8, free)),
                     help='parallel workers, each on its own copy (default: max(2, cores - round(1-minute load average)),'
                          ' at most 8 - %(default)s now); the run renices itself to 10')
+    ap.add_argument('--only', nargs='+', metavar='PREFIX',
+                    help='run only the mutations whose name starts with one of these (e.g. M37d M37m6); the default is all')
     a = ap.parse_args()
+    global M
+    if a.only:
+        M = [t for t in M if t[0].startswith(tuple(a.only))]
+        if not M: ap.error('no mutation starts with %s' % ' / '.join(a.only))
     if os.nice(0) < 10: os.nice(10 - os.nice(0))
     jobs = max(1, min(a.jobs, len(M)))
     t0 = time.time()

@@ -354,7 +354,8 @@ store_test_reg: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_st
 store_test_rel: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
 # M37 commit 2: the same store test with the pedal leg's record (reg-rel-limit-rec, build 389): the trip page's form 0x33,
-# the record at 203 ... 232 in the checksum; run in ped/, its trip page decoded (store_test_ped_run)
+# the record at 203 ... 232 in the checksum; run in ped/, its trip page decoded (store_test_ped_run). M37 review M2 (build
+# 405): form 0x36, the record at 203 ... 234 (free_still at 233)
 store_test_ped: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
 store_test_ped_run: store_test_ped decode.py
@@ -362,11 +363,25 @@ store_test_ped_run: store_test_ped decode.py
 	@grep -q 'ALL OK' ped/store_test_ped.log && grep -q 'M37 commit 2: the pedal leg' ped/store_test_ped.log || (echo "ERROR: store_test_ped"; tail -20 ped/store_test_ped.log; exit 1)
 	@python3 decode.py ped/region_trip.bin --low ped/low_trip.bin > ped/decoded_trip_ped.txt 2>&1 || (cat ped/decoded_trip_ped.txt; exit 1)
 	@for l in '  ped_passes = 360000' '  ped_in = 2000' '  ped_down = 40' '  ped_bind = 300' '  ped_dq_over = 7' '  ped_dq_max_lo = -12' \
-	          '  ped_dq_max_hi = 133' '  ped_dem_still = 9' '  ped_dem_cad0 = 4' '  ped_hold_max = 1875' '  rel_r_min = -1820' '  tq_latch = 1'; do \
-	  grep -qxF "$$l" ped/decoded_trip_ped.txt || { echo "ERROR: decode.py, the 0x33 trip page: no line \"$$l\""; exit 1; }; done
-	@grep -qF 'down under 3 % of the pedal passes yes; q at most 100 above the demand outside starts NO' ped/decoded_trip_ped.txt \
+	          '  ped_dq_max_hi = 133' '  ped_dem_still = 9' '  ped_dem_cad0 = 4' '  ped_hold_max = 1875' '  ped_free_still = 5000' \
+	          '  rel_r_min = -1820' '  tq_latch = 1'; do \
+	  grep -qxF "$$l" ped/decoded_trip_ped.txt || { echo "ERROR: decode.py, the 0x36 trip page: no line \"$$l\""; exit 1; }; done
+	@grep -qF 'down under 3 % of the pedal passes yes; q at most 100 above the demand outside starts NO; no demand with the cranks still (over 250 ms) NO' ped/decoded_trip_ped.txt \
+	  && grep -qF 'PEDAL LEG (build 405)' ped/decoded_trip_ped.txt && grep -qF 'cranks still over 250 ms): 5000 passes (25.0 s)' ped/decoded_trip_ped.txt \
 	  || (echo "ERROR: decode.py, the pedal gate's verdicts"; grep -F 'gate' ped/decoded_trip_ped.txt; exit 1)
-	@echo "store_test_ped: ALL OK (the 0x33 trip page: the pedal leg's record at 203 ... 232 in the checksum, decoded field by field)"
+	@# M37 review M2 / m6: the gate's edges (3 % down, 250 ms) and the after-the-cranks items: NOT MEASURED in 0x36 with no
+	@# chance, "or not measured" in 389's 0x33
+	@python3 -c "import struct, decode; b = bytearray(256); \
+	  struct.pack_into('<IIIIIhhHHHH', b, 203, 1000, 1000, 30, 0, 0, 0, 100, 0, 0, 250, 0); decode.decode_ped(bytes(b), 203, True); \
+	  struct.pack_into('<IIIIIhhHHHH', b, 203, 1000, 1000, 29, 0, 0, 0, 101, 0, 0, 251, 7); decode.decode_ped(bytes(b), 203, True); \
+	  struct.pack_into('<IIIIIhhHHHH', b, 203, 1000, 1000, 29, 0, 0, 0, 0, 0, 0, 250, 7); decode.decode_ped(bytes(b), 203, False)" > ped/decoded_edges.txt 2>&1 \
+	  && grep -qF 'down under 3 % of the pedal passes NO; q at most 100 above the demand outside starts yes; no demand with the cranks still (over 250 ms) NOT MEASURED; no demand with the cadence reading 0 NOT MEASURED; a demand never stood over 250 ms after the last crank edge NOT MEASURED' ped/decoded_edges.txt \
+	  && grep -qF 'NOT MEASURED: every still-crank moment had the brake held' ped/decoded_edges.txt \
+	  && grep -qF 'down under 3 % of the pedal passes yes; q at most 100 above the demand outside starts NO; no demand with the cranks still (over 250 ms) yes; no demand with the cadence reading 0 yes; a demand never stood over 250 ms after the last crank edge NO' ped/decoded_edges.txt \
+	  && grep -qF 'PEDAL LEG (build 389)' ped/decoded_edges.txt && grep -qF 'no demand with the cranks still (over 250 ms) yes - or not measured (389 cannot tell: brake held)' ped/decoded_edges.txt \
+	  && grep -qF 'a demand never stood over 250 ms after the last crank edge yes - or not measured (389 cannot tell: brake held)' ped/decoded_edges.txt \
+	  || (echo "ERROR: decode.py, the pedal gate's edges / not measured"; cat ped/decoded_edges.txt; exit 1)
+	@echo "store_test_ped: ALL OK (the 0x36 trip page: the pedal leg's record at 203 ... 234 in the checksum, decoded field by field; the gate's edges; not measured)"
 .PHONY: store_test_ped_run
 # M37 commit 2: the pedal record's wiring in systick.c, by its text (systick.c is not run on the host with crank edges):
 # the forward crank edge's ms kept next to the stop timeout's, the record's pass right after the law's with the ms
@@ -394,9 +409,14 @@ store_test_ksum_run: store_test_ksum decode.py kfit.py kfit_test.py
 	@for l in '  k_s_in = 1234567890123' '  k_s_em = 98765432101' '  k_s_cu = 5555555555555' '  k_s_rel = -4321' '  k_n = 36000' \
 	          '  k_batt_sum = 3600000' '  k_erps_sum = 5400000' '  k_settle = 777' '  k_frozen = 1' '  rel_r_min = -1820' '  tq_latch = 1'; do \
 	  grep -qxF "$$l" ksum/decoded_trip_ksum.txt || { echo "ERROR: decode.py, the 0x35 trip page: no line \"$$l\""; exit 1; }; done
-	@grep -qF '    -> k SUMS (build 397): FROZEN by a display Save' ksum/decoded_trip_ksum.txt && grep -qF '       36000 passes summed (180.0 s), 777 more gated out while settling' ksum/decoded_trip_ksum.txt \
+	@grep -qF '    -> k SUMS (builds 397 / 401): FROZEN by a display Save' ksum/decoded_trip_ksum.txt && grep -qF '       36000 passes summed (180.0 s), 777 more gated out while settling' ksum/decoded_trip_ksum.txt \
 	  && grep -qF 'battery reading 100.0 steps (14.81 A real), 150.0 erps, Iq 18289.9 counts' ksum/decoded_trip_ksum.txt \
 	  || (echo "ERROR: decode.py, the k sums' summary"; grep -F -A2 'k SUMS' ksum/decoded_trip_ksum.txt; exit 1)
+	@# M37 review m6: s_em and s_rel are signed (a negative s_em decoded as such), and a page not frozen says so
+	@python3 -c "import struct, decode; b = bytearray(256); struct.pack_into('<QqQqIIII', b, 203, 10, -98765432101, 5, -3, 6000, 100, 900000, 0); decode.decode_ksum(bytes(b), 203)" > ksum/decoded_neg.txt 2>&1 \
+	  && grep -qxF '  k_s_em = -98765432101' ksum/decoded_neg.txt && grep -qxF '  k_s_rel = -3' ksum/decoded_neg.txt && grep -qxF '  k_frozen = 0' ksum/decoded_neg.txt \
+	  && grep -qF 'k SUMS (builds 397 / 401): NOT frozen' ksum/decoded_neg.txt && grep -qF 'Iq -109739.4 counts' ksum/decoded_neg.txt \
+	  || (echo "ERROR: decode.py, a negative s_em / a page not frozen"; cat ksum/decoded_neg.txt; exit 1)
 	@python3 kfit_test.py ksum > ksum/kfit_test.log 2>&1 && grep -qxF 'kfit_test (M37 commits 3 / 4): ALL OK' ksum/kfit_test.log || (cat ksum/kfit_test.log; exit 1)
 	@echo "store_test_ksum: ALL OK (the 0x35 trip page: the k sums at 203 ... 250 and the freeze byte at 251 in the checksum, the freeze on the real day, decoded field by field; kfit.py on known power-ons)"
 .PHONY: store_test_ksum_run
@@ -416,7 +436,13 @@ ksum_wiring: $(REPO)/systick.c $(REPO)/diag.c
 	@grep -A5 -F '        if (!diag_standstill()) return ANS_NOT_STILL;' $(REPO)/diag.c | tr -d '\n' | grep -qF '        if (!diag_standstill()) return ANS_NOT_STILL;#if TQ_KSUM        z_zz_ksum.frozen = 1u;          // M37 commit 4 (ksum.h FREEZE): the part ends here - an accepted display Save only#endif        diag_ride_seal();        diag_save_start(&diag_sv, do_sum, do_cap, arg, 1u, ui32_ms_counter);' \
 	  && [ $$(cat $(REPO)/*.c $(REPO)/*.h | grep -c '[.>]frozen = ') = 1 ] \
 	  || (echo "ERROR: M37 commit 4 - the freeze's wiring in diag.c changed (or the freeze is set elsewhere)"; exit 1)
-	@echo "ksum_wiring (M37 commits 3 / 4): the k sums' step after the law's pass, its inputs, its object defined once; the freeze set by a display Save only"
+	@# M37 delta review D2: a display Save ends in state 7 ("Save failed") unless the part is kept - before the state is
+	@# chosen; KEPT is set in one place only (diag_store.c, after a verified page with the freeze byte: store_test_ksum)
+	@grep -B1 -A6 -F '    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;' $(REPO)/diag.c | tr -d '\n' | grep -qF '    // verified (ksum.h KEPT); else "Save failed", and the rider presses Save again    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;#endif    if (manual) {        diag_state = (r & (DIAG_SAVE_R_SUM_FAIL | DIAG_SAVE_R_CAP_FAIL)) ? ST_SAVE_FAILED : ST_SAVED;' \
+	  && [ $$(grep -c '^#if TQ_KSUM$$' $(REPO)/diag.c) = 3 ] \
+	  && [ $$(cat $(REPO)/*.c $(REPO)/*.h | grep -c '[.>]kept = ') = 1 ] \
+	  || (echo "ERROR: M37 delta review D2 - the Save's answer in diag.c changed (or KEPT is set elsewhere)"; exit 1)
+	@echo "ksum_wiring (M37 commits 3 / 4, delta review D2): the k sums' step after the law's pass, its inputs, its object defined once; the freeze set by a display Save only; a Save says Saved only for a kept part"
 .PHONY: ksum_wiring
 
 # M37 review m6: the chain the hub relies on to know what is on the bike - VARIANT name -> diag_variant.h -> build id,

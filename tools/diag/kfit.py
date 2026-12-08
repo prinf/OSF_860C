@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""kfit.py - the counts per amp (k) from the k sums of two power-ons (M37 commits 3 / 4, build 397, reg-rel-limit-k).
+"""kfit.py - the counts per amp (k) from the k sums of two power-ons (M37 commits 3 / 4, builds 397 / 401, reg-rel-limit-k).
 
     python3 kfit.py DECODED [DECODED ...] [--sessions A B] [--psi WB] [--amps-per-step A] [--volts-per-step V]
                     [--esw FRACTION] [--rc V_PER_COUNT] [--force]

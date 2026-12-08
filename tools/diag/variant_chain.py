@@ -30,11 +30,11 @@ TABLE = {
     'reg-hold':          (289, 0, 0, 0, 0x00, 0, None),
     'reg-edge':          (293, 0, 0, 0, 0x00, 0, None),
     'reg-rel-limit-off': (369, 0, 0, 0, 0x32, 71, ' torque_law=mode-0-at-power-on'),
-    'reg-rel-limit-rec': (389, 1, 1, 0, 0x33, 101, ' torque_law=mode-1-RECORDING-at-power-on(never acts)'),
+    'reg-rel-limit-rec': (405, 1, 1, 0, 0x36, 103, ' torque_law=mode-1-RECORDING-at-power-on(never acts)'),
     'reg-rel-limit-on':  (373, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'),
     'reg-rel-limit-650': (385, 3, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, LEVEL 650; latch)'),
-    'reg-rel-limit-k':   (397, 0, 0, 1, 0x35, 120, ' torque_law=mode-0-at-power-on k_sums=whole-power-on(trip page form'
-                                                   ' 0x35; a display Save freezes the part)'),
+    'reg-rel-limit-k':   (401, 0, 0, 1, 0x35, 120, ' torque_law=mode-0-at-power-on k_sums=power-on(form 0x35; a Save'
+                                                   ' freezes, kept)'),
     'reg-rel-math':      (381, 0, 0, 0, 0x32, 71, ' torque_law=mode-0-at-power-on'),
 }
 

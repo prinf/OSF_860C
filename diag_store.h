@@ -195,10 +195,11 @@
 #define DIAG_TRIP_GRADE_OFFSET 191u            // = DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1
 #if TQ_PED_REC
 // M37 commit 2 (reg-rel-limit-rec only, form 0x33): 0x32's plus the pedal leg's record (tq_ped_t bytes 0 ... 29) at
-// 203 ... 232, in the checksum (132 ... 232); 233-255 stay 0xFF
+// 203 ... 232, in the checksum (132 ... 232); 233-255 stay 0xFF. M37 review M2 (build 405, form 0x36): bytes 0 ... 31 at
+// 203 ... 234 (free_still at 233), in the checksum (132 ... 234); 235-255 stay 0xFF
 #define DIAG_TRIP_PED_OFFSET 203u              // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
-#define DIAG_TRIP_REC_BYTES  101u              // = 0x32's 71 + TQ_PED_RECORD_BYTES
-#define DIAG_TRIP_TQ_FORM    0x33u
+#define DIAG_TRIP_REC_BYTES  103u              // = 0x32's 71 + TQ_PED_RECORD_BYTES (M37 review M2: 101 in 0x33)
+#define DIAG_TRIP_TQ_FORM    0x36u             // M37 review M2 (build 405): 0x33 plus free_still at +233 ... +234
 #elif TQ_KSUM
 // M37 commit 3 (reg-rel-limit-k only): 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at 203 ... 250. M37
 // commit 4 (form 0x35; 0x34 was build 393's, never flashed): plus the freeze byte at 251 (1 = a display Save ended

@@ -289,17 +289,24 @@
 //   other image is built without them. Never flashed: retired by 397
 //   397 (M37 commit 4, ride image): reg-rel-limit-k = 393 plus the freeze (ksum.h FREEZE): an accepted display Save
 //   ends the part (no more summing in that power-on) and marks the page frozen (byte 251, form 0x35); automatic saves
-//   never freeze and never write over a frozen page; with both pages frozen a display Save replaces the older one
+//   never freeze and never write over a frozen page; with both pages frozen a display Save replaces the older one.
+//   Never flashed: retired by 401
+//   401 (M37 delta review D1 / D2, ride image): reg-rel-limit-k = 397 plus KEPT (ksum.h): once this power-on's page is
+//   written frozen and verified, no more trip page operation in that power-on; a display Save writes its page always
+//   and says "Saved" only when it is kept (else state 7, "Save failed"). Trip page form 0x35 unchanged
+//   405 (M37 review M2, ride image): reg-rel-limit-rec = 389 plus free_still (tq_lim.h tq_ped_t): the passes with no
+//   brake, a riding mode and the cranks still over 250 ms, demand or not - 0 says the after-the-cranks items were not
+//   measured. Trip page form 0x36 (bytes 203 ... 234). 405 supersedes 389; decode.py still reads 389's form 0x33
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_KSUM_VARIANT
-#define DIAG_BUILD_ID           397
+#define DIAG_BUILD_ID           401
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 3)
 #define DIAG_BUILD_ID           385
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           373
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 1)
-#define DIAG_BUILD_ID           389
+#define DIAG_BUILD_ID           405
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
 #define DIAG_BUILD_ID           369
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE

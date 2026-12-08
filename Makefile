@@ -62,11 +62,11 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #                                              were reg-rel-stand / reg-rel-ride, read as "not for the road". Until M29: VARIANT=reg-rel)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-rec   (M36: as reg-rel-limit-off, with the torque law in mode 1 -
 #                                              recording only, never acting - after a power-on reset; M37 commit 2:
-#                                              plus the pedal leg's record in the trip page, build 389)
+#                                              plus the pedal leg's record in the trip page, build 389; M37 review M2: its count of chances, build 405)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-650   (M37: as reg-rel-limit-on, with the law's level 650 counts at
 #                                              power-on instead of 900 - the ceiling binds in ordinary pulls)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
-#                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397)
+#                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
 #                                              request - STAND ONLY, never a ridden image)
 #                                              -> reg   (M18: as trim at power-on - corrected lead trim, mode 2 -

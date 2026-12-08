@@ -94,7 +94,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #elif DIAG_TQ_BOOT
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)";
 #elif DIAG_KSUM_VARIANT
-    " torque_law=mode-0-at-power-on k_sums=whole-power-on(trip page form 0x35; a display Save freezes the part)";
+    " torque_law=mode-0-at-power-on k_sums=power-on(form 0x35; a Save freezes, kept)";      // 401: shorter (the image ends below 0x1000B000)
 #else
     " torque_law=mode-0-at-power-on";
 #endif
@@ -942,6 +942,11 @@ static void diag_save_poll(void)
         diag_auto.saved_on_passes = diag_ride.passes_on;
         diag_auto_fails = 0;
     }
+#if TQ_KSUM
+    // M37 delta review D2: a display Save says "Saved" only when this power-on's part is in its trip page, frozen and
+    // verified (ksum.h KEPT); else "Save failed", and the rider presses Save again
+    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;
+#endif
     if (manual) {
         diag_state = (r & (DIAG_SAVE_R_SUM_FAIL | DIAG_SAVE_R_CAP_FAIL)) ? ST_SAVE_FAILED : ST_SAVED;
     } else if ((r & DIAG_SAVE_R_SUM_FAIL) && diag_standstill()) {
