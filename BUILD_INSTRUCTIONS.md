@@ -131,7 +131,7 @@ make build CONFIG=Release
 After successful compilation:
 
 1. Use the generated `.hex` file with Segger J-Link tools
-2. Follow the hardware connection guide in the main README
+2. Follow the hardware connection guide in upstream's README (README.upstream.md)
 3. **Important**: Never power motor with battery while J-Link is connected
 
 ## Notes
@@ -141,4 +141,4 @@ After successful compilation:
 - Release is the configuration to flash; this fork's images are experimental (see the README)
 - Debug builds include extra debugging features for development
 
-For hardware setup and flashing instructions, refer to the main [README.md](README.md).
+For hardware setup and flashing instructions, refer to upstream's [README.upstream.md](README.upstream.md).

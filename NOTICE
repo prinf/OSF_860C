@@ -12,6 +12,7 @@ Lineage
 
 Third-party material in this repository keeps its own licence
   bsps/                       Infineon / Cypress board support package: Apache-2.0 (bsps/TARGET_tsdz8_for_GPIO_TEST/LICENSE);
+                              it also carries Cypress' END USER LICENSE AGREEMENT (bsps/TARGET_tsdz8_for_GPIO_TEST/EULA);
                               the linker scripts: Boost Software License 1.0, as their headers say
   SEGGER_RTT*                 SEGGER Real Time Transfer: SEGGER's BSD-style licence in the file headers
   ModusToolbox libraries      not in this repository; `make getlibs` fetches them under their own licences
@@ -20,3 +21,7 @@ Came with upstream; no open licence is stated for them
   ProbeScope/                 "Copyright 2016; Micrium, Inc.; All rights reserved"
   uc_probe_*.wspx             uC/Probe workspace files
   Doc/*.pdf                   display manuals and a cable diagram
+
+Also came with upstream
+  images/ifx_logo_rgb.jpg     the Infineon logo, a trademark of Infineon Technologies AG
+  files_to_flash/*.hex        upstream's firmware images (mstrens), built from upstream's code, not from this fork's

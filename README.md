@@ -82,7 +82,7 @@ display firmware **20.1C.5-1**, the version upstream's README links, this motor 
 | `diag_round1` | **the working branch.** The name is historical: it began as the first round of diagnostics and became the line all work continues on |
 | `local_test6_with_pll` | the previous daily branch (to 2026-11-14), on which `diag_round1` is built |
 | `foc_v2` | a parked field-oriented-control experiment, kept for reference |
-| `main`, `test6_with_pll`, `test6_with_pll_for_pull` | upstream's lines as they were taken over; `test6_with_pll_for_pull` was prepared for upstream |
+| `main`, `test6_with_pll`, `test6_with_pll_for_pull` | already on this fork before: upstream's branches with the owner's first changes on top (`main` 4 commits, 2026-01-04; `test6_with_pll` 10, to 2026-04-16, continued in `local_test6_with_pll`; `test6_with_pll_for_pull` 6, prepared for a pull request to upstream) |
 
 ## Building
 
@@ -95,7 +95,8 @@ See [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) (Linux, ModusToolbox). Choose
 - Every image carries its build id and variant in an identity string; `tools/diag/ident.py` prints it from a `.hex`.
 
 The build stops when the board's generated configuration sources (`bsps/.../config/GeneratedSource`) are not the
-committed ones, as on the first build of a fresh clone; run the two commands its message prints, then build again.
+committed ones, as can happen on the first build of a fresh clone; run the two commands its message prints, then build
+again.
 
 The host tests run with `make -C tools/diag test`. They need gcc and Python 3, no hardware.
 

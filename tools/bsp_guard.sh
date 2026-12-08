@@ -12,16 +12,33 @@
 C=bsps/TARGET_tsdz8_for_GPIO_TEST/config
 G=$C/GeneratedSource
 L=tools/bsp_generated.sha256
-cd "${1:-.}" || exit 1
-if command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"; else SHA="shasum -a 256"; fi
+# Fails closed (M39, the hub's second pass): a missing list, an empty one, no hash tool or a hash tool that does not
+# confirm every listed file stops the build too; BSP_GUARD=off (Makefile) stays the one bypass.
+stop() {
+    printf '\n==== BUILD STOPPED: the BSP guard cannot check the configuration sources ====\n  %s\n  Build once with BSP_GUARD=off only if you know the generated sources are the committed ones.\n\n' "$1" >&2
+    exit 1
+}
+cd "${1:-.}" || stop "cannot enter the repository folder ${1:-.}"
+[ -f "$L" ] || stop "the list $L is missing"
+if command -v sha256sum >/dev/null 2>&1; then SHA="sha256sum"
+elif command -v shasum >/dev/null 2>&1; then SHA="shasum -a 256"
+else stop "no sha256 tool found (sha256sum or shasum)"; fi
+n=$(grep -c -v '^#' "$L")
+[ "$n" -gt 0 ] || stop "the list $L names no file"
 
 why=""
 if [ "$C/design.modus" -nt "$G/cycfg.timestamp" ]; then
     why="$why
-  - $C/design.modus is NEWER than $G/cycfg.timestamp (a fresh clone does this),
+  - $C/design.modus is NEWER than $G/cycfg.timestamp (a fresh clone can do this),
     so this build would regenerate the files with the installed configurator;"
 fi
-bad=$(grep -v '^#' "$L" | $SHA -c - 2>/dev/null | grep -v ': OK$')
+res=$(grep -v '^#' "$L" | $SHA -c - 2>&1)
+ok=$(printf '%s\n' "$res" | grep -c ': OK$')
+bad=""
+if [ "$ok" -ne "$n" ]; then
+    bad=$(printf '%s\n' "$res" | grep -v ': OK$')
+    [ -n "$bad" ] || bad="(the hash tool confirmed $ok of the $n listed files)"
+fi
 if [ -n "$bad" ]; then
     why="$why
   - these generated files are not the committed ones (already regenerated?):

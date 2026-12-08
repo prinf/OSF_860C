@@ -534,7 +534,23 @@ bsp_guard_test: $(REPO)/tools/bsp_guard.sh $(REPO)/tools/bsp_generated.sha256
 	@touch -r $(BSP_T)/GeneratedSource/cycfg.timestamp $(BSP_T)/design.modus; echo '/* changed */' >> $(BSP_T)/GeneratedSource/cycfg_pins.c
 	@! sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg2 || (echo "ERROR: bsp_guard.sh lets a build use a changed generated file"; exit 1)
 	@grep -q 'cycfg_pins.c: FAILED' bsp_guard_t/msg2 && ! grep -q 'design.modus is NEWER' bsp_guard_t/msg2 || (echo "ERROR: bsp_guard.sh names the wrong cause"; cat bsp_guard_t/msg2; exit 1)
-	@rm -rf bsp_guard_t; echo "bsp_guard_test: ALL OK (passes as committed; stops a fresh clone's build and a changed generated file)"
+	@# fails closed (M39, the hub's second pass): the files restored, then each missing input stops the build too
+	@cd $(REPO) && cp -p $(BSP_C)/GeneratedSource/cycfg_pins.c $(abspath $(BSP_T))/GeneratedSource/cycfg_pins.c
+	@sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg3 || (echo "ERROR: bsp_guard.sh stops the restored copy"; cat bsp_guard_t/msg3; exit 1)
+	@mv bsp_guard_t/tools/bsp_generated.sha256 bsp_guard_t/list.keep
+	@! sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg4 || (echo "ERROR: bsp_guard.sh passes without its list"; exit 1)
+	@grep -q 'bsp_generated.sha256 is missing' bsp_guard_t/msg4 || (echo "ERROR: bsp_guard.sh does not name the missing list"; cat bsp_guard_t/msg4; exit 1)
+	@grep '^#' bsp_guard_t/list.keep > bsp_guard_t/tools/bsp_generated.sha256
+	@! sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg5 || (echo "ERROR: bsp_guard.sh passes with an empty list"; exit 1)
+	@grep -q 'names no file' bsp_guard_t/msg5 || (echo "ERROR: bsp_guard.sh does not name the empty list"; cat bsp_guard_t/msg5; exit 1)
+	@cp -p bsp_guard_t/list.keep bsp_guard_t/tools/bsp_generated.sha256; mkdir -p bsp_guard_t/bin
+	@for t in grep sed cat basename; do printf '#!/bin/sh\nexec %s "$$@"\n' "$$(command -v $$t)" > bsp_guard_t/bin/$$t; chmod +x bsp_guard_t/bin/$$t; done
+	@! PATH=$(abspath bsp_guard_t/bin) /bin/sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg6 || (echo "ERROR: bsp_guard.sh passes without a hash tool"; exit 1)
+	@grep -q 'no sha256 tool' bsp_guard_t/msg6 || (echo "ERROR: bsp_guard.sh does not name the missing hash tool"; cat bsp_guard_t/msg6; exit 1)
+	@printf '#!/bin/sh\ncat > /dev/null\n' > bsp_guard_t/bin/sha256sum; chmod +x bsp_guard_t/bin/sha256sum
+	@! PATH=$(abspath bsp_guard_t/bin) /bin/sh bsp_guard_t/tools/bsp_guard.sh bsp_guard_t 2> bsp_guard_t/msg7 || (echo "ERROR: bsp_guard.sh passes when the hash tool confirms nothing"; exit 1)
+	@grep -q 'confirmed 0 of the 11 listed files' bsp_guard_t/msg7 || (echo "ERROR: bsp_guard.sh does not say the hash tool confirmed nothing"; cat bsp_guard_t/msg7; exit 1)
+	@rm -rf bsp_guard_t; echo "bsp_guard_test: ALL OK (passes as committed; stops a fresh clone's build, a changed generated file, a missing or empty list, no hash tool, a hash tool that confirms nothing)"
 .PHONY: bsp_guard_test
 
 # M30 (M24 item 1): the rx[8] range check - the chain-lube host check compiles ebike_app.c's frame half verbatim and runs
