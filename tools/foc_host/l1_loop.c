@@ -133,7 +133,7 @@ static double v_max(void) { return 255.0 / 256.0 * FUND_SCALE * VDC / CNT_MAX; }
 // ---------------------------------------------------------------------------------------------------------------
 enum { D_SPEED_STEP, D_CHAIN_BITE, D_RELEASE, D_GLITCH_TODAY, D_GLITCH_CURE, D_HELD_STEP, D_FIXED_VECTOR, D_COUNT };
 static const char *d_name[D_COUNT] = {
-    "speed +10 erps in 5 ms", "chain bite -25 erps in 3 ms", "release at 1.05 x base speed",
+    "speed +10 erps in 5 ms", "chain bite -25 erps in 3 ms", "release from 10 A at 1.05 x base speed",
     "hall glitch, today's PLL", "hall glitch, the cure", "held wheel, Iq step", "fixed-vector step (d axis)",
 };
 
@@ -402,13 +402,16 @@ static void build_plants(void)
 {
     // the range the data cannot decide (critique round 5, 2026-12-09): psi1 pinned at 15.0 mWb; L 150 / 210 /
     // 290 uH (the fits' 135-292); Vdt 1.5 / 2.2 / 3.3 V (the pinned fit's 1.5-2.2, the free fits' up to 3.3); the
-    // backward 5th as a constant E5 / E1 of 0 / 5 / 10 % and / or load-proportional (k5 3.5e-4 Wb/A: about the
-    // loaded captures' 5th alone), at the fitted phase and the opposite one; the 7th at the fit's 5.8 %, I0 0.2 A.
+    // backward 5th as below (the pinned refit of 2026-12-09, h1_model.py), at the fitted phase and the opposite one;
+    // the 7th at the fit's 5.8 %, I0 0.2 A.
     double Ls[3] = { 150e-6, 210e-6, 290e-6 }, vdts[3] = { 1.5, 2.2, 3.3 };
-    struct { double r5, k5; } h[5] = { { 0, 0 }, { 0.05, 0 }, { 0.10, 0 }, { 0, 3.5e-4 }, { 0.05, 3.5e-4 } };
+    // the 5th's forms: none; constant 5 / 10.6 % (the pinned refit's); load-proportional alone 1.15e-4 Wb/A (the refit's);
+    // both as the refit has them (10 % + 0.98e-4); and a STRESS case three times the refit's k5 (3.5e-4), kept apart
+    struct { double r5, k5; } h[6] = { { 0, 0 }, { 0.05, 0 }, { 0.106, 0 }, { 0, 1.15e-4 }, { 0.10, 0.98e-4 },
+                                       { 0, 3.5e-4 } };
     for (int l = 0; l < 3; l++)
         for (int v = 0; v < 3; v++)
-            for (int k = 0; k < 5; k++)
+            for (int k = 0; k < 6; k++)
                 for (int ph = 0; ph < (k ? 2 : 1); ph++)
                     add_plant(0.0150, Ls[l], vdts[v], 0.20, h[k].r5, h[k].k5, 82.3 + 180.0 * ph, 0.058, 60.1);
 }
@@ -473,7 +476,7 @@ int main(int argc, char **argv)
     int nctl = sizeof(ctl) / sizeof(ctl[0]);
     for (int i = 1; i < nctl; i++) ctl[i].c.fc_hz = ctl[i].c.every == 2 ? fc9 : fc19;
     scen_t scs[D_COUNT] = {
-        { D_SPEED_STEP, 100, 15 }, { D_CHAIN_BITE, 60, 15 }, { D_RELEASE, 0, 15 }, { D_GLITCH_TODAY, 100, 15 },
+        { D_SPEED_STEP, 100, 15 }, { D_CHAIN_BITE, 60, 15 }, { D_RELEASE, 0, 10 }, { D_GLITCH_TODAY, 100, 15 },
         { D_GLITCH_CURE, 100, 15 }, { D_HELD_STEP, 0, 15 }, { D_FIXED_VECTOR, 0, 15 },
     };
     printf("design bandwidth: 9.5 kHz %.0f Hz, 19 kHz %.0f Hz; %d plants; ranges are min .. max over the plants\n",

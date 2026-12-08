@@ -13,7 +13,12 @@ voltage of the header, applies them DELAY PWM periods later, and integrates
 with
     e      = w [psi1 j e^(j th) + c5 e^(-j5 th) + c7 e^(j7 th)]        th = the recorded angle + delta
     v_dead = per leg Vdt g(i_k / I0) against the leg's current, g = clamp to +-1 (a linear zero band of +-I0)
-    + an optional current term: k6 |i| w (dq frame, 6 th)                 (the unidentified remainder, phenomenological)
+    + an optional current term: k6 |i| w (dq frame, 6 th)                 (a forward 7th: kept for comparison)
+    + a load-dependent BACKWARD 5th: k5 |i| w e^(-j5 th)                  (critique round 5: the measured remainder is
+                                                                           in the backward 5th; the L1 plant's form)
+ψ1 is PINNED at 15.0 mWb by default (critique round 5: free, it trades against the 5th and the dead time; measured
+14.57 / 15.26 mWb); H1_FREE_PSI=1 frees it. Every capture weighs equally in the cost: its residual is scaled by
+1 / (rms x sqrt(records)), so a long or a loud capture does not dominate.
 
 The current is sampled at ISR1's instant (5 us after the PWM mid-point). Counts = s x amps (s assumed 25 counts / A).
 
@@ -43,8 +48,14 @@ SAMPLE_FRAC = 0.5 + 5e-6 / T          # ISR1: about 5 us after the mid-point (mo
 SUB = 4                                # integration steps per PWM period
 SKIP = 120                             # records dropped at the start (the model's start-up, tau = L / R ~ 3 ms)
 
-DEFAULTS = dict(delta=0.0, psi1=0.01526, L=210e-6, R=0.068, Vdt=1.75, I0=0.6, c5r=0.0, c5i=0.0, c7r=0.0, c7i=0.0,
-                k6r=0.0, k6i=0.0, s=25.0, pol=1.0, delay=1, perm=1)
+DEFAULTS = dict(delta=0.0, psi1=0.0150, L=210e-6, R=0.068, Vdt=1.75, I0=0.6, c5r=0.0, c5i=0.0, c7r=0.0, c7i=0.0,
+                k6r=0.0, k6i=0.0, k5r=0.0, k5i=0.0, s=25.0, pol=1.0, delay=1, perm=1)
+FREE_PSI = os.environ.get("H1_FREE_PSI") == "1"
+
+
+def keys_of(keys):
+    """The fit's keys without psi1 unless it is freed."""
+    return [k for k in keys if FREE_PSI or k != "psi1"]
 # which current channel (I1, I2, I3 = the Clarke frame's U, V, W) each timer's leg (PHASE_U / V / W_TIMER) drives.
 # The firmware's own names say (0, 1, 2), but with them the voltage vector turns AGAINST the recorded angle (0.2 V
 # in the rotor frame against 15.9 V: tested on 001032 @1 and b3buf 010817); only the odd permutations turn with it.
@@ -155,6 +166,7 @@ def simulate(cap, lut, p):
     c5 = complex(p["c5r"], p["c5i"])
     c7 = complex(p["c7r"], p["c7i"])
     k6 = complex(p["k6r"], p["k6i"])
+    k5 = complex(p.get("k5r", 0.0), p.get("k5i", 0.0))
     delay = int(p["delay"])
     # the S3 proposal's host proof: the duty's voltage scaled (vscale), and a dead-time compensation of comp_v volts
     # per channel in the direction of the current the angle predicts (comp_dq, amps in the model's rotor frame),
@@ -189,6 +201,8 @@ def simulate(cap, lut, p):
             e = wmean * (psi1 * 1j * ej + c5 * cmath.exp(-5j * t_ang) + c7 * cmath.exp(7j * t_ang))
             if k6:
                 e += k6 * abs(i) * wmean * ej * cmath.exp(6j * t_ang)   # in dq: k6 |i| w e^(j6 th)
+            if k5:
+                e += k5 * abs(i) * wmean * cmath.exp(-5j * t_ang)       # the load-dependent backward 5th
             i = i + dt * (v - R * i - e) / L
             if sampled is None and (j + 1) * dt >= SAMPLE_FRAC * T - 1e-12:
                 sampled = i
@@ -224,7 +238,8 @@ FIT_KEYS = ["delta", "psi1", "L", "Vdt", "I0", "c5r", "c5i", "c7r", "c7i"]
 def fit(caps, lut, p0, keys):
     from scipy.optimize import least_squares
     meas = [measured_ab(c)[SKIP:] for c in caps]
-    scale = [1.0 / max(5.0, float(np.sqrt(np.mean(np.abs(m) ** 2)))) for m in meas]
+    scale = [1.0 / (max(5.0, float(np.sqrt(np.mean(np.abs(m) ** 2)))) * math.sqrt(len(m))) for m in meas]
+    keys = keys_of(keys)
 
     calls = [0]
 
@@ -243,8 +258,10 @@ def fit(caps, lut, p0, keys):
         return np.concatenate(out)
 
     x0 = [p0[k] for k in keys]
-    lo = {"delta": -math.pi, "psi1": 0.005, "L": 50e-6, "Vdt": 0.0, "I0": 0.05, "R": 0.01, "k6r": -1, "k6i": -1}
-    hi = {"delta": math.pi, "psi1": 0.03, "L": 600e-6, "Vdt": 5.0, "I0": 5.0, "R": 0.5, "k6r": 1, "k6i": 1}
+    lo = {"delta": -math.pi, "psi1": 0.005, "L": 50e-6, "Vdt": 0.0, "I0": 0.05, "R": 0.01, "k6r": -1, "k6i": -1,
+          "k5r": -0.01, "k5i": -0.01}
+    hi = {"delta": math.pi, "psi1": 0.03, "L": 600e-6, "Vdt": 5.0, "I0": 5.0, "R": 0.5, "k6r": 1, "k6i": 1,
+          "k5r": 0.01, "k5i": 0.01}
     bl = [lo.get(k, -0.01) for k in keys]
     bh = [hi.get(k, 0.01) for k in keys]
     r = least_squares(resid, x0, bounds=(bl, bh), x_scale="jac", max_nfev=400)
@@ -289,14 +306,20 @@ def main(argv):
         print("\n== + back-EMF 5th / 7th ==")
         p3, r3 = fit(caps, lut, p2, FIT_KEYS)
         describe(caps, lut, p3)
-        print("c5 %.5f (%.1f %% of psi1 x 5), c7 %.5f; cost %.1f" % (
-            abs(complex(p3["c5r"], p3["c5i"])), 100 * abs(complex(p3["c5r"], p3["c5i"])) / (5 * p3["psi1"]),
-            abs(complex(p3["c7r"], p3["c7i"])), r3.cost))
-        print("\n== + the current term k6 ==")
-        p4, r4 = fit(caps, lut, p3, FIT_KEYS + ["k6r", "k6i"])
+        print("c5: E5 / E1 %.1f %% of the back-EMF (flux %.1f %%), c7: E7 / E1 %.1f %%; cost %.1f" % (
+            100 * abs(complex(p3["c5r"], p3["c5i"])) / p3["psi1"], 100 * abs(complex(p3["c5r"], p3["c5i"])) / (5 * p3["psi1"]),
+            100 * abs(complex(p3["c7r"], p3["c7i"])) / p3["psi1"], r3.cost))
+        print("\n== + the load-dependent backward 5th k5 ==")
+        p4, r4 = fit(caps, lut, p3, FIT_KEYS + ["k5r", "k5i"])
         describe(caps, lut, p4)
-        print("k6 %.4f; cost %.1f" % (abs(complex(p4["k6r"], p4["k6i"])), r4.cost))
-        for tag, p in (("dead", p2), ("emf", p3), ("k6", p4)):
+        print("k5 %.2e Wb/A; c5: E5 / E1 %.1f %%; cost %.1f" % (abs(complex(p4["k5r"], p4["k5i"])),
+              100 * abs(complex(p4["c5r"], p4["c5i"])) / p4["psi1"], r4.cost))
+        print("\n== the load-dependent 5th ALONE (no constant 5th) ==")
+        p5, r5 = fit(caps, lut, dict(p2, c5r=0.0, c5i=0.0), ["delta", "psi1", "L", "Vdt", "I0", "c7r", "c7i", "k5r", "k5i"])
+        describe(caps, lut, p5)
+        print("k5 %.2e Wb/A, Vdt %.2f V, L %.0f uH; cost %.1f" % (abs(complex(p5["k5r"], p5["k5i"])), p5["Vdt"],
+              p5["L"] * 1e6, r5.cost))
+        for tag, p in (("dead", p2), ("emf", p3), ("k5", p4), ("k5only", p5)):
             json.dump(p, open("h1_model_%s.json" % tag, "w"), indent=1)
         return 0
     if cmd == "dead":
