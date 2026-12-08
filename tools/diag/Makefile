@@ -171,9 +171,9 @@ capret_wiring:
 	  && echo 'capret_wiring: reg-rel re-arms the hook in every main-loop pass; its Save passes no capture header / buffer' \
 	  || (echo 'ERROR: diag.c: the re-arm in diag_task or the Save call of reg-rel is not as reviewed (M33)'; exit 1)
 .PHONY: capret_wiring
-# M34: ebike_app.c's Power mode, the working tree's against the commit before M34 (2923f95, from git; skipped loudly
+# M34: ebike_app.c's Power mode, the working tree's against the commit before M34 (tag was-2923f95, from git; skipped loudly
 # without history), both on the host (ped_tu.c); and its wiring in ebike_control_motor, checked by the text
-PED_REF := 2923f95
+PED_REF := was-2923f95
 ped_ref.inc: Makefile
 	if git -C $(GITREPO) cat-file -e $(PED_REF):ebike_app.c 2>/dev/null; then \
 	  git -C $(GITREPO) show $(PED_REF):ebike_app.c | awk '$$0 == "static void apply_power_assist(void)" {f=1} f {print} f && /^\}/ {exit}' > $@; \
@@ -225,7 +225,7 @@ mutate_rel:
 # FAILS, loudly, if any differential fell back for lack of history (ped_test against itself, M32 skipped, the vendored
 # foc_v2 references) - a pass means every comparison ran against its real base commit. The check reads the tests'
 # OUTPUT lines (they begin "NOTE: no git" or "...: SKIPPED"; review b55d9eb s1: not the echoed recipes, so the inner make
-# runs with -s). It needs this clone to hold the commits 2923f95 and 30bff86 and a local branch foc_v2
+# runs with -s). It needs this clone to hold the tags was-2923f95 and was-30bff86 and a local branch foc_v2
 # (git fetch origin foc_v2:foc_v2 if missing).
 TEST_CLEAN_DIR := $(HOME)/.cache/osf-test-clean/$(shell date +%Y%m%d-%H%M%S)-$(shell git -C $(REPO) rev-parse --short HEAD)
 test-clean:
@@ -259,20 +259,22 @@ glue_rel_boot1: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc1
 glue_rel_boot0: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=0 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
-# M32: this test against build 305's systick.c / tq_lim.h (commit 30bff86, from git): the traces for the differential
+# M32: this test against build 305's systick.c / tq_lim.h (tag was-30bff86, from git): the traces for the differential
 # (GITREPO: where the history is - mutate_rel.py's copy has none, and passes the repo's)
-# M33 (review o3 of M32): WITHOUT the history (an exported copy, a tarball: no commit 30bff86 at GITREPO) the differential
+# M33 (review o3 of M32): WITHOUT the history (an exported copy, a tarball: no tag was-30bff86 at GITREPO) the differential
 # is SKIPPED, loudly: glue_rel_305 then only writes an empty trace, and glue_rel_test says "SKIPPED" for M32 instead of
-# failing. To run it, give a clone that has the commit: make test GITREPO=<path>. (After the history appears: make clean.)
+# failing. To run it, give a clone that has the tag: make test GITREPO=<path>. (After the history appears: make clean.)
+# (2026-12-08: the commits 30bff86 / 2923f95 were lost with the old clone; the rebuilt repository names them by tags.)
 GITREPO ?= $(REPO)
+REF305 := was-30bff86
 ref305/systick.c ref305/tq_lim.h: Makefile
 	rm -rf ref305; mkdir -p ref305
 	for h in $(abspath $(REPO))/*.h; do ln -s $$h ref305/; done     # (systick.c's own headers first, as from the repo)
 	rm -f ref305/tq_lim.h
-	if git -C $(GITREPO) cat-file -e 30bff86:systick.c 2>/dev/null && git -C $(GITREPO) cat-file -e 30bff86:tq_lim.h 2>/dev/null; then \
-	  git -C $(GITREPO) show 30bff86:systick.c > ref305/systick.c && git -C $(GITREPO) show 30bff86:tq_lim.h > ref305/tq_lim.h; \
+	if git -C $(GITREPO) cat-file -e $(REF305):systick.c 2>/dev/null && git -C $(GITREPO) cat-file -e $(REF305):tq_lim.h 2>/dev/null; then \
+	  git -C $(GITREPO) show $(REF305):systick.c > ref305/systick.c && git -C $(GITREPO) show $(REF305):tq_lim.h > ref305/tq_lim.h; \
 	else \
-	  echo "NOTE: no git history with commit 30bff86 at GITREPO=$(GITREPO): the M32 differential against build 305 is SKIPPED (make test GITREPO=<a clone> to run it)"; \
+	  echo "NOTE: no git history with $(REF305) at GITREPO=$(GITREPO): the M32 differential against build 305 is SKIPPED (make test GITREPO=<a clone> to run it)"; \
 	  touch ref305/NO_HISTORY ref305/systick.c ref305/tq_lim.h; \
 	fi
 glue_rel_305: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc ref305/systick.c ref305/tq_lim.h $(wildcard ../lead_sim/stubs/*.h) Makefile
