@@ -1,0 +1,129 @@
+static void apply_power_assist(void)
+{
+	//mstrens :here current is based on adc_pedal_torque_delta * cadence * assist_factor * some ratio
+	uint8_t ui8_power_assist_multiplier_x50 = ui8_riding_mode_parameter;
+
+	// check for assist without pedal rotation when there is no pedal rotation
+	if (ui8_assist_without_pedal_rotation_enabled) {
+		if ((!ui8_pedal_cadence_RPM) &&
+		   (ui16_adc_pedal_torque_delta > torque_assist_linearize((uint16_t)(120 - ui8_assist_without_pedal_rotation_threshold)))) {
+				ui8_pedal_cadence_RPM = 5; // substitute cadence for power formula (1 gives near-zero at low PAS)
+		}
+	}
+
+  	// startup boost
+#if !DIAG_STAND_LEAN
+	if (ui8_startup_boost_enabled) {
+		apply_startup_boost();
+	}
+#endif
+	
+	if ((ui8_pedal_cadence_RPM)||(ui8_startup_assist_adc_battery_current_target)) {
+		// calculate torque on pedals + torque startup boost
+		uint32_t ui32_pedal_torque_x100 = (uint32_t)(ui16_adc_pedal_torque_delta * ui8_pedal_torque_per_10_bit_ADC_step_x100);
+	
+		// calculate power assist by multiplying human power with the power assist multiplier
+		uint32_t ui32_power_assist_x100 = (((uint32_t)(ui8_pedal_cadence_RPM * ui8_power_assist_multiplier_x50))
+            * ui32_pedal_torque_x100) >> 8; // see note below ; IN tsdz2, it is 9; with 8 we can double the current for the same level
+
+		/*------------------------------------------------------------------------
+
+		NOTE: regarding the human power calculation
+
+		(1) Formula: pedal power = torque * rotations per second * 2 * pi
+		(2) Formula: pedal power = torque * rotations per minute * 2 * pi / 60
+		(3) Formula: pedal power = torque * rotations per minute * 0.1047
+		(4) Formula: pedal power = torque * 100 * rotations per minute * 0.001047
+		(5) Formula: pedal power = torque * 100 * rotations per minute / 955
+		(6) Formula: pedal power * 100  =  torque * 100 * rotations per minute * (100 / 955)
+		(7) Formula: assist power * 100  =  torque * 100 * rotations per minute * (100 / 955) * (ui8_power_assist_multiplier_x50 / 50)
+		(8) Formula: assist power * 100  =  torque * 100 * rotations per minute * (2 / 955) * ui8_power_assist_multiplier_x50
+		(9) Formula: assist power * 100  =  torque * 100 * rotations per minute * ui8_power_assist_multiplier_x50 / 480
+
+		------------------------------------------------------------------------*/
+
+		// calculate target current
+		uint32_t ui32_battery_current_target_x100 = (ui32_power_assist_x100 * 1000) / ui16_battery_voltage_filtered_x1000;
+	
+		// set battery current target in ADC steps
+		uint16_t ui16_adc_battery_current_target = (uint16_t)ui32_battery_current_target_x100 / BATTERY_CURRENT_PER_10_BIT_ADC_STEP_X100;
+	
+		// set motor acceleration / deceleration
+		set_motor_ramp();
+	
+		// set battery current target
+		if (ui16_adc_battery_current_target > ui8_adc_battery_current_max) {
+			ui8_adc_battery_current_target = ui8_adc_battery_current_max;
+		}
+		else {
+			ui8_adc_battery_current_target = (uint8_t)ui16_adc_battery_current_target;
+		}
+	
+		// set startup assist battery current target
+		if (ui8_startup_assist_flag) {
+			if (ui8_adc_battery_current_target > ui8_startup_assist_adc_battery_current_target) {
+				ui8_startup_assist_adc_battery_current_target = ui8_adc_battery_current_target;
+			}
+			ui8_adc_battery_current_target = ui8_startup_assist_adc_battery_current_target;
+		}
+		else {
+			ui8_startup_assist_adc_battery_current_target = 0;
+		}
+	
+		// set duty cycle target
+		if (ui8_adc_battery_current_target) {
+			ui8_duty_cycle_target = ui8_pwm_duty_cycle_max;
+		}
+		else {
+			ui8_duty_cycle_target = 0;
+		}
+	}
+}
+static void apply_temperature_limiting(void)
+{
+	static uint16_t ui16_adc_motor_temperature_filtered;
+	
+    // get ADC measurement
+    uint16_t ui16_temp = ui16_adc_throttle;
+
+    // filter ADC measurement to motor temperature variable
+    ui16_adc_motor_temperature_filtered = filter(ui16_temp, ui16_adc_motor_temperature_filtered, 8);
+
+    // convert ADC value
+    ui16_motor_temperature_filtered_x10 = (uint16_t)(((uint32_t) ui16_adc_motor_temperature_filtered * 10000) / 2048);
+
+    // min temperature value can not be equal or higher than max temperature value
+    if (ui8_motor_temperature_min_value_to_limit >= ui8_motor_temperature_max_value_to_limit) {
+        ui8_adc_battery_current_target = 0;
+    }
+	else {
+        // adjust target current if motor over temperature limit
+        ui8_adc_battery_current_target = map_ui16((uint16_t) ui16_motor_temperature_filtered_x10,
+				(uint16_t) ((uint8_t)ui8_motor_temperature_min_value_to_limit * (uint8_t)10U),
+				(uint16_t) ((uint8_t)ui8_motor_temperature_max_value_to_limit * (uint8_t)10U),
+				ui8_adc_battery_current_target,
+				0);
+	}
+}
+static void apply_speed_limit(void)
+{
+    if (ui8_wheel_speed_max > 0U) {
+		uint16_t speed_limit_low  = (uint16_t)((uint8_t)(ui8_wheel_speed_max - 2U) * (uint8_t)10U); // casting literal to uint8_t ensures usage of MUL X,A
+		uint16_t speed_limit_high = (uint16_t)((uint8_t)(ui8_wheel_speed_max + 2U) * (uint8_t)10U);
+		
+		ui8_speed_limit_high_exceeded = 0;
+		if (ui16_wheel_speed_x10 > speed_limit_high) {
+			if (ui8_adc_battery_current_target > 0U) {
+				ui8_speed_limit_high_exceeded = 1;
+			}
+			ui8_duty_cycle_target = 0;
+		}
+		
+        // set battery current target
+        ui8_adc_battery_current_target = (uint8_t)map_ui16(ui16_wheel_speed_x10,
+                speed_limit_low,
+                speed_limit_high,
+                ui8_adc_battery_current_target,
+                0U);
+    }
+}
