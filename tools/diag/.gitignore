@@ -105,3 +105,6 @@ math_sin.c
 bsp_guard_t/
 ped/
 store_test_ped
+ksum/
+store_test_ksum
+ksum_test

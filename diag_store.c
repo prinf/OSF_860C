@@ -22,6 +22,9 @@
 #if TQ_LIM_ON
 #define TQ_LIM_DECL_ONLY
 #include "tq_lim.h"       // M26: tq_lim (systick.c; the host test has its own)
+#if TQ_KSUM
+#include "ksum.h"         // M37 commit 3: z_zz_ksum (systick.c; the host test has its own)
+#endif
 extern tq_lim_t tq_lim;
 extern tq_grade_t z_tq_grade;                 // M29 item 6 (systick.c)
 #define DIAG_TQ_BYTES ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
@@ -32,6 +35,11 @@ typedef char diag_tq_check[((DIAG_TRIP_TQ_OFFSET == DIAG_TRIP_REC_OFFSET + FOC_R
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + TQ_PED_RECORD_BYTES)
     && (DIAG_TRIP_PED_OFFSET + TQ_PED_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
 extern tq_ped_t z_zz_ped;                     // M37 commit 2 (systick.c)
+#elif TQ_KSUM
+    && (DIAG_TRIP_KSUM_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES)
+    && (DIAG_TRIP_KSUM_OFFSET + KSUM_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+extern ksum_t z_zz_ksum;                      // M37 commit 3 (systick.c)
 #else
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES)
     && (DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
@@ -367,6 +375,9 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
 #if TQ_PED_REC
             rel_passes |= z_zz_ped.dem_still | z_zz_ped.dem_cad0;  // M37 commit 2: and when a demand outlived the cranks
 #endif
+#if TQ_KSUM
+            rel_passes |= z_zz_ksum.n | z_zz_ksum.settle;  // M37 commit 3: and when a pass was summed (or settling)
+#endif
 #endif
             if ((rel_passes == 0u) && ((count == 0u) || (count == sv->trip_done))) return diag_save_next(sv);
 #else
@@ -395,6 +406,9 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             diag_copy_stable(t + DIAG_TRIP_GRADE_OFFSET, (const uint8_t *) &z_tq_grade, TQ_GRADE_RECORD_BYTES);    // M29 item 6
 #if TQ_PED_REC
             diag_copy_stable(t + DIAG_TRIP_PED_OFFSET, (const uint8_t *) &z_zz_ped, TQ_PED_RECORD_BYTES);    // M37 commit 2
+#endif
+#if TQ_KSUM
+            diag_copy_stable(t + DIAG_TRIP_KSUM_OFFSET, (const uint8_t *) &z_zz_ksum, KSUM_RECORD_BYTES);    // M37 commit 3
 #endif
 #endif
             uint16_t crc = diag_trip_crc(t, t + DIAG_TRIP_REC_OFFSET);

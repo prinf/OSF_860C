@@ -20,16 +20,25 @@ tq_lim_t tq_lim __attribute__((aligned(4)));       // M26: the torque law (systi
 #define TQ_REC ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
 tq_grade_t z_tq_grade __attribute__((aligned(4)));  // M29 item 6: the graded ramp-down's record (systick.c in the image)
 // M37 commit 2: the trip page's form and the end of its checksummed span (re-typed: 0x32 to 202; with the pedal leg's
-// record, store_test_ped, 0x33 to 232)
+// record, store_test_ped, 0x33 to 232; M37 commit 3: with the k sums, store_test_ksum, 0x34 to 250)
 #if TQ_PED_REC
 tq_ped_t z_zz_ped __attribute__((aligned(4)));      // M37 commit 2: the pedal leg's record (systick.c in the image)
 #define T_FORM 0x33u
 #define T_END 233u
+#elif TQ_KSUM
+#include "ksum.h"
+ksum_t z_zz_ksum __attribute__((aligned(8)));       // M37 commit 3: the k sums (systick.c in the image)
+#define T_FORM 0x34u
+#define T_END 251u
 #else
 #define T_FORM 0x32u
 #define T_END 203u
 #endif
+#if TQ_KSUM
+typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES) ? 1 : -1];
+#else
 typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + (TQ_PED_REC ? TQ_PED_RECORD_BYTES : 0u)) ? 1 : -1];
+#endif
 #endif
 static void wipe(void)
 {
@@ -440,6 +449,9 @@ static void test_low(void)
 #if TQ_PED_REC
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 203u, &z_zz_ped, TQ_PED_RECORD_BYTES), "M37: the record at byte 203 is not the pedal leg's");
 #endif
+#if TQ_KSUM
+            CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 203u, &z_zz_ksum, KSUM_RECORD_BYTES), "M37: the record at byte 203 is not the k sums");
+#endif
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 191u, &z_tq_grade, TQ_GRADE_RECORD_BYTES), "M29: the record at byte 191 is not the graded ramp-down's");
             for (unsigned i = T_END; i < DIAG_PAGE_BYTES; i++)
 #else
@@ -672,6 +684,24 @@ static void test_low(void)
         printf("  M37 commit 2: the pedal leg's record at page byte 203 (30 bytes), form 0x33, in the checksum to 232, bytes 233 ...\n"
                "  255 erased; the page written for a demand after the cranks alone (dem_still, dem_cad0), not for passes alone\n");
 #endif
+#if TQ_KSUM
+        // M37 commit 3: a summed pass (n) or a settling pass alone writes the page too, with the sums at 203
+        CHECK(regp_save(&a, 5708, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR,
+              "5g (M37c3): nothing summed: no trip page (%ld operations)", ops);
+        memset(&z_zz_ksum, 0, sizeof(z_zz_ksum)); z_zz_ksum.tgt = 77u; z_zz_ksum.wait = 50u;
+        CHECK(regp_save(&a, 5709, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR,
+              "5g (M37c3): the working bytes only: no trip page (%ld operations)", ops);
+        for (unsigned k = 0; k < 2u; k++) {
+            memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));
+            if (k == 0u) { z_zz_ksum.n = 1u; z_zz_ksum.s_in = 0x0102030405060708ull; z_zz_ksum.s_em = -5; } else z_zz_ksum.settle = 1u;
+            CHECK(regp_save(&a, 5710 + k, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+                  && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0))) + 203u, &z_zz_ksum, KSUM_RECORD_BYTES),
+                  "5g (M37c3): %s alone: the page with the sums at 203 (%ld operations)", k ? "settle" : "n", ops);
+        }
+        memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));
+        printf("  M37 commit 3: the k sums at page byte 203 (48 bytes), form 0x34, in the checksum to 250, bytes 251 ... 255\n"
+               "  erased; the page written for a summed or a settling pass alone, not for the working bytes alone\n");
+#endif
         printf("  M26-M31b: the torque law's record at page byte 140 (50 bytes), its form byte 0x32 at 190, the graded ramp-down's\n"
                "  record at 191 (9 bytes), the law's latch at 200 and ms_above at 201, in the checksum (each byte changed is caught), bytes 203 ... 255\n"
                "  erased; the page written for the law's record alone, the graded record alone and the latch alone, at every save;\n"
@@ -702,6 +732,10 @@ static void test_low(void)
             for (unsigned i = 0; i < sizeof(z_zz_ped); i++) ((uint8_t *) &z_zz_ped)[i] = (uint8_t) (0x5Bu + 11u * i + k);
             z_zz_ped.dem_still = 0; z_zz_ped.dem_cad0 = 0;
 #endif
+#if TQ_KSUM
+            for (unsigned i = 0; i < sizeof(z_zz_ksum); i++) ((uint8_t *) &z_zz_ksum)[i] = (uint8_t) (0x6Du + 13u * i + k);
+            z_zz_ksum.n = 0; z_zz_ksum.settle = 0;
+#endif
 #endif
             uint8_t r = regp_save(&a, 5501u + k, -1, -1, -1);
             uint8_t n = 0;
@@ -722,6 +756,9 @@ static void test_low(void)
 #if TQ_PED_REC
             memcpy(want + 203u, &z_zz_ped, TQ_PED_RECORD_BYTES);             // M37 commit 2: the pedal leg's record
 #endif
+#if TQ_KSUM
+            memcpy(want + 203u, &z_zz_ksum, KSUM_RECORD_BYTES);              // M37 commit 3: the k sums (not the working bytes)
+#endif
 #endif
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), want, DIAG_PAGE_BYTES), "5e: %u trips: the page is not the expected image", ntrips[k]);
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)), trip_page_ram.w, DIAG_PAGE_BYTES), "5e: %u trips: the page is not the RAM image", ntrips[k]);
@@ -737,6 +774,9 @@ static void test_low(void)
 #endif
 #if TQ_PED_REC
         memset(&z_zz_ped, 0, sizeof(z_zz_ped));
+#endif
+#if TQ_KSUM
+        memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));
 #endif
         printf("  M25: the trip page written whole (one page operation) with 1, 8 and 11 trips%s: byte for byte the RAM image (log,\n"
                "  then erased bytes), a stale tail in RAM overwritten at the seal; the block routine never called\n",
@@ -864,6 +904,12 @@ static void test_low(void)
     z_zz_ped.passes = 360000u; z_zz_ped.ped_in = 2000u; z_zz_ped.ped_down = 40u; z_zz_ped.ped_bind = 300u; z_zz_ped.dq_over = 7u;
     z_zz_ped.dq_max_lo = -12; z_zz_ped.dq_max_hi = 133; z_zz_ped.dem_still = 9u; z_zz_ped.dem_cad0 = 4u; z_zz_ped.hold_max = 1875u;
 #endif
+#if TQ_KSUM
+    memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));       // M37 commit 3: the k sums for decode.py's check (Makefile)
+    z_zz_ksum.s_in = 1234567890123ull; z_zz_ksum.s_em = 98765432101ll; z_zz_ksum.s_cu = 5555555555555ull; z_zz_ksum.s_rel = -4321ll;
+    z_zz_ksum.n = 36000u; z_zz_ksum.batt = 3600000u; z_zz_ksum.erps = 5400000u; z_zz_ksum.settle = 777u;
+    z_zz_ksum.tgt = 0xEEu; z_zz_ksum.wait = 0xEEu;   // (working bytes: not saved)
+#endif
 #endif
 #endif
     CHECK(regp_save(&s1, 4002, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK), "decode: power-on 2");
@@ -872,6 +918,9 @@ static void test_low(void)
     memset(&z_tq_grade, 0, sizeof(z_tq_grade));
 #if TQ_PED_REC
     memset(&z_zz_ped, 0, sizeof(z_zz_ped));
+#endif
+#if TQ_KSUM
+    memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));
 #endif
 #endif
     diag_save_t s2;

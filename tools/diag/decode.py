@@ -400,7 +400,12 @@ def decode_trip(tb, title, ram=False, build=None):
     # at +203 ... +232; the checksum over +132 ... +232
     tq7 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and len(tb) >= 233
            and magic == TRIP_MAGIC and tb[190] == 0x33 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:233])) == crc)
-    tq6 = tq6 or tq7
+    # M37 commit 3 (build 393, reg-rel-limit-k only): form 0x34 - 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at
+    # +203 ... +250; the checksum over +132 ... +250
+    tq8 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and not tq7
+           and len(tb) >= 251 and magic == TRIP_MAGIC and tb[190] == 0x34
+           and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:251])) == crc)
+    tq6 = tq6 or tq7 or tq8
     tq5 = tq5 or tq6
     tq4 = tq4 or tq5
     tq3 = tq3 or tq4
@@ -448,23 +453,26 @@ def decode_trip(tb, title, ram=False, build=None):
         # the form: by the page's form byte when it checks; a RAM read (no checksum) by --build or the record's build
         b = build if build is not None else BUILD
         m28 = True if tq3 else (False if not ram else (None if (b is None or not tq2) else (b >= TQ_M28_BUILD)))
-        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32, 0x33):
+        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32, 0x33, 0x34):
             m28 = True
-        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32, 0x33))
-        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32, 0x33))
-        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] in (0x32, 0x33))
+        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32, 0x33, 0x34))
+        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32, 0x33, 0x34))
+        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] in (0x32, 0x33, 0x34))
         m37 = tq7 or (ram and len(tb) >= 233 and tb[190] == 0x33)
+        m37k = tq8 or (ram and len(tb) >= 251 and tb[190] == 0x34)
         decode_tq(tb, 140, tq2, m28, m29)
-        if len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33):
+        if len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x34):
             print("       (build 297 on, M31: OUT OF COMMAND the demand follows the present current - q as a share of the level,"
                   " 256 = the level - so that the lever takes over from where the current is; tq_thr_dem at the save is that"
                   " share when the lever did not command then; until build 285 it read 0 out of command)")
         if m29:
-            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33), m31b)
+            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x34), m31b)
         if m30:
             decode_tq_latch(tb[200])
         if m37:
             decode_ped(tb, 203)
+        if m37k:
+            decode_ksum(tb, 203)
     return valid or ram
 
 
@@ -493,6 +501,24 @@ def decode_ped(b, off):
             ("a demand never stood over 250 ms after the last crank edge", hold <= 250)]
     print("       the gate's item 2 from this record (trips_bind: the law's record above; whether it was STEADY pedalling: the rider's"
           " page): " + "; ".join("%s %s" % (t, "yes" if ok else "NO") for t, ok in gate))
+
+
+def decode_ksum(b, off):
+    """M37 commit 3 (build 393, reg-rel-limit-k, form 0x34): the k sums (ksum.h ksum_t bytes 0 ... 47), page +203 ... +250:
+    the electrical balance summed over the power-on up to this save, gated (drive on, fresh mean, 60 <= erps < 220,
+    battery >= 31 steps, R out, the law not acting, 0.5 s after a target change). kfit.py takes two of these."""
+    (s_in, s_em, s_cu, s_rel, n, sb, se, settle) = struct.unpack_from("<QqQqIIII", b, off)
+    print("  k_s_in = %d\n  k_s_em = %d\n  k_s_cu = %d\n  k_s_rel = %d\n  k_n = %d\n  k_batt_sum = %d\n  k_erps_sum = %d\n  k_settle = %d"
+          % (s_in, s_em, s_cu, s_rel, n, sb, se, settle))
+    print("    -> k SUMS (build 393): %d passes summed (%.1f s), %d more gated out while settling after a target change (%.1f s)"
+          % (n, n * PASS_S, settle, settle * PASS_S))
+    if n:
+        print("       means over them: battery reading %.1f steps (%.2f A real), %.1f erps, Iq %.1f counts (s_em / erps sum),"
+              " |c|^2 %.0f counts^2; s_rel / s_em %s"
+              % (sb / n, sb / n * 0.16 * 25 / 27, se / n, s_em / se if se else 0.0, s_cu / n,
+                 "%.2f %% (the check: under 1 %%)" % (100.0 * s_rel / s_em) if s_em else "- (s_em 0)"))
+    else:
+        print("       nothing summed: no steady pass with the drive on between 60 and 220 erps at 31 steps or more")
 
 
 TQ_OVER = (500, 700, 900)
@@ -1142,7 +1168,7 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 393)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def region_base(region):

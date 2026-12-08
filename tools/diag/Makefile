@@ -380,6 +380,40 @@ ped_wiring: $(REPO)/systick.c
 	@echo "ped_wiring (M37 commit 2): the forward crank edge's ms, the record's pass after the law's, its objects defined once"
 .PHONY: ped_wiring
 
+# M37 commit 3: the k sums (ksum.h): every gate, the settle rule, the extremes, random passes against a model
+ksum_test: ksum_test.c $(REPO)/ksum.h Makefile
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -I $(REPO) -o $@ ksum_test.c
+# the store with the k sums (reg-rel-limit-k, form 0x34): the sums at 203 ... 250 in the checksum; run in ksum/, its trip
+# page decoded, and kfit.py on two power-ons made from known values (store_test_ksum_run)
+store_test_ksum: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/ksum.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_KSUM=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_test_ksum_run: store_test_ksum decode.py kfit.py kfit_test.py
+	@mkdir -p ksum && cd ksum && ../store_test_ksum > store_test_ksum.log 2>&1 || (cat store_test_ksum.log; exit 1)
+	@grep -q 'ALL OK' ksum/store_test_ksum.log && grep -q 'M37 commit 3: the k sums' ksum/store_test_ksum.log || (echo "ERROR: store_test_ksum"; tail -20 ksum/store_test_ksum.log; exit 1)
+	@python3 decode.py ksum/region_trip.bin --low ksum/low_trip.bin > ksum/decoded_trip_ksum.txt 2>&1 || (cat ksum/decoded_trip_ksum.txt; exit 1)
+	@for l in '  k_s_in = 1234567890123' '  k_s_em = 98765432101' '  k_s_cu = 5555555555555' '  k_s_rel = -4321' '  k_n = 36000' \
+	          '  k_batt_sum = 3600000' '  k_erps_sum = 5400000' '  k_settle = 777' '  rel_r_min = -1820' '  tq_latch = 1'; do \
+	  grep -qxF "$$l" ksum/decoded_trip_ksum.txt || { echo "ERROR: decode.py, the 0x34 trip page: no line \"$$l\""; exit 1; }; done
+	@grep -qF '    -> k SUMS (build 393): 36000 passes summed (180.0 s), 777 more gated out while settling' ksum/decoded_trip_ksum.txt \
+	  && grep -qF 'battery reading 100.0 steps (14.81 A real), 150.0 erps, Iq 18289.9 counts' ksum/decoded_trip_ksum.txt \
+	  || (echo "ERROR: decode.py, the k sums' summary"; grep -F -A2 'k SUMS' ksum/decoded_trip_ksum.txt; exit 1)
+	@python3 kfit_test.py ksum > ksum/kfit_test.log 2>&1 && grep -qxF 'kfit_test (M37 commit 3): ALL OK' ksum/kfit_test.log || (cat ksum/kfit_test.log; exit 1)
+	@echo "store_test_ksum: ALL OK (the 0x34 trip page: the k sums at 203 ... 250 in the checksum, decoded field by field; kfit.py on known power-ons)"
+.PHONY: store_test_ksum_run
+# M37 commit 3: the k sums' wiring in systick.c, by its text (systick.c's pass is not run on the host with these
+# inputs): the step right after the law's pass and the pedal record's place, every input from its global, the object
+# defined once
+ksum_wiring: $(REPO)/systick.c
+	@grep -A19 -F '    tq_lim_step(&tq_lim, &in);' $(REPO)/systick.c | tr -d '\n' | grep -qF "#if TQ_KSUM    {   // M37 commit 3: the k sums (ksum.h), after the law's pass (its ACT flag); observe only        ksum_in_t ki;        ki.id = in.id;        ki.iq = in.iq;        ki.erps = in.erps;        ki.volt = ui16_adc_voltage;        ki.batt = ui8_adc_battery_current_filtered;        ki.target = ui8_controller_adc_battery_current_target;        ki.enabled = in.enabled;        ki.fresh = in.fresh;        ki.rel_flags = in.rel_flags;        ki.tq_flags = tq_lim.flags;        ksum_step(&z_zz_ksum, &ki);    }#endif" \
+	  && [ $$(grep -c 'ksum_step(' $(REPO)/systick.c) = 1 ] && [ $$(grep -c '^ksum_t z_zz_ksum' $(REPO)/systick.c) = 1 ] \
+	  && grep -q '^ksum_t z_zz_ksum __attribute__((aligned(8)));' $(REPO)/systick.c \
+	  && grep -qF '    in.id = lead_trim_obs.id_corr;' $(REPO)/systick.c && grep -qF '    in.iq = lead_trim_obs.iq_corr;' $(REPO)/systick.c \
+	  && grep -qF '    in.erps = ui16_motor_speed_erps;' $(REPO)/systick.c && grep -qF '    in.enabled = ui8_motor_enabled;' $(REPO)/systick.c \
+	  && grep -qF '    in.rel_flags = foc_rel.flags;' $(REPO)/systick.c && grep -qF '    in.fresh = (uint8_t) fresh;' $(REPO)/systick.c \
+	  || (echo "ERROR: M37 commit 3 - the k sums' wiring in systick.c changed"; exit 1)
+	@echo "ksum_wiring (M37 commit 3): the k sums' step after the law's pass, its inputs, its object defined once"
+.PHONY: ksum_wiring
+
 # ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged
 ride_test: ride_test.c ride_test_page.h $(REPO)/foc_page.h $(REPO)/foc_page.c $(REPO)/foc_act.h crc16_extract.inc sin_table_extract.inc $(REPO)/diag_ride.h $(REPO)/diag_ride.c $(REPO)/diag_peak.h $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c
 	$(CC) $(CFLAGS) -o $@ ride_test.c $(REPO)/diag_ride.c $(REPO)/foc_shadow.c $(REPO)/diag_analysis.c $(REPO)/phase_trip.c $(REPO)/foc_page.c -lm
@@ -598,12 +632,13 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring
 	./capret_test
 	./math_test
 	./ped_test
 	./rel_test
 	./tq_test
+	./ksum_test
 	./glue_rel_off glue_rel_off.trace
 	./glue_rel_305 glue_rel_305.trace
 	./glue_rel_test glue_rel_off.trace glue_rel_305.trace
@@ -785,7 +820,7 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ped ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf rel ped ksum ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs

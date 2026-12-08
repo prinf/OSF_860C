@@ -284,8 +284,13 @@
 //   389 (M37 commit 2, ride image): reg-rel-limit-rec = 377 plus the pedal leg's record (tq_lim.h tq_ped_t: how far q
 //   runs above the pedals' demand, the law's down / bind on the pedals, a demand after the last forward crank edge) in
 //   the trip page, form 0x33 (bytes 203 ... 232); recording only, as 377. Every other image is built without it
+//   393 (M37 commit 3, ride image): reg-rel-limit-k = 369 plus the k sums (ksum.h ksum_t: the electrical balance's sums
+//   over the whole power-on, gated) in the trip page, form 0x34 (bytes 203 ... 250); the law in mode 0 as 369. Every
+//   other image is built without them
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_KSUM_VARIANT
+#define DIAG_BUILD_ID           393
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 3)
 #define DIAG_BUILD_ID           385
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
@@ -361,6 +366,21 @@
 #define TQ_PED_REC              1
 #else
 #define TQ_PED_REC              0
+#endif
+#endif
+// M37 commit 3: the k sums (ksum.h ksum_t), reg-rel-limit-k only: reg-rel-limit-off (the law in mode 0) plus the sums
+// (diag_variant.h DIAG_KSUM_VARIANT; the same definition of TQ_KSUM in diag_store.h)
+#ifndef DIAG_KSUM_VARIANT
+#define DIAG_KSUM_VARIANT       0
+#endif
+#if DIAG_KSUM_VARIANT && !(DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 0) && !DIAG_MATH_VARIANT)
+#error "DIAG_KSUM_VARIANT is reg-rel-limit-k only (reg-rel-limit-off plus the k sums)"
+#endif
+#ifndef TQ_KSUM
+#if TQ_LIM_ON && DIAG_KSUM_VARIANT
+#define TQ_KSUM                 1
+#else
+#define TQ_KSUM                 0
 #endif
 #endif
 // M29 item 1 (room for the torque work): reg-rel keeps the FOC shadow's sample and the extension page it feeds (the

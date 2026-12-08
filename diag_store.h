@@ -133,6 +133,18 @@
 #define TQ_PED_REC              0
 #endif
 #endif
+// M37 commit 3: the k sums (ksum.h ksum_t) - reg-rel-limit-k only (DIAG_KSUM_VARIANT 1); every other image is built
+// without them. A host test may set TQ_KSUM itself (the same definition in diag.h)
+#ifndef TQ_KSUM
+#if TQ_LIM_ON && defined(DIAG_KSUM_VARIANT) && DIAG_KSUM_VARIANT
+#define TQ_KSUM                 1
+#else
+#define TQ_KSUM                 0
+#endif
+#endif
+#if TQ_KSUM && TQ_PED_REC
+#error "the k sums and the pedal leg's record do not both fit in the trip page"
+#endif
 #ifndef DIAG_REG_VARIANT
 #error "DIAG_REG_VARIANT is not defined here: diag_save_t would differ between the files that use it"
 #endif
@@ -187,6 +199,12 @@
 #define DIAG_TRIP_PED_OFFSET 203u              // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
 #define DIAG_TRIP_REC_BYTES  101u              // = 0x32's 71 + TQ_PED_RECORD_BYTES
 #define DIAG_TRIP_TQ_FORM    0x33u
+#elif TQ_KSUM
+// M37 commit 3 (reg-rel-limit-k only, form 0x34): 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at 203 ... 250,
+// in the checksum (132 ... 250); 251-255 stay 0xFF
+#define DIAG_TRIP_KSUM_OFFSET 203u             // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
+#define DIAG_TRIP_REC_BYTES  119u              // = 0x32's 71 + KSUM_RECORD_BYTES
+#define DIAG_TRIP_TQ_FORM    0x34u
 #else
 #define DIAG_TRIP_REC_BYTES  71u               // = FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1 (the form byte) + TQ_GRADE_RECORD_BYTES
 #define DIAG_TRIP_TQ_FORM    0x32u             // M31b: 0x31's plus ms_above at 201 ... 202 (the checksum to 202);

@@ -702,6 +702,57 @@ M = [
      [('            diag_copy_stable(t + DIAG_TRIP_PED_OFFSET, (const uint8_t *) &z_zz_ped, TQ_PED_RECORD_BYTES);    // M37 commit 2\n', '')]),
     ('M37c2: the page not written for a demand with the cranks still', 'diag_store.c',
      [('            rel_passes |= z_zz_ped.dem_still | z_zz_ped.dem_cad0;', '            rel_passes |= z_zz_ped.dem_cad0;')]),
+    # ---- M37 commit 3: the k sums (ksum.h ksum_step, its wiring in systick.c, its page in diag_store.c / .h)
+    ('M37c3: from 59 erps', 'ksum.h',
+     [('#define KSUM_ERPS_MIN           60u', '#define KSUM_ERPS_MIN           59u')]),
+    ('M37c3: 220 erps inside', 'ksum.h',
+     [('(erps >= KSUM_ERPS_MAX)) return;', '(erps > KSUM_ERPS_MAX)) return;')]),
+    ('M37c3: from 30 steps', 'ksum.h',
+     [('    if (batt < KSUM_BATT_MIN) return;', '    if (batt < 30u) return;')]),
+    ('M37c3: R\'s zone not gated', 'ksum.h',
+     [('#define KSUM_REL_OUT            0x03u', '#define KSUM_REL_OUT            0x02u')]),
+    ('M37c3: R\'s other flags gated too', 'ksum.h',
+     [('    if (in->rel_flags & KSUM_REL_OUT) return;', '    if (in->rel_flags) return;')]),
+    ('M37c3: the law acting not gated', 'ksum.h',
+     [('    if (in->tq_flags & KSUM_TQ_ACT) return;\n', '')]),
+    ('M37c3: a stale mean summed', 'ksum.h',
+     [('    if (!in->enabled || !in->fresh) return;', '    if (!in->enabled) return;')]),
+    ('M37c3: the drive off summed', 'ksum.h',
+     [('    if (!in->enabled || !in->fresh) return;', '    if (!in->fresh) return;')]),
+    ('M37c3: a change of 2 steps settles', 'ksum.h',
+     [('    if (d > KSUM_TGT_STEP) {', '    if (d >= KSUM_TGT_STEP) {')]),
+    ('M37c3: a fall of the target not measured', 'ksum.h',
+     [('    uint32_t d = (t > r) ? (t - r) : (r - t);', '    uint32_t d = (t > r) ? (t - r) : 0u;')]),
+    ('M37c3: settle 99 passes', 'ksum.h',
+     [('#define KSUM_SETTLE_PASSES      100u', '#define KSUM_SETTLE_PASSES      99u')]),
+    ('M37c3: settling spent only with the drive on', 'ksum.h',
+     [('    if (settling) k->wait--;\n    if (!in->enabled || !in->fresh) return;', '    if (!in->enabled || !in->fresh) return;\n    if (settling) k->wait--;')]),
+    ('M37c3: the reference follows every target', 'ksum.h',
+     [('    uint32_t settling = (k->wait != 0u);', '    k->tgt = (uint8_t) t;\n    uint32_t settling = (k->wait != 0u);')]),
+    ('M37c3: settling passes summed', 'ksum.h',
+     [('        k->settle++;\n        return;', '        k->settle++;')]),
+    ('M37c3: settling passes not counted', 'ksum.h',
+     [('        k->settle++;\n        return;', '        return;')]),
+    ('M37c3: a logical shift of Id', 'ksum.h',
+     [('int32_t cd = (int32_t) in->id >> 3,', 'int32_t cd = (int32_t) (uint16_t) in->id >> 3,')]),
+    ('M37c3: the reluctance product rounded to 0', 'ksum.h',
+     [('((cd * cq) >> 12)', '((cd * cq) / 4096)')]),
+    ('M37c3: copper on Iq alone', 'ksum.h',
+     [('(uint32_t) (cd * cd + cq * cq)', '(uint32_t) (cq * cq)')]),
+    ('M37c3: s_em on Id', 'ksum.h',
+     [('    k->s_em += (int64_t) ((int32_t) erps * cq);', '    k->s_em += (int64_t) ((int32_t) erps * cd);')]),
+    ('M37c3: the erps sum takes the battery', 'ksum.h',
+     [('    k->erps += erps;', '    k->erps += batt;')]),
+    ('M37c3: the voltage from the cut-off', 'systick.c',
+     [('        ki.volt = ui16_adc_voltage;', '        ki.volt = ui16_adc_voltage_cut_off;')]),
+    ('M37c3: the law\'s flags not passed', 'systick.c',
+     [('        ki.tq_flags = tq_lim.flags;', '        ki.tq_flags = 0u;')]),
+    ('M37c3: the sums not copied into the page', 'diag_store.c',
+     [('            diag_copy_stable(t + DIAG_TRIP_KSUM_OFFSET, (const uint8_t *) &z_zz_ksum, KSUM_RECORD_BYTES);    // M37 commit 3\n', '')]),
+    ('M37c3: the page not written for summed passes', 'diag_store.c',
+     [('            rel_passes |= z_zz_ksum.n | z_zz_ksum.settle;', '            rel_passes |= z_zz_ksum.settle;')]),
+    ('M37c3: form 0x33', 'diag_store.h',
+     [('#define DIAG_TRIP_TQ_FORM    0x34u', '#define DIAG_TRIP_TQ_FORM    0x33u')]),
     # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
     ('M35: a division mismatch not counted', 'diag_math.c',
      [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
@@ -790,6 +841,7 @@ BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off 
             ' && make -s ped_test >/dev/null 2>&1 && ./ped_test >/dev/null'                                       # M34
             ' && make -s math_test >/dev/null 2>&1 && ./math_test >/dev/null'                                     # M35
             ' && make -s store_test_ped_run ped_wiring >/dev/null 2>&1'                                            # M37 commit 2
+            ' && make -s ksum_test store_test_ksum_run ksum_wiring >/dev/null 2>&1 && ./ksum_test >/dev/null'     # M37 commit 3
             ' && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
 
 def apply(src, f, edits):
@@ -827,12 +879,16 @@ def verdict(src, name, f, edits):
         t13 = run('make -s math_test && ./math_test', d, BUILD_LIMIT_S)    # M35 part 3
         t14 = run('make -s store_test_ped_run', d, BUILD_LIMIT_S)          # M37 commit 2 (make rebuilds it from the mutated copy)
         t15 = run('make -s ped_wiring', d)                                  # M37 commit 2
+        t16 = run('make -s ksum_test && ./ksum_test', d, BUILD_LIMIT_S)    # M37 commit 3
+        t17 = run('make -s store_test_ksum_run', d, BUILD_LIMIT_S)         # M37 commit 3 (make rebuilds it from the mutated copy)
+        t18 = run('make -s ksum_wiring', d)                                 # M37 commit 3
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
                       ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('lube_rx8', t8), ('capret_test', t9),
                       ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13),
-                      ('store_test_ped', t14), ('ped_wiring', t15)) if t.returncode != 0]
+                      ('store_test_ped', t14), ('ped_wiring', t15), ('ksum_test', t16), ('store_test_ksum', t17),
+                      ('ksum_wiring', t18)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)

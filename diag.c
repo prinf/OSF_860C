@@ -89,6 +89,8 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " torque_law=MODE-2-AT-POWER-ON(path 2, LEVEL 650; latch)";
 #elif DIAG_TQ_BOOT
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)";
+#elif DIAG_KSUM_VARIANT
+    " torque_law=mode-0-at-power-on k_sums=whole-power-on(trip page form 0x34)";
 #else
     " torque_law=mode-0-at-power-on";
 #endif

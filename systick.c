@@ -661,6 +661,13 @@ typedef char tq_grade_check[((TQ_GRADE_STEP_MAX == ((((uint32_t) PWM_CYCLES_SECO
 // Its name sorts last (after z_zmath and z_tq_*): at the end of .bss, no RAM address of 377's moves
 tq_ped_t z_zz_ped __attribute__((aligned(4)));
 #endif
+#if TQ_KSUM
+#include "ksum.h"
+// M37 commit 3 (reg-rel-limit-k only): the k sums (ksum.h), saved in the trip page (form 0x34). Its name sorts last
+// (after z_zmath and z_tq_*): at the end of .bss, no RAM address of 369's moves
+ksum_t z_zz_ksum __attribute__((aligned(8)));
+typedef char ksum_const_check[((KSUM_REL_OUT == (FOC_REL_F_ZONE | FOC_REL_F_ACTIVE)) && (KSUM_TQ_ACT == TQ_LIM_F_ACT)) ? 1 : -1];
+#endif
 #define TQ_LIM_LEVEL_BOOT_650   650u    // M37: reg-rel-limit-650's power-on level, counts
 typedef char tq_lim_level_650_check[((TQ_LIM_LEVEL_BOOT_650 >= TQ_LIM_LEVEL_MIN) && (TQ_LIM_LEVEL_BOOT_650 <= TQ_LIM_LEVEL_MAX)) ? 1 : -1];
 void tq_lim_boot(void)
@@ -751,6 +758,22 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     tq_lim_step(&tq_lim, &in);
 #if TQ_PED_REC
     tq_ped_step(&z_zz_ped, &tq_lim, &in, mode, ui32_ms_counter, z_zz_ped_edge, ui16_cadence_sensor_ticks);  // M37 commit 2
+#endif
+#if TQ_KSUM
+    {   // M37 commit 3: the k sums (ksum.h), after the law's pass (its ACT flag); observe only
+        ksum_in_t ki;
+        ki.id = in.id;
+        ki.iq = in.iq;
+        ki.erps = in.erps;
+        ki.volt = ui16_adc_voltage;
+        ki.batt = ui8_adc_battery_current_filtered;
+        ki.target = ui8_controller_adc_battery_current_target;
+        ki.enabled = in.enabled;
+        ki.fresh = in.fresh;
+        ki.rel_flags = in.rel_flags;
+        ki.tq_flags = tq_lim.flags;
+        ksum_step(&z_zz_ksum, &ki);
+    }
 #endif
     uint32_t latch = tq_lim_latch(z_tq_grade.tq_latch, mode, tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);
     if (latch) {
