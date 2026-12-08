@@ -33,7 +33,7 @@ source ~/.bashrc
 ### 3. Compile the Firmware
 
 ```bash
-cd /home/myself/projects/hobby/OSF_860C
+cd OSF_860C    # your clone of this repository
 modus-shell
 make getlibs
 ```
@@ -42,6 +42,9 @@ make getlibs
 ```bash
 make build CONFIG=Release
 ```
+
+The build stops with a message if the BSP's generated configuration sources (`bsps/.../config/GeneratedSource`) are not the committed ones or would be regenerated, as on the first build of a fresh clone.
+Run the two commands the message prints, then build again; `VARIANT=` chooses the image (see the README and the top of the Makefile).
 
 **For Development/Testing:**
 ```bash
@@ -61,7 +64,7 @@ sudo apt install gcc-arm-none-eabi
 ### 2. Try Direct Compilation
 
 ```bash
-cd /home/myself/projects/hobby/OSF_860C
+cd OSF_860C    # your clone of this repository
 make help  # Check available targets
 make all   # Try direct compilation
 ```
@@ -81,15 +84,15 @@ After successful compilation, find the firmware file:
 
 **Release Build:**
 ```
-build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-YYYYMMDD_HHMM.hex
+build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-YYYYMMDD_HHMM-<variant>.hex
 ```
 
 **Debug Build:**
 ```
-build/tsdz8_for_GPIO_TEST/Debug/tsdz8-fw-YYYYMMDD_HHMM.hex
+build/tsdz8_for_GPIO_TEST/Debug/tsdz8-fw-YYYYMMDD_HHMM-<variant>.hex
 ```
 
-*Note: YYYYMMDD_HHMM is automatically generated timestamp (e.g., 20250821_0009)*
+*Note: YYYYMMDD_HHMM is automatically generated timestamp (e.g., 20250821_0009), `<variant>` the VARIANT built (e.g. `ride`)*
 
 ## Troubleshooting
 
@@ -135,7 +138,7 @@ After successful compilation:
 
 - This firmware is specifically for TSDZ8 motors with XMC1302 microprocessor
 - Requires compatible 860C/SW102 display firmware
-- Release builds are production-ready for motor controller flashing
+- Release is the configuration to flash; this fork's images are experimental (see the README)
 - Debug builds include extra debugging features for development
 
 For hardware setup and flashing instructions, refer to the main [README.md](README.md).
