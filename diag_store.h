@@ -124,6 +124,27 @@
 #endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), in reg-rel only (the same definition in diag.h)
+// M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t) - reg-rel-limit-rec only (DIAG_TQ_BOOT 1); every other image
+// is built without it. A host test may set TQ_PED_REC itself (the same definition in diag.h)
+#ifndef TQ_PED_REC
+#if TQ_LIM_ON && defined(DIAG_TQ_BOOT) && (DIAG_TQ_BOOT == 1)
+#define TQ_PED_REC              1
+#else
+#define TQ_PED_REC              0
+#endif
+#endif
+// M37 commit 3: the k sums (ksum.h ksum_t) - reg-rel-limit-k only (DIAG_KSUM_VARIANT 1); every other image is built
+// without them. A host test may set TQ_KSUM itself (the same definition in diag.h)
+#ifndef TQ_KSUM
+#if TQ_LIM_ON && defined(DIAG_KSUM_VARIANT) && DIAG_KSUM_VARIANT
+#define TQ_KSUM                 1
+#else
+#define TQ_KSUM                 0
+#endif
+#endif
+#if TQ_KSUM && TQ_PED_REC
+#error "the k sums and the pedal leg's record do not both fit in the trip page"
+#endif
 #ifndef DIAG_REG_VARIANT
 #error "DIAG_REG_VARIANT is not defined here: diag_save_t would differ between the files that use it"
 #endif
@@ -172,8 +193,25 @@
 // (checksum to 202); 203-255 stay 0xFF
 #define DIAG_TRIP_TQ_OFFSET  140u              // = DIAG_TRIP_REC_OFFSET + FOC_REL_RECORD_BYTES
 #define DIAG_TRIP_GRADE_OFFSET 191u            // = DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1
+#if TQ_PED_REC
+// M37 commit 2 (reg-rel-limit-rec only, form 0x33): 0x32's plus the pedal leg's record (tq_ped_t bytes 0 ... 29) at
+// 203 ... 232, in the checksum (132 ... 232); 233-255 stay 0xFF. M37 review M2 (build 405, form 0x36): bytes 0 ... 31 at
+// 203 ... 234 (free_still at 233), in the checksum (132 ... 234); 235-255 stay 0xFF
+#define DIAG_TRIP_PED_OFFSET 203u              // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
+#define DIAG_TRIP_REC_BYTES  103u              // = 0x32's 71 + TQ_PED_RECORD_BYTES (M37 review M2: 101 in 0x33)
+#define DIAG_TRIP_TQ_FORM    0x36u             // M37 review M2 (build 405): 0x33 plus free_still at +233 ... +234
+#elif TQ_KSUM
+// M37 commit 3 (reg-rel-limit-k only): 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at 203 ... 250. M37
+// commit 4 (form 0x35; 0x34 was build 393's, never flashed): plus the freeze byte at 251 (1 = a display Save ended
+// this part, 0 = not), all in the checksum (132 ... 251); 252-255 stay 0xFF
+#define DIAG_TRIP_KSUM_OFFSET 203u             // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
+#define DIAG_TRIP_KFROZEN_OFFSET 251u          // = DIAG_TRIP_KSUM_OFFSET + KSUM_RECORD_BYTES
+#define DIAG_TRIP_REC_BYTES  120u              // = 0x32's 71 + KSUM_RECORD_BYTES + 1 (the freeze byte)
+#define DIAG_TRIP_TQ_FORM    0x35u
+#else
 #define DIAG_TRIP_REC_BYTES  71u               // = FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1 (the form byte) + TQ_GRADE_RECORD_BYTES
 #define DIAG_TRIP_TQ_FORM    0x32u             // M31b: 0x31's plus ms_above at 201 ... 202 (the checksum to 202);
+#endif
                                                // 0x31 (M31): 0x30's layout, the graded ramp-down (191 ...) ACTS at its gain;
                                                // 0x30 (M30): M29's plus the torque law's latch at 200; 0x29 / 0x30: recorded only
 #else

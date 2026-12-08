@@ -87,6 +87,7 @@ ref305/
 glue_rel_boot2
 glue_rel_boot1
 glue_rel_boot0
+glue_rel_boot3
 capret_*.inc
 capret_ref.o
 capret_new.o
@@ -103,3 +104,9 @@ rel_m33_b/
 math_test
 math_sin.c
 bsp_guard_t/
+ped/
+store_test_ped
+ksum/
+store_test_ksum
+ksum_test
+variant_chain.log

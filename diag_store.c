@@ -22,13 +22,29 @@
 #if TQ_LIM_ON
 #define TQ_LIM_DECL_ONLY
 #include "tq_lim.h"       // M26: tq_lim (systick.c; the host test has its own)
+#if TQ_KSUM
+#include "ksum.h"         // M37 commit 3: z_zz_ksum (systick.c; the host test has its own)
+#endif
 extern tq_lim_t tq_lim;
 extern tq_grade_t z_tq_grade;                 // M29 item 6 (systick.c)
 #define DIAG_TQ_BYTES ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
 typedef char diag_tq_check[((DIAG_TRIP_TQ_OFFSET == DIAG_TRIP_REC_OFFSET + FOC_REL_RECORD_BYTES)
     && (DIAG_TRIP_GRADE_OFFSET == DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1u)
+#if TQ_PED_REC
+    && (DIAG_TRIP_PED_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + TQ_PED_RECORD_BYTES)
+    && (DIAG_TRIP_PED_OFFSET + TQ_PED_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+extern tq_ped_t z_zz_ped;                     // M37 commit 2 (systick.c)
+#elif TQ_KSUM
+    && (DIAG_TRIP_KSUM_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
+    && (DIAG_TRIP_KFROZEN_OFFSET == DIAG_TRIP_KSUM_OFFSET + KSUM_RECORD_BYTES)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES + 1u)
+    && (DIAG_TRIP_KFROZEN_OFFSET < DIAG_PAGE_BYTES)) ? 1 : -1];
+extern ksum_t z_zz_ksum;                      // M37 commit 3 (systick.c)
+#else
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES)
     && (DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+#endif
 #endif
 
 uint16_t diag_crc(uint16_t crc, const uint8_t *p, uint16_t n)
@@ -236,6 +252,30 @@ static uint8_t diag_page_pick(const uint32_t *addr, uint32_t n, uint32_t magic, 
     }
     return (uint8_t) best;
 }
+#if TQ_KSUM
+// M37 commit 4 (reg-rel-limit-k only; ksum.h FREEZE): the trip page's place. This power-on's own page; else the oldest
+// page that is not frozen (a page that does not check - erased, another form, power lost - counts as session 0, not
+// frozen); else (both frozen) the oldest frozen page for a display Save, and none for an automatic save. Returns the
+// place, or DIAG_KPICK_NONE
+#define DIAG_KPICK_NONE 0xFFu
+static uint8_t diag_kpick(const uint32_t *addr, uint32_t session, uint8_t manual)
+{
+    uint32_t best = DIAG_KPICK_NONE, best_s = 0xFFFFFFFFu, fbest = 0, fbest_s = 0xFFFFFFFFu;
+    for (uint32_t p = 0; p < DIAG_TRIP_PLACES; p++) {
+        const uint8_t *fp = DIAG_FLASH_PTR(addr[p]);
+        uint32_t ok = (rd32(addr[p]) == DIAG_TRIP_MAGIC) && (diag_trip_crc(fp, fp + DIAG_TRIP_REC_OFFSET) == rd16(addr[p] + DIAG_TRIP_CRC_OFFSET));
+        uint32_t s = ok ? rd32(addr[p] + 4u) : 0u;
+        if (s > session) s = 0;
+        if (s == session) return (uint8_t) p;
+        uint32_t frozen = (s != 0u) && (fp[DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES] == DIAG_TRIP_TQ_FORM) && (fp[DIAG_TRIP_KFROZEN_OFFSET] == 1u);
+        if (frozen) {
+            if (s < fbest_s) { fbest_s = s; fbest = p; }
+        } else if (s < best_s) { best_s = s; best = p; }
+    }
+    if (best != DIAG_KPICK_NONE) return (uint8_t) best;
+    return manual ? (uint8_t) fbest : (uint8_t) DIAG_KPICK_NONE;
+}
+#endif
 #endif
 
 uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride_t *ride, diag_header_t *hdr, const uint8_t *buf)
@@ -346,6 +386,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             // the trip page follows in two more steps (M19g; M25: seal, page) - only with trips in the log, and only when this power-on's
             // page does not already hold this count (hub, 2026-12-05): a power-on without trips keeps the earlier pages
             if (!sv->trip) return diag_save_next(sv);
+#if TQ_KSUM
+            // M37 delta review D1: this power-on's part is in flash, frozen and verified - no more trip page operation
+            // in this power-on (no erase, no program of the only copy)
+            if (z_zz_ksum.kept) return diag_save_next(sv);
+#endif
             uint8_t count = ((const uint8_t *) sv->trip)[DIAG_TRIP_COUNT_OFFSET];
 #if FOC_REL_ON
             // reg-rel (M22): also written when the release regime acted (its passes are not 0) - then at every save
@@ -357,6 +402,14 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             rel_passes |= tq_lim.in_force;
             rel_passes |= z_tq_grade.ms_over;           // M29 item 6: and when the graded ramp-down's record counted
             rel_passes |= z_tq_grade.tq_latch;          // M30 (review m30a m10): and when the torque law latched off
+#if TQ_PED_REC
+            rel_passes |= z_zz_ped.dem_still | z_zz_ped.dem_cad0;  // M37 commit 2: and when a demand outlived the cranks
+#endif
+#if TQ_KSUM
+            rel_passes |= z_zz_ksum.n | z_zz_ksum.settle;  // M37 commit 3: and when a pass was summed (or settling)
+            rel_passes |= z_zz_ksum.frozen;     // M37 delta review D2: and after a display Save, so that a Save always
+                                                // writes its part (a Save with nothing summed would else say "failed")
+#endif
 #endif
             if ((rel_passes == 0u) && ((count == 0u) || (count == sv->trip_done))) return diag_save_next(sv);
 #else
@@ -367,7 +420,14 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             // The drive is off at a save, so no trip is added meanwhile; if one were, the count tells and the seal is done
             // again (below)
             static const uint32_t trip_addr[DIAG_TRIP_PLACES] = { DIAG_TRIP_ADDR(0u), DIAG_TRIP_ADDR(1u) };
+#if TQ_KSUM
+            // M37 commit 4: never over a frozen part but by a display Save; both frozen and automatic: no trip page
+            uint8_t kp = diag_kpick(trip_addr, ride->session, sv->manual);
+            if (kp == DIAG_KPICK_NONE) return diag_save_next(sv);
+            sv->trip_place = kp;
+#else
             sv->trip_place = diag_page_pick(trip_addr, DIAG_TRIP_PLACES, DIAG_TRIP_MAGIC, ride->session, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u);
+#endif
             uint8_t *t = (uint8_t *) sv->trip;
             sv->trip[0] = DIAG_TRIP_MAGIC;
             sv->trip[1] = ride->session;
@@ -383,6 +443,13 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             diag_copy_stable(t + DIAG_TRIP_TQ_OFFSET, DIAG_TQ_BYTES, TQ_LIM_RECORD_BYTES);    // M26: the torque law's record
             t[DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES] = DIAG_TRIP_TQ_FORM;      // M28: its form, in the checksum
             diag_copy_stable(t + DIAG_TRIP_GRADE_OFFSET, (const uint8_t *) &z_tq_grade, TQ_GRADE_RECORD_BYTES);    // M29 item 6
+#if TQ_PED_REC
+            diag_copy_stable(t + DIAG_TRIP_PED_OFFSET, (const uint8_t *) &z_zz_ped, TQ_PED_RECORD_BYTES);    // M37 commit 2
+#endif
+#if TQ_KSUM
+            diag_copy_stable(t + DIAG_TRIP_KSUM_OFFSET, (const uint8_t *) &z_zz_ksum, KSUM_RECORD_BYTES);    // M37 commit 3
+            t[DIAG_TRIP_KFROZEN_OFFSET] = z_zz_ksum.frozen ? 1u : 0u;        // M37 commit 4: the freeze, in the checksum
+#endif
 #endif
             uint16_t crc = diag_trip_crc(t, t + DIAG_TRIP_REC_OFFSET);
 #else
@@ -407,6 +474,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
                         && (((const uint8_t *) sv->trip)[DIAG_TRIP_COUNT_OFFSET] == sv->trip_sealed)) {
                     sv->trip_done = sv->trip_sealed;
                     if (sv->trip_saves < 255u) sv->trip_saves++;
+#if TQ_KSUM
+                    // M37 delta review D1: written and verified (ProgramVerifyPage) with the freeze byte (1; else 0: not
+                    // kept): kept. Never back to 0 - once kept, this step is not reached again in the power-on
+                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];
+#endif
                 }
                 sv->last_ms = now_ms;
             }

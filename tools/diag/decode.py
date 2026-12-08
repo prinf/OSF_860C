@@ -396,6 +396,21 @@ def decode_trip(tb, title, ram=False, build=None):
     # the checksum over +132 ... +202
     tq6 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and len(tb) >= 203
            and magic == TRIP_MAGIC and tb[190] == 0x32 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:203])) == crc)
+    # M37 commit 2 (build 389, reg-rel-limit-rec only): form 0x33 - 0x32's plus the pedal leg's record (tq_lim.h tq_ped_t)
+    # at +203 ... +232; the checksum over +132 ... +232
+    tq7 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and len(tb) >= 233
+           and magic == TRIP_MAGIC and tb[190] == 0x33 and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:233])) == crc)
+    # M37 commit 4 (build 397, reg-rel-limit-k only): form 0x35 - 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at
+    # +203 ... +250 and the freeze byte at +251; the checksum over +132 ... +251. (Form 0x34, build 393, was never flashed.)
+    tq8 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and not tq7
+           and len(tb) >= 252 and magic == TRIP_MAGIC and tb[190] == 0x35
+           and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:252])) == crc)
+    # M37 review M2 (build 405, reg-rel-limit-rec): form 0x36 - 0x33's plus free_still at +233 ... +234 (the pedal record
+    # 32 bytes, +203 ... +234); the checksum over +132 ... +234
+    tq9 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and not tq7
+           and not tq8 and len(tb) >= 235 and magic == TRIP_MAGIC and tb[190] == 0x36
+           and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:235])) == crc)
+    tq6 = tq6 or tq7 or tq8 or tq9
     tq5 = tq5 or tq6
     tq4 = tq4 or tq5
     tq3 = tq3 or tq4
@@ -443,21 +458,90 @@ def decode_trip(tb, title, ram=False, build=None):
         # the form: by the page's form byte when it checks; a RAM read (no checksum) by --build or the record's build
         b = build if build is not None else BUILD
         m28 = True if tq3 else (False if not ram else (None if (b is None or not tq2) else (b >= TQ_M28_BUILD)))
-        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32):
+        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32, 0x33, 0x35, 0x36):
             m28 = True
-        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32))
-        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32))
-        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] == 0x32)
+        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32, 0x33, 0x35, 0x36))
+        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32, 0x33, 0x35, 0x36))
+        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] in (0x32, 0x33, 0x35, 0x36))
+        m37 = tq7 or (ram and len(tb) >= 233 and tb[190] == 0x33)
+        m37p = tq9 or (ram and len(tb) >= 235 and tb[190] == 0x36)
+        m37k = tq8 or (ram and len(tb) >= 252 and tb[190] == 0x35)
         decode_tq(tb, 140, tq2, m28, m29)
-        if len(tb) >= 191 and tb[190] in (0x31, 0x32):
+        if len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x35, 0x36):
             print("       (build 297 on, M31: OUT OF COMMAND the demand follows the present current - q as a share of the level,"
                   " 256 = the level - so that the lever takes over from where the current is; tq_thr_dem at the save is that"
                   " share when the lever did not command then; until build 285 it read 0 out of command)")
         if m29:
-            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32), m31b)
+            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x35, 0x36), m31b)
         if m30:
             decode_tq_latch(tb[200])
+        if m37 or m37p:
+            decode_ped(tb, 203, m37p)
+        if m37k:
+            decode_ksum(tb, 203)
     return valid or ram
+
+
+def decode_ped(b, off, chances=False):
+    """M37 commit 2 (build 389, reg-rel-limit-rec, form 0x33): the pedal leg's record (tq_lim.h tq_ped_t bytes 0 ... 29), page
+    +203 ... +232: what the gate before the first acting pedal ride needs (hub research/road-experiments-second-look-
+    2026-12-08.md, the gate, item 2). M37 review M2 (build 405, form 0x36, chances True): bytes 30 ... 31 = free_still,
+    the passes with no brake, a riding mode and the cranks still over 250 ms - 0: the after-the-cranks items NOT MEASURED."""
+    (passes, ped_in, ped_down, ped_bind, dq_over, dq_lo, dq_hi, still, cad0, hold) = struct.unpack_from("<IIIIIhhHHH", b, off)
+    print("  ped_passes = %d\n  ped_in = %d\n  ped_down = %d\n  ped_bind = %d\n  ped_dq_over = %d\n  ped_dq_max_lo = %d\n"
+          "  ped_dq_max_hi = %d\n  ped_dem_still = %d\n  ped_dem_cad0 = %d\n  ped_hold_max = %d"
+          % (passes, ped_in, ped_down, ped_bind, dq_over, dq_lo, dq_hi, still, cad0, hold))
+    free_still = struct.unpack_from("<H", b, off + 30)[0] if chances else None
+    if chances:
+        print("  ped_free_still = %d" % free_still)
+    print("    -> PEDAL LEG (build %s): %d passes in modes 1 / 3 (%.1f s: the record covers the power-on up to this save);"
+          " %d pedal passes in force (%.1f s)" % ("405" if chances else "389", passes, passes * PASS_S, ped_in, ped_in * PASS_S))
+    if ped_in:
+        print("       the law would ramp down in %d of them (%.2f %%) and set the step in %d (%.1f %%)"
+              % (ped_down, 100.0 * ped_down / ped_in, ped_bind, 100.0 * ped_bind / ped_in))
+    print("       q above the pedals' demand, outside the first second of a start: at most %d counts under 50 erps, %d from 50 erps"
+          " (0 = never above); %d passes more than 100 above" % (dq_lo, dq_hi, dq_over))
+    print("       a demand with no forward crank edge for over 250 ms: %d passes%s; with the cadence reading 0: %d passes%s;"
+          " the longest a demand stood after the last crank edge: %d ms%s"
+          % (still, " or more" if still == 65535 else "", cad0, " or more" if cad0 == 65535 else "", hold, " or more" if hold == 65535 else ""))
+    # M37 review M2: the three after-the-cranks items are measured only in passes with the brake released; 405 counts the
+    # chances (free_still), 389 cannot tell a clean result from no chance
+    if chances:
+        print("       chances for the after-the-cranks measure (no brake, a riding mode, the cranks still over 250 ms): %d passes"
+              " (%.1f s)%s%s" % (free_still, free_still * PASS_S, " or more" if free_still == 65535 else "",
+                                  " - NOT MEASURED: every still-crank moment had the brake held" if free_still == 0 else ""))
+    after = "yes" if chances and free_still else ("NOT MEASURED" if chances else "yes - or not measured (389 cannot tell: brake held)")
+    gate = [("down under 3 % of the pedal passes", ped_in > 0 and ped_down * 100 < 3 * ped_in, "yes"),
+            ("q at most 100 above the demand outside starts", dq_lo <= 100 and dq_hi <= 100, "yes"),
+            ("no demand with the cranks still (over 250 ms)", still == 0, after),
+            ("no demand with the cadence reading 0", cad0 == 0, after),
+            ("a demand never stood over 250 ms after the last crank edge", hold <= 250, after)]
+    print("       the gate's item 2 from this record (trips_bind: the law's record above; whether it was STEADY pedalling: the rider's"
+          " page): " + "; ".join("%s %s" % (t, word if ok else "NO") for t, ok, word in gate))
+
+
+def decode_ksum(b, off):
+    """M37 commits 3 / 4 (build 397, reg-rel-limit-k, form 0x35): the k sums (ksum.h ksum_t bytes 0 ... 47), page +203 ...
+    +250, and the freeze byte at +251: the electrical balance summed over the power-on up to this save (up to its display
+    Save when frozen), gated (drive on, fresh mean, 60 <= erps < 220, battery >= 31 steps, R out, the law not acting,
+    0.5 s after a target change). kfit.py takes two frozen ones."""
+    (s_in, s_em, s_cu, s_rel, n, sb, se, settle) = struct.unpack_from("<QqQqIIII", b, off)
+    frozen = b[off + 48]
+    print("  k_s_in = %d\n  k_s_em = %d\n  k_s_cu = %d\n  k_s_rel = %d\n  k_n = %d\n  k_batt_sum = %d\n  k_erps_sum = %d\n  k_settle = %d"
+          "\n  k_frozen = %d" % (s_in, s_em, s_cu, s_rel, n, sb, se, settle, frozen))
+    print("    -> k SUMS (builds 397 / 401): %s" % ("FROZEN by a display Save: a marked part, kept until a later display Save replaces it"
+                                           if frozen == 1 else
+                                           "NOT frozen (automatic saves only): not a marked part - its Save is missing, or it is"
+                                           " a ride to or from the hill; a later power-on may have replaced a part"))
+    print("       %d passes summed (%.1f s), %d more gated out while settling after a target change (%.1f s)"
+          % (n, n * PASS_S, settle, settle * PASS_S))
+    if n:
+        print("       means over them: battery reading %.1f steps (%.2f A real), %.1f erps, Iq %.1f counts (s_em / erps sum),"
+              " |c|^2 %.0f counts^2; s_rel / s_em %s"
+              % (sb / n, sb / n * 0.16 * 25 / 27, se / n, s_em / se if se else 0.0, s_cu / n,
+                 "%.2f %% (the check: under 1 %%)" % (100.0 * s_rel / s_em) if s_em else "- (s_em 0)"))
+    else:
+        print("       nothing summed: no steady pass with the drive on between 60 and 220 erps at 31 steps or more")
 
 
 TQ_OVER = (500, 700, 900)
@@ -1107,7 +1191,7 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def region_base(region):

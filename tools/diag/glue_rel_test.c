@@ -353,8 +353,9 @@ static void tq_pass(uint32_t fresh, uint32_t erps_f)
     i32_pll_velocity_filt_q8_8X1024 = (int32_t) (erps_f * LEAD_TRIM_VEL_PER_ERPS);
     tq_lim_pass();
 }
-#define BOOT_MODE ((DIAG_TQ_BOOT == 2) ? TQ_LIM_MODE_ACT : ((DIAG_TQ_BOOT == 1) ? TQ_LIM_MODE_DRY : TQ_LIM_MODE_OFF))
-#define BOOT_PATH ((DIAG_TQ_BOOT == 2) ? TQ_LIM_PATH_FF : TQ_LIM_PATH_RAMP)
+#define BOOT_MODE ((DIAG_TQ_BOOT >= 2) ? TQ_LIM_MODE_ACT : ((DIAG_TQ_BOOT == 1) ? TQ_LIM_MODE_DRY : TQ_LIM_MODE_OFF))
+#define BOOT_PATH ((DIAG_TQ_BOOT >= 2) ? TQ_LIM_PATH_FF : TQ_LIM_PATH_RAMP)
+#define BOOT_LEVEL ((DIAG_TQ_BOOT == 3) ? 650u : 900u)      // M37: reg-rel-limit-650
 static void l_tq_wiring(void)
 {
     memset(&tq_lim, 0, sizeof(tq_lim));                         // M27: the start values at power-on (.bss, then diag_boot)
@@ -363,7 +364,7 @@ static void l_tq_wiring(void)
     tq_lim_boot();
     // M30 (T3): the power-on state is the compile-time choice DIAG_TQ_BOOT (0: reg-rel-limit-off; 2: reg-rel-limit-on, path 2;
     // M36: 1: reg-rel-limit-rec, mode 1 with limit-off's path)
-    CHECK(tq_lim.mode == BOOT_MODE && tq_lim.level == 900u && tq_lim.gain == 21u
+    CHECK(tq_lim.mode == BOOT_MODE && tq_lim.level == BOOT_LEVEL && tq_lim.gain == 21u
           && tq_lim.path == BOOT_PATH && z_tq_grade.tq_latch == 0u && z_tq_grade.gain == 0u
           && tq_lim.ff_k == 220u && tq_lim.ff_max == 16u && tq_lim.step == TQ_LIM_NO_LIMIT && tq_lim.since_bind == 255u
           && tq_lim.thr_half == 128u && tq_lim.thr_rise == 4u && tq_lim.start2 == 30u && tq_lim_stall == 8u && z_tq_start3 == 0u,

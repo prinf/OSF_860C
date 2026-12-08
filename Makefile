@@ -61,7 +61,12 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #                                              mode 2 (path 2, level 900) in limit-on; both may be ridden. M31: the names
 #                                              were reg-rel-stand / reg-rel-ride, read as "not for the road". Until M29: VARIANT=reg-rel)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-rec   (M36: as reg-rel-limit-off, with the torque law in mode 1 -
-#                                              recording only, never acting - after a power-on reset)
+#                                              recording only, never acting - after a power-on reset; M37 commit 2:
+#                                              plus the pedal leg's record in the trip page, build 389; M37 review M2: its count of chances, build 405)
+#   make build CONFIG=Release VARIANT=reg-rel-limit-650   (M37: as reg-rel-limit-on, with the law's level 650 counts at
+#                                              power-on instead of 900 - the ceiling binds in ordinary pulls)
+#   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
+#                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
 #                                              request - STAND ONLY, never a ridden image)
 #                                              -> reg   (M18: as trim at power-on - corrected lead trim, mode 2 -
@@ -74,6 +79,7 @@ DIAG_VARIANT_REG_EDGE := 0
 DIAG_VARIANT_REG_REL := 0
 DIAG_VARIANT_TQ_BOOT := 0
 DIAG_VARIANT_MATH := 0
+DIAG_VARIANT_KSUM := 0
 ifeq ($(VARIANT),ride)
 DIAG_VARIANT_SWITCH := 0
 else ifeq ($(VARIANT),stand)
@@ -95,6 +101,12 @@ DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
+else ifeq ($(VARIANT),reg-rel-limit-k)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_KSUM := 1
 else ifeq ($(VARIANT),reg-rel-math)
 DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
@@ -113,8 +125,14 @@ DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
 DIAG_VARIANT_TQ_BOOT := 2
+else ifeq ($(VARIANT),reg-rel-limit-650)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_TQ_BOOT := 3
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id
@@ -135,10 +153,11 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_REG_EDGE $(DIAG_VARIANT_REG_EDGE)' \
     '\043define DIAG_REG_REL $(DIAG_VARIANT_REG_REL)' \
     '\043ifdef DIAG_TQ_BOOT' \
-    '\043error "the torque law power-on state comes with VARIANT=reg-rel-limit-off, -rec or -on, not with DEFINES"' \
+    '\043error "the torque law power-on state comes with VARIANT=reg-rel-limit-off, -rec, -on or -650, not with DEFINES"' \
     '\043endif' \
     '\043define DIAG_TQ_BOOT $(DIAG_VARIANT_TQ_BOOT)' \
     '\043define DIAG_MATH_VARIANT $(DIAG_VARIANT_MATH)' \
+    '\043define DIAG_KSUM_VARIANT $(DIAG_VARIANT_KSUM)' \
     '\043define DIAG_VARIANT_NAME "$(VARIANT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \
@@ -239,7 +258,11 @@ LINKER_SCRIPT=
 PREBUILD=
 
 # Custom post-build commands to run.
-POSTBUILD=
+# M37 delta review E2: every build prints its flash bounds and FAILS past a real one (tools/diag/flash_bounds.py): the
+# linker's 0x1000BC00 (the saved pages above) and the identity inside pitstop.sh's read 0x10008600 ... 0x1000AA00.
+# 0x1000B000 is printed, not enforced (only a 4 KB-sector flasher would make it matter; not seen). Reads the ELF only:
+# the image's bytes do not change
+POSTBUILD=python3 tools/diag/flash_bounds.py build/$(TARGET)/$(CONFIG)/$(APPNAME).elf $(VARIANT)
 
 
 ################################################################################

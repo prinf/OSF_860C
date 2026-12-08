@@ -280,12 +280,33 @@
 //   recording only, never acting - at a power-on reset; otherwise 369)
 //   381 (M35 review fixes, stand only): reg-rel-math = 369 plus the self-check (no step while a Save runs and no Save
 //   page in the pass of a step: review M1; a stray step byte refused: r3; the dormant test inlined at the caller: r5)
+//   385 (M37, ride image): reg-rel-limit-650 = 373 with the law's level 650 counts at power-on (not 900); nothing else
+//   389 (M37 commit 2, ride image): reg-rel-limit-rec = 377 plus the pedal leg's record (tq_lim.h tq_ped_t: how far q
+//   runs above the pedals' demand, the law's down / bind on the pedals, a demand after the last forward crank edge) in
+//   the trip page, form 0x33 (bytes 203 ... 232); recording only, as 377. Every other image is built without it
+//   393 (M37 commit 3, ride image): reg-rel-limit-k = 369 plus the k sums (ksum.h ksum_t: the electrical balance's sums
+//   over the whole power-on, gated) in the trip page, form 0x34 (bytes 203 ... 250); the law in mode 0 as 369. Every
+//   other image is built without them. Never flashed: retired by 397
+//   397 (M37 commit 4, ride image): reg-rel-limit-k = 393 plus the freeze (ksum.h FREEZE): an accepted display Save
+//   ends the part (no more summing in that power-on) and marks the page frozen (byte 251, form 0x35); automatic saves
+//   never freeze and never write over a frozen page; with both pages frozen a display Save replaces the older one.
+//   Never flashed: retired by 401
+//   401 (M37 delta review D1 / D2, ride image): reg-rel-limit-k = 397 plus KEPT (ksum.h): once this power-on's page is
+//   written frozen and verified, no more trip page operation in that power-on; a display Save writes its page always
+//   and says "Saved" only when it is kept (else state 7, "Save failed"). Trip page form 0x35 unchanged
+//   405 (M37 review M2, ride image): reg-rel-limit-rec = 389 plus free_still (tq_lim.h tq_ped_t): the passes with no
+//   brake, a riding mode and the cranks still over 250 ms, demand or not - 0 says the after-the-cranks items were not
+//   measured. Trip page form 0x36 (bytes 203 ... 234). 405 supersedes 389; decode.py still reads 389's form 0x33
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_KSUM_VARIANT
+#define DIAG_BUILD_ID           401
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 3)
+#define DIAG_BUILD_ID           385
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           373
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 1)
-#define DIAG_BUILD_ID           377
+#define DIAG_BUILD_ID           405
 #elif DIAG_REG_VARIANT && DIAG_REG_REL
 #define DIAG_BUILD_ID           369
 #elif DIAG_REG_VARIANT && DIAG_REG_EDGE
@@ -336,18 +357,42 @@
 #endif
 // M30 (T3): the torque law's state at power-on, one compile-time choice (diag_variant.h: VARIANT=reg-rel-limit-off 0,
 // reg-rel-limit-on 2, M36: reg-rel-limit-rec 1; a host test may set it): 0 = mode 0 as before; 2 = mode 2 with path 2
-// and level 900 (PLACEHOLDERS until the stand rules); 1 = mode 1, recording only (path 1, as limit-off). systick.c
+// and level 900 (PLACEHOLDERS until the stand rules); 1 = mode 1, recording only (path 1, as limit-off); M37: 3 = as 2
+// with the level 650 at power-on (reg-rel-limit-650). systick.c
 // tq_lim_boot
 #ifndef DIAG_TQ_BOOT
 #define DIAG_TQ_BOOT            0
 #endif
-#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 1) && (DIAG_TQ_BOOT != 2)
-#error "DIAG_TQ_BOOT is 0 (the law off at power-on), 1 (recording, reg-rel-limit-rec) or 2 (acting, reg-rel-limit-on)"
+#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 1) && (DIAG_TQ_BOOT != 2) && (DIAG_TQ_BOOT != 3)
+#error "DIAG_TQ_BOOT is 0 (the law off at power-on), 1 (recording, reg-rel-limit-rec), 2 (acting, reg-rel-limit-on) or 3 (acting at level 650, reg-rel-limit-650)"
 #endif
 #if (DIAG_TQ_BOOT != 0) && !(DIAG_REG_VARIANT && DIAG_REG_REL)
-#error "DIAG_TQ_BOOT 1 / 2 are for reg-rel-limit-rec / reg-rel-limit-on only"
+#error "DIAG_TQ_BOOT 1 / 2 / 3 are for reg-rel-limit-rec / reg-rel-limit-on / reg-rel-limit-650 only"
 #endif
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
+// M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t), reg-rel-limit-rec only (the same definition in diag_store.h)
+#ifndef TQ_PED_REC
+#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)
+#define TQ_PED_REC              1
+#else
+#define TQ_PED_REC              0
+#endif
+#endif
+// M37 commit 3: the k sums (ksum.h ksum_t), reg-rel-limit-k only: reg-rel-limit-off (the law in mode 0) plus the sums
+// (diag_variant.h DIAG_KSUM_VARIANT; the same definition of TQ_KSUM in diag_store.h)
+#ifndef DIAG_KSUM_VARIANT
+#define DIAG_KSUM_VARIANT       0
+#endif
+#if DIAG_KSUM_VARIANT && !(DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 0) && !DIAG_MATH_VARIANT)
+#error "DIAG_KSUM_VARIANT is reg-rel-limit-k only (reg-rel-limit-off plus the k sums)"
+#endif
+#ifndef TQ_KSUM
+#if TQ_LIM_ON && DIAG_KSUM_VARIANT
+#define TQ_KSUM                 1
+#else
+#define TQ_KSUM                 0
+#endif
+#endif
 // M29 item 1 (room for the torque work): reg-rel keeps the FOC shadow's sample and the extension page it feeds (the
 // high-speed cells), but not the shadow's published window (foc_shadow.mean / if_min / if_max / last_in / last_out
 // stay 0) nor the ride record's shadow cells (diag_ride.shadow, shadow_full stay 0; shadow_format = FOC_SH_FORMAT_NONE).

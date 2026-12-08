@@ -43,6 +43,11 @@ volatile uint32_t ui32_wheel_speed_sensor_ticks_total = 0;
 volatile uint32_t ui32_pwm_ticks = 0;          // compteur soft 19kHz
 volatile uint32_t ui32_cadence_last_ticks[6] = {0};   // timestamps pédalage (codes 0..5)
 volatile uint32_t ui32_wheel_last_pwm_ticks = 0; // dernier front roue (ui32_pwm_ticks)
+#if TQ_PED_REC
+// M37 commit 2 (reg-rel-limit-rec only): the ms of the last FORWARD crank edge, for the pedal leg's record (tq_lim.h
+// tq_ped_t). Its name sorts after every other object: at the end of .bss, no RAM address of 377's moves
+uint32_t z_zz_ped_edge;
+#endif
 
 uint8_t lead_angle_multiplicator = 64;
 
@@ -220,6 +225,9 @@ void SysTick_Handler(void) {
                 }
             }
             ui32_last_cadence_ms = ui32_ms_counter;
+#if TQ_PED_REC
+            z_zz_ped_edge = ui32_ms_counter;       // M37 commit 2: a forward edge (the same moment the stop timeout restarts)
+#endif
         }
     }
 
@@ -648,18 +656,38 @@ diag_math_t z_zmath __attribute__((aligned(4)));    // M35 part 3 (diag_math.c):
 tq_grade_t z_tq_grade __attribute__((aligned(4)));
 typedef char tq_grade_check[((TQ_GRADE_STEP_MAX == ((((uint32_t) PWM_CYCLES_SECOND) / 1000u) << 8) / PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN)
     && (sizeof(tq_grade_t) == 12u)) ? 1 : -1];
+#if TQ_PED_REC
+// M37 commit 2 (reg-rel-limit-rec only): the pedal leg's record (tq_lim.h tq_ped_t), saved in the trip page (form 0x33; M37 review M2: form 0x36, build 405).
+// Its name sorts last (after z_zmath and z_tq_*): at the end of .bss, no RAM address of 377's moves
+tq_ped_t z_zz_ped __attribute__((aligned(4)));
+#endif
+#if TQ_KSUM
+#include "ksum.h"
+// M37 commit 3 (reg-rel-limit-k only): the k sums (ksum.h), saved in the trip page (form 0x35; M37 commit 4: frozen by a display Save, diag.c). Its name sorts last
+// (after z_zmath and z_tq_*): at the end of .bss, no RAM address of 369's moves
+ksum_t z_zz_ksum __attribute__((aligned(8)));
+typedef char ksum_const_check[((KSUM_REL_OUT == (FOC_REL_F_ZONE | FOC_REL_F_ACTIVE)) && (KSUM_TQ_ACT == TQ_LIM_F_ACT)) ? 1 : -1];
+#endif
+#define TQ_LIM_LEVEL_BOOT_650   650u    // M37: reg-rel-limit-650's power-on level, counts
+typedef char tq_lim_level_650_check[((TQ_LIM_LEVEL_BOOT_650 >= TQ_LIM_LEVEL_MIN) && (TQ_LIM_LEVEL_BOOT_650 <= TQ_LIM_LEVEL_MAX)) ? 1 : -1];
 void tq_lim_boot(void)
 {
     tq_lim.gain = TQ_LIM_GAIN_DEFAULT;
+#if DIAG_TQ_BOOT == 3
+    tq_lim.level = TQ_LIM_LEVEL_BOOT_650;   // M37, reg-rel-limit-650: the ceiling at 650 counts (inside 300 ... 900: checked
+                                            // below), so that it binds in ordinary 514 ... 702-count pulls; the link may still
+                                            // write any level 300 ... 900 (the bounds at the read are unchanged)
+#else
     tq_lim.level = TQ_LIM_LEVEL_MAX;        // 900 counts (M27 hub ruling: start 900, setting 1; M30: reg-rel-limit-on's too, a
                                             // placeholder until the stand rules)
+#endif
 #if DIAG_TQ_BOOT == 1
     // M36, reg-rel-limit-rec: mode 1 (recording, never acting) from a POWER-ON reset only, by the same rule as limit-on's
     // mode 2; after any other reset mode 0. The path as limit-off's: nothing else differs from limit-off
     if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;
     tq_lim.path = TQ_LIM_PATH_RAMP;
 #elif DIAG_TQ_BOOT
-    // M30 (T3), reg-rel-limit-on: acting from a POWER-ON reset only (review m30a m8); after any other reset (watchdog,
+    // M30 (T3), reg-rel-limit-on (M37: and reg-rel-limit-650): acting from a POWER-ON reset only (review m30a m8); after any other reset (watchdog,
     // lockup, ...) mode 0 for that power-on, like the regulator (start RESTART). diag_boot read the reset reason first
     if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;
     tq_lim.path = TQ_LIM_PATH_FF;           //   path 2 (placeholder until the stand rules)
@@ -728,6 +756,25 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     uint32_t mode = tq_lim_mode(&tq_lim);
     uint8_t bind_trips = tq_lim.trips_bind;
     tq_lim_step(&tq_lim, &in);
+#if TQ_PED_REC
+    tq_ped_step(&z_zz_ped, &tq_lim, &in, mode, ui32_ms_counter, z_zz_ped_edge, ui16_cadence_sensor_ticks);  // M37 commit 2
+#endif
+#if TQ_KSUM
+    {   // M37 commit 3: the k sums (ksum.h), after the law's pass (its ACT flag); observe only
+        ksum_in_t ki;
+        ki.id = in.id;
+        ki.iq = in.iq;
+        ki.erps = in.erps;
+        ki.volt = ui16_adc_voltage;
+        ki.batt = ui8_adc_battery_current_filtered;
+        ki.target = ui8_controller_adc_battery_current_target;
+        ki.enabled = in.enabled;
+        ki.fresh = in.fresh;
+        ki.rel_flags = in.rel_flags;
+        ki.tq_flags = tq_lim.flags;
+        ksum_step(&z_zz_ksum, &ki);
+    }
+#endif
     uint32_t latch = tq_lim_latch(z_tq_grade.tq_latch, mode, tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);
     if (latch) {
         z_tq_grade.tq_latch = (uint8_t) latch;

@@ -876,6 +876,129 @@ int main(void)
                "  handing back (the pedals' level at once, in force throughout)\n", n);
     }
 
+    // ---- M37 commit 2: the pedal leg's record (tq_ped_step) against an independent model, rows and random passes
+    {
+        tq_lim_t s; tq_ped_t r; tq_lim_in_t in;
+        // rows: modes 0 and 2 record nothing; 1 and 3 count their passes
+        for (uint32_t m = 0; m < 4u; m++) {
+            fresh_law(&s, (uint8_t) m); memset(&r, 0, sizeof(r)); in = base_in();
+            for (int i = 0; i < 300; i++) { uint32_t md = tq_lim_mode(&s); tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, md, 1000u + i * 5u, 990u, 500u); }
+            int none = (r.passes == 0) && (r.ped_in == 0) && (r.dem_still == 0) && (r.hold_max == 0) && (r.dq_max_hi == 0);
+            CHECK((m == 0u || m == 2u) ? none : (r.passes == 300u && r.ped_in == 300u), "M37: mode %u passes %u ped_in %u", m, r.passes, r.ped_in);
+        }
+        // the start window: the overshoot only from the 200th pass after the hall speed was 0; the bound 100 is "more than"
+        fresh_law(&s, 1); memset(&r, 0, sizeof(r)); in = base_in(); in.iq = 8008; in.id = 0;     // q 1001 counts: 101 over the demand 900
+        in.erps = 0; in.erps_f = 0; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        in.erps = 100; in.erps_f = 100;
+        for (int i = 0; i < 199; i++) { tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500); }
+        CHECK(r.dq_over == 0 && r.dq_max_hi == 0 && r.from_rest == 199u, "M37: an overshoot counted inside the start window (%u, %d, %u)", r.dq_over, r.dq_max_hi, r.from_rest);
+        tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK(r.dq_over == 1u && r.dq_max_hi == 101 && r.dq_max_lo == 0, "M37: the 200th pass after rest: over %u max %d / %d", r.dq_over, r.dq_max_hi, r.dq_max_lo);
+        in.iq = 8000; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK(r.dq_over == 1u && r.dq_max_hi == 101, "M37: q exactly 100 over the demand counted as over");
+        in.fresh = 0; in.iq = 9000; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK(r.dq_over == 1u && r.dq_max_hi == 101 && r.ped_in == 203u, "M37: a pass without a fresh mean took an overshoot (or was not a pedal pass)");
+        // the low band (amplitude below 50 erps), the lever's passes not pedal passes, the capped demand as used
+        in.fresh = 1; in.erps = 40; in.erps_f = 40; in.iq = 6400; in.id = 0;                  // q 800, cap 500 + 280 = 780: d 20
+        r.from_rest = 255u; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK(r.dq_max_lo == 20 && s.level_used == 780u, "M37: the low band's overshoot against the capped demand (%d, used %u)", r.dq_max_lo, s.level_used);
+        uint32_t before = r.ped_in; in.thr_cmd = 1; in.thr_raw = 900; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK((s.flags & TQ_LIM_F_IN_FORCE) && r.ped_in == before, "M37: a pass with the lever in command counted as a pedal pass");
+        // M37 review m6: a pass without a fresh mean keeps the last q, but its demand (the level) may fall: q 1000 counts
+        // (s.q holds Iq x 8) against a demand of 700 is 300 over - not taken without a fresh mean
+        in.thr_cmd = 0; in.thr_raw = 0; in.erps = 100; in.erps_f = 100; in.iq = 8000; in.id = 0; in.fresh = 1; in.ped_dem = 900;
+        tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        int16_t hi0 = r.dq_max_hi; uint32_t over0 = r.dq_over;
+        in.fresh = 0; in.ped_dem = 700; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK((s.flags & TQ_LIM_F_IN_FORCE) && s.level_used == 700u && s.q == 8000 && r.dq_max_hi == hi0 && r.dq_over == over0,
+              "M37: an overshoot taken without a fresh mean (used %u, q %d, max %d, over %u)", s.level_used, s.q, r.dq_max_hi, r.dq_over);
+        // the bands by the SMALLER of the hall and the filtered speed, the high band from 50 erps on (50 itself high)
+        in.fresh = 1; in.ped_dem = 900; in.iq = 7600;                                        // q 950 (above 50 erps: q = Iq); cap 500 + 7 x 50 = 850
+        memset(&r, 0, sizeof(r)); r.from_rest = 255u;
+        in.erps = 50; in.erps_f = 50; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK(r.dq_max_hi == 100 && r.dq_max_lo == 0, "M37: 50 erps not in the high band (%d / %d)", r.dq_max_lo, r.dq_max_hi);
+        memset(&r, 0, sizeof(r)); r.from_rest = 255u;
+        in.erps = 120; in.erps_f = 49; in.id = 0; tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, 1, 0, 0, 500);
+        CHECK(r.dq_max_lo > 0 && r.dq_max_hi == 0, "M37: the band not by the smaller speed (hall 120, filtered 49: %d / %d)", r.dq_max_lo, r.dq_max_hi);
+        // after the cranks: > 250 ms, the cadence reading 0, the longest; not with the brake, out of the riding modes or without a demand
+        fresh_law(&s, 1); memset(&r, 0, sizeof(r)); in = base_in();
+        tq_ped_step(&r, &s, &in, 1, 1250u, 1000u, 500u);
+        CHECK(r.dem_still == 0 && r.hold_max == 250u, "M37: 250 ms counted as still (%u) or hold %u", r.dem_still, r.hold_max);
+        tq_ped_step(&r, &s, &in, 1, 1251u, 1000u, 0u);
+        CHECK(r.dem_still == 1u && r.dem_cad0 == 1u && r.hold_max == 251u, "M37: 251 ms with the reading 0: %u %u %u", r.dem_still, r.dem_cad0, r.hold_max);
+        tq_ped_step(&r, &s, &in, 1, 1100u, 1000u, 500u);
+        CHECK(r.hold_max == 251u && r.dem_still == 1u, "M37: hold_max not the largest");
+        in.brake = 1; tq_ped_step(&r, &s, &in, 1, 9000u, 1000u, 0u); in.brake = 0;
+        in.mode_ok = 0; tq_ped_step(&r, &s, &in, 1, 9000u, 1000u, 0u); in.mode_ok = 1;
+        in.ped_dem = 0; tq_ped_step(&r, &s, &in, 1, 9000u, 1000u, 0u); in.ped_dem = 900;
+        CHECK(r.dem_still == 1u && r.dem_cad0 == 1u && r.hold_max == 251u && r.passes == 6u, "M37: counted with the brake, out of the riding modes or without a demand");
+        // M37 review M2: free_still - the chances: 251 ms and the pass without a demand count; 250 ms, 150 ms, the brake and
+        // out of the riding modes do not
+        CHECK(r.free_still == 2u, "M37 M2: free_still %u (want 2: the 251 ms pass and the pass without a demand)", r.free_still);
+        in.ped_dem = 0; r.free_still = 65535u; tq_ped_step(&r, &s, &in, 1, 9000u, 1000u, 500u); in.ped_dem = 900;
+        CHECK(r.free_still == 65535u, "M37 M2: free_still wrapped");
+        r.free_still = 0u;
+        tq_ped_step(&r, &s, &in, 1, 5u, 0xFFFFFF00u, 500u);                                  // the ms counter wrapped: 261 ms
+        CHECK(r.hold_max == 261u, "M37: the wrap of the ms counter (%u)", r.hold_max);
+        tq_ped_step(&r, &s, &in, 1, 200000u, 0u, 500u);
+        CHECK(r.hold_max == 65535u, "M37: hold_max not stopped at 65535 (%u)", r.hold_max);
+        r.dem_still = 65535u; r.dem_cad0 = 65535u; tq_ped_step(&r, &s, &in, 1, 200000u, 0u, 0u);
+        CHECK(r.dem_still == 65535u && r.dem_cad0 == 65535u, "M37: the 16-bit counters wrapped");
+        // random passes: the record against a model of the rule written out here, and against the law's own counters
+        long n = 0, bad = 0;
+        for (int run = 0; run < 400; run++) {
+            fresh_law(&s, (uint8_t) ((rnd() & 1u) ? 1u : 3u)); memset(&r, 0, sizeof(r));
+            uint32_t m_passes = 0, m_in = 0, m_down = 0, m_bind = 0, m_over = 0, m_still = 0, m_cad0 = 0, m_hold = 0, m_rest = 0, m_free = 0;
+            int32_t m_lo = 0, m_hi = 0;
+            uint32_t now = rnd(), edge = now;
+            for (int i = 0; i < 2000; i++) {
+                in = base_in();
+                in.erps = (rnd() % 16u == 0u) ? 0u : rnd() % 260u; in.erps_f = in.erps + rnd() % 20u - 10u;
+                if (in.erps_f > 60000u) in.erps_f = 0;
+                in.iq = (int16_t) (rnd() % 9000u - 500); in.id = (int16_t) (rnd() % 2000u - 1000);
+                in.fresh = (rnd() % 8u) != 0u; in.brake = (rnd() % 16u) == 0u; in.mode_ok = (rnd() % 16u) != 0u;
+                in.thr_cmd = (rnd() % 8u) == 0u; in.thr_raw = rnd() % 1024u; in.duty_top = (rnd() % 8u) != 0u;
+                in.ped_dem = (rnd() % 4u == 0u) ? 0u : rnd() % 1000u;
+                now += 5u; if (rnd() % 8u == 0u) edge = now - rnd() % 400u; else if (rnd() % 64u == 0u) edge = now - rnd() % 70000u;
+                uint32_t cad = (rnd() % 8u == 0u) ? 0u : 300u;
+                uint32_t md = tq_lim_mode(&s);
+                tq_lim_step(&s, &in); tq_ped_step(&r, &s, &in, md, now, edge, cad);
+                // the model
+                m_passes++;
+                m_rest = (in.erps == 0u) ? 0u : ((m_rest < 255u) ? m_rest + 1u : 255u);
+                if ((s.flags & TQ_LIM_F_IN_FORCE) && !in.thr_cmd) {
+                    m_in++; if (s.step < 0) m_down++; if (s.step < (int32_t) in.up_step) m_bind++;
+                    if (in.fresh && m_rest >= 200u) {
+                        int32_t d = (int32_t) s.q / 8 - (int32_t) s.level_used;
+                        uint32_t e = (in.erps_f < in.erps) ? in.erps_f : in.erps;
+                        if (e < 50u) { if (d > m_lo) m_lo = d; } else { if (d > m_hi) m_hi = d; }
+                        if (d > 100) m_over++;
+                    }
+                }
+                if (!in.brake && in.mode_ok && (now - edge > 250u)) m_free++;          // M37 review M2
+                if (in.ped_dem && !in.brake && in.mode_ok) {
+                    uint32_t since = now - edge;
+                    if (since > 250u) m_still++;
+                    if (cad == 0u) m_cad0++;
+                    if (since > m_hold) m_hold = (since > 65535u) ? 65535u : since;
+                }
+                n++;
+            }
+            if (r.passes != m_passes || r.ped_in != m_in || r.ped_down != m_down || r.ped_bind != m_bind || r.dq_over != m_over
+                    || r.dq_max_lo != m_lo || r.dq_max_hi != m_hi || r.dem_still != (m_still > 65535u ? 65535u : m_still)
+                    || r.dem_cad0 != (m_cad0 > 65535u ? 65535u : m_cad0) || r.hold_max != m_hold
+                    || r.free_still != (m_free > 65535u ? 65535u : m_free)
+                    || r.ped_in > s.in_force || r.ped_down > s.down || r.ped_bind > s.bind) bad++;
+        }
+        CHECK(bad == 0, "M37: the pedal record differs from the model in %ld of 400 runs", bad);
+        printf("  M37 commit 2 (the pedal leg's record): modes 1 / 3 only; the overshoot from the 200th pass after rest, \"more\n"
+               "  than 100\", fresh means only, two bands, the capped demand as used; the lever's passes not counted; after the\n"
+               "  cranks: > 250 ms, the reading 0, the longest (the ms wrap, 65535); not with the brake, out of the riding modes or\n"
+               "  without a demand; %ld random passes equal to the model and within the law's own counters\n"
+               "  M37 review M2 / m6: free_still (no brake, a riding mode, > 250 ms, demand or not; 65535); no overshoot without a\n"
+               "  fresh mean (the level fell, q kept); the bands by the smaller speed, 50 erps in the high band\n", n);
+    }
+
     if (failures) { printf("tq_test: %d failures\n", failures); return 1; }
     printf("tq_test: ALL OK (0 failures)\n");
     return 0;

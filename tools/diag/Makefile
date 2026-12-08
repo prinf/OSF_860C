@@ -255,6 +255,9 @@ glue_rel_boot1: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc1
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=1 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_boot0: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=0 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# M37: reg-rel-limit-650's power-on state (mode 2, path 2, level 650 instead of 900)
+glue_rel_boot3: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=3 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
 # M32: this test against build 305's systick.c / tq_lim.h: the traces for the differential. M38: the two files are
 # vendored in ref305_src/ (the lost commit 30bff86's, see its README), so the differential runs without git history;
@@ -350,6 +353,118 @@ store_test_reg: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_st
 # M22: the same store test with the release regime's 9th block (reg-rel); run in rel/ (its dumps stay apart)
 store_test_rel: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+# M37 commit 2: the same store test with the pedal leg's record (reg-rel-limit-rec, build 389): the trip page's form 0x33,
+# the record at 203 ... 232 in the checksum; run in ped/, its trip page decoded (store_test_ped_run). M37 review M2 (build
+# 405): form 0x36, the record at 203 ... 234 (free_still at 233)
+store_test_ped: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_test_ped_run: store_test_ped decode.py
+	@mkdir -p ped && cd ped && ../store_test_ped > store_test_ped.log 2>&1 || (cat store_test_ped.log; exit 1)
+	@grep -q 'ALL OK' ped/store_test_ped.log && grep -q 'M37 commit 2: the pedal leg' ped/store_test_ped.log || (echo "ERROR: store_test_ped"; tail -20 ped/store_test_ped.log; exit 1)
+	@python3 decode.py ped/region_trip.bin --low ped/low_trip.bin > ped/decoded_trip_ped.txt 2>&1 || (cat ped/decoded_trip_ped.txt; exit 1)
+	@for l in '  ped_passes = 360000' '  ped_in = 2000' '  ped_down = 40' '  ped_bind = 300' '  ped_dq_over = 7' '  ped_dq_max_lo = -12' \
+	          '  ped_dq_max_hi = 133' '  ped_dem_still = 9' '  ped_dem_cad0 = 4' '  ped_hold_max = 1875' '  ped_free_still = 5000' \
+	          '  rel_r_min = -1820' '  tq_latch = 1'; do \
+	  grep -qxF "$$l" ped/decoded_trip_ped.txt || { echo "ERROR: decode.py, the 0x36 trip page: no line \"$$l\""; exit 1; }; done
+	@grep -qF 'down under 3 % of the pedal passes yes; q at most 100 above the demand outside starts NO; no demand with the cranks still (over 250 ms) NO' ped/decoded_trip_ped.txt \
+	  && grep -qF 'PEDAL LEG (build 405)' ped/decoded_trip_ped.txt && grep -qF 'cranks still over 250 ms): 5000 passes (25.0 s)' ped/decoded_trip_ped.txt \
+	  || (echo "ERROR: decode.py, the pedal gate's verdicts"; grep -F 'gate' ped/decoded_trip_ped.txt; exit 1)
+	@# M37 review M2 / m6: the gate's edges (3 % down, 250 ms) and the after-the-cranks items: NOT MEASURED in 0x36 with no
+	@# chance, "or not measured" in 389's 0x33
+	@python3 -c "import struct, decode; b = bytearray(256); \
+	  struct.pack_into('<IIIIIhhHHHH', b, 203, 1000, 1000, 30, 0, 0, 0, 100, 0, 0, 250, 0); decode.decode_ped(bytes(b), 203, True); \
+	  struct.pack_into('<IIIIIhhHHHH', b, 203, 1000, 1000, 29, 0, 0, 0, 101, 0, 0, 251, 7); decode.decode_ped(bytes(b), 203, True); \
+	  struct.pack_into('<IIIIIhhHHHH', b, 203, 1000, 1000, 29, 0, 0, 0, 0, 0, 0, 250, 7); decode.decode_ped(bytes(b), 203, False)" > ped/decoded_edges.txt 2>&1 \
+	  && grep -qF 'down under 3 % of the pedal passes NO; q at most 100 above the demand outside starts yes; no demand with the cranks still (over 250 ms) NOT MEASURED; no demand with the cadence reading 0 NOT MEASURED; a demand never stood over 250 ms after the last crank edge NOT MEASURED' ped/decoded_edges.txt \
+	  && grep -qF 'NOT MEASURED: every still-crank moment had the brake held' ped/decoded_edges.txt \
+	  && grep -qF 'down under 3 % of the pedal passes yes; q at most 100 above the demand outside starts NO; no demand with the cranks still (over 250 ms) yes; no demand with the cadence reading 0 yes; a demand never stood over 250 ms after the last crank edge NO' ped/decoded_edges.txt \
+	  && grep -qF 'PEDAL LEG (build 389)' ped/decoded_edges.txt && grep -qF 'no demand with the cranks still (over 250 ms) yes - or not measured (389 cannot tell: brake held)' ped/decoded_edges.txt \
+	  && grep -qF 'a demand never stood over 250 ms after the last crank edge yes - or not measured (389 cannot tell: brake held)' ped/decoded_edges.txt \
+	  || (echo "ERROR: decode.py, the pedal gate's edges / not measured"; cat ped/decoded_edges.txt; exit 1)
+	@echo "store_test_ped: ALL OK (the 0x36 trip page: the pedal leg's record at 203 ... 234 in the checksum, decoded field by field; the gate's edges; not measured)"
+.PHONY: store_test_ped_run
+# M37 commit 2: the pedal record's wiring in systick.c, by its text (systick.c is not run on the host with crank edges):
+# the forward crank edge's ms kept next to the stop timeout's, the record's pass right after the law's with the ms
+# counter, that edge and the cadence period; the object and the edge defined once
+ped_wiring: $(REPO)/systick.c
+	@grep -A2 -F '            ui32_last_cadence_ms = ui32_ms_counter;' $(REPO)/systick.c | sed -n 2,3p | tr -d '\n' | grep -qF '#if TQ_PED_REC            z_zz_ped_edge = ui32_ms_counter;' \
+	  && grep -A2 -F '    tq_lim_step(&tq_lim, &in);' $(REPO)/systick.c | sed -n 2,3p | tr -d '\n' | grep -qF '#if TQ_PED_REC    tq_ped_step(&z_zz_ped, &tq_lim, &in, mode, ui32_ms_counter, z_zz_ped_edge, ui16_cadence_sensor_ticks);' \
+	  && [ $$(grep -c 'z_zz_ped_edge = ' $(REPO)/systick.c) = 1 ] && [ $$(grep -c 'tq_ped_step(' $(REPO)/systick.c) = 1 ] \
+	  && grep -q '^tq_ped_t z_zz_ped __attribute__((aligned(4)));' $(REPO)/systick.c && grep -q '^uint32_t z_zz_ped_edge;' $(REPO)/systick.c \
+	  || (echo "ERROR: M37 - the pedal record's wiring in systick.c changed"; exit 1)
+	@echo "ped_wiring (M37 commit 2): the forward crank edge's ms, the record's pass after the law's, its objects defined once"
+.PHONY: ped_wiring
+
+# M37 commit 3: the k sums (ksum.h): every gate, the settle rule, the extremes, random passes against a model
+ksum_test: ksum_test.c $(REPO)/ksum.h Makefile
+	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -I $(REPO) -o $@ ksum_test.c
+# the store with the k sums (reg-rel-limit-k, form 0x34): the sums at 203 ... 250 in the checksum; run in ksum/, its trip
+# page decoded, and kfit.py on two power-ons made from known values (store_test_ksum_run)
+store_test_ksum: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/ksum.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_KSUM=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_test_ksum_run: store_test_ksum decode.py kfit.py kfit_test.py
+	@mkdir -p ksum && cd ksum && ../store_test_ksum > store_test_ksum.log 2>&1 || (cat store_test_ksum.log; exit 1)
+	@grep -q 'ALL OK' ksum/store_test_ksum.log && grep -q 'M37 commit 3: the k sums' ksum/store_test_ksum.log && grep -q 'M37 commit 4: the freeze' ksum/store_test_ksum.log || (echo "ERROR: store_test_ksum"; tail -20 ksum/store_test_ksum.log; exit 1)
+	@python3 decode.py ksum/region_trip.bin --low ksum/low_trip.bin > ksum/decoded_trip_ksum.txt 2>&1 || (cat ksum/decoded_trip_ksum.txt; exit 1)
+	@for l in '  k_s_in = 1234567890123' '  k_s_em = 98765432101' '  k_s_cu = 5555555555555' '  k_s_rel = -4321' '  k_n = 36000' \
+	          '  k_batt_sum = 3600000' '  k_erps_sum = 5400000' '  k_settle = 777' '  k_frozen = 1' '  rel_r_min = -1820' '  tq_latch = 1'; do \
+	  grep -qxF "$$l" ksum/decoded_trip_ksum.txt || { echo "ERROR: decode.py, the 0x35 trip page: no line \"$$l\""; exit 1; }; done
+	@grep -qF '    -> k SUMS (builds 397 / 401): FROZEN by a display Save' ksum/decoded_trip_ksum.txt && grep -qF '       36000 passes summed (180.0 s), 777 more gated out while settling' ksum/decoded_trip_ksum.txt \
+	  && grep -qF 'battery reading 100.0 steps (14.81 A real), 150.0 erps, Iq 18289.9 counts' ksum/decoded_trip_ksum.txt \
+	  || (echo "ERROR: decode.py, the k sums' summary"; grep -F -A2 'k SUMS' ksum/decoded_trip_ksum.txt; exit 1)
+	@# M37 review m6: s_em and s_rel are signed (a negative s_em decoded as such), and a page not frozen says so
+	@python3 -c "import struct, decode; b = bytearray(256); struct.pack_into('<QqQqIIII', b, 203, 10, -98765432101, 5, -3, 6000, 100, 900000, 0); decode.decode_ksum(bytes(b), 203)" > ksum/decoded_neg.txt 2>&1 \
+	  && grep -qxF '  k_s_em = -98765432101' ksum/decoded_neg.txt && grep -qxF '  k_s_rel = -3' ksum/decoded_neg.txt && grep -qxF '  k_frozen = 0' ksum/decoded_neg.txt \
+	  && grep -qF 'k SUMS (builds 397 / 401): NOT frozen' ksum/decoded_neg.txt && grep -qF 'Iq -109739.4 counts' ksum/decoded_neg.txt \
+	  || (echo "ERROR: decode.py, a negative s_em / a page not frozen"; cat ksum/decoded_neg.txt; exit 1)
+	@python3 kfit_test.py ksum > ksum/kfit_test.log 2>&1 && grep -qxF 'kfit_test (M37 commits 3 / 4): ALL OK' ksum/kfit_test.log || (cat ksum/kfit_test.log; exit 1)
+	@echo "store_test_ksum: ALL OK (the 0x35 trip page: the k sums at 203 ... 250 and the freeze byte at 251 in the checksum, the freeze on the real day, decoded field by field; kfit.py on known power-ons)"
+.PHONY: store_test_ksum_run
+# M37 commit 3: the k sums' wiring in systick.c, by its text (systick.c's pass is not run on the host with these
+# inputs): the step right after the law's pass and the pedal record's place, every input from its global, the object
+# defined once
+ksum_wiring: $(REPO)/systick.c $(REPO)/diag.c
+	@grep -A19 -F '    tq_lim_step(&tq_lim, &in);' $(REPO)/systick.c | tr -d '\n' | grep -qF "#if TQ_KSUM    {   // M37 commit 3: the k sums (ksum.h), after the law's pass (its ACT flag); observe only        ksum_in_t ki;        ki.id = in.id;        ki.iq = in.iq;        ki.erps = in.erps;        ki.volt = ui16_adc_voltage;        ki.batt = ui8_adc_battery_current_filtered;        ki.target = ui8_controller_adc_battery_current_target;        ki.enabled = in.enabled;        ki.fresh = in.fresh;        ki.rel_flags = in.rel_flags;        ki.tq_flags = tq_lim.flags;        ksum_step(&z_zz_ksum, &ki);    }#endif" \
+	  && [ $$(grep -c 'ksum_step(' $(REPO)/systick.c) = 1 ] && [ $$(grep -c '^ksum_t z_zz_ksum' $(REPO)/systick.c) = 1 ] \
+	  && grep -q '^ksum_t z_zz_ksum __attribute__((aligned(8)));' $(REPO)/systick.c \
+	  && grep -qF '    in.id = lead_trim_obs.id_corr;' $(REPO)/systick.c && grep -qF '    in.iq = lead_trim_obs.iq_corr;' $(REPO)/systick.c \
+	  && grep -qF '    in.erps = ui16_motor_speed_erps;' $(REPO)/systick.c && grep -qF '    in.enabled = ui8_motor_enabled;' $(REPO)/systick.c \
+	  && grep -qF '    in.rel_flags = foc_rel.flags;' $(REPO)/systick.c && grep -qF '    in.fresh = (uint8_t) fresh;' $(REPO)/systick.c \
+	  || (echo "ERROR: M37 commit 3 - the k sums' wiring in systick.c changed"; exit 1)
+	@# M37 commit 4: the freeze is set by an accepted display Save only - after its standstill check, before the save
+	@# starts (manual 1) - and nowhere else (diag.c is not compiled on the host)
+	@grep -A5 -F '        if (!diag_standstill()) return ANS_NOT_STILL;' $(REPO)/diag.c | tr -d '\n' | grep -qF '        if (!diag_standstill()) return ANS_NOT_STILL;#if TQ_KSUM        z_zz_ksum.frozen = 1u;          // M37 commit 4 (ksum.h FREEZE): the part ends here - an accepted display Save only#endif        diag_ride_seal();        diag_save_start(&diag_sv, do_sum, do_cap, arg, 1u, ui32_ms_counter);' \
+	  && [ $$(cat $(REPO)/*.c $(REPO)/*.h | grep -c '[.>]frozen = ') = 1 ] \
+	  || (echo "ERROR: M37 commit 4 - the freeze's wiring in diag.c changed (or the freeze is set elsewhere)"; exit 1)
+	@# M37 delta review D2: a display Save ends in state 7 ("Save failed") unless the part is kept - before the state is
+	@# chosen; KEPT is set in one place only (diag_store.c, after a verified page with the freeze byte: store_test_ksum)
+	@grep -B1 -A6 -F '    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;' $(REPO)/diag.c | tr -d '\n' | grep -qF '    // verified (ksum.h KEPT); else "Save failed", and the rider presses Save again    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;#endif    if (manual) {        diag_state = (r & (DIAG_SAVE_R_SUM_FAIL | DIAG_SAVE_R_CAP_FAIL)) ? ST_SAVE_FAILED : ST_SAVED;' \
+	  && [ $$(grep -c '^#if TQ_KSUM$$' $(REPO)/diag.c) = 3 ] \
+	  && [ $$(cat $(REPO)/*.c $(REPO)/*.h | grep -c '[.>]kept = ') = 1 ] \
+	  || (echo "ERROR: M37 delta review D2 - the Save's answer in diag.c changed (or KEPT is set elsewhere)"; exit 1)
+	@echo "ksum_wiring (M37 commits 3 / 4, delta review D2): the k sums' step after the law's pass, its inputs, its object defined once; the freeze set by a display Save only; a Save says Saved only for a kept part"
+.PHONY: ksum_wiring
+
+# M37 review m6: the chain the hub relies on to know what is on the bike - VARIANT name -> diag_variant.h -> build id,
+# TQ_PED_REC / TQ_KSUM (diag.h and diag_store.h's own copies) -> the identity text -> the boot level it names -> the trip
+# page form; the pinned table is in variant_chain.py. It runs the top Makefile's variant block and compiles in a
+# temporary folder (the repo's diag_variant.h is not touched); its log is removed when it passes
+variant_chain: variant_chain.py $(REPO)/Makefile $(REPO)/diag.h $(REPO)/diag.c $(REPO)/diag_store.h $(REPO)/systick.c $(REPO)/tq_lim.h
+	@python3 variant_chain.py $(REPO) > variant_chain.log 2>&1 && grep -qxF 'variant_chain (M37 review m6): ALL OK' variant_chain.log \
+	  && tail -1 variant_chain.log && rm -f variant_chain.log || (cat variant_chain.log; exit 1)
+.PHONY: variant_chain
+
+# M37 review m3: ident.py reads an identity at any length (385's and 397's are over 300 characters) and checks the
+# file name's variant for every variant (synthetic images in a temporary folder)
+ident_test: ident_test.py ident.py
+	@python3 ident_test.py | tail -1 | grep -xF 'ident_test (M37 review m3): ALL OK' || (python3 ident_test.py; exit 1)
+.PHONY: ident_test
+
+# M37 delta review E2: the build's flash bounds check (the top Makefile's POSTBUILD) on synthetic images: the linker's
+# 0x1000BC00 (read from linker.ld) and pitstop's identity read fail; 0x1000B000 is printed only
+flash_bounds_test: flash_bounds.py $(REPO)/bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld $(REPO)/Makefile
+	@python3 flash_bounds.py --self-test | tail -1 | grep -xF 'flash_bounds self-test (M37 delta review E2, review F2 / F3): ALL OK' || (python3 flash_bounds.py --self-test; exit 1)
+.PHONY: flash_bounds_test
 
 # ---- M7 (ride summary): firmware files diag_ride.h / diag_ride.c, unchanged
 ride_test: ride_test.c ride_test_page.h $(REPO)/foc_page.h $(REPO)/foc_page.c $(REPO)/foc_act.h crc16_extract.inc sin_table_extract.inc $(REPO)/diag_ride.h $(REPO)/diag_ride.c $(REPO)/diag_peak.h $(REPO)/foc_shadow.h $(REPO)/foc_shadow.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c
@@ -569,18 +684,20 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 bsp_guard_test
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test
 	./capret_test
 	./math_test
 	./ped_test
 	./rel_test
 	./tq_test
+	./ksum_test
 	./glue_rel_off glue_rel_off.trace
 	./glue_rel_305 glue_rel_305.trace
 	./glue_rel_test glue_rel_off.trace glue_rel_305.trace
 	./glue_rel_boot2
 	./glue_rel_boot1
 	./glue_rel_boot0
+	./glue_rel_boot3
 	mkdir -p rel && cd rel && ../store_test_rel > store_test_rel.log 2>&1 || (cat store_test_rel.log; exit 1)
 	@grep -q 'ALL OK' rel/store_test_rel.log && echo 'store_test_rel: ALL OK'
 	python3 decode.py rel/region_trip.bin --low rel/low_trip.bin > rel/decoded_trip_rel.txt 2>&1 || (cat rel/decoded_trip_rel.txt; exit 1)
@@ -755,7 +872,7 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok
+	rm -rf rel ped ksum ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok variant_chain.log
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs

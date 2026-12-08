@@ -127,7 +127,24 @@ M = [
     ('M26: a gain under the minimum accepted', 'tq_lim.h',
      [('return (g < TQ_LIM_GAIN_MIN) ? TQ_LIM_GAIN_MIN :', 'return (0) ? TQ_LIM_GAIN_MIN :')]),
     ('M26: the edge on the larger speed', 'tq_lim.h',
-     [('uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;', 'uint32_t erps = (in->erps_f > in->erps) ? in->erps_f : in->erps;')]),
+     [('    uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;\n    if (erps < TQ_LIM_ERPS_IN)',
+       '    uint32_t erps = (in->erps_f > in->erps) ? in->erps_f : in->erps;\n    if (erps < TQ_LIM_ERPS_IN)')]),
+    ('M37m6: the pedal record\'s band edge', 'tq_lim.h',
+     [('int16_t *m = (erps < TQ_LIM_AMP_ERPS)', 'int16_t *m = (erps <= TQ_LIM_AMP_ERPS)')]),
+    ('M37M2: free_still never counted', 'tq_lim.h',
+     [('        if ((since > TQ_PED_STILL_MS) && (r->free_still < 65535u)) r->free_still++;', '        (void) since;')]),
+    ('M37M2: free_still at 250 ms', 'tq_lim.h',
+     [('        if ((since > TQ_PED_STILL_MS) && (r->free_still < 65535u))', '        if ((since >= TQ_PED_STILL_MS) && (r->free_still < 65535u))')]),
+    ('M37M2: free_still not saved', 'tq_lim.h',
+     [('#define TQ_PED_RECORD_BYTES     32u', '#define TQ_PED_RECORD_BYTES     30u')]),
+    ('M37M2: form 0x33 kept', 'diag_store.h',
+     [('#define DIAG_TRIP_TQ_FORM    0x36u', '#define DIAG_TRIP_TQ_FORM    0x33u')]),
+    ('M37M2: the decoder calls nothing measured a pass', 'tools/diag/decode.py',
+     [('after = "yes" if chances and free_still else ("NOT MEASURED" if chances', 'after = "yes" if chances else ("NOT MEASURED" if chances')]),
+    ('M37m6: the decoder\'s 3 % edge', 'tools/diag/decode.py',
+     [('ped_down * 100 < 3 * ped_in', 'ped_down * 100 <= 3 * ped_in')]),
+    ('M37m6: the decoder\'s 250 ms edge', 'tools/diag/decode.py',
+     [('after the last crank edge", hold <= 250, after)', 'after the last crank edge", hold < 250, after)')]),
     ('M26: the edge without its band (out at 220)', 'tq_lim.h',
      [('else if (erps >= TQ_LIM_ERPS_OUT) f &= ~TQ_LIM_F_BELOW_EDGE;', 'else f &= ~TQ_LIM_F_BELOW_EDGE;')]),
     ("M26: in force in R's zone / while R is active", 'tq_lim.h',
@@ -662,6 +679,161 @@ M = [
      [('    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;\n    tq_lim.path = TQ_LIM_PATH_RAMP;', '    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;\n    tq_lim.path = TQ_LIM_PATH_FF;')]),
     ('M36: limit-rec off at power-on', 'systick.c',
      [('#if DIAG_TQ_BOOT == 1\n', '#if DIAG_TQ_BOOT == 9\n')]),
+    # ---- M37: reg-rel-limit-650 (DIAG_TQ_BOOT 3)
+    ('M37: limit-650 starts at 900', 'systick.c',
+     [('    tq_lim.level = TQ_LIM_LEVEL_BOOT_650;', '    tq_lim.level = TQ_LIM_LEVEL_MAX;')]),
+    ('M37: limit-650 recording, not acting', 'systick.c',
+     [('#if DIAG_TQ_BOOT == 1\n    // M36', '#if (DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 3)\n    // M36')]),
+    # ---- M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_step, its wiring in systick.c, its page in diag_store.c)
+    ('M37c2: recorded in mode 2 too', 'tq_lim.h',
+     [('    if ((mode != TQ_LIM_MODE_DRY) && (mode != TQ_LIM_MODE_ACT_SCALED)) return;', '    if (mode == TQ_LIM_MODE_OFF) return;')]),
+    ('M37c2: the start window 100 passes', 'tq_lim.h',
+     [('if (in->fresh && (r->from_rest >= TQ_PED_START_PASSES)) {', 'if (in->fresh && (r->from_rest >= 100u)) {')]),
+    ('M37c2: the start window not reset at rest', 'tq_lim.h',
+     [('    r->from_rest = (in->erps == 0u) ? 0u :', '    r->from_rest = (in->erps == 1u) ? 0u :')]),
+    ('M37c2: the lever\'s passes counted as pedal passes', 'tq_lim.h',
+     [('    if ((s->flags & TQ_LIM_F_IN_FORCE) && !in->thr_cmd) {\n        r->ped_in++;', '    if (s->flags & TQ_LIM_F_IN_FORCE) {\n        r->ped_in++;')]),
+    ('M37c2: down counted from bind', 'tq_lim.h',
+     [('        if (s->flags & TQ_LIM_F_DOWN) r->ped_down++;', '        if (s->flags & TQ_LIM_F_BIND) r->ped_down++;')]),
+    ('M37c2: an overshoot of exactly 100 counted', 'tq_lim.h',
+     [('            if (d > (int32_t) TQ_PED_DQ_OVER) r->dq_over++;', '            if (d >= (int32_t) TQ_PED_DQ_OVER) r->dq_over++;')]),
+    ('M37c2: a stale mean taken', 'tq_lim.h',
+     [('if (in->fresh && (r->from_rest >= TQ_PED_START_PASSES)) {', 'if ((r->from_rest >= TQ_PED_START_PASSES)) {')]),
+    ('M37c2: the band on the larger speed', 'tq_lim.h',
+     [('            uint32_t erps = (in->erps_f < in->erps) ? in->erps_f : in->erps;\n            int16_t *m', '            uint32_t erps = (in->erps_f > in->erps) ? in->erps_f : in->erps;\n            int16_t *m')]),
+    ('M37c2: the overshoot against the uncapped demand', 'tq_lim.h',
+     [('            int32_t d = (int32_t) s->q / 8 - (int32_t) s->level_used;', '            int32_t d = (int32_t) s->q / 8 - (int32_t) in->ped_dem;')]),
+    ('M37c2: still from 250 ms', 'tq_lim.h',
+     [('        if ((since > TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;', '        if ((since >= TQ_PED_STILL_MS) && (r->dem_still < 65535u)) r->dem_still++;')]),
+    ('M37c2: counted with the brake', 'tq_lim.h',
+     [('    if (!in->brake && in->mode_ok) {\n        uint32_t since', '    if (in->mode_ok) {\n        uint32_t since')]),      # (M37 review M2: also free_still)
+    ('M37c2: the reading-0 counter on a turning crank', 'tq_lim.h',
+     [('        if ((cad_ticks == 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;', '        if ((cad_ticks != 0u) && (r->dem_cad0 < 65535u)) r->dem_cad0++;')]),
+    ('M37c2: hold_max not stopped at 65535', 'tq_lim.h',
+     [('r->hold_max = (uint16_t) ((since > 65535u) ? 65535u : since);', 'r->hold_max = (uint16_t) since;')]),
+    ('M37c2: the crank edge\'s ms not kept', 'systick.c',
+     [('            z_zz_ped_edge = ui32_ms_counter;', '            (void) 0;')]),
+    ('M37c2: the record\'s pass given the ms counter as the edge', 'systick.c',
+     [('ui32_ms_counter, z_zz_ped_edge, ui16_cadence_sensor_ticks);', 'ui32_ms_counter, ui32_ms_counter, ui16_cadence_sensor_ticks);')]),
+    ('M37c2: the record not copied into the page', 'diag_store.c',
+     [('            diag_copy_stable(t + DIAG_TRIP_PED_OFFSET, (const uint8_t *) &z_zz_ped, TQ_PED_RECORD_BYTES);    // M37 commit 2\n', '')]),
+    ('M37c2: the page not written for a demand with the cranks still', 'diag_store.c',
+     [('            rel_passes |= z_zz_ped.dem_still | z_zz_ped.dem_cad0;', '            rel_passes |= z_zz_ped.dem_cad0;')]),
+    # ---- M37 commit 3: the k sums (ksum.h ksum_step, its wiring in systick.c, its page in diag_store.c / .h)
+    ('M37c3: from 59 erps', 'ksum.h',
+     [('#define KSUM_ERPS_MIN           60u', '#define KSUM_ERPS_MIN           59u')]),
+    ('M37c3: 220 erps inside', 'ksum.h',
+     [('(erps >= KSUM_ERPS_MAX)) return;', '(erps > KSUM_ERPS_MAX)) return;')]),
+    ('M37c3: from 30 steps', 'ksum.h',
+     [('    if (batt < KSUM_BATT_MIN) return;', '    if (batt < 30u) return;')]),
+    ('M37c3: R\'s zone not gated', 'ksum.h',
+     [('#define KSUM_REL_OUT            0x03u', '#define KSUM_REL_OUT            0x02u')]),
+    ('M37c3: R\'s other flags gated too', 'ksum.h',
+     [('    if (in->rel_flags & KSUM_REL_OUT) return;', '    if (in->rel_flags) return;')]),
+    ('M37c3: the law acting not gated', 'ksum.h',
+     [('    if (in->tq_flags & KSUM_TQ_ACT) return;\n', '')]),
+    ('M37c3: a stale mean summed', 'ksum.h',
+     [('    if (!in->enabled || !in->fresh) return;', '    if (!in->enabled) return;')]),
+    ('M37c3: the drive off summed', 'ksum.h',
+     [('    if (!in->enabled || !in->fresh) return;', '    if (!in->fresh) return;')]),
+    ('M37c3: a change of 2 steps settles', 'ksum.h',
+     [('    if (d > KSUM_TGT_STEP) {', '    if (d >= KSUM_TGT_STEP) {')]),
+    ('M37c3: a fall of the target not measured', 'ksum.h',
+     [('    uint32_t d = (t > r) ? (t - r) : (r - t);', '    uint32_t d = (t > r) ? (t - r) : 0u;')]),
+    ('M37c3: settle 99 passes', 'ksum.h',
+     [('#define KSUM_SETTLE_PASSES      100u', '#define KSUM_SETTLE_PASSES      99u')]),
+    ('M37c3: settling spent only with the drive on', 'ksum.h',
+     [('    if (settling) k->wait--;\n    if (!in->enabled || !in->fresh) return;', '    if (!in->enabled || !in->fresh) return;\n    if (settling) k->wait--;')]),
+    ('M37c3: the reference follows every target', 'ksum.h',
+     [('    uint32_t settling = (k->wait != 0u);', '    k->tgt = (uint8_t) t;\n    uint32_t settling = (k->wait != 0u);')]),
+    ('M37c3: settling passes summed', 'ksum.h',
+     [('        k->settle++;\n        return;', '        k->settle++;')]),
+    ('M37c3: settling passes not counted', 'ksum.h',
+     [('        k->settle++;\n        return;', '        return;')]),
+    ('M37c3: a logical shift of Id', 'ksum.h',
+     [('int32_t cd = (int32_t) in->id >> 3,', 'int32_t cd = (int32_t) (uint16_t) in->id >> 3,')]),
+    ('M37c3: the reluctance product rounded to 0', 'ksum.h',
+     [('((cd * cq) >> 12)', '((cd * cq) / 4096)')]),
+    ('M37c3: copper on Iq alone', 'ksum.h',
+     [('(uint32_t) (cd * cd + cq * cq)', '(uint32_t) (cq * cq)')]),
+    ('M37c3: s_em on Id', 'ksum.h',
+     [('    k->s_em += (int64_t) ((int32_t) erps * cq);', '    k->s_em += (int64_t) ((int32_t) erps * cd);')]),
+    ('M37c3: the erps sum takes the battery', 'ksum.h',
+     [('    k->erps += erps;', '    k->erps += batt;')]),
+    ('M37c3: the voltage from the cut-off', 'systick.c',
+     [('        ki.volt = ui16_adc_voltage;', '        ki.volt = ui16_adc_voltage_cut_off;')]),
+    ('M37c3: the law\'s flags not passed', 'systick.c',
+     [('        ki.tq_flags = tq_lim.flags;', '        ki.tq_flags = 0u;')]),
+    ('M37c3: the sums not copied into the page', 'diag_store.c',
+     [('            diag_copy_stable(t + DIAG_TRIP_KSUM_OFFSET, (const uint8_t *) &z_zz_ksum, KSUM_RECORD_BYTES);    // M37 commit 3\n', '')]),
+    ('M37c3: the page not written for summed passes', 'diag_store.c',
+     [('            rel_passes |= z_zz_ksum.n | z_zz_ksum.settle;', '            rel_passes |= z_zz_ksum.settle;')]),
+    ('M37c3: form 0x33', 'diag_store.h',
+     [('#define DIAG_TRIP_TQ_FORM    0x35u', '#define DIAG_TRIP_TQ_FORM    0x33u')]),
+    # ---- M37 commit 4: the freeze (ksum.h, diag.c's Save, diag_store.c diag_kpick and the seal)
+    ('M37c4: summed while frozen', 'ksum.h',
+     [('    if (k->frozen) return;      // M37 commit 4: the part ended with a display Save (diag.c CMD_SAVE)\n', '')]),
+    ('M37c4: a display Save does not freeze', 'diag.c',
+     [('        z_zz_ksum.frozen = 1u;', '        (void) 0;')]),
+    ('M37c4: the page never marked frozen', 'diag_store.c',
+     [('            t[DIAG_TRIP_KFROZEN_OFFSET] = z_zz_ksum.frozen ? 1u : 0u;', '            t[DIAG_TRIP_KFROZEN_OFFSET] = 0u;')]),
+    ('M37c4: an automatic save writes over a frozen part', 'diag_store.c',
+     [('    return manual ? (uint8_t) fbest : (uint8_t) DIAG_KPICK_NONE;', '    return (uint8_t) fbest;')]),
+    ('M37c4: a display Save with both frozen writes nothing', 'diag_store.c',
+     [('    return manual ? (uint8_t) fbest : (uint8_t) DIAG_KPICK_NONE;', '    return (uint8_t) DIAG_KPICK_NONE;')]),
+    ('M37c4: the freeze byte misread', 'diag_store.c',
+     [('(fp[DIAG_TRIP_KFROZEN_OFFSET] == 1u);', '(fp[DIAG_TRIP_KFROZEN_OFFSET] == 2u);')]),
+    ('M37c4: the newer frozen part replaced', 'diag_store.c',
+     [('            if (s < fbest_s) { fbest_s = s; fbest = p; }', '            if ((s > fbest_s) || (fbest_s == 0xFFFFFFFFu)) { fbest_s = s; fbest = p; }')]),
+    ('M37c4: the newer unfrozen page replaced', 'diag_store.c',
+     [('        } else if (s < best_s) { best_s = s; best = p; }', '        } else if ((best == DIAG_KPICK_NONE) || (s > best_s)) { best_s = s; best = p; }')]),
+    ('M37c4: the own page not taken first', 'diag_store.c',
+     [('        if (s > session) s = 0;\n        if (s == session) return (uint8_t) p;\n        uint32_t frozen', '        if (s > session) s = 0;\n        uint32_t frozen')]),
+    ('M37c4: the generic pick used for the trip page', 'diag_store.c',
+     [('            uint8_t kp = diag_kpick(trip_addr, ride->session, sv->manual);', '            uint8_t kp = diag_page_pick(trip_addr, DIAG_TRIP_PLACES, DIAG_TRIP_MAGIC, ride->session, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u);')]),
+    ('M37c4: the pick ignores the manual flag', 'diag_store.c',
+     [('            uint8_t kp = diag_kpick(trip_addr, ride->session, sv->manual);', '            uint8_t kp = diag_kpick(trip_addr, ride->session, 1u);')]),
+    ('M37c4: the freeze byte outside the checksum', 'diag_store.h',
+     [('#define DIAG_TRIP_REC_BYTES  120u ', '#define DIAG_TRIP_REC_BYTES  119u ')]),
+    ('M37c4: a page of a later session not free in the k pick', 'diag_store.c',
+     [('        if (s > session) s = 0;\n        if (s == session) return (uint8_t) p;\n        uint32_t frozen',
+       '        if (s == session) return (uint8_t) p;\n        uint32_t frozen')]),
+    # ---- M37 delta review D1 / D2 (build 401): the kept part, the Save's answer
+    ('M37d1: a kept part rewritten by its own power-on', 'diag_store.c',
+     [('            if (z_zz_ksum.kept) return diag_save_next(sv);', '            if (0) return diag_save_next(sv);')]),
+    ('M37d1: automatic saves rewrite the kept page', 'diag_store.c',
+     [('            if (z_zz_ksum.kept) return diag_save_next(sv);', '            if (z_zz_ksum.kept && sv->manual) return diag_save_next(sv);')]),
+    ('M37d1: a part never marked kept', 'diag_store.c',
+     [('                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];', '                    z_zz_ksum.kept = 0u;')]),
+    ('M37d1: an unfrozen page marked kept', 'diag_store.c',
+     [('                    z_zz_ksum.kept = ((const uint8_t *) sv->trip)[DIAG_TRIP_KFROZEN_OFFSET];', '                    z_zz_ksum.kept = 1u;')]),
+    ('M37d1: kept before the page is written', 'diag_store.c',
+     [('            if (still) {\n                sv->trip_done = 0;', '#if TQ_KSUM\n            z_zz_ksum.kept = z_zz_ksum.frozen;\n#endif\n            if (still) {\n                sv->trip_done = 0;')]),
+    ('M37d2: a Save with nothing summed writes no page', 'diag_store.c',
+     [('            rel_passes |= z_zz_ksum.frozen;', '            rel_passes |= 0u;')]),
+    ('M37d2: Saved without a kept part', 'diag.c',
+     [('    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;', '    if (manual && !z_zz_ksum.kept) r |= 0u;')]),
+    ('M37d2: an automatic save answers the display', 'diag.c',
+     [('    if (manual && !z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;', '    if (!z_zz_ksum.kept) r |= DIAG_SAVE_R_SUM_FAIL;')]),
+    # ---- M37 review m6: the identity chain (variant name -> boot value -> build id -> identity text -> boot level)
+    ('M37m6: build id of boot 3', 'diag.h',
+     [('#define DIAG_BUILD_ID           385', '#define DIAG_BUILD_ID           386')]),
+    ('M37m6: build id of the k image 401 -> 369', 'diag.h',
+     [('#define DIAG_BUILD_ID           401', '#define DIAG_BUILD_ID           369')]),
+    ('M37m6: the identity branch of boot 3', 'diag.c',
+     [('#elif DIAG_TQ_BOOT == 3\n', '#elif DIAG_TQ_BOOT == 4\n')]),
+    ('M37m6: the identity text LEVEL 600', 'diag.c',
+     [('LEVEL 650; latch)', 'LEVEL 600; latch)')]),
+    ('M37m6: the Makefile maps 650 to boot 2', 'Makefile',
+     [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 3\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
+    ('M37m6: the pedal record compiled into other images', 'diag.h',
+     [('#if TQ_LIM_ON && (DIAG_TQ_BOOT == 1)\n', '#if TQ_LIM_ON && (DIAG_TQ_BOOT >= 1)\n')]),
+    ('M37m6: the k sums compiled into other images', 'diag_store.h',
+     [('#if TQ_LIM_ON && defined(DIAG_KSUM_VARIANT) && DIAG_KSUM_VARIANT\n', '#if TQ_LIM_ON\n')]),
+    ('M37m6: both records allowed together', 'diag_store.h',
+     [('#if TQ_KSUM && TQ_PED_REC\n', '#if 0\n')]),
+    ('M37m6: the decoder reads s_em unsigned', 'tools/diag/decode.py',
+     [('struct.unpack_from("<QqQqIIII", b, off)', 'struct.unpack_from("<QQQqIIII", b, off)')]),
     # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
     ('M35: a division mismatch not counted', 'diag_math.c',
      [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
@@ -742,13 +914,16 @@ COPY_IGNORE = shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glu
                                      'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__',
                                      'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b', 'ped_test', 'math_test', 'math_sin.c')
 # the unmutated copy: the reference traces (M27 systick.c without the law, M32 build 305's sources), then every suite once
-BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 >/dev/null 2>&1'
+BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 >/dev/null 2>&1'
             ' && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test'
             ' && ./glue_rel_test glue_rel_off.trace glue_rel_305.trace && ./store_test_reg >/dev/null && ./glue_rel_boot2 >/dev/null'
-            ' && ./glue_rel_boot1 >/dev/null && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1'
+            ' && ./glue_rel_boot1 >/dev/null && ./glue_rel_boot0 >/dev/null && ./glue_rel_boot3 >/dev/null && make -s lube_rx8 >/dev/null 2>&1'
             ' && make -s capret_test store_m33_diff capret_wiring >/dev/null 2>&1 && ./capret_test >/dev/null'      # M33
             ' && make -s ped_test >/dev/null 2>&1 && ./ped_test >/dev/null'                                       # M34
             ' && make -s math_test >/dev/null 2>&1 && ./math_test >/dev/null'                                     # M35
+            ' && make -s store_test_ped_run ped_wiring >/dev/null 2>&1'                                            # M37 commit 2
+            ' && make -s ksum_test store_test_ksum_run ksum_wiring >/dev/null 2>&1 && ./ksum_test >/dev/null'     # M37 commit 3
+            ' && make -s variant_chain >/dev/null 2>&1'                                                       # M37 review m6
             ' && mkdir -p rel && cd rel && ../store_test_rel >/dev/null')
 
 def apply(src, f, edits):
@@ -769,13 +944,13 @@ def verdict(src, name, f, edits):
     if err: return ('error', '%s: %s' % (name, err))
     open(p, 'w').write(s)
     try:
-        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 capret_test capret_ref.o capret_new.o store_test_rel_m33'
-                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0', d, BUILD_LIMIT_S)
+        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 capret_test capret_ref.o capret_new.o store_test_rel_m33'
+                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3', d, BUILD_LIMIT_S)
         if b.returncode != 0:
             return ('error', '%s: does not compile' % name)
         t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
         t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
-        t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d); t7b = run('./glue_rel_boot1', d)
+        t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d); t7b = run('./glue_rel_boot1', d); t7c = run('./glue_rel_boot3', d)     # M37
         t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d, BUILD_LIMIT_S)
         # M33: the frame / hook test (its own build: a mutant it can not compile counts against it, as lube_rx8's), the
         # save differential, the wiring checked by its text
@@ -784,11 +959,19 @@ def verdict(src, name, f, edits):
         t11 = run('make -s capret_wiring', d)
         t12 = run('make -s ped_test && ./ped_test', d, BUILD_LIMIT_S)      # M34 (its ref from the baseline's git read)
         t13 = run('make -s math_test && ./math_test', d, BUILD_LIMIT_S)    # M35 part 3
+        t14 = run('make -s store_test_ped_run', d, BUILD_LIMIT_S)          # M37 commit 2 (make rebuilds it from the mutated copy)
+        t15 = run('make -s ped_wiring', d)                                  # M37 commit 2
+        t16 = run('make -s ksum_test && ./ksum_test', d, BUILD_LIMIT_S)    # M37 commit 3
+        t17 = run('make -s store_test_ksum_run', d, BUILD_LIMIT_S)         # M37 commit 3 (make rebuilds it from the mutated copy)
+        t18 = run('make -s ksum_wiring', d)                                 # M37 commit 3
+        t19 = run('make -s variant_chain', d, BUILD_LIMIT_S)               # M37 review m6
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
-                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('lube_rx8', t8), ('capret_test', t9),
-                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13)) if t.returncode != 0]
+                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('lube_rx8', t8), ('capret_test', t9),
+                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13),
+                      ('store_test_ped', t14), ('ped_wiring', t15), ('ksum_test', t16), ('store_test_ksum', t17),
+                      ('ksum_wiring', t18), ('variant_chain', t19)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)
@@ -801,7 +984,13 @@ def main():
     ap.add_argument('--jobs', '-j', type=int, default=max(2, min(8, free)),
                     help='parallel workers, each on its own copy (default: max(2, cores - round(1-minute load average)),'
                          ' at most 8 - %(default)s now); the run renices itself to 10')
+    ap.add_argument('--only', nargs='+', metavar='PREFIX',
+                    help='run only the mutations whose name starts with one of these (e.g. M37d M37m6); the default is all')
     a = ap.parse_args()
+    global M
+    if a.only:
+        M = [t for t in M if t[0].startswith(tuple(a.only))]
+        if not M: ap.error('no mutation starts with %s' % ' / '.join(a.only))
     if os.nice(0) < 10: os.nice(10 - os.nice(0))
     jobs = max(1, min(a.jobs, len(M)))
     t0 = time.time()
