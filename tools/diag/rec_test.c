@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the regulator's record (hub task M17 item 1): firmware files foc_rec.h / foc_rec.c
  * unchanged (-DDIAG_HOST).

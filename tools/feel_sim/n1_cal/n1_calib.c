@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // N1: once-per-boot hall calibration armed during a launch from rest.
 //
 // REAL firmware code (extracted verbatim from motor.c at HEAD by run.sh):

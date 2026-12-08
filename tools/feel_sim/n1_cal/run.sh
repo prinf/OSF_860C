@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
 # N1 sim: extract the REAL code from the repo working tree (read-only), build, run.
 # usage: ./run.sh [runs_per_case]   (default 60)
 #   out.txt / out_v1.txt / out_v2.txt : Part B (2026-10-06) tables, today's code and fixes (a), (b)

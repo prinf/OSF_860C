@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Ride summary: the 200 Hz step (diag_ride.h has the description and the layout).
  * Observe only. No hardware access and no globals; tools/diag compiles this file on the

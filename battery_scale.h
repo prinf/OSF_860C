@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Scale of the battery-current reading (hub task M10, 2026-12-04; Ivan: "apply 8%").
  *

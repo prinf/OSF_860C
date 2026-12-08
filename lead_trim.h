@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Corrected lead trim (hub task M5, 2026-12-04; ebike-docs
  * research/foc/regulator-second-analysis-2026-12-04, sections 4.1-4.5).

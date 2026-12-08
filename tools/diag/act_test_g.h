@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part G of act_test.c (hub task M18, task 3 of the stage-2 design analysis, section E): the ride variant as the
 // reg image has it (design B.2, B.4) - foc_act.c compiled with -DFOC_ACT_RIDE=1.
 

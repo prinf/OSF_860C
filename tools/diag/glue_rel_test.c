@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // glue_rel_test (M22, proof (d) and the duty controller's hooks): systick.c compiled whole on the host in the reg-rel
 // configuration (FOC_REL_ON), its update_duty_cycle() EXECUTED - nothing re-typed. Every case is run twice from the
 // same state, once with the release regime's floor in force (foc_rel ZONE) and once without, and the two are compared:

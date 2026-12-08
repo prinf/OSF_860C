@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part I of act_test.c (hub task M18d item B): what latches as hunting - three give-back turns inside 5 s (ebike-docs
 // research/foc/stage2-design-analysis-2026-12-05, section I). The detector's own function (foc_act_hunt, as the ride
 // variant compiles it) is given the analysis' ten vectors (hunt_vectors/*.csv, copied from its folder: one line per

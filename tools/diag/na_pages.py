@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """A region image as a stand image without the on-board analysis saves it (diag.h, DIAG_STAND_LEAN,
 from build 119): every page value the analysis computes - all of P1 and P4, and P3.0 - P3.6 after a
 REST - is -32768 in the header. Makes that from a normal image, for the decode.py check of `make test`.

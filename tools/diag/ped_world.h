@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M34: what ebike_app.c's Power mode reads and writes (ped_tu.c, ped_test.c)
 #ifndef PED_WORLD_H_
 #define PED_WORLD_H_

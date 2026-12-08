@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * FOC shadow, stage 1: the arithmetic (foc_shadow.h has the description and every
  * constant). Observe only. No hardware access and no globals; tools/diag compiles this

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M35 part 3: the MATH unit's self-check (diag_math.h). Reg-rel images only; on the host (DIAG_HOST) the hardware
 // operations and the cycle counter come from the test (tools/diag/math_test.c), which models the unit.
 #ifndef DIAG_HOST

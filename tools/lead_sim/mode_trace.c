@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * "Modes 0, 1 and 2 of the lead trim are unchanged, bit for bit" - a check across commits
  * (hub task M9, 2026-12-04). One random ride per mode through the real systick.c

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the FOC shadow (hub task M2, 2026-12-04): firmware files foc_shadow.h /
  * foc_shadow.c unchanged (-DDIAG_HOST), with diag_analysis.c (the Park transform) and

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Diagnostics round 1 — the capture hook of ISR1 and the ISR-only state it uses.
  * Included by motor.c only. Nothing in here is read by the drive.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M35 part 3: diag_math.c (the MATH unit's self-check) on the host, against a model of the unit.
 // 1. A correct unit (exact division; the CORDIC as K x the exact rotation / magnitude, rounded): no mismatches - the
 //    thresholds do not fire on the table Park's own error or the isqrt's rounding - and the largest differences shown.

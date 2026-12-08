@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Diagnostics round 1 — on-board analysis of one capture (see diag_analysis.h).
  * Compiled into the firmware only with DIAG_BUILD (main.h) and on the host by tools/diag/.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // The cycle of stand step 7a as the stage-2 design analysis reproduced it (ebike-docs
 // research/foc/stage2-design-analysis-2026-12-05/out_trace_cycle.csv: free wheel, build 131's regulator, cap 12 deg,
 // taper 300 on the unfiltered speed, pin 244, frame 16, gen 30, slew 15; one row per 50 ms = 10 passes).

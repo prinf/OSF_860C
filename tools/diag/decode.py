@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Decode a diagnostics flash dump (branch diag_round1): header versions 1 and 2.
 
 Input: the saved region read at the laptop with the battery disconnected, e.g.

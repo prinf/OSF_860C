@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // thr_guard — the throttle min / max guard in apply_throttle() (min >= max 2026-11-13, minimum span 2026-11-14; ebike-docs
 // active/motor/tasks.md "Throttle guard: min >= max means no throttle").
 //

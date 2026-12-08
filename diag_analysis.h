@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Diagnostics round 1 (branch diag_round1, 2026-11-16): capture record, saved-slot
  * header and the on-board analysis. No hardware access in here and in

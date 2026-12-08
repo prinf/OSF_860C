@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M35 part 3: the MATH unit's self-check, run on request over the debug link (reg-rel images only).
 //
 // The hub writes 1 to z_zmath.req. At the next main-loop check (every 100 ms), if the motor is at standstill with the

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * THE TORQUE AXIS, T1 - THE LIMIT LAW ON THE MEASURED CURRENT (hub tasks M26 / M27, 2026-12-06): reg-rel only.
  * Plan: ebike-docs research/foc/torque-axis-plan-2026-12-06/README.md, with agreement-motor-session.md (it rules where

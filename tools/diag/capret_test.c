@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * M33 (stage 1 of the capture retirement, reg-rel from build 321): what is left of the captures, on the host.
  *

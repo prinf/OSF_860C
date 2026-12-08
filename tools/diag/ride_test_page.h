@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // The Id regulator's ride page (hub task M18, task 4): firmware files foc_page.h / foc_page.c, unchanged; included
 // by ride_test.c. Output: regp_page.bin (the page as a save would write it) and regp_expected.txt (its values in
 // decode.py's line form). M19f (review D-1 / D-2): the page carries the build number of the present reg-hold image (185),

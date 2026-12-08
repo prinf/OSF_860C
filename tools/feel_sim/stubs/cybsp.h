@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Host-simulation stub for the XMC BSP header (tools/feel_sim).
 // Like ../lead_sim/stubs/cybsp.h, but the ADC and GPIO reads are routed to the
 // harness so the REAL SysTick_Handler() can be driven with simulated sensors.

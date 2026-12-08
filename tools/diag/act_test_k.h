@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part K of act_test.c (hub task M18e): the regulator as the reg-edge image has it (foc_act.c with -DFOC_ACT_RIDE=1
 // -DFOC_ACT_RIDE_EDGE=1): the +-9 deg bounds of both reg images, no hold speed, no negative-going step above 4.7 erps
 // per volt of pack.

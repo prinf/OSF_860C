@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M22: host vectors for the release regime R (foc_rel.h): every row of the rule (RELEASE.md section 1 with the
 // accepted changes and the hub's "off" definition), then invariants on random input. Exit 1 on a failure.
 #include <stdio.h>

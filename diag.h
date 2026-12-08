@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Diagnostics round 1 (branch diag_round1, 2026-11-16) — firmware side.
  * Everything in diag*.c / diag*.h is compiled only with DIAG_BUILD (main.h) and only

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part F of act_test.c (hub task M18, task 2 of the stage-2 design analysis, section E): the hunting counter, and
 // the ride variant's latches (design B.3) - foc_act.c compiled a second time with -DFOC_ACT_RIDE=1.
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part E of act_test.c (hub task M18, task 1 of the stage-2 design analysis, section E): included by act_test.c.
 
 // ---- E1: random passes beside build 131 (step() compares the whole 52-byte state in every pass)

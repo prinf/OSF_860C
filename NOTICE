@@ -1,0 +1,22 @@
+OSF_860C for TSDZ8 - a personal fork of https://github.com/mstrens/OSF_860C
+
+The firmware is licensed under the GNU General Public License, version 3 (see LICENSE).
+
+Lineage
+  1. TSDZ2 Open Source Firmware by casainho and contributors
+     ("Copyright (C) Casainho, Leon, MSpider65 2020. Released under the GPL License, Version 3";
+     kept in the headers of main.c, main.h, motor.c, ebike_app.c, ebike_app.h, common.c, common.h)
+  2. mbrusa (emmebrusa): the TSDZ2 firmware version for the 860C display
+  3. mstrens: the port to the TSDZ8 (Infineon XMC1302) - the upstream of this fork
+  4. this fork (Ivan Koval, 2026): files added here carry "SPDX-License-Identifier: GPL-3.0-only"
+
+Third-party material in this repository keeps its own licence
+  bsps/                       Infineon / Cypress board support package: Apache-2.0 (bsps/TARGET_tsdz8_for_GPIO_TEST/LICENSE);
+                              the linker scripts: Boost Software License 1.0, as their headers say
+  SEGGER_RTT*                 SEGGER Real Time Transfer: SEGGER's BSD-style licence in the file headers
+  ModusToolbox libraries      not in this repository; `make getlibs` fetches them under their own licences
+
+Came with upstream; no open licence is stated for them
+  ProbeScope/                 "Copyright 2016; Micrium, Inc.; All rights reserved"
+  uc_probe_*.wspx             uC/Probe workspace files
+  Doc/*.pdf                   display manuals and a cable diagram

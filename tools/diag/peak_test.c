@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the observe-only logic of hub tasks M1 and M3 (2026-12-04), compiled
  * from the firmware files unchanged (-DDIAG_HOST):

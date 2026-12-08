@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host check for hub task M6 item 2 (2026-12-04): the lead tables of systick.c as
  * constants equal what init_lead_tables() computed at run time.

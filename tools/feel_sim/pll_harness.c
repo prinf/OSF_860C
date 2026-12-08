@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // pll_sim — the hall PLL of motor.c around a rotor stop and around a hall glitch
 // (2026-10-04 rider-feel bug hunt, findings 11 "erps latches after a fast stop" and
 // 15 "rejected hall event still moves the timestamp"; re-run for the 2026-10-06 fixes)

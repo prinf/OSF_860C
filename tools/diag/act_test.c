@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the Id regulator (hub task M17 items 2 and 3): firmware files foc_act.h / foc_act.c
  * unchanged (-DDIAG_HOST), beside build 107's acting step (ref107/, the files of commit 42ebe57).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // limit_sim — the M-10 watt-limit re-conversion against a sagging pack, and the motor enable gate
 // (pre-flash reliability pass 2026-11-04, on motor 0d5d7ba; host only)
 //

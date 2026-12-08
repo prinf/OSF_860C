@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 # Host-side checks for the 2026-10-04 rider-feel bug hunt (ebike-docs
 # active/motor/log.md, entry of that date). Read-only round: nothing here is
 # part of the firmware image (.cyignore excludes tools/).

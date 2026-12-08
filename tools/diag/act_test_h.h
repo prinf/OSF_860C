@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part H of act_test.c (hub task M18b: the findings of the independent review of M18, ebike-docs
 // research/code-review-m18-2026-12-05.md).
 

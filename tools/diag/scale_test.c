@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the battery-current scale (hub task M10, 2026-12-04): firmware file
  * battery_scale.h unchanged. The lines of ebike_app.c that use it are re-typed here; the

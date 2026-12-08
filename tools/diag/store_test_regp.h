@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // The reg image's store (hub task M18, task 4): included by store_test.c when it is compiled with
 // -DDIAG_REG_VARIANT=1. The extension page always in extension place 0, the Id regulator's page (foc_page.h) in
 // place 1, one page operation each after the record. M19g: the regulator's page in one of THREE places (extension

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Voltage balance of a capture: the vector the daily drive applied against a motor model.
 
 Input: saved capture slots (dump format 1 or 2, see decode.py). For each capture:

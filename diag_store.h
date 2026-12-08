@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Diagnostics flash store (hub task M7b, 2026-12-04, after the first ride on build 34
  * lost its ride summary: ebike-docs research/foc/first-ride-build34-2026-12-04).

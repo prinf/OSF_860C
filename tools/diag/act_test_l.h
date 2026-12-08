@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part L of act_test.c (hub task M19b): rule T1 of the reg images (foc_act.h) - a trip counts toward the session latch
 // only if the regulator was acting (or on its way back), the trip is not of the release class and the applied angle
 // was 2 deg or more either way; trips_acting counts as before; the trips' record bytes (+84 ... +87).

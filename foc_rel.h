@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * REGIME R, THE RELEASE (hub task M22, 2026-12-05): variant reg-rel (build 209) only - reg-hold plus R.
  * Specification: ebike-docs research/foc/owner-spec-v2-2026-12-05/RELEASE.md (section 1) and its integer reference

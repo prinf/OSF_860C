@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // feel_sim — host-side checks for the 2026-10-04 rider-feel bug hunt.
 //
 // REAL firmware code under test (compiled, not re-typed — see Makefile):

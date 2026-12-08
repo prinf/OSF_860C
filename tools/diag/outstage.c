@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of a FOC output stage against the daily table drive (hub task 2026-12-04,
  * ebike-docs research/foc/shadow-second-analysis-2026-12-04, section 4).

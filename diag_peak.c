@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Phase-current peak-hold and level counters: everything that changes the struct
  * (diag_peak.h has the per-sample test and the description). Observe only. None of this

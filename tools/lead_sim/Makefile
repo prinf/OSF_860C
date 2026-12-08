@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 # Host-side simulation of the lead-angle / field-weakening control loop
 # (2026-08-26 investigation: "lead angle still capped at ~10-15 deg").
 #

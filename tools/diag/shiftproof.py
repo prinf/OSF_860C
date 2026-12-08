@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 """shiftproof.py OLD.hex NEW.hex SYMBOL DELTA
 Proves NEW equals OLD except: SYMBOL (a const string) grew by DELTA bytes, everything in flash after it moved up by DELTA,
 and every 32-bit word that differs is a pointer into the moved region, raised by exactly DELTA. RAM symbols unchanged."""

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Phase-current peak-hold and level counters (hub task M1, 2026-12-04; ebike-docs
  * research/foc/regulator-second-analysis-2026-12-04, sections 3.1-3.3).

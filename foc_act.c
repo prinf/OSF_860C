@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Id regulator through the lead angle, stage 1: the 200 Hz pass (foc_act.h has the description and
  * every constant). No hardware access and no globals; tools/diag compiles this file on the host.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Host-simulation wrapper for the REAL field-weakening arm gate from
 // ebike_app.c (tools/lead_sim). The gate body is NOT re-typed here: the
 // Makefile extracts it verbatim into fw_gate_extract.inc at build time

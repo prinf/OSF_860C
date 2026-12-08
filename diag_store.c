@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Diagnostics flash store: summary places, capture slots, the save machine, command
  * freshness, the automatic save (diag_store.h has the rules). No hardware access;

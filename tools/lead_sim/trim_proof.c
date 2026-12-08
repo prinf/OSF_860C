@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Host proof for the corrected lead trim (hub task M5, 2026-12-04; lead_trim.h).
 // The code under test is the real systick.c (update_lead_angle and everything it
 // calls), compiled against the stubs of this directory; harness.c supplies the

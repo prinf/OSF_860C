@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M35 review r1: math_test's own variant header (passed with -include), so that diag_analysis.c exports diag_isqrt32
 // as in a reg-rel image whatever the last firmware build wrote into the repo's diag_variant.h (a clean copy has a
 // "ride" one, written by this Makefile)

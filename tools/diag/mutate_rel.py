@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """M22 mutation run: every mutation of the release regime (foc_rel.h) and its hooks (systick.c) must be KILLED by
 rel_test, glue_rel_test or the store suites. Each mutation is applied to a copy of the sources (the repo is never touched); the two tests
 are built from that copy and run. A mutation that does not compile is an error of this script, not a kill.

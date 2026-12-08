@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * M33 (stage 1 of the capture retirement): ONE translation unit around the type-5 frame's code of diag.c, compiled
  * twice by the Makefile - with DIAG_CAPTURE_RETIRED 0 (the text that builds 313 / 317 and still builds ride, trim and

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the battery-current zero level (hub task M8, 2026-12-04): firmware file
  * battery_zero.h unchanged. The two lines of ISR1 that subtract the zero are re-typed

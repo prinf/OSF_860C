@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the diagnostics flash store (hub task M7b, 2026-12-04): firmware files
  * diag_store.h / diag_store.c unchanged (-DDIAG_HOST) against a simulated flash region

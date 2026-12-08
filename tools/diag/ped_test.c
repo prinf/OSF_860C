@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /* M34 commit 1: ebike_app.c's Power mode (apply_power_assist) of the working tree against the commit before M34
  * (2923f95, from git), both compiled on the host (ped_tu.c) over a grid of every input it reads:
  *   - the battery target, the duty target, the startup-assist target, the cadence (its "assist without rotation"

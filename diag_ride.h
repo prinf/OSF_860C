@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Ride summary (hub task M7, 2026-12-04; ebike-docs
  * active/proposals/foc-tracking-regulators.md, section "Ride summary").

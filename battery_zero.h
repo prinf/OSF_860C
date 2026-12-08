@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Zero level of the battery-current channel (hub task M8, 2026-12-04; Ivan: "yes, remove
  * the offset").

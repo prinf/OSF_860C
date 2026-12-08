@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Id regulator through the lead angle, stage 1 (hub task M17 item 2, 2026-12-04; design: ebike-docs
  * research/foc/stage1-design-analysis-2026-12-04, sections 2.3 and 4). It replaces the first acting

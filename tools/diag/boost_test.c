@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M23 item 1: the startup-boost factor computed on demand (ebike_app.c startup_boost_factor(), extracted by the Makefile
 // into boost_extract.inc) equals the 120-entry table the config frame filled up to 2b61a75 (reference below, the old
 // loop re-typed verbatim), for every start byte rx[10] (0-255), every step rx[11] (0-255) and every index (0-119);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Host test of the phase-current trip (M14 item 1): the firmware files phase_trip.h /
 // phase_trip.c as they are; ISR1's lines (motor.c: the compare, phase_trip_above(),
 // phase_trip_cut()) and the service's glue are re-typed here - the Makefile checks that

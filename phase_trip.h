@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Phase-current trip (hub task M14 item 1, "M4", 2026-12-04; ebike-docs
  * research/foc/next-build-analysis-2026-12-04, section 4; Ivan's decision of that day:

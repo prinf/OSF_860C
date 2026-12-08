@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Part J of act_test.c (hub task M18d item A, M19f): how a power-on of the reg image begins. foc_act.c as the ride
 // variant; the rule itself is foc_act_start_rule() of foc_act.c (from M19f; systick.c calls it - its call line is
 // checked by its text in the Makefile), run here with the image's own code.

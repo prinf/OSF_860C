@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Longest path through the two PWM interrupt handlers of an image, from its disassembly.
 
 For CCU80_0_IRQHandler (ISR0) and CCU80_1_IRQHandler (ISR1) of an .elf:

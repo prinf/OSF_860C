@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Print which diagnostic build a firmware image is, without hardware.
 
 Reads a .hex (Intel HEX) or an .elf / .bin and looks for the identity string the

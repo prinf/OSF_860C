@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // tq_test (M26, step (a); M27: the acting mode, the agreed hook's down-step, the speed feed-forward; M28: mode 3, the
 // torque throttle - the lever's position, the curve, the rise limit, the scaled level, the start value): the torque law's rule (tq_lim.h) on the host - every gate row, the settings poked out of
 // range, the 220 / 230 erps edge with min(hall, filtered), the release regime's flags, not-fresh passes, the step against

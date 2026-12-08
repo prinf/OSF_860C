@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Diagnostics round 1 (branch diag_round1, 2026-11-16) — state machine, DIAG frame
  * (type 5), flash save of a capture, boot check of the saved slots, stack watermark.

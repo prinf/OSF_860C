@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Record of the Id regulator's runs (hub task M17 item 1, 2026-12-04; ebike-docs
  * research/foc/stage1-design-analysis-2026-12-04, section 5). STAND VARIANT ONLY (DIAG_FOC_REC,

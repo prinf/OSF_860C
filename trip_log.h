@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * TRIP LOG of the reg images (hub task M19g, 2026-12-05, record only): the last TRIP_LOG_N phase-current trips of a
  * power-on, the oldest replaced, saved with the ride record into a page of its own below the diagnostics region

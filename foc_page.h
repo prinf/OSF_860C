@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * The Id regulator's ride page (hub task M18, task 4; ebike-docs research/foc/stage2-design-analysis-2026-12-05,
  * B.5). REG VARIANT ONLY (diag.h: DIAG_REG_VARIANT). Observe only.

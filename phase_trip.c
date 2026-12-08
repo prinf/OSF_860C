@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Phase-current trip: the part that runs once per millisecond (phase_trip.h has the
  * description). No hardware access and no globals; tools/diag compiles this file on the host.

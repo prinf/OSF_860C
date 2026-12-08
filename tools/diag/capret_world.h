@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M33: what the type-5 frame's code reads and changes (capret_frame_tu.c, capret_test.c)
 #ifndef CAPRET_WORLD_H_
 #define CAPRET_WORLD_H_

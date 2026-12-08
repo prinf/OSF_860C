@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 # tools/diag — host checks for diagnostics round 1 (branch diag_round1).
 # Not part of the firmware image (.cyignore excludes tools/).
 # The analysis under test is the firmware file diag_analysis.c, compiled unchanged

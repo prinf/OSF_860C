@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * FOC shadow, stage 1 (hub task M2, 2026-12-04; ebike-docs
  * research/foc/regulator-second-analysis-2026-12-04, sections 2.2-2.8).

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // slip_sim — rear wheel slips on ice under drive, then regrips (Ivan's 2026-11-12 snow ride:
 // "saw overcurrent a few times", throttle + pedalling, power-cycled each time), and the
 // ordinary rides a fast battery-current cutback must leave alone.

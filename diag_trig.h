@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Capture triggers for transients (hub task M3, 2026-12-04): the "duty begins to fall"
  * detector used by the throttle-release trigger. No hardware access and no globals:

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Host-side plausibility check of the chain-lubrication mode (2026-09-13; v2 trigger
 // 2026-09-19: explicit rx[8] = 9 request from the display).
 //

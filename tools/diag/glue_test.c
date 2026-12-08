@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // glue_test (hub task M19f item 6; review of 2026-12-05, tests lens T-3 / T-4 / T-5): the places in systick.c that
 // build the reg image's rules' inputs, EXECUTED. systick.c is compiled whole on the host (as tools/lead_sim does, with
 // its hardware stubs) with the regulator in its ride variant (DIAG_FOC_ACT, FOC_ACT_RIDE: the reg-hold image) and

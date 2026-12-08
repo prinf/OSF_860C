@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host test of the ride summary (hub task M7, 2026-12-04), compiled from the firmware
  * files diag_ride.h / diag_ride.c unchanged (-DDIAG_HOST); crc16 is extracted from

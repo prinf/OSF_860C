@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // M34: ebike_app.c's Power mode (apply_power_assist) compiled on the host, twice: TAG=ref from the commit before M34
 // (ped_ref.inc, from git), TAG=new from the working tree (ped_new.inc). Each copy has its own stand-ins for what the
 // function reads and writes; ped_test.c drives both through ped_world_t and compares.

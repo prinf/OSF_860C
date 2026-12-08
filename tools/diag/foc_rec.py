@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Print the regulator's record (foc_rec.h; stand images from build 123): a file with the 788 bytes
 (784 until build 131: eight hold causes instead of ten; told apart by the length) of `foc_rec` as read from RAM over the debug link (address from the map; freeze it first: write
 cmd = 2, read, then write cmd = 1 to clear).

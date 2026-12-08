@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * tools/diag/harness.c — host check of the diagnostics round-1 analysis
  * (diag_analysis.c, compiled here unchanged with -DDIAG_HOST).

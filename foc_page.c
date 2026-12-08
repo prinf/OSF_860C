@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * The Id regulator's ride page (foc_page.h has the description). Reg variant only.
  * No hardware access and no globals; tools/diag compiles this file on the host.

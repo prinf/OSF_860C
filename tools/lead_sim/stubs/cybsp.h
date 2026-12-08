@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 // Host-simulation stub for the XMC BSP header (tools/lead_sim).
 // Provides just enough for systick.c to compile on a PC: integer types and
 // no-op interrupt-mask intrinsics (the sim is single-threaded).

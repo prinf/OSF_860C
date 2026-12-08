@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 /*
  * Host check for hub task M6 item 1 (2026-12-04): the cruise PID's integral term written
  * as (3 * integral) / 5 instead of 0.6 * integral (ebike_app.c, apply_cruise) gives the

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-only
 """Test aid (M28 ... M31b): turns every trip page of a --low dump (M31b's form 0x32) into an earlier form - 245's (no form
 byte, the checksum over 132 ... 189), with --257 M28's (form 0x28 at 190, the checksum over 132 ... 190), with --269
 M29's (form 0x29, the checksum over 132 ... 199) or, with --281, M30's (form 0x30, the same bytes and checksum as 0x31:
