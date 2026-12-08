@@ -280,8 +280,11 @@
 //   recording only, never acting - at a power-on reset; otherwise 369)
 //   381 (M35 review fixes, stand only): reg-rel-math = 369 plus the self-check (no step while a Save runs and no Save
 //   page in the pass of a step: review M1; a stray step byte refused: r3; the dormant test inlined at the caller: r5)
+//   385 (M37, ride image): reg-rel-limit-650 = 373 with the law's level 650 counts at power-on (not 900); nothing else
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 3)
+#define DIAG_BUILD_ID           385
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           373
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && (DIAG_TQ_BOOT == 1)
@@ -336,16 +339,17 @@
 #endif
 // M30 (T3): the torque law's state at power-on, one compile-time choice (diag_variant.h: VARIANT=reg-rel-limit-off 0,
 // reg-rel-limit-on 2, M36: reg-rel-limit-rec 1; a host test may set it): 0 = mode 0 as before; 2 = mode 2 with path 2
-// and level 900 (PLACEHOLDERS until the stand rules); 1 = mode 1, recording only (path 1, as limit-off). systick.c
+// and level 900 (PLACEHOLDERS until the stand rules); 1 = mode 1, recording only (path 1, as limit-off); M37: 3 = as 2
+// with the level 650 at power-on (reg-rel-limit-650). systick.c
 // tq_lim_boot
 #ifndef DIAG_TQ_BOOT
 #define DIAG_TQ_BOOT            0
 #endif
-#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 1) && (DIAG_TQ_BOOT != 2)
-#error "DIAG_TQ_BOOT is 0 (the law off at power-on), 1 (recording, reg-rel-limit-rec) or 2 (acting, reg-rel-limit-on)"
+#if (DIAG_TQ_BOOT != 0) && (DIAG_TQ_BOOT != 1) && (DIAG_TQ_BOOT != 2) && (DIAG_TQ_BOOT != 3)
+#error "DIAG_TQ_BOOT is 0 (the law off at power-on), 1 (recording, reg-rel-limit-rec), 2 (acting, reg-rel-limit-on) or 3 (acting at level 650, reg-rel-limit-650)"
 #endif
 #if (DIAG_TQ_BOOT != 0) && !(DIAG_REG_VARIANT && DIAG_REG_REL)
-#error "DIAG_TQ_BOOT 1 / 2 are for reg-rel-limit-rec / reg-rel-limit-on only"
+#error "DIAG_TQ_BOOT 1 / 2 / 3 are for reg-rel-limit-rec / reg-rel-limit-on / reg-rel-limit-650 only"
 #endif
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
 // M29 item 1 (room for the torque work): reg-rel keeps the FOC shadow's sample and the extension page it feeds (the

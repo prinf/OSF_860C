@@ -62,6 +62,8 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #                                              were reg-rel-stand / reg-rel-ride, read as "not for the road". Until M29: VARIANT=reg-rel)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-rec   (M36: as reg-rel-limit-off, with the torque law in mode 1 -
 #                                              recording only, never acting - after a power-on reset)
+#   make build CONFIG=Release VARIANT=reg-rel-limit-650   (M37: as reg-rel-limit-on, with the law's level 650 counts at
+#                                              power-on instead of 900 - the ceiling binds in ordinary pulls)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
 #                                              request - STAND ONLY, never a ridden image)
 #                                              -> reg   (M18: as trim at power-on - corrected lead trim, mode 2 -
@@ -113,8 +115,14 @@ DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
 DIAG_VARIANT_TQ_BOOT := 2
+else ifeq ($(VARIANT),reg-rel-limit-650)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_TQ_BOOT := 3
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id
@@ -135,7 +143,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_REG_EDGE $(DIAG_VARIANT_REG_EDGE)' \
     '\043define DIAG_REG_REL $(DIAG_VARIANT_REG_REL)' \
     '\043ifdef DIAG_TQ_BOOT' \
-    '\043error "the torque law power-on state comes with VARIANT=reg-rel-limit-off, -rec or -on, not with DEFINES"' \
+    '\043error "the torque law power-on state comes with VARIANT=reg-rel-limit-off, -rec, -on or -650, not with DEFINES"' \
     '\043endif' \
     '\043define DIAG_TQ_BOOT $(DIAG_VARIANT_TQ_BOOT)' \
     '\043define DIAG_MATH_VARIANT $(DIAG_VARIANT_MATH)' \

@@ -1107,7 +1107,7 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def region_base(region):

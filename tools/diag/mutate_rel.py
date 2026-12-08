@@ -662,6 +662,11 @@ M = [
      [('    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;\n    tq_lim.path = TQ_LIM_PATH_RAMP;', '    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;\n    tq_lim.path = TQ_LIM_PATH_FF;')]),
     ('M36: limit-rec off at power-on', 'systick.c',
      [('#if DIAG_TQ_BOOT == 1\n', '#if DIAG_TQ_BOOT == 9\n')]),
+    # ---- M37: reg-rel-limit-650 (DIAG_TQ_BOOT 3)
+    ('M37: limit-650 starts at 900', 'systick.c',
+     [('    tq_lim.level = TQ_LIM_LEVEL_BOOT_650;', '    tq_lim.level = TQ_LIM_LEVEL_MAX;')]),
+    ('M37: limit-650 recording, not acting', 'systick.c',
+     [('#if DIAG_TQ_BOOT == 1\n    // M36', '#if (DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 3)\n    // M36')]),
     # ---- M35 part 3: the MATH unit's self-check (diag_math.c)
     ('M35: a division mismatch not counted', 'diag_math.c',
      [('        if (q != r || c != r) dm_bad(g, a, b);', '        if (c != r) dm_bad(g, a, b);')]),
@@ -742,10 +747,10 @@ COPY_IGNORE = shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glu
                                      'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__',
                                      'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b', 'ped_test', 'math_test', 'math_sin.c')
 # the unmutated copy: the reference traces (M27 systick.c without the law, M32 build 305's sources), then every suite once
-BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 >/dev/null 2>&1'
+BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 >/dev/null 2>&1'
             ' && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test'
             ' && ./glue_rel_test glue_rel_off.trace glue_rel_305.trace && ./store_test_reg >/dev/null && ./glue_rel_boot2 >/dev/null'
-            ' && ./glue_rel_boot1 >/dev/null && ./glue_rel_boot0 >/dev/null && make -s lube_rx8 >/dev/null 2>&1'
+            ' && ./glue_rel_boot1 >/dev/null && ./glue_rel_boot0 >/dev/null && ./glue_rel_boot3 >/dev/null && make -s lube_rx8 >/dev/null 2>&1'
             ' && make -s capret_test store_m33_diff capret_wiring >/dev/null 2>&1 && ./capret_test >/dev/null'      # M33
             ' && make -s ped_test >/dev/null 2>&1 && ./ped_test >/dev/null'                                       # M34
             ' && make -s math_test >/dev/null 2>&1 && ./math_test >/dev/null'                                     # M35
@@ -769,13 +774,13 @@ def verdict(src, name, f, edits):
     if err: return ('error', '%s: %s' % (name, err))
     open(p, 'w').write(s)
     try:
-        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 capret_test capret_ref.o capret_new.o store_test_rel_m33'
-                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0', d, BUILD_LIMIT_S)
+        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 capret_test capret_ref.o capret_new.o store_test_rel_m33'
+                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3', d, BUILD_LIMIT_S)
         if b.returncode != 0:
             return ('error', '%s: does not compile' % name)
         t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
         t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
-        t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d); t7b = run('./glue_rel_boot1', d)
+        t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d); t7b = run('./glue_rel_boot1', d); t7c = run('./glue_rel_boot3', d)     # M37
         t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d, BUILD_LIMIT_S)
         # M33: the frame / hook test (its own build: a mutant it can not compile counts against it, as lube_rx8's), the
         # save differential, the wiring checked by its text
@@ -787,7 +792,7 @@ def verdict(src, name, f, edits):
         if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
         killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
                      (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
-                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('lube_rx8', t8), ('capret_test', t9),
+                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('lube_rx8', t8), ('capret_test', t9),
                       ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13)) if t.returncode != 0]
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:

@@ -648,18 +648,26 @@ diag_math_t z_zmath __attribute__((aligned(4)));    // M35 part 3 (diag_math.c):
 tq_grade_t z_tq_grade __attribute__((aligned(4)));
 typedef char tq_grade_check[((TQ_GRADE_STEP_MAX == ((((uint32_t) PWM_CYCLES_SECOND) / 1000u) << 8) / PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN)
     && (sizeof(tq_grade_t) == 12u)) ? 1 : -1];
+#define TQ_LIM_LEVEL_BOOT_650   650u    // M37: reg-rel-limit-650's power-on level, counts
+typedef char tq_lim_level_650_check[((TQ_LIM_LEVEL_BOOT_650 >= TQ_LIM_LEVEL_MIN) && (TQ_LIM_LEVEL_BOOT_650 <= TQ_LIM_LEVEL_MAX)) ? 1 : -1];
 void tq_lim_boot(void)
 {
     tq_lim.gain = TQ_LIM_GAIN_DEFAULT;
+#if DIAG_TQ_BOOT == 3
+    tq_lim.level = TQ_LIM_LEVEL_BOOT_650;   // M37, reg-rel-limit-650: the ceiling at 650 counts (inside 300 ... 900: checked
+                                            // below), so that it binds in ordinary 514 ... 702-count pulls; the link may still
+                                            // write any level 300 ... 900 (the bounds at the read are unchanged)
+#else
     tq_lim.level = TQ_LIM_LEVEL_MAX;        // 900 counts (M27 hub ruling: start 900, setting 1; M30: reg-rel-limit-on's too, a
                                             // placeholder until the stand rules)
+#endif
 #if DIAG_TQ_BOOT == 1
     // M36, reg-rel-limit-rec: mode 1 (recording, never acting) from a POWER-ON reset only, by the same rule as limit-on's
     // mode 2; after any other reset mode 0. The path as limit-off's: nothing else differs from limit-off
     if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;
     tq_lim.path = TQ_LIM_PATH_RAMP;
 #elif DIAG_TQ_BOOT
-    // M30 (T3), reg-rel-limit-on: acting from a POWER-ON reset only (review m30a m8); after any other reset (watchdog,
+    // M30 (T3), reg-rel-limit-on (M37: and reg-rel-limit-650): acting from a POWER-ON reset only (review m30a m8); after any other reset (watchdog,
     // lockup, ...) mode 0 for that power-on, like the regulator (start RESTART). diag_boot read the reset reason first
     if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;
     tq_lim.path = TQ_LIM_PATH_FF;           //   path 2 (placeholder until the stand rules)
