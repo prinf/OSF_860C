@@ -76,8 +76,7 @@ pll_sim: pll_harness.c start_extract.inc pll_defines_extract.inc pll_extract.inc
 # REAL hall block and PLL as pll_sim. hall_cure_mut builds each mutation into out/ and requires that each fails a case.
 HALL_CURE_DEPS := hall_cure_harness.c start_extract.inc pll_defines_extract.inc pll_extract.inc hall_isr_extract.inc \
                   hall_tables_extract.inc $(REPO)/motor.h
-# MUT_NO_RULE3 is left out on purpose: it survives, because rule 4 makes the same re-anchor a quarter sector later and
-# no case tells the two apart (2026-12-09). The finding is to drop rule 3 from the proposal, not to keep a dead rule.
+# Rule 3 is out of the baseline (2026-12-09: rule 4 subsumes it, no case tells them apart; -DWITH_RULE3 builds it).
 HALL_CURE_MUTS := MUT_NO_RULE1 MUT_NO_RULE2 MUT_NO_RULE4 MUT_NO_TRACK MUT_K_HALF MUT_K_DOUBLE \
                   MUT_NO_CLEAR MUT_NO_VALID_CLEAR
 

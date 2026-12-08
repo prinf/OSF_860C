@@ -114,7 +114,7 @@ static bool cure_gate(hall_sample_t *s)
     }
     bool seq_ok = (pat == expected_pattern_table[ui8_prev_hall_pattern]);
     if (!seq_ok) {
-#ifndef MUT_NO_RULE3
+#ifdef WITH_RULE3                                   // (dropped: rule 4 subsumes it; the baseline is without it)
         if (oos_pending && (pat != oos_pattern)) {  // rule 3: a second, different out-of-sequence event re-anchors
             cnt_r3++;
             oos_pending = false;
@@ -137,7 +137,8 @@ static bool cure_gate(hall_sample_t *s)
         if (r < g_min_ratio) g_min_ratio = r;
     }
 #ifndef MUT_NO_RULE2
-    if (valid_prev_hall_ticks && ((uint64_t) dt * pll_get_velocity() < K_USED)) {   // rule 2: on the STORED speed
+    // rule 2, on the STORED speed; 32-bit as the firmware must (dt < 2^16, v <= ~26,844 at 400 erps: < 1.76e9)
+    if (valid_prev_hall_ticks && ((uint32_t) dt * (uint32_t) pll_get_velocity() < K_USED)) {
         cnt_r2++;
         oos_pending = true;
         oos_pattern = pat;
@@ -173,7 +174,25 @@ static bool rule4_due(void)
 #endif
     if (!oos_pending) return false;
     if (!tracking()) return true;
-    return (uint64_t) (uint16_t) (now_us() - oos_sample.ticks) * pll_get_velocity() >= K_USED;
+    return (uint32_t) (uint16_t) (now_us() - oos_sample.ticks) * (uint32_t) pll_get_velocity() >= K_USED;
+}
+
+// rule 4's replay is a RE-ANCHOR for every held event (critique round 5: a rule-2 hold replayed into today's block
+// would enter as a valid front with its short dt): what today's block does for an out-of-sequence event, with the real
+// pll_on_hall_event(..., seq_ok = false) - phase and speed kept, the last hall phase and the timeout's count moved -
+// and the timestamp, pattern and base moved; the error counter and the calibration reset as the block's
+static void reanchor(hall_sample_t smp)
+{
+    ui8_curr_sector = hall_to_sector[smp.pattern];
+    ui16_curr_base_angle_q8_8 = ui16_base_sector_q8_8[ui8_curr_sector];
+    ui8_prev_sector = (ui8_curr_sector > 0) ? ui8_curr_sector - 1 : 5;
+    if (valid_prev_hall_ticks && (hall_pattern_error_counter < 0xFFFF)) hall_pattern_error_counter++;
+    pll_on_hall_event(0, ui16_curr_base_angle_q8_8, 0, false);
+    ui16_prev_hall_ticks = smp.ticks;
+    ui8_prev_hall_pattern = smp.pattern;
+    ui16_prev_base_angle_q8_8 = ui16_curr_base_angle_q8_8;
+    valid_prev_hall_ticks = true;
+    if (hall_calib_state == HALL_CALIBRATING) hall_calib_state = HALL_TO_CALIBRATE;
 }
 
 static void posif_irq(uint16_t ticks_us, uint8_t pattern)
@@ -201,9 +220,9 @@ static void isr0_hall(void)
     if (g_cure && !hall_event_pending_local && rule4_due()) {
         cnt_r4++;
         oos_pending = false;
-        hall_isr_sample_local = oos_sample;
-        hall_event_pending_local = true;
-        if (g_cure == 2 && oos_sample.pattern != expected_pattern_table[ui8_prev_hall_pattern]) fix_a_next = true;
+        reanchor(oos_sample);
+        ui8_curr_hall_pattern_local = oos_sample.pattern;
+        if (g_cure == 2) fix_a_next = true;
     } else if (g_cure && hall_event_pending_local && !cure_gate(&hall_isr_sample_local)) {
         hall_event_pending_local = false;
         ui8_curr_hall_pattern_local = ui8_curr_hall_pattern;
@@ -643,6 +662,48 @@ static void case_rollback_window(void)
     }
 }
 
+// ---- 10. a slow glitch on the next line (critique round 5): high from 15 % to 50 % of the sector. Rule 2 holds it,
+// rule 4 replays it as a re-anchor at about 40 %, the return is held by rule 1 and replayed at about 75 %, the real
+// edge follows. No worse than today, in the angle and in the speed read ----
+static void case_slow_glitch(void)
+{
+    printf("\n== 10. a slow glitch on the next line, 15 %% -> 50 %% of a sector (a rule-2 hold outliving rule 4) ==\n");
+    double speeds[] = { 60, 100, 200 };
+    for (int i = 0; i < 3; i++) {
+        double exc[2]; unsigned emax[2], emin[2];
+        for (int cure = 0; cure <= 1; cure++) {
+            double v = speeds[i];
+            world_start(0.0, cure);
+            double sector_s = 1.0 / (6.0 * v);
+            while (g_t < 0.3) pwm_period(v);
+            double sum = 0; int cnt = 0;
+            while (g_t < 0.32) { pwm_period(v); sum += angle_err_deg(); cnt++; }
+            double err0 = sum / cnt;
+            int s0 = g_sector; while (g_sector == s0) pwm_period(v);
+            double t_edge = g_t;
+            while (g_t < t_edge + 0.15 * sector_s) pwm_period(v);
+            posif_irq(now_us(), sector_to_pattern[(g_sector + 1) % 6]);
+            while (g_t < t_edge + 0.5 * sector_s) pwm_period(v);
+            posif_irq(now_us(), sector_to_pattern[g_sector]);
+            exc[cure] = 0; emax[cure] = 0; emin[cure] = 9999;
+            double t_end = g_t + 0.03;
+            while (g_t < t_end) {
+                pwm_period(v);
+                double e = angle_err_deg() - err0; if (fabs(e) > fabs(exc[cure])) exc[cure] = e;
+                unsigned er = pll_get_erps(); if (er > emax[cure]) emax[cure] = er; if (er < emin[cure]) emin[cure] = er;
+            }
+        }
+        printf("  %3.0f erps: today %+6.1f deg, erps %u..%u; cure %+6.1f deg, erps %u..%u (rules %u/%u/%u/%u)\n", speeds[i],
+               exc[0], emin[0], emax[0], exc[1], emin[1], emax[1], cnt_r1, cnt_r2, cnt_r3, cnt_r4);
+        CHECK(fabs(exc[1]) <= fabs(exc[0]) + 0.5, "slow glitch at %.0f erps: the cure is worse (%.1f against %.1f)", speeds[i],
+              exc[1], exc[0]);
+        // (a glitch longer than a quarter sector is the expected-failure class: timing cannot tell it from motion; the
+        // bound is today's, in the speed read too)
+        CHECK(emax[1] <= emax[0] && emin[1] >= emin[0], "slow glitch at %.0f erps: the speed read %u..%u, today %u..%u",
+              speeds[i], emin[1], emax[1], emin[0], emax[0]);
+    }
+}
+
 int main(void)
 {
     printf("hall_cure_sim: today's hall block (REAL) against the cure's gate in front of it; K = %u\n", K_USED);
@@ -655,6 +716,7 @@ int main(void)
     case_spinup();
     case_misc();
     case_rollback_window();
+    case_slow_glitch();
     printf("\n%s: %d failure(s)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }
