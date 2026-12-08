@@ -223,17 +223,20 @@ mutate_rel:
 # `make test` run there, with this repo's history for the differentials (GITREPO). Run it after the commit and before
 # every review request. The copy is removed after a pass and kept (its path printed) after a failure. Review M36 o1: it
 # FAILS, loudly, if any differential fell back for lack of history (ped_test against itself, M32 skipped, the vendored
-# foc_v2 references) - a pass means every comparison ran against its real base commit.
+# foc_v2 references) - a pass means every comparison ran against its real base commit. The check reads the tests'
+# OUTPUT lines (they begin "NOTE: no git" or "...: SKIPPED"; review b55d9eb s1: not the echoed recipes, so the inner make
+# runs with -s). It needs this clone to hold the commits 2923f95 and 30bff86 and a local branch foc_v2
+# (git fetch origin foc_v2:foc_v2 if missing).
 TEST_CLEAN_DIR := $(HOME)/.cache/osf-test-clean/$(shell date +%Y%m%d-%H%M%S)-$(shell git -C $(REPO) rev-parse --short HEAD)
 test-clean:
 	mkdir -p $(TEST_CLEAN_DIR)
 	git -C $(REPO) archive HEAD | tar -x -C $(TEST_CLEAN_DIR)
-	if nice -n 10 $(MAKE) -C $(TEST_CLEAN_DIR)/tools/diag test GITREPO=$(abspath $(REPO)) > $(TEST_CLEAN_DIR).log 2>&1 \
-	   && ! grep -q 'no git history\|no git repository\|SKIPPED\|compares the working tree with itself' $(TEST_CLEAN_DIR).log; then \
+	if nice -n 10 $(MAKE) -s -C $(TEST_CLEAN_DIR)/tools/diag test GITREPO=$(abspath $(REPO)) > $(TEST_CLEAN_DIR).log 2>&1 \
+	   && ! grep -q '^NOTE: no git\|^glue_rel_305: SKIPPED\|^glue_rel_test: .*SKIPPED' $(TEST_CLEAN_DIR).log; then \
 	  echo "test-clean: HEAD $$(git -C $(REPO) rev-parse --short HEAD) passes make test in a clean copy ($$(grep -c 'ALL OK' $(TEST_CLEAN_DIR).log) ALL OK lines)"; \
 	  rm -rf $(TEST_CLEAN_DIR); \
 	else echo "test-clean: FAILED (a test failed, or a differential fell back for lack of history) - copy kept in $(TEST_CLEAN_DIR), log $(TEST_CLEAN_DIR).log"; \
-	  grep 'no git history\|no git repository\|SKIPPED\|compares the working tree with itself' $(TEST_CLEAN_DIR).log | head -5; tail -15 $(TEST_CLEAN_DIR).log; exit 1; fi
+	  grep '^NOTE: no git\|^glue_rel_305: SKIPPED\|^glue_rel_test: .*SKIPPED' $(TEST_CLEAN_DIR).log | head -5; tail -15 $(TEST_CLEAN_DIR).log; exit 1; fi
 .PHONY: test-clean
 
 # M22: proof (d) - update_duty_cycle of reg-rel executed (systick.c whole, FOC_REL_ON)
