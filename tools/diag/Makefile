@@ -272,12 +272,13 @@ glue_rel_boot5: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc1
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
 # M32: this test against build 305's systick.c / tq_lim.h: the traces for the differential. M38: the two files are
 # vendored in ref305_src/ (the lost commit 30bff86's, see its README), so the differential runs without git history;
-# ref305/ is generated from them (with the repo's other headers linked) and removed by make clean
+# ref305/ is generated from them (with the repo's other headers COPIED: no links, the rule since 2026-12-08; the copies
+# are made again when a repo header changes) and removed by make clean
 GITREPO ?= $(REPO)
 # (a grouped target, &:, so a parallel make runs the recipe once for both files - review of M41: make test -j8 raced here)
-ref305/systick.c ref305/tq_lim.h &: ref305_src/systick.c ref305_src/tq_lim.h Makefile
+ref305/systick.c ref305/tq_lim.h &: ref305_src/systick.c ref305_src/tq_lim.h $(wildcard $(REPO)/*.h) Makefile
 	rm -rf ref305; mkdir -p ref305
-	for h in $(abspath $(REPO))/*.h; do ln -s $$h ref305/; done     # (systick.c's own headers first, as from the repo)
+	cp $(abspath $(REPO))/*.h ref305/     # (systick.c's own headers first, as from the repo)
 	rm -f ref305/tq_lim.h
 	cp ref305_src/systick.c ref305_src/tq_lim.h ref305/
 glue_rel_305: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc ref305/systick.c ref305/tq_lim.h $(wildcard ../lead_sim/stubs/*.h) Makefile
