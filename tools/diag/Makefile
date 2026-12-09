@@ -737,6 +737,10 @@ tqrec_fpage_test1: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h $(REP
 	$(CC) $(CFLAGS) -Werror -Wno-int-to-pointer-cast -DTQ_WAVE_REC=1 -o $@ tqrec_fpage_test.c
 tqrec_fpage_test0: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h Makefile
 	$(CC) $(CFLAGS) -Werror -Wno-int-to-pointer-cast -DTQ_WAVE_REC=0 -o $@ tqrec_fpage_test.c
+# 473 (the review of 465, F4): outing 1's script through the real tq_rec.c - the session page's "should read" figures
+# (not part of make test: a calculator; ./tqrec_outing L_ms M_ms LEVEL_s APPROACH_s CLIMB_s ROLL_ms)
+tqrec_outing: tqrec_outing.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_outing.c $(REPO)/tq_rec.c
 tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py tqrec_fpage_test1 tqrec_fpage_test0
 	./tqrec_fpage_test1
 	./tqrec_fpage_test0
@@ -762,6 +766,7 @@ tqbench: tqbench_gen tqbench_replay tqbench.py tqbench_test.py tqrec_decode.py s
 # the recorder's mutants (tq_rec.c, diag.c's command code), each on a copy; not in `test` (about 75 s), as m47_mut
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
+	python3 -I tqrec_decode_test.py tqrec_test.img --mutants
 .PHONY: tqrec_run tqrec_mut
 
 # M48, the display contract's D1 / D2 / boot: the not-ready window (ebike_app.c's own lines, main.c's cadence), the

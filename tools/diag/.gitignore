@@ -146,6 +146,7 @@ tqrec_frame.inc
 tqrec_fpage.inc
 tqrec_fpage_test1
 tqrec_fpage_test0
+tqrec_outing
 tqrec_frame_ref.o
 tqrec_frame_new.o
 notinit.inc

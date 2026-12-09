@@ -11,13 +11,67 @@
     sequence gap, a block leaving the area, a dump too short.
 (4) IMAGE (tqrec_test's region, written by the real tq_rec.c): --verify OK, its epoch and blocks, and every block
     decoded without a warning.
+(5) 473 (the review of 465, F3 / F5): period 0 of a wrapped STROKES block, the stop flag, EDGES' dt 254, every page
+    accounted for by --verify, and the single-bit sweep (one flip per byte of every page the verify vouches for:
+    0 missed) over (2)'s area and over IMAGE.
 Prints ALL OK, exit 0.
+    python3 -I tqrec_decode_test.py IMAGE --mutants     the decoder's 473 mutants, each run through this whole test
+                                                        (in memory: the mutated text is never written); all must fail it
 """
-import io, os, struct, sys, tempfile, contextlib, csv
+import io, os, struct, sys, tempfile, contextlib, csv, types, runpy
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+MUTANTS = [
+    ("f3-period0-kept", 'if h["kind"] == 1 and (h["flags"] & 3) == 1 and len(data) >= PERIOD:', 'if 0:'),
+    ("f3-dropped-when-cut", 'if h["kind"] == 1 and (h["flags"] & 3) == 1 and len(data) >= PERIOD:',
+     'if h["kind"] == 1 and (h["flags"] & 1) and len(data) >= PERIOD:'),
+    ("f3-times-shift", 'row = [(pi + p0) * 100 + w * 10,', 'row = [pi * 100 + w * 10,'),
+    ("gap-run-31", "GAP_RUN = 30 ", "GAP_RUN = 31 "),
+    ("gap-end-not-29", "(at_end and len(run) >= GAP_RUN - 1)", "(at_end and len(run) >= GAP_RUN)"),
+    ("dt254-rpm", '"%.1f" % (60000.0 / (20 * c)) if c < 254 else ""', '"%.1f" % (60000.0 / (20 * c))'),
+    ("dt254-plain", 'c if c < 254 else ">=254"', 'c'),
+    ("f5-padding-unchecked", 'if pad != b"\\xff" * len(pad):\n            fails.append("block', 'if 0:\n            fails.append("block'),
+    ("f5-this-epoch-ok", 'if h["epoch"] == epoch:\n                fails.append(', 'if 0:\n                fails.append('),
+    ("f5-above-ok", 'elif h["epoch"] > epoch:', 'elif 0:'),
+    ("f5-bad-header-ok", 'fails.append("page %d: a header behind the walk', 'notes.append("page %d: a header behind the walk'),
+    ("f5-near-magic-ok", 'return w != magic and bin(w ^ magic).count("1") <= 2', 'return False'),
+    ("f5-old-padding-ok", 'fails.append("page %d: the older block', 'notes.append("page %d: the older block'),
+    ("nohdr-not-printed", "        for n in nowh:\n            print(n)\n", ""),
+    ("nohdr-as-note", "            if n not in nowh:\n", "            if 1:\n"),
+    ("f5-verify-ignores", "        if fails:\n            for f in fails:\n                print(f)", "        if 0:\n            for f in fails:\n                print(f)"),
+]
+if "--mutants" in sys.argv:
+    src = open(os.path.join(HERE, "tqrec_decode.py")).read()
+    alive = []
+    args = [a for a in sys.argv if a != "--mutants"]
+    for name, old, new in MUTANTS:
+        if src.count(old) != 1:
+            print("tqrec_decode_test: mutant %s: its text is found %d times - the list is stale" % (name, src.count(old)))
+            sys.exit(2)
+        m = types.ModuleType("tqrec_decode")
+        exec(compile(src.replace(old, new), "tqrec_decode.py(%s)" % name, "exec"), m.__dict__)
+        sys.modules["tqrec_decode"] = m
+        sys.argv = list(args)
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                runpy.run_path(os.path.abspath(__file__), run_name="__main__")
+            rc = 0
+        except SystemExit as e:
+            rc = e.code
+        first = next((l for l in buf.getvalue().splitlines() if l.startswith("FAIL")), "")
+        print("tqrec_decode_test: mutant %-22s %s %s" % (name, "killed" if rc else "ALIVE ", first[:110]))
+        if not rc:
+            alive.append(name)
+    print("tqrec_decode_test: %d decoder mutants, %d killed%s" % (len(MUTANTS), len(MUTANTS) - len(alive),
+          (", ALIVE: " + " ".join(alive)) if alive else ""))
+    sys.exit(1 if alive else 0)
 import tqrec_decode as T
+import safe_rm   # the one way a folder of ours is removed (AGENTS.md: resolved, no links, errors shown)
 
+# the scratch rule: the test's folders under ~/.cache/osf-mutate (not /tmp), one per run(), removed through safe_rm
+SCRATCH = os.path.join(os.path.expanduser("~"), ".cache", "osf-mutate")
 fails = 0
 
 
@@ -29,7 +83,9 @@ def check(c, msg):
 
 
 def run(img, *args):
-    with tempfile.TemporaryDirectory() as d:
+    os.makedirs(SCRATCH, exist_ok=True)
+    d = tempfile.mkdtemp(prefix="tqrec_decode_test_", dir=SCRATCH)
+    try:
         fn = os.path.join(d, "dump.bin")
         open(fn, "wb").write(img)
         out = io.StringIO()
@@ -40,6 +96,10 @@ def run(img, *args):
             for f in os.listdir(os.path.join(d, "csv")):
                 files[f] = list(csv.reader(open(os.path.join(d, "csv", f))))
         return rc, out.getvalue(), files
+    finally:
+        if not safe_rm.remove_tree(d, SCRATCH):
+            print("tqrec_decode_test: %s NOT removed (safe_rm refused; above): report it" % d)
+            sys.exit(2)
 
 
 def crc(b, c=0xFFFF):
@@ -167,6 +227,104 @@ check(rc == 0 and len(w) == 2 and "block 1 STROKES" in w[0] and "block 3 RAW" in
 rc, out, _ = run(img, "--verify")
 check("WARNING" not in out, "no lost flag, no warning")
 
+# ---- (5) 473 (the review of 465, F3 / F5): period 0 of a wrapped STROKES block, the stops, dt 254, every page
+def strokes(n, edges):
+    """n periods; a PAS edge in word 3 of each period in `edges`; t8 = the period number"""
+    d = bytearray()
+    for pi in range(n):
+        for w in range(10):
+            d += bytes([pi & 0xFF, 3 if (w == 3 and pi in edges) else 15])
+        d += bytes([0, 50, 60, 70, 0xEE, 0xEE, 0xEE, 0xEE])
+    return d
+
+w40 = strokes(40, set(range(40)))
+for flags, dropped in ((0x11, True), (0x13, False), (0x10, False)):
+    rc, out, files = run(image([block(1, 1, 3, w40, flags=flags, dur=40)]))
+    s1 = files.get("block1_strokes.csv")
+    if dropped:
+        check(rc == 0 and "period 0 dropped (wrapped: half new, half old)" in out and len(s1) == 1 + 390
+              and s1[1][0] == "100" and s1[1][1] == "1", "F3: wrapped, not cut: period 0 dropped, t from 100: %r %s" % (out, s1[1] if s1 else None))
+    else:
+        check(rc == 0 and "dropped" not in out and len(s1) == 1 + 400 and s1[1][0] == "0", "F3: flags %02x: period 0 kept" % flags)
+
+# the stops: 30 periods without an edge inside (flagged), 29 inside (not), 29 at the block's end (flagged)
+for n, edges, want in ((70, set(range(20)) | set(range(50, 70)), ["t 2000 ... 5000 ms (30 periods without an edge:"]),
+                       (69, set(range(20)) | set(range(49, 69)), []),
+                       (49, set(range(20)), ["t 2000 ... 4900 ms (29 periods without an edge, at the block's end:"])):
+    rc, out, _ = run(image([block(1, 1, 3, strokes(n, edges), dur=n)]))
+    got = [l for l in want if l in out]
+    check(rc == 0 and len(got) == len(want) and (want or "NOT CONTINUOUS" not in out), "the stop flag, %d periods: %r" % (n, out))
+
+# EDGES: dt 254 = 254 ms or more
+e254 = bytearray([40, 0xFF, 16, 10, 254, 20, 16, 10, 50, 21, 16, 10])
+rc, out, files = run(image([block(3, 1, 3, e254, dur=3)]))
+e = files.get("block1_edges.csv")
+check(rc == 0 and e and e[2][4] == ">=254" and e[2][10] == "" and e[3][10] == "60.0" and "1 intervals >= 254 ms" in out
+      and "cadence 60-75 rpm" in out, "dt 254: %r %s" % (out, e))
+
+# every page accounted for (--verify)
+def verify(im):
+    rc, out, _ = run(im, "--verify")
+    return rc, out
+rc, out = verify(img)          # (2)'s area: an older epoch's block behind the three (it checks): listed, OK
+check(rc == 0 and "note: pages 4 ... 4: an older epoch's block (epoch 2, sequence 4, STROKES): checks" in out, "an older block: %r" % out)
+T.STRICT = True                # the strict reading: the same area fails (the older block is outside a verified one)
+rc, out = verify(img)
+check(rc == 1 and "pages 4 ... 4: an older epoch's block" in out, "STRICT: an older block fails: %r" % out)
+T.STRICT = False
+junk = bytes((7 * i) & 0xFF for i in range(256))
+rc, out = verify(image([b1, b2, b3], tail=junk + junk))
+L_ = out.splitlines()
+check(rc == 0 and len(L_) >= 2 and L_[-2].startswith("written, no header: pages 4 ... 5 ") and L_[-1].startswith("verify: OK epoch 3 blocks 3 "),
+      "written pages without a header: listed on their own line, right above the block count, OK: %r" % out)
+rc, out = verify(image([b1, b2, b3], tail=junk + b"\xff" * 256 + junk))
+L_ = out.splitlines()
+check(rc == 0 and len(L_) >= 3 and L_[-3:-1] == [x for x in L_ if x.startswith("written, no header: ")] and L_[-3].startswith("written, no header: pages 4 ... 4 ")
+      and L_[-2].startswith("written, no header: pages 6 ... 6 ") and "note: written" not in out, "two ranges: two lines above the block count: %r" % out)
+bad = bytearray(image([b1, b2, b3])); bad[256 + 32 + len(st) + 3] = 0x7F
+rc, out = verify(bytes(bad))
+check(rc == 1 and "block 1 (page 1): its padding is not erased" in out, "padding: %r" % out)
+rc, out = verify(image([b1, b2], tail=b"\xff" * 256 + b3.replace(b"\x03\x00\x03\x00", b"\x03\x00\x03\x00")))
+check(rc == 1 and "page 4: a block of THIS epoch" in out, "a block of this epoch behind a free page: %r" % out)
+hi = bytearray(block(1, 9, 5, st)); rc, out = verify(image([b1, b2, b3], tail=bytes(hi)))
+check(rc == 1 and "epoch 5, above the area's 3" in out, "an epoch above: %r" % out)
+ob = bytearray(old); ob[40] ^= 1; rc, out = verify(image([b1, b2, b3], tail=bytes(ob)))
+check(rc == 1 and "page 4: a header behind the walk's end that does not check" in out, "an older header that does not check: %r" % out)
+
+# the single-bit sweep (the review's, made a test): one flip per byte of every page the verify vouches for - the area
+# page, every walked block's pages (header, data, padding), every older block behind (header, data, padding) - must
+# fail it; flips in free pages and in written pages without a header are listed, not failed (no crc covers them)
+def sweep(im, what):
+    rc, out = verify(im)
+    check(rc == 0, "%s: verifies before the sweep: %r" % (what, out))
+    ar, _ = T.area(im[:T.AREA_PAGES * 256])
+    bl, _, end = T.walk(im, ar["epoch"])
+    cover = list(range(256))
+    for h in bl:
+        cover += range(h["page"] * 256, (h["page"] + h["pages"]) * 256)
+    q = end
+    while q < T.AREA_PAGES:
+        h = T.header(im, q)
+        if h["magic"] == T.BLOCK_MAGIC:
+            cover += range(q * 256, (q + h["pages"]) * 256)
+            q += h["pages"]
+        else:
+            q += 1
+    missed = []
+    for i in cover:
+        b = bytearray(im); b[i] ^= 1 << (i % 8)
+        if verify(bytes(b))[0] != 1:
+            missed.append(i)
+    rest = [i for i in range(0, T.AREA_PAGES * 256, 61) if i not in set(cover)]
+    listed = 0
+    for i in rest:
+        b = bytearray(im); b[i] ^= 1 << (i % 8)
+        listed += verify(bytes(b))[0] == 0
+    print("tqrec_decode_test: the bit-flip sweep, %s: %d flips over the pages the verify vouches for, %d missed;"
+          " %d flips in free / no-header pages listed, not failed (no crc covers them)" % (what, len(cover), len(missed), listed))
+    check(not missed, "%s: %d flips missed, first at byte %s" % (what, len(missed), missed[:5]))
+sweep(img, "the hand-built area (3 blocks, an older one behind)")
+
 # ---- (4) the real code's image
 if len(sys.argv) > 1:
     im = open(sys.argv[1], "rb").read()        # tqrec_test's image: the region (0x5000 B from 0x1000C000)
@@ -174,6 +332,7 @@ if len(sys.argv) > 1:
     check(rc == 0 and out.startswith("verify: OK epoch 1 blocks 3 "), "tqrec_test's image: %r" % out)
     rc, out, files = run(im)
     check(rc == 0 and "WARNING" not in out and len(files) == 3, "tqrec_test's image decoded: %r" % out)
+    sweep(im[T.AREA_BASE - T.REGION_BASE:], "tqrec_test's image (the real tq_rec.c)")
 
 if fails:
     print("tqrec_decode_test: %d FAILED" % fails)

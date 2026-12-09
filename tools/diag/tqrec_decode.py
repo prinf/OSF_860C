@@ -22,6 +22,15 @@ its sequence, its length within the area, its crc. It prints "verify: OK epoch E
 every check holds; else "verify: FAILED ..." and exit 1 (an erased area page: nothing to verify, exit 1). Before
 that line, one "WARNING: block N KIND: LOST MS ..." line for each block whose header has the lost flag (flags bit 2:
 SysTick's queue was full at least once while it recorded, so its data has a gap); such a block still verifies.
+473 (the review of 465, F5): EVERY page is accounted for. A verified block's padding (behind its length, to its last
+page's end) must be erased (0xFF). Behind the walk's end, page by page: an erased page is free; a header of THIS epoch
+(the walk stopped before it), a header with an epoch above the area's, a header that does not check, or a first word
+within 2 bits of "TQRB" (a damaged header) FAILS; an older epoch's block whose header checks is listed with its pages;
+any other written page is listed as "written, no header" (each range on its own line, right above the "verify: OK"
+line: the hub's ruling; an older block's remainder after the mailbox erase - which
+erases the area page only - or a failed / torn Save's pages; never a block, never returned). Such pages, and erased
+pages, are not covered by a crc: a flip in them is listed, not failed. After a failed Save over an older block right
+behind the walk's end ("does not check"), one more Save clears it.
 
 The scaling (note section 7; the calibration of 2026-08-23, ebike_app.c torque_report_linearize):
   raw10 = t8 + base, base = the block's off_clamp - 16 (RAW: raw12 / 4);
@@ -30,6 +39,15 @@ The scaling (note section 7; the calibration of 2026-08-23, ebike_app.c torque_r
        (linear between the points, map_ui16's rounding), x 67 / 167; delta <= 0: 0; delta >= 225: the cap 160 (64.2 kg);
   Nm = kg x 9.81 x 0.170 (his crank: 170 mm);
   sat = 1 at delta >= 213 (32 kg and more: the sensor's saturated band, "honest jitter").
+
+473 (the review of 465, F3 / F5):
+  STROKES, wrapped and not cut: period 0 is dropped - the ring's slot being written at the Save holds the newest
+  period's first part and the oldest period's rest (half new, half old); the times keep the block's own grid (the
+  first row is t = 100 ms). The summary says so.
+  STROKES: a run of 30 or more periods without a PAS edge (29 at the block's end) holds a stop that the ring paused
+  in: 20 periods, then the pause (of unknown length: nothing is recorded), then the window's last whole periods. The
+  summary flags it "TIME NOT CONTINUOUS" with the run's place; the times after it are the block's grid, not the clock.
+  EDGES: a dt of 254 means 254 ms OR MORE: printed ">=254", no rpm, and the times after it are lower bounds.
 
 The CSVs (one a block, DIR/block<seq>_<kind>.csv):
   STROKES  t_ms, t8, raw10, delta, kg, nm, sat, edge_ms, idx4, reset, brake; on each period's last row the status:
@@ -162,7 +180,10 @@ def walk(img, epoch):
             data = img[p * PAGE + HDR: p * PAGE + HDR + h["len"]]
             if crc16(data, crc16(img[p * PAGE: p * PAGE + 30])) != h["crc"]:
                 bad.append("the crc does not check")
-            h["data"] = data
+            h["data"], h["p0"] = data, 0
+            # F3: a wrapped STROKES block that was not cut starts with the slot being written at the Save: dropped
+            if h["kind"] == 1 and (h["flags"] & 3) == 1 and len(data) >= PERIOD:
+                h["data"], h["p0"] = data[PERIOD:], 1
         if (h["flags"] >> 4) != FORM:
             bad.append("form %d" % (h["flags"] >> 4))
         if bad:
@@ -174,8 +195,72 @@ def walk(img, epoch):
     return blocks, probs, p
 
 
+# F5's rule (the question to the hub, 2026-12-09): False = the pages the mailbox erase leaves behind the walk's end (older
+# blocks that check, written pages without a header) are listed; True = every non-erased page outside a verified block
+# fails (the area can then be verified again after a mailbox erase only once new blocks have written over them all)
+STRICT = False
+
+
+def near_magic(w, magic=BLOCK_MAGIC):
+    """within 2 bits of the magic, not equal: a damaged header"""
+    return w != magic and bin(w ^ magic).count("1") <= 2
+
+
+def account(img, epoch, blocks, end):
+    """F5: every page. (failures, notes): the blocks' padding; page by page behind the walk's end"""
+    fails, notes = [], []
+    for h in blocks:
+        p0, n = h["page"] * PAGE, h["pages"] * PAGE
+        pad = img[p0 + HDR + h["len"]: p0 + n]
+        if pad != b"\xff" * len(pad):
+            fails.append("block %d (page %d): its padding is not erased (%d of %d bytes)"
+                         % (h["seq"], h["page"], sum(1 for b in pad if b != 0xFF), len(pad)))
+    q, written = end, []
+    def flush():
+        if written:
+            (fails if STRICT else notes).append("written, no header: pages %d ... %d (an older block's remainder, or a failed / torn Save's"
+                         " pages: never a block)" % (written[0], written[-1]))
+            del written[:]
+    while q < AREA_PAGES:
+        pg = img[q * PAGE: (q + 1) * PAGE]
+        if pg == b"\xff" * PAGE:
+            flush()
+            q += 1
+            continue
+        h = header(img, q)
+        if h["magic"] == BLOCK_MAGIC:
+            flush()
+            if h["epoch"] == epoch:
+                fails.append("page %d: a block of THIS epoch (%d, sequence %d) behind the walk's end: the walk stopped"
+                             " before it" % (q, epoch, h["seq"]))
+            elif h["epoch"] > epoch:
+                fails.append("page %d: a header with epoch %d, above the area's %d (damaged)" % (q, h["epoch"], epoch))
+            elif (h["kind"] in KINDS and q + h["pages"] <= AREA_PAGES and crc16(
+                    img[q * PAGE + HDR: q * PAGE + HDR + h["len"]], crc16(img[q * PAGE: q * PAGE + 30])) == h["crc"]):
+                (fails if STRICT else notes).append("pages %d ... %d: an older epoch's block (epoch %d, sequence %d, %s): checks, not this area's"
+                             % (q, q + h["pages"] - 1, h["epoch"], h["seq"], KINDS[h["kind"]]))
+                pad = img[q * PAGE + HDR + h["len"]: (q + h["pages"]) * PAGE]
+                if pad != b"\xff" * len(pad):
+                    fails.append("page %d: the older block's padding is not erased" % q)
+                q += h["pages"]
+                continue
+            else:
+                fails.append("page %d: a header behind the walk's end that does not check (epoch %d, sequence %d): a"
+                             " damaged block, or an older block written over by a failed Save - one more Save clears"
+                             " that" % (q, h["epoch"], h["seq"]))
+        elif near_magic(h["magic"]):
+            flush()
+            fails.append("page %d: its first word %08x is within 2 bits of a block header's magic: a damaged header"
+                         % (q, h["magic"]))
+        else:
+            written.append(q)
+        q += 1
+    flush()
+    return fails, notes
+
+
 def strokes_rows(h):
-    d, base, oc = h["data"], max(h["off_clamp"] - 16, 0), h["off_clamp"]
+    d, base, oc, p0 = h["data"], max(h["off_clamp"] - 16, 0), h["off_clamp"], h.get("p0", 0)
     rows = []
     for pi in range(len(d) // PERIOD):
         p = d[pi * PERIOD: (pi + 1) * PERIOD]
@@ -184,7 +269,7 @@ def strokes_rows(h):
             t8, b = p[2 * w], p[2 * w + 1]
             raw = t8 + base
             kg = kg_of(raw - oc)
-            row = [pi * 100 + w * 10, t8, raw, raw - oc, "%.2f" % kg, "%.2f" % nm_of(kg), int(raw - oc >= 213),
+            row = [(pi + p0) * 100 + w * 10, t8, raw, raw - oc, "%.2f" % kg, "%.2f" % nm_of(kg), int(raw - oc >= 213),
                    "" if (b & 15) == 15 else b & 15, (b >> 4) & 3, (b >> 6) & 1, b >> 7]
             if w == 9:
                 row += [p[20] & 31, p[21], p[22], p[23]] + [p[24 + i] if i < cnt else "" for i in range(4)]
@@ -214,8 +299,9 @@ def edges_rows(h):
             t += c
             edge += 1
             mk, nk = kg_of(r[2] + base - oc), kg_of(r[3] + base - oc)
-            rows.append([turn, edge, t, "edge", c, "" if r[1] == 0xFF else r[1], r[2], r[3], "%.2f" % mk, "%.2f" % nk,
-                         "%.1f" % (60000.0 / (20 * c)), "", "", "", ""])
+            # 254 = 254 ms OR MORE (tq_rec.h): no rpm, the times from here lower bounds
+            rows.append([turn, edge, t, "edge", c if c < 254 else ">=254", "" if r[1] == 0xFF else r[1], r[2], r[3],
+                         "%.2f" % mk, "%.2f" % nk, "%.1f" % (60000.0 / (20 * c)) if c < 254 else "", "", "", "", ""])
             o += 4
     return rows
 
@@ -251,11 +337,11 @@ REPLY_MIN_RUN = 20    # a push shorter than 2.0 s (from t0) has no plateau
 
 def reply_events(h):
     """the motor's reply per event in a STROKES block (see --reply above): a list of dicts"""
-    d, base, oc = h["data"], max(h["off_clamp"] - 16, 0), h["off_clamp"]
+    d, base, oc, p0 = h["data"], max(h["off_clamp"] - 16, 0), h["off_clamp"], h.get("p0", 0)
     n = len(d) // PERIOD
     st, words = [], []
-    for pi in range(n):
-        p = d[pi * PERIOD: (pi + 1) * PERIOD]
+    for k in range(n):
+        p, pi = d[k * PERIOD: (k + 1) * PERIOD], k + p0
         st.append((pi * 100 + 100, p[21], p[22], p[23]))          # (t, q4, erps2, target)
         for w in range(10):
             b = p[2 * w + 1]
@@ -341,6 +427,29 @@ def reply_mean_line(evs, what):
             " own spread comes on top) [calc]" % (what, n, m, sg))
 
 
+GAP_RUN = 30          # STROKES: 20 periods before the pause + the window's 10 (tq_rec.h); 29 when the Save took the window
+
+
+def strokes_gaps(rows):
+    """runs of whole periods without a PAS edge long enough to hold a pause: [(t_first, t_end, at the block's end)]"""
+    per = {}
+    for r in rows:
+        per.setdefault(r[0] // 100, False)
+        if r[7] != "":
+            per[r[0] // 100] = True
+    ks = sorted(per)
+    out, run = [], []
+    for k in ks + [None]:
+        if k is not None and not per[k]:
+            run.append(k)
+            continue
+        at_end = k is None
+        if run and (len(run) >= GAP_RUN or (at_end and len(run) >= GAP_RUN - 1)):
+            out.append((run[0] * 100, (run[-1] + 1) * 100, at_end))
+        run = []
+    return out
+
+
 def summary(h):
     k = h["kind"]
     s = ("block %d page %d %s epoch %d session %d: %.1f s, end %d ms, start %d ms, %d B, %s%s"
@@ -349,14 +458,22 @@ def summary(h):
             ", CUT" if h["flags"] & 2 else "") + (", LOST MS (the queue was full at least once: a gap)" if h["flags"] & 4 else ""))
     if k == 3:
         rows = edges_rows(h)
-        dts = [r[4] for r in rows if r[3] == "edge"]
-        s += ", %d edges, %d turns" % (len(dts), sum(1 for r in rows if r[3] == "status"))
+        dta = [r[4] for r in rows if r[3] == "edge"]
+        dts = [x for x in dta if x != ">=254"]
+        s += ", %d edges, %d turns" % (len(dta), sum(1 for r in rows if r[3] == "status"))
         if dts:
             s += ", cadence %.0f-%.0f rpm" % (60000.0 / (20 * max(dts)), 60000.0 / (20 * min(dts)))
+        if len(dts) < len(dta):
+            s += ", %d intervals >= 254 ms (no rpm; the times after the first are lower bounds)" % (len(dta) - len(dts))
     elif k == 1:
         rows = strokes_rows(h)
         e = [r for r in rows if r[7] != ""]
         s += ", %d edges" % len(e)
+        if h.get("p0"):
+            s += ", period 0 dropped (wrapped: half new, half old)"
+        for a0, a1, at_end in strokes_gaps(rows):
+            s += (", TIME NOT CONTINUOUS in t %d ... %d ms (%d periods without an edge%s: a stop the ring paused in,"
+                  " its length not recorded)" % (a0, a1, (a1 - a0) // 100, ", at the block's end" if at_end else ""))
     else:
         n = len(h["data"]) // 2
         nb = sum(1 for i in range(n) if h["data"][2 * i + 1] >> 7)
@@ -394,16 +511,31 @@ def main(argv=None):
                 print(p)
             print("verify: FAILED epoch %d (%d blocks before the failure)" % (ar["epoch"], len(blocks)))
             return 1
+        fails, notes = account(img, ar["epoch"], blocks, end)
+        nowh = [n for n in notes if n.startswith("written, no header")]     # the hub's ruling on F5: on their own lines,
+        for n in notes:                                                     # right above the block count
+            if n not in nowh:
+                print("note: " + n)
+        if fails:
+            for f in fails:
+                print(f)
+            print("verify: FAILED epoch %d (%d blocks walked; %d pages not accounted for)" % (ar["epoch"], len(blocks), len(fails)))
+            return 1
         for h in blocks:
             if h["flags"] & 4:
                 print("WARNING: block %d %s: LOST MS (the queue was full at least once: its data has a gap)"
                       % (h["seq"], KINDS[h["kind"]]))
+        for n in nowh:
+            print(n)
         print("verify: OK epoch %d blocks %d pages %d" % (ar["epoch"], len(blocks), end - 1))
         return 0
     print("area: epoch %d, build %d, form %d; %d blocks, pages 1 ... %d used, %d free"
           % (ar["epoch"], ar["build"], ar["form"], len(blocks), end - 1, AREA_PAGES - end))
     for p in probs:
         print("WARNING: " + p)
+    fails, notes = account(img, ar["epoch"], blocks, end)
+    for f in fails:
+        print("WARNING: " + f)
     all_ev = []
     for h in blocks:
         print(summary(h))
