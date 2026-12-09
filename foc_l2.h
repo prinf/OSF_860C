@@ -77,7 +77,9 @@ typedef struct {
     uint16_t cnt_duty;      // 232: passes that met every condition and the floor except the duty clause
     uint16_t cnt_target;    // 234: passes kept as candidates although the battery target rose (the old clause)
     uint16_t missed;        // 236: triggers that would have frozen during a Save's capture phase or within 25 ms
-    uint16_t reserved[7];   // 238: 0 (the hall cure's counters before the split; image 2 saves them in its trip page)
+    uint16_t kept_rej;      // 238: kept records rejected at a start since the last power-on (l2_boot: marker intact, a
+                            //      selector out of range; the record was re-initialised as at a power-on)
+    uint16_t reserved[6];   // 240: 0 (the hall cure's counters before the split; image 2 saves them in its trip page)
     uint16_t form;          // 252: L2_SLOT_FORM
 } __attribute__((packed)) l2_slot_tail_t;   // 54 bytes; the header's checksum follows at 254
 #define L2_SLOT_FORM        0x4C32u
@@ -129,6 +131,8 @@ typedef struct {
     uint8_t  cap_slot;                  // the slot this Save's capture phase writes (0 / 1)
     uint8_t  cap_ring;                  // the ring it writes (the best when it started)
     uint8_t  cap_prep;                  // the header page is made (the capture phase may start)
+    uint16_t kept_rej;                  // starts whose kept record l2_boot rejected (marker intact, a selector out of
+                                        // range), since the last power-on; into the slot tail
 } l2_t;
 typedef char l2_layout_check[((offsetof(l2_t, frz_done) <= 31u) && (offsetof(l2_t, meta_w) <= 60u) && (offsetof(l2_t, ring) == 32u)
                               && ((offsetof(l2_t, ring) & 7u) == 0u) && ((offsetof(l2_t, hist) & 3u) == 0u)
@@ -174,13 +178,39 @@ __attribute__((always_inline)) static inline void l2_isr0_record(volatile l2_t *
 }
 
 // ---- power-on / watchdog reset (diag_boot): a marker keeps the rings ----
+// The kept record's fields used as an index, a pointer offset or a state selector (the image reviewer's finding of
+// 2026-12-09: r_run was used unmasked as evt[]'s index). Each is checked here at every start that finds the marker;
+// one out of range rejects the whole record (re-initialised as at a power-on, counted in kept_rej). The use sites mask
+// or bound them as well (l2_isr0_record, l2_pass, l2_cap_evt, l2_cap_ring), so that no single missed check can reach
+// outside the record. The other kept fields are counts or data (no memory use: any value is safe) or are set below
+// before anything reads them.
+static inline uint32_t l2_kept_ok(const l2_t *L)
+{
+    if (L->r_run > 1u) return 0u;                       // evt[] / ring[] index
+    if (L->r_idx >= L2_RING_N) return 0u;               // ring[][] index
+    if (L->best_saved > 1u) return 0u;                  // a state selector (l2_save_pick)
+    if ((L->cap_slot > 1u) || (L->cap_ring > 1u)) return 0u;   // the Save's slot and ring (set again before use)
+    if (L->best != 0xFFu) {
+        if (L->best > 1u) return 0u;                    // evt[] / ring[] index (the Save)
+        if (L->evt[L->best].ring != L->best) return 0u; // the best's header was written for its ring
+        if (L->evt[L->best].frz_idx >= L2_RING_N) return 0u;   // the read-out's ring start (decode.py)
+    }
+    return 1u;
+}
+
 static inline void l2_boot(l2_t *L, uint8_t *cleared)
 {
-    if (L->marker != L2_MARKER) {
+    if ((L->marker != L2_MARKER) || !l2_kept_ok(L)) {
+        uint32_t rej = 0u;
+        if (L->marker == L2_MARKER) {                   // a kept record rejected: counted (a power-on clears the count)
+            rej = (uint32_t) L->kept_rej + 1u;
+            if (rej > 0xFFFFu) rej = 0xFFFFu;
+        }
         uint8_t *p = (uint8_t *) L;
         for (uint32_t i = 0; i < sizeof(*L); i++) p[i] = 0;
         L->best = 0xFFu;
         L->marker = L2_MARKER;
+        L->kept_rej = (uint16_t) rej;
         *cleared = 1u;
     } else {
         *cleared = 0u;
@@ -194,7 +224,6 @@ static inline void l2_boot(l2_t *L, uint8_t *cleared)
         L->on_passes = 0u;
         L->iq_prev_ok = 0u;
         if (L->best != 0xFFu) L->r_run = (uint8_t) ((L->best ^ 1u) & 1u);   // a reset inside the flip: never run on the best
-        if (L->r_idx >= L2_RING_N) L->r_idx = 0u;
     }
     L->poweron++;
     L->floor = L2_FLOOR_DEFAULT;
@@ -229,7 +258,7 @@ static inline uint32_t l2_pass(l2_t *L, const l2_in_t *in)
 {
     L->pass++;
     if (L->frz_done) {                          // ISR0 froze the pending ring
-        uint8_t ring = (uint8_t) (L->r_run ^ 1u);
+        uint8_t ring = (uint8_t) ((L->r_run ^ 1u) & 1u);   // masked at the use (image reviewer, 2026-12-09)
         L->evt[ring].frz_idx = L->frz_idx;
         L->best = ring;                         // the old best's ring is now the running one
         L->best_score = L->pending_score;
@@ -317,6 +346,18 @@ static inline uint32_t l2_save_pick(const l2_t *L)
     if (!L->slot1_ok || (L->best_score > L->slot1_score)) return 2u;     // (once written, slot 1's score is the best's)
     return 0u;
 }
+// the Save's capture phase (diag.c): its start, and the ring and event header it writes - the index masked at the use
+static inline uint32_t l2_cap_begin(l2_t *L)        // 0: nothing to write; else the slot + 1
+{
+    uint32_t pick = l2_save_pick(L);
+    if (!pick) return 0u;
+    L->save_busy = 1u;                              // from here no freeze (a trigger is counted as missed)
+    L->cap_slot = (uint8_t) (pick - 1u);
+    L->cap_prep = 0u;
+    return pick;
+}
+static inline const l2_evt_t *l2_cap_evt(const l2_t *L) { return &L->evt[L->cap_ring & 1u]; }
+static inline const uint8_t *l2_cap_ring(const l2_t *L) { return (const uint8_t *) (const void *) L->ring[L->cap_ring & 1u]; }
 // a capture phase that ended with the slot verified
 static inline void l2_save_done(l2_t *L)
 {

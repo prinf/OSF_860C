@@ -26,6 +26,7 @@ def main():
                  '  ring 0 frz_idx 100',
                  'numbered -194 ... +189: record -1 is the last one before the trigger pass',
                  'counts: duty clause failed 11  target rose (kept) 12  missed (pending / Save / 25 ms) 13',
+                 'kept record rejected at a start (since the power-on): 2  LOOK',
                  'hall cure counters: not in this image (the hub\'s split, 2026-12-09: builds 425 / 429 save them in the'
                  ' trip page)\n'):
         if want not in txt:

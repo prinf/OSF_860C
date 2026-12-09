@@ -56,10 +56,27 @@ MUTS = [
     ('pick: an unsaved best not slot 0', '    if (!L->best_saved) return 1u;', '    if (!L->best_saved) return 2u;'),
     ('pick: slot 1 on an equal score', '(L->best_score > L->slot1_score)', '(L->best_score >= L->slot1_score)'),
     ('pick: slot 1 when it holds one', '!L->slot1_ok || (L->best_score', '(L->best_score'),
-    ('pick: no best, a slot', '    if (L->best > 1u) return 0u;', ''),
+    ('pick: no best, a slot', '    if (L->best > 1u) return 0u;\n    if (!L->best_saved)', '    if (!L->best_saved)'),
     ('done: slot 0 not marked', '        L->best_saved = 1u;\n    } else {', '    } else {'),
     ('done: slot 1 score not kept', '        L->slot1_score = L->best_score;', ''),
-    ('boot: marker not checked', '    if (L->marker != L2_MARKER) {', '    if (1) {'),
+    ('boot: marker not checked', '    if ((L->marker != L2_MARKER) || !l2_kept_ok(L)) {', '    if (1) {'),
+    # the image reviewer's finding (2026-12-09): every kept selector checked at boot, every use site masked
+    ('THE SHIPPED 830a323: no boot check, freeze unmasked', [('    if ((L->marker != L2_MARKER) || !l2_kept_ok(L)) {', '    if (L->marker != L2_MARKER) {'),
+      ('uint8_t ring = (uint8_t) ((L->r_run ^ 1u) & 1u);', 'uint8_t ring = (uint8_t) (L->r_run ^ 1u);')], None),
+    ('boot: kept record not checked', '    if ((L->marker != L2_MARKER) || !l2_kept_ok(L)) {', '    if (L->marker != L2_MARKER) {'),
+    ('boot: r_run not checked',  '    if (L->r_run > 1u) return 0u;', ''),
+    ('boot: r_idx not checked',  '    if (L->r_idx >= L2_RING_N) return 0u;', ''),
+    ('boot: best_saved not checked', '    if (L->best_saved > 1u) return 0u;', ''),
+    ('boot: cap_slot not checked', '(L->cap_slot > 1u) || (L->cap_ring > 1u)', '(L->cap_ring > 1u)'),
+    ('boot: cap_ring not checked', '(L->cap_slot > 1u) || (L->cap_ring > 1u)', '(L->cap_slot > 1u)'),
+    ('boot: best not checked',   '        if (L->best > 1u) return 0u;', ''),
+    ('boot: best ring field not checked', '        if (L->evt[L->best].ring != L->best) return 0u;', ''),
+    ('boot: best frz_idx not checked', '        if (L->evt[L->best].frz_idx >= L2_RING_N) return 0u;', ''),
+    ('boot: reject not counted', '            rej = (uint32_t) L->kept_rej + 1u;', '            rej = (uint32_t) L->kept_rej;'),
+    ('boot: count lost at a reject', '        L->kept_rej = (uint16_t) rej;\n', ''),
+    ('freeze: ring not masked',  'uint8_t ring = (uint8_t) ((L->r_run ^ 1u) & 1u);', 'uint8_t ring = (uint8_t) (L->r_run ^ 1u);'),
+    ('Save: event index not masked', '&L->evt[L->cap_ring & 1u]', '&L->evt[L->cap_ring]'),
+    ('Save: ring index not masked', 'L->ring[L->cap_ring & 1u]', 'L->ring[L->cap_ring]'),
     ('boot: no running-ring fix', '        if (L->best != 0xFFu) L->r_run = (uint8_t) ((L->best ^ 1u) & 1u);', ''),
     ('boot: pending kept',       '        L->r_post = 0u;                         // a freeze cut short', '        // a freeze cut short'),
     ('boot: floor not set',      '    L->floor = L2_FLOOR_DEFAULT;', ''),
@@ -68,14 +85,17 @@ out = os.path.join(HERE, 'out_l2mut')
 os.makedirs(out, exist_ok=True)
 survived = []
 for name, a, b in MUTS:
-    if SRC.count(a) != 1: sys.exit('mutation %r: anchor found %d times' % (name, SRC.count(a)))
-    open(os.path.join(out, 'foc_l2.h'), 'w').write(SRC.replace(a, b))
+    m = SRC
+    for x, y in (a if isinstance(a, list) else [(a, b)]):   # a list: several edits together
+        if m.count(x) != 1: sys.exit('mutation %r: anchor found %d times' % (name, m.count(x)))
+        m = m.replace(x, y)
+    open(os.path.join(out, 'foc_l2.h'), 'w').write(m)
     exe = os.path.join(out, 'l2_test')
     r = subprocess.run(['gcc', '-O2', '-w', '-DDIAG_HOST', '-I', out, '-I', REPO, '-I', HERE, '-o', exe,
                         os.path.join(HERE, 'l2_test.c')], capture_output=True, text=True)
     if r.returncode:
         print('%-36s killed (does not compile)' % name); continue
-    p = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    p = subprocess.run([exe], capture_output=True, text=True, timeout=120)
     n = p.stdout.count('  FAIL ')
     if p.returncode < 0: print('%-36s killed (crashed, signal %d)' % (name, -p.returncode)); continue
     ok = (p.returncode == 0) and ('PASS:' in p.stdout)

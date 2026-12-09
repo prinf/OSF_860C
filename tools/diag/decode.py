@@ -81,7 +81,7 @@ L2_DATA_PAGES = 14
 L2_EVT_FMT = "<hHIIhhhHHHBBBBI"        # l2_evt_t, 32 bytes
 L2_EVT_FIELDS = ["score", "erps", "pass", "ms", "id_mean", "iq_mean", "iq_prev", "level", "frz_idx", "over_floor",
                  "duty", "target", "floor_lo", "ring", "poweron"]
-L2_TAIL_FMT = "<HHH7HH"                # cnt_duty, cnt_target, missed, reserved[7] (0: the split moved H out), form
+L2_TAIL_FMT = "<HHHH6HH"               # cnt_duty, cnt_target, missed, kept_rej, reserved[6] (0: the split moved H out), form
 assert struct.calcsize(L2_EVT_FMT) == 32 and 32 + struct.calcsize(L2_TAIL_FMT) == 54
 L2_SPEED = ["60-99 erps", "100-139 erps", "140-179 erps", "180-219 erps"]
 L2_CURR = ["mean Iq under 200", "200-499", "500 and over"]
@@ -1302,7 +1302,8 @@ def decode_l2_slot(sb, h, s, valid, out, sin_table):
     e = dict(zip(L2_EVT_FIELDS, struct.unpack_from(L2_EVT_FMT, sb, 200)))
     t = struct.unpack_from(L2_TAIL_FMT, sb, 232)
     cnt_duty, cnt_target, missed = t[0:3]
-    reserved = t[3:10]
+    kept_rej = t[3]
+    reserved = t[4:10]
     print("  L2 EVENT (form 0x%04X): build %d  trigger %d (%s)  records %d (%d up to the trigger pass, %d after)"
           % (t[10], h["build_id"], h["trigger"], TRIGGERS.get(h["trigger"], "?"), h["samples"], L2_PRE, L2_RING_N - L2_PRE))
     if h["trigger"] != L2_TRIG or h["samples"] != L2_RING_N or h["trig_aux"] != L2_PRE:
@@ -1317,8 +1318,10 @@ def decode_l2_slot(sb, h, s, valid, out, sin_table):
                           e["frz_idx"]))
     print("  counts: duty clause failed %d  target rose (kept) %d  missed (pending / Save / 25 ms) %d"
           % (cnt_duty, cnt_target, missed))
+    print("  kept record rejected at a start (since the power-on): %d%s" % (kept_rej, "" if not kept_rej else
+          "  LOOK: a start found the marker with a selector out of range and re-initialised the record"))
     print("  hall cure counters: not in this image (the hub's split, 2026-12-09: builds 425 / 429 save them in the trip"
-          " page)" + ("" if not any(reserved) else "  WRONG: bytes 238-251 not 0: %s" % list(reserved)))
+          " page)" + ("" if not any(reserved) else "  WRONG: bytes 240-251 not 0: %s" % list(reserved)))
     print("  ADC bias Iu/Iv/Iw %d %d %d  cordic_offset %d  hall reference angle %d  pack %.2f V  hall errors %d"
           % (h["bias_u"], h["bias_v"], h["bias_w"], h["cordic_offset"], h["hall_reference_angle"],
              h["battery_voltage_x1000"] / 1000, h["hall_error_counter"]))

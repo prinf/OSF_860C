@@ -223,7 +223,7 @@ static void diag_l2_header(void)
     diag_header_t *hp = (diag_header_t *) (void *) l2_ram.hdr_w;
     memset(hp, 0, sizeof(*hp));
     diag_header_fields_t *h = &hp->f;
-    const l2_evt_t *e = &l2_ram.evt[l2_ram.cap_ring];
+    const l2_evt_t *e = l2_cap_evt(&l2_ram);
     h->magic = DIAG_HEADER_MAGIC;
     h->version = DIAG_HEADER_VERSION;
     h->build_id = DIAG_BUILD_ID;
@@ -250,7 +250,8 @@ static void diag_l2_header(void)
     t->cnt_duty = l2_ram.cnt_duty;
     t->cnt_target = l2_ram.cnt_target;
     t->missed = l2_ram.missed;
-    for (uint32_t k = 0; k < 7u; k++) t->reserved[k] = 0u;     // the hall cure's counters before the split
+    t->kept_rej = l2_ram.kept_rej;
+    for (uint32_t k = 0; k < 6u; k++) t->reserved[k] = 0u;     // the hall cure's counters before the split
     t->form = L2_SLOT_FORM;
 }
 typedef char diag_l2_tail_check[((sizeof(l2_slot_tail_t) == 54u) && (200u + 54u == DIAG_HEADER_CRC_OFFSET)) ? 1 : -1];
@@ -258,11 +259,7 @@ typedef char diag_l2_tail_check[((sizeof(l2_slot_tail_t) == 54u) && (200u + 54u 
 // a Save's capture phase for the record: which slot, if any (CMD_SAVE and the automatic save)
 static uint8_t diag_l2_cap_begin(uint8_t *slot)
 {
-    uint32_t pick = l2_save_pick(&l2_ram);
-    if (!pick) return 0u;
-    l2_ram.save_busy = 1u;                  // from here no freeze (a trigger is counted as missed)
-    l2_ram.cap_slot = (uint8_t) (pick - 1u);
-    l2_ram.cap_prep = 0u;
+    if (!l2_cap_begin(&l2_ram)) return 0u;  // from here no freeze (a trigger is counted as missed)
     *slot = l2_ram.cap_slot;
     return 1u;
 }
@@ -1051,7 +1048,7 @@ static void diag_save_poll(void)
         l2_ram.cap_prep = 1u;
     }
     uint8_t r = diag_save_run(&diag_sv, ui32_ms_counter, diag_standstill(), &diag_ride, (diag_header_t *) (void *) l2_ram.hdr_w,
-                              (const uint8_t *) (const void *) l2_ram.ring[l2_ram.cap_ring & 1u]);
+                              l2_cap_ring(&l2_ram));
     if (r & DIAG_SAVE_DONE) {
         if (l2_ram.save_busy && (r & DIAG_SAVE_R_CAP_OK)) l2_save_done(&l2_ram);
         if (!diag_sv.slot_valid[1]) l2_ram.slot1_ok = 0u;  // a slot 1 write cut short: it holds no score any more

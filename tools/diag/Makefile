@@ -461,7 +461,7 @@ store_test_l2_run: store_test_l2 decode.py l2_decode_check.py
 	@python3 l2_decode_check.py l2st || (cat l2st/decoded_l2.txt; exit 1)
 	@echo 'store_test_l2: ALL OK (and decode.py reads the L2 slot: the event, the counts, the ring in time order, the pairing against the means made by the firmware lines: shift 0, and a one-cycle shift named; the histogram)'
 .PHONY: store_test_l2_run
-# M42 (L2, the recording image), parts R and A: foc_l2.h against synthetic cycles (l2_test); l2_mut: 43 text mutations of
+# M42 (L2, the recording image), parts R and A: foc_l2.h against synthetic cycles (l2_test); l2_mut: 71 text mutations of
 # the header, each must fail l2_test
 l2_test: l2_test.c $(REPO)/foc_l2.h $(REPO)/hall_shadow.h $(REPO)/diag_analysis.h Makefile
 	$(CC) -O2 -g -Wall -Wextra -Wno-unused-parameter -DDIAG_HOST -I $(REPO) -I . -o $@ l2_test.c

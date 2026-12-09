@@ -337,6 +337,7 @@ def t_l2(base):
         'PASS  irq1_max (us), session 11: 18', 'PASS  irq0_max + irq1_max (us), session 11: 37',
         'PASS  watchdog gap, session 11: 6.10 ms', 'PASS  stack_free, session 11: 400 bytes', 'PASS  L2 slot 0: build 417, valid',
         'READ  L2 event in slot 0: score 211 counts at 150 erps, 21.61 s after power-on 3', 'PASS  the pairing, slot 0: nearest shift +0',
+        'LOOK  kept record rejected, slot 0: 2: a start found the marker with a selector out of range',
         'ASK   which ride', 'ride_check 417: the record items PASS'])
     expect('417 no base', mk('nb', 417), ['--ride', '417'], 0, ['READ  irq0_max (us), session 11: 15',
            'ASK   the base\'s maxima', 'PASS  irq0_max + irq1_max'])

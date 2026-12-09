@@ -421,6 +421,9 @@ def l2_slots(secs):
             x = re.search(r'pass (\d+) \(([\d.]+) s after the power-on\)  ms (\d+)  power-on (\d+)', ln)
             if x:
                 f['t_s'], f['poweron'] = float(x.group(2)), int(x.group(4))
+            x = re.search(r'kept record rejected at a start \(since the power-on\): (\d+)', ln)
+            if x:
+                f['kept_rej'] = int(x.group(1))
             x = re.search(r'nearest to the header\'s means: angle from record ([-+]\d)', ln)
             if x:
                 f['nearest'] = int(x.group(1))
@@ -482,6 +485,10 @@ def ride_l2(rep, a, ident, summ, trips, secs, build):
                       'valid, build %d' % build)
             rep.read('L2 event in slot %d' % n, 'score %d counts at %d erps, %.2f s after power-on %d of the record'
                      % (f.get('score', 0), f.get('erps', 0), f.get('t_s', 0.0), f.get('poweron', 0)))
+            kr = f.get('kept_rej')
+            rep.line('LOOK' if kr else 'READ', 'kept record rejected, slot %d' % n, 'not printed' if kr is None else
+                     ('%d: a start found the marker with a selector out of range; the record was re-initialised' % kr
+                      if kr else '0'))
             rep.check(f.get('nearest') == 0, 'the pairing, slot %d' % n, 'nearest shift %+d' % f['nearest']
                       if 'nearest' in f else 'not printed', 'shift +0 (the record\'s own angle nearest the pass means)')
         if slots:

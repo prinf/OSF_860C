@@ -7,7 +7,14 @@
 // the two counts, best / pending / re-arm / a Save's capture phase, the histogram's bands and bins, the packing
 // against the capture decoder's macros (diag_analysis.h), the NOLOAD marker at a power-on and a watchdog reset
 // (including one inside the flip), an index corrupted out of range.
+// Part 7 (the image reviewer's finding of 2026-12-09, r_run unmasked at the pass's freeze): the kept record fuzzed with
+// the marker intact, every selector at every out-of-range value, and random / all-0 / all-0xFF records, each then run
+// through boot, ISR0, the 5 ms pass, a freeze and the Save's capture phase with the record at the END of its mapped
+// memory (1 MB of inaccessible pages after it: any read or write past the record faults) and guard bytes before it.
 #include <stdio.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/mman.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
@@ -97,6 +104,173 @@ static void check_frozen(const char *what, uint32_t trig)
 
 // a qualifying ride: drive on, then n passes steady
 static void ride_steady(unsigned n) { run_passes(n); }
+
+// ---- part 7: the record at the end of its memory: an access past it faults; guard bytes before it ----
+#define F7_GUARD (1u << 20)
+static uint8_t *f7_base;            // the mapped block's start (guard bytes up to the record)
+static size_t f7_pre;               // bytes before the record
+static l2_t *F;                     // the record under test
+static const char *f7_case = "";
+static void f7_fault(int sig)
+{
+    static const char a[] = "  FAIL part 7: an access outside the record (signal), case: ";
+    (void) sig;
+    if (write(1, a, sizeof a - 1) < 0) {}
+    if (write(1, f7_case, strlen(f7_case)) < 0) {}
+    if (write(1, "\n", 1) < 0) {}
+    _exit(3);
+}
+static void f7_map(void)
+{
+    long pg = sysconf(_SC_PAGESIZE);
+    size_t body = ((sizeof(l2_t) + 256u + (size_t) pg - 1u) / (size_t) pg) * (size_t) pg;
+    uint8_t *m = mmap(0, body + F7_GUARD, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED || mprotect(m + body, F7_GUARD, PROT_NONE)) { printf("  FAIL part 7: no memory map\n"); exit(2); }
+    f7_base = m;
+    f7_pre = body - sizeof(l2_t);
+    F = (l2_t *) (void *) (m + f7_pre);                 // ends where the inaccessible pages start
+    signal(SIGSEGV, f7_fault);
+    signal(SIGBUS, f7_fault);
+}
+static void f7_guard_set(void) { memset(f7_base, 0xA5, f7_pre); }
+static int f7_guard_ok(void) { for (size_t i = 0; i < f7_pre; i++) if (f7_base[i] != 0xA5) return 0; return 1; }
+static uint32_t f7_rng = 12345u;
+static uint32_t f7_rand(void) { f7_rng ^= f7_rng << 13; f7_rng ^= f7_rng >> 17; f7_rng ^= f7_rng << 5; return f7_rng; }
+
+// the selectors in range (what l2_boot must leave)
+static int f7_inrange(const l2_t *R)
+{
+    return (R->r_run <= 1u) && (R->r_idx < L2_RING_N) && (R->best_saved <= 1u) && (R->cap_slot <= 1u) && (R->cap_ring <= 1u)
+        && ((R->best == 0xFFu) || ((R->best <= 1u) && (R->evt[R->best].ring == R->best) && (R->evt[R->best].frz_idx < L2_RING_N)));
+}
+// boot, then about 0.6 s of cycles with a qualifying ride and steps that freeze, then the Save's capture phase as
+// diag.c runs it (l2_cap_begin; at the header page cap_ring = best, the header from l2_cap_evt, the 12 ring pages from
+// l2_cap_ring; l2_save_done); `post` corrupts a selector after boot (the use sites alone must hold)
+enum { P_NONE, P_RUN, P_CAPRING, P_FRZ };
+static unsigned f7_frozen, f7_saved;
+static void f7_exercise(int post, uint32_t bad)
+{
+    uint8_t cl;
+    l2_boot(F, &cl);
+    if (post == P_RUN) F->r_run = (uint8_t) bad;
+    l2_in_t in; memset(&in, 0, sizeof in);
+    in.fresh = 1; in.erps = 120; in.enabled = 1; in.target = 20; in.duty = 100; in.level = 900; in.id = -40;
+    uint32_t ms = 0, sub = 0, c = 0, passes = 0;
+    unsigned fr0 = 0;
+    while (passes < 130u) {
+        l2_isr0_record(F, c & 0xFFFFu, c & 0xFFu, 1u + c % 6u, 1u);
+        l2_isr1_latch(F, (uint16_t) c, (uint16_t) (c >> 3), (uint16_t) (c >> 5));
+        c++;
+        if (++sub >= 95u) {
+            sub = 0; ms += 5; passes++;
+            in.ms = ms;
+            in.iq = (int16_t) ((passes >= 103u && (passes & 1u)) ? 32000 : -32000);    // score +8000 every other pass
+            if (post == P_RUN) F->r_run = (uint8_t) bad;                              // ISR0's flip keeps it out
+            if (F->frz_done) fr0++;
+            (void) l2_pass(F, &in);
+        }
+    }
+    if (fr0) f7_frozen++;
+    uint32_t pick = l2_cap_begin(F);
+    if (pick) {
+        if (!F->pending && !F->frz_done) {
+            F->cap_ring = F->best;                      // diag.c (diag_save_step)
+            if (post == P_CAPRING) F->cap_ring = (uint8_t) bad;
+            uint8_t hdr[32];
+            memcpy(hdr, l2_cap_evt(F), sizeof hdr);
+            const uint8_t *b = l2_cap_ring(F);
+            uint32_t sum = 0;
+            for (uint32_t k = 0; k < L2_RING_PAGES * 256u; k++) sum += b[k];
+            __asm__ volatile("" :: "r"(sum), "r"(hdr[0]));
+            l2_save_done(F);
+            f7_saved++;
+        }
+        F->save_busy = 0u; F->cap_prep = 0u;
+    }
+}
+
+static void part7(void)
+{
+    f7_map();
+    char name[96];
+    // a valid kept record: a ride with a freeze in the harness's record, copied
+    fresh_start(); ride_steady(150); g_in.iq = 800 + 8 * 200; run_passes(1); run_passes(4);
+    l2_t good; memcpy(&good, L, sizeof good);
+    CHECK(good.best <= 1u && f7_inrange(&good), "7: the valid record is not in range");
+    // (1) the valid record is kept
+    {
+        f7_guard_set(); memcpy(F, &good, sizeof good); F->kept_rej = 5;
+        uint8_t cl; l2_boot(F, &cl);
+        CHECK(!cl && F->best == good.best && F->kept_rej == 5 && !memcmp(F->ring, good.ring, sizeof good.ring),
+              "7: a valid kept record was rejected (cleared %u, kept_rej %u)", cl, F->kept_rej);
+    }
+    // (2) each selector at each out-of-range value: rejected, re-initialised, counted - then run through everything
+    struct { const char *n; size_t off; unsigned size; uint32_t lo, hi, step; } sel[] = {
+        { "r_run",       offsetof(l2_t, r_run),      1, 2, 255, 1 },
+        { "r_idx",       offsetof(l2_t, r_idx),      2, L2_RING_N, 65535, 7 },
+        { "best_saved",  offsetof(l2_t, best_saved), 1, 2, 255, 1 },
+        { "cap_slot",    offsetof(l2_t, cap_slot),   1, 2, 255, 1 },
+        { "cap_ring",    offsetof(l2_t, cap_ring),   1, 2, 255, 1 },
+        { "best",        offsetof(l2_t, best),       1, 2, 254, 1 },
+        { "evt[best].ring", offsetof(l2_t, evt) + 32u * good.best + offsetof(l2_evt_t, ring), 1, 0, 255, 1 },
+        { "evt[best].frz_idx", offsetof(l2_t, evt) + 32u * good.best + offsetof(l2_evt_t, frz_idx), 2, L2_RING_N, 65535, 7 },
+    };
+    unsigned n2 = 0, bad2 = 0;
+    for (unsigned i = 0; i < sizeof sel / sizeof sel[0]; i++) {
+        for (uint32_t v = sel[i].lo; v <= sel[i].hi; v += sel[i].step) {
+            if (!strcmp(sel[i].n, "evt[best].ring") && v == good.best) continue;      // its one valid value
+            snprintf(name, sizeof name, "%s = %u", sel[i].n, v); f7_case = name;
+            f7_guard_set(); memcpy(F, &good, sizeof good); F->kept_rej = 5;
+            memcpy((uint8_t *) F + sel[i].off, &v, sel[i].size);                     // little-endian, as the target
+            uint8_t cl; l2_boot(F, &cl);
+            int ok = cl && F->best == 0xFFu && F->kept_rej == 6 && F->evt[good.best].score == 0 && F->marker == L2_MARKER
+                     && f7_inrange(F);
+            if (!ok) { if (!bad2) CHECK(0, "7: %s was not rejected (cleared %u, kept_rej %u, best %u)", name, cl, F->kept_rej, F->best); bad2++; }
+            memcpy(F, &good, sizeof good);
+            memcpy((uint8_t *) F + sel[i].off, &v, sel[i].size);
+            f7_exercise(P_NONE, 0);
+            CHECK(f7_guard_ok(), "7: %s: a write before the record", name);
+            n2++;
+        }
+    }
+    CHECK(bad2 == 0, "7: %u of %u out-of-range selectors not rejected", bad2, n2);
+    // (3) random records with the marker intact, and all 0 / all 0xFF
+    unsigned bad3 = 0;
+    for (unsigned k = 0; k < 2002u; k++) {
+        snprintf(name, sizeof name, "random record %u", k); f7_case = name;
+        f7_guard_set();
+        if (k == 0) memset(F, 0x00, sizeof *F);
+        else if (k == 1) memset(F, 0xFF, sizeof *F);
+        else for (size_t b = 0; b < sizeof *F; b++) ((uint8_t *) F)[b] = (uint8_t) f7_rand();
+        if (k >= 2 && (k & 1u)) {           // half of them: the selectors random but small (more of them pass the check)
+            F->r_run = (uint8_t) (f7_rand() % 3u); F->best = (uint8_t) ((f7_rand() % 3u == 2u) ? 0xFFu : f7_rand() % 2u);
+            F->best_saved = (uint8_t) (f7_rand() % 2u); F->cap_slot = F->cap_ring = 0; F->r_idx = (uint16_t) (f7_rand() % 400u);
+            if (F->best <= 1u) { F->evt[F->best].ring = F->best; F->evt[F->best].frz_idx = (uint16_t) (f7_rand() % 390u); }
+        }
+        F->marker = L2_MARKER;
+        uint8_t cl; l2_boot(F, &cl);
+        if (!f7_inrange(F)) bad3++;
+        f7_exercise(P_NONE, 0);           // (boots again: a kept record at its second start)
+        if (!f7_guard_ok()) { CHECK(0, "7: %s: a write before the record", name); break; }
+    }
+    CHECK(bad3 == 0, "7: %u random records left a selector out of range after boot", bad3);
+    // (4) the use sites alone: a selector corrupted AFTER boot (no repair can help): r_run at the pass's freeze,
+    // cap_ring at the Save
+    for (uint32_t v = 2; v <= 255u; v++) {
+        snprintf(name, sizeof name, "after boot: r_run = %u", v); f7_case = name;
+        f7_guard_set(); memcpy(F, &good, sizeof good); F->kept_rej = 0;
+        f7_exercise(P_RUN, v);
+        CHECK(f7_guard_ok(), "7: %s: a write before the record", name);
+        snprintf(name, sizeof name, "after boot: cap_ring = %u", v); f7_case = name;
+        f7_guard_set(); memcpy(F, &good, sizeof good);
+        f7_exercise(P_CAPRING, v);
+        CHECK(f7_guard_ok(), "7: %s: a write before the record", name);
+    }
+    f7_case = "";
+    CHECK(f7_frozen > 1000u && f7_saved > 1000u, "7: too few cases froze (%u) or saved (%u)", f7_frozen, f7_saved);
+    printf("  part 7: %u out-of-range selector values, 2002 random records, 508 use-site cases: %u froze, %u saved; "
+           "no access outside the record\n", n2, f7_frozen, f7_saved);
+}
 
 int main(void)
 {
@@ -299,6 +473,9 @@ int main(void)
     tot6 = 0; for (unsigned a = 0; a < 4; a++) for (unsigned b = 0; b < 3; b++) for (unsigned c = 0; c < 16; c++) tot6 += L->hist[a][b][c];
     CHECK(tot6 == 1, "6: the histogram does not count after the Save (%u)", tot6);
     canaries("6");
+
+    // ---- 7. the kept record fuzzed with the marker intact (image reviewer, 2026-12-09) ----
+    part7();
 
     printf("%s: %d of %d checks failed\n", g_fail ? "FAIL" : "PASS", g_fail, g_checks);
     return g_fail ? 1 : 0;
