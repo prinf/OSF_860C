@@ -3,7 +3,10 @@
 """fv_read.py - M46: build 457's fixed-vector test, read out of a pitstop RAM dump (ebike-docs research/foc/fixed-vector-
 step-design-2026-12-09.md: "The ring and the copied records", "What the hub's tool must set and read").
 
-    python3 -I fv_read.py DUMP --map MAP [--csv OUTDIR]
+    python3 -I fv_read.py DUMP [DUMP ...] --map MAP [--csv OUTDIR] [--k COUNTS_PER_A]
+
+One DUMP per arm (the hub dumps after each); several are read in turn and judged together at the end (arm A's
+leftover angle needs arm D's ratio).
 
 DUMP: a folder pitstop.sh wrote (its ram_all.bin: `savebin ram_all.bin 0x20000000 0x4000`, 16 KB of SRAM from
 0x20000000; ident.bin, when there, is printed as the identity), or such a RAM file itself. The format is
@@ -21,15 +24,32 @@ frozen ring in time order from fv.frz_idx (when fv.frz_ring is 0 / 1). Every rec
 duty (bit 7 in word 0 bit 15, bits 6-4 in word 1 bits 15-13, bits 3-0 in word 2 bits 15-12: foc_l2.h l2_isr0_record,
 foc_fv.c fva_rec_duty), angle q8.8. A record pairs the PREVIOUS ISR0's angle / duty / hall / en with ISR1's readings.
 An unknown code is printed as unknown, never guessed. --csv writes fv_session.csv, fv_results.csv, fv_ramp.csv,
-fv_copies.csv and fv_frozen.csv into OUTDIR.
+fv_copies.csv, fv_frozen.csv and fv_fits.csv into OUTDIR (OUTDIR/dumpN with several dumps).
 
-Not here: the fits (the increments 0.25 -> 1.0 ms along each pulse's axis, cos 2 theta, theta_d): the page names them
-for fv_read.py's later revision; the decoded values and CSVs are their input.
+The fits (the page's "What it measures" and "What decides it"); each printed with its value, what it rests on and its
+verdict, "not judged" when a CAPPED or HALL row / pulse would be needed or the points are too few:
+- the currents: each record's firmware Iq (motor.c ISR1: Iu = I1, Iv = I2, Iw = I3 less motor_isr's biases, its Clarke,
+  its Park at the record's angle + cordic_offset), in floating point: the current along the test vector, in counts;
+- a pulse's (or Q's step's) increment: the along current at record 19 (1.0 ms) less record 5 (0.25 ms), record 0 being
+  the copy's first, the first cycle with the pulse's duty (fv_free.py's ms() indices);
+- arms A and D: inc = C + P cos 2 (theta - theta_d) through the three pulses (axis, +60, -60 deg): Lq / Ld =
+  (C + P) / (C - P), theta_d the axis of the largest increment, mod 180 deg. Arm A: the leftover angle = theta_d less
+  the A axis, in (-90, +90]; arm A's ratio reported only (phase axes read 8-15 % low). Arm D: the ratio, which gates
+  the angle (judged only above 1.15: GO inside -12 ... +70 deg, else NO-GO);
+- Vdt a leg, arm A: the intercept of the level rows' means against their applied duty steps (least squares), in volts
+  at 0.55 x the pack / 256 a step (ui16_battery_voltage_filtered_x1000 at the dump), x 3/4; arm D: the knee - where
+  the ramp's flat zone (steps 8 ... db_D - 1) and its steep part (db_D ... db_D + 4) meet - x sqrt(3)/2. GO inside
+  1.2 ... 2.5 V; the spread over the arms reported;
+- I0, arm D: the knee's current x sqrt(3)/2 / k (k 25 counts / A assumed unless --k): one phase's band. Reported;
+- arm Q: Lq / Ld = the d step's increment / the q step's; GO within 15 % of arm D's.
+A CAPPED row or pulse (applied below asked) is never used: a level is left out of its line, a pulse leaves the block
+not judged. Not here: Ld itself (arm A's rise), R / k, the delay.
 
-Exit 0: decoded; 2: refused (the dump or the map cannot be read, or a size differs).
+Exit 0: decoded (whatever the verdicts); 2: refused (the dump or the map cannot be read, or a size differs).
 """
 import argparse
 import csv
+import math
 import os
 import re
 import struct
@@ -112,7 +132,9 @@ L2_T = Struct('l2_t', [
 
 # motor.h motor_isr_t: only the members read here, at the header's own offsets (its size 64 is checked)
 MOTOR_ISR_SIZE = 64
-MOTOR_ISR_OFF = {'m_fault_phase_peak': 4, 'm_trip_hold': 19, 'm_trip_level2': 56}
+MOTOR_ISR_OFF = {'m_cordic_offset': 0, 'm_fault_phase_peak': 4, 'm_bias_u': 6, 'm_bias_v': 8, 'm_bias_w': 10,
+                 'm_trip_hold': 19, 'm_trip_level2': 56}
+VBAT_SYM = 'ui16_battery_voltage_filtered_x1000'    # ebike_app.c: the pack voltage at the dump (the steps' volts)
 FV_TRIP_LOW_LEVEL2 = 160000
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -308,13 +330,382 @@ def rec_csv(r):
                            '%.4f' % (r['angle'] * 360.0 / 65536.0)]
 
 
-def main(argv):
-    ap = argparse.ArgumentParser(description='build 457: the fixed-vector test read out of a pitstop RAM dump')
-    ap.add_argument('dump', help='a pitstop folder (its %s) or a RAM file read from 0x%08X' % (RAM_FILE, RAM_BASE))
-    ap.add_argument('--map', required=True, help="457's map")
-    ap.add_argument('--csv', metavar='OUTDIR', help='write the CSV files here')
-    a = ap.parse_args(argv)
+# ---------------------------------------------------------------------------------------------------------------------
+# the fits (the design page: "What it measures", "The sequence" (the pulse block P), "What decides it")
+PWM_HZ = 19048
+INC_N0 = int(round(0.25e-3 * PWM_HZ))    # 5: the record 0.25 ms after the pulse's start (record 0 = its first cycle)
+INC_N1 = int(round(1.00e-3 * PWM_HZ))    # 19: 1.0 ms (fv_free.py's ms(): the same records the model's traces use)
+PULSE_STEPS = 5                          # pulses and Q's steps at db + 5
+RAMP_START = 8                           # foc_fv.c FV_RAMP_START
+D_OFFSET = 21                            # foc_fv.c FV_D_OFFSET: the D axis = A + 21 index steps
+D_RAMP_ON = 4                            # arm D's ramp goes on to db_D + 4
+V_PER_STEP_PER_V = 0.55 / 256.0          # a duty step's fundamental volts per pack volt (the page: 0.117 V at 54.6 V)
+VDT_LO, VDT_HI = 1.2, 2.5                # V a leg (What decides it)
+ANGLE_LO, ANGLE_HI = -12.0, 70.0         # deg, arm A's leftover angle (round 12)
+SALIENCY_MIN = 1.15                      # arm D's Lq / Ld above this, or the angle is not judged
+Q_AGREE = 0.15                           # arm Q's ratio agrees with arm D's within 15 %
+K_ASSUMED = 25.0                         # counts per amp (the page: assumed 25, 17 ... 30)
+SQ3 = math.sqrt(3.0)
 
+
+def rec_along(r, bias, cordic):
+    """the firmware's Iq of one record in counts (motor.c ISR1: Iu = I1, Iv = I2, Iw = I3 less the biases; its Clarke;
+    park_transform_q15 at the table index of the record's angle + cordic_offset << 8), in floating point. With the test
+    angle the firmware's q is the current along the vector"""
+    iu, iv, iw = r['I1'] - bias[0], r['I2'] - bias[1], r['I3'] - bias[2]
+    al = (2 * iu - iv - iw) / 3.0
+    be = (iv - iw) / SQ3
+    idx = ((r['angle'] + (cordic << 8)) & 0xFFFF) >> 8
+    ph = 2.0 * math.pi * idx / 256.0
+    return be * math.cos(ph) - al * math.sin(ph)
+
+
+def lsq(pts):
+    """y = a + b x by least squares; (a, b, the largest residual)"""
+    n = len(pts)
+    sx = sum(x for x, _ in pts)
+    sy = sum(y for _, y in pts)
+    sxx = sum(x * x for x, _ in pts)
+    sxy = sum(x * y for x, y in pts)
+    den = n * sxx - sx * sx
+    if n < 2 or den == 0:
+        return None
+    b = (n * sxy - sx * sy) / den
+    a = (sy - b * sx) / n
+    return a, b, max(abs(y - a - b * x) for x, y in pts)
+
+
+def solve3(m, v):
+    m = [list(r) + [x] for r, x in zip(m, v)]
+    for c in range(3):
+        p = max(range(c, 3), key=lambda r: abs(m[r][c]))
+        if abs(m[p][c]) < 1e-12:
+            return None
+        m[c], m[p] = m[p], m[c]
+        for r in range(3):
+            if r != c:
+                f = m[r][c] / m[c][c]
+                m[r] = [x - f * y for x, y in zip(m[r], m[c])]
+    return [m[r][3] / m[r][r] for r in range(3)]
+
+
+def wrap90(d):
+    """an axis angle (d and -d are one axis: the pulses repeat every 180 deg) into (-90, +90]"""
+    d = math.fmod(d, 180.0)
+    if d > 90.0:
+        d -= 180.0
+    if d <= -90.0:
+        d += 180.0
+    return d
+
+
+def cos2_fit(angles_deg, incs):
+    """inc = C + P cos 2 (theta - theta_d) through three axes: 1 / L along theta is (1/Ld + 1/Lq) / 2 + (1/Ld - 1/Lq) / 2
+    cos 2 (theta - theta_d), so C + P = 1 / Ld, C - P = 1 / Lq (to one scale) and Lq / Ld = (C + P) / (C - P); theta_d
+    is the axis of the largest increment (the smaller L: d when Lq > Ld)"""
+    sol = solve3([[1.0, math.cos(2 * math.radians(t)), math.sin(2 * math.radians(t))] for t in angles_deg], incs)
+    if sol is None:
+        return None
+    c, a, b = sol
+    p = math.hypot(a, b)
+    th = math.degrees(math.atan2(b, a)) / 2.0
+    return dict(C=c, P=p, theta=th, ratio=((c + p) / (c - p)) if c > p else None)
+
+
+def item(name, value, unit, rests, verdict, key=None):
+    return dict(name=name, value=value, unit=unit, rests=rests, verdict=verdict, key=key)
+
+
+def pulse_inc(ctx, k, kind):
+    """the increment 0.25 -> 1.0 ms along the vector of copy k (a pulse, or one of Q's steps)"""
+    c = ctx['copy'][k]
+    asked = ctx['db'] + PULSE_STEPS
+    p = dict(k=k, angle=c['angle'], applied=c['applied'], asked=asked, inc=None, why=None)
+    rows = [r for r in ctx['rows'] if r['kind'] == kind and r['k'] == k]
+    row = rows[-1] if rows else None
+    if k >= ctx['copies'] or c['idx'] == 0xFFFF:
+        p['why'] = 'not copied'
+    elif row is None:
+        p['why'] = 'no row for it (its HALL / CAPPED marks unknown)'
+    elif c['applied'] < asked or row['applied'] < row['asked'] or (row['flags'] & FLAG_CAPPED):
+        p['why'] = 'CAPPED (applied %d of %d): never a full step' % (min(c['applied'], row['applied']), asked)
+    elif row['flags'] & FLAG_HALL:
+        p['why'] = 'HALL (a hall transition counted): left out'
+    else:
+        r0, r1 = c['recs'][INC_N0], c['recs'][INC_N1]
+        bad = [n for n, r in ((INC_N0, r0), (INC_N1, r1)) if r['duty'] != c['applied'] or r['angle'] != (c['angle'] << 8)]
+        if bad:
+            p['why'] = 'record %s does not carry the pulse\'s duty %d / angle %d' % (
+                ' / '.join(map(str, bad)), c['applied'], c['angle'])
+        else:
+            p['a0'] = rec_along(r0, ctx['bias'], ctx['cordic'])
+            p['a1'] = rec_along(r1, ctx['bias'], ctx['cordic'])
+            p['inc'] = p['a1'] - p['a0']
+            if p['inc'] <= 0:
+                p['why'] = 'the increment %.1f is not positive' % p['inc']
+                p['inc'] = None
+    return p
+
+
+def vstep(ctx):
+    return None if not ctx['vbat_mv'] else ctx['vbat_mv'] / 1000.0 * V_PER_STEP_PER_V
+
+
+def vdt_verdict(v):
+    return 'GO' if VDT_LO <= v <= VDT_HI else 'NO-GO (outside %.1f ... %.1f V a leg)' % (VDT_LO, VDT_HI)
+
+
+def fit_block(ctx, out, arm):
+    """arms A and D: the pulse block P (copies 0 / 1 / 2 on the axis, +60, -60 deg)"""
+    ps = [pulse_inc(ctx, k, 4) for k in range(3)]
+    out['pulses'] = ps
+    out['block_kind'] = 'pulse'
+    left = ['pulse %d: %s' % (p['k'], p['why']) for p in ps if p['inc'] is None]
+    base = ctx['axis'] if arm == 'A' else (ctx['axis'] + D_OFFSET) & 0xFF
+    rests = 'pulses 0 / 1 / 2 at LUT %s, db + 5 = %d, records %d and %d of each copy' % (
+        ' / '.join(str(p['angle']) for p in ps), ctx['db'] + PULSE_STEPS, INC_N0, INC_N1)
+    f = None if left else cos2_fit([lut_deg(p['angle']) for p in ps], [p['inc'] for p in ps])
+    if left:
+        why = 'not judged: ' + '; '.join(left)
+    elif f is None or f['ratio'] is None:
+        why = 'not judged: the fit is not physical (C <= P)'
+        f = None
+    if arm == 'A':
+        if f is None:
+            out['items'].append(item('Lq / Ld (arm A, phase axes)', None, '', rests, why, 'ratio_A'))
+            out['items'].append(item('leftover angle (arm A)', None, 'deg', rests, why, 'angle_A'))
+        else:
+            out['items'].append(item('Lq / Ld (arm A, phase axes)', f['ratio'], '', rests,
+                                     'reported, not judged (phase axes read 8-15 % low: arm D\'s ratio is judged)',
+                                     'ratio_A'))
+            ang = wrap90(f['theta'] - lut_deg(base))
+            out['items'].append(item('leftover angle (arm A)', ang, 'deg', rests + '; theta_d %.1f deg, axis LUT %d'
+                                     % (f['theta'] % 180.0, base),
+                                     'pending: judged in GO / NO-GO with arm D\'s ratio', 'angle_A'))
+    else:
+        if f is None:
+            out['items'].append(item('Lq / Ld (arm D)', None, '', rests, why, 'ratio_D'))
+        else:
+            out['items'].append(item('Lq / Ld (arm D)', f['ratio'], '', rests + '; theta_d %.1f deg from the D axis'
+                                     % wrap90(f['theta'] - lut_deg(base)),
+                                     'reported; it gates arm A\'s angle (above %.2f: judged)' % SALIENCY_MIN, 'ratio_D'))
+    out['fit'] = f
+
+
+def fit_vdt_a(ctx, out):
+    """arm A: the intercept of the levels' means against their applied duty steps, x 3/4 on the phase axis"""
+    lv = [r for r in ctx['rows'] if r['kind'] == 3]
+    used = [r for r in lv if not (r['flags'] & (FLAG_CAPPED | FLAG_HALL)) and r['applied'] >= r['asked']]
+    left = ['row %d (%s)' % (r['n'], r['flags_text'] if r['flags'] & 3 else 'applied %d of %d' % (r['applied'], r['asked']))
+            for r in lv if r not in used]
+    rests = 'level rows %s (applied +%s)%s' % (', '.join(str(r['n']) for r in used) or 'none',
+                                              ' / '.join(str(r['applied'] - ctx['db']) for r in used) or '-',
+                                              ('; left out: ' + ', '.join(left)) if left else '')
+    vs = vstep(ctx)
+    fit = lsq([(r['applied'], r['iq'] / 8.0) for r in used]) if len(used) >= 2 else None
+    if len(used) < 2:
+        out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', None, 'V', rests,
+                                 'not judged: %d level(s) usable, 2 needed' % len(used), 'vdt'))
+        return
+    if vs is None:
+        out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', None, 'V', rests,
+                                 'not judged: no pack voltage in the dump (%s)' % VBAT_SYM, 'vdt'))
+        return
+    a, b, res = fit
+    if b <= 0:
+        out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', None, 'V', rests,
+                                 'not judged: the slope %.2f counts a step is not positive' % b, 'vdt'))
+        return
+    x0 = -a / b
+    v = x0 * vs * 0.75
+    out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', v, 'V',
+                             rests + '; intercept %.2f steps x %.4f V (pack %.2f V), slope %.2f counts a step, largest '
+                             'residual %.1f counts' % (x0, vs, ctx['vbat_mv'] / 1000.0, b, res), vdt_verdict(v), 'vdt'))
+
+
+def fit_knee_d(ctx, out):
+    """arm D: the ramp's means (fv.ramp_iq, steps 8 ... db_D + 4, this arm's own) as two lines - the flat zone below
+    db_D and the steep part from db_D - meeting at the knee. Vdt = the knee's volts x sqrt(3)/2 (line to line); I0 =
+    the knee's current x sqrt(3)/2 / k: on a line-to-line axis one phase carries 0 and two carry +-sqrt(3)/2 of the
+    vector, so the flat zone ends where those two leave their band (one phase's band, not the vector's)"""
+    db, top = ctx['db'], min(ctx['ceiling'], FV_CAP_COMPILED)
+    rows = [r for r in ctx['rows'] if r['kind'] == 1]
+    if not db:
+        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', None, 'V', 'no db_D', 'not judged: no knee found', 'vdt'))
+        out['items'].append(item('I0 (arm D)', None, 'A', 'no db_D', 'not judged: no knee found', 'i0'))
+        return
+    capped = [d for d in range(RAMP_START, db + D_RAMP_ON + 1) if d > top]
+    flat = [(d, ctx['ramp'][d] / 8.0) for d in range(RAMP_START, db) if d <= top]
+    steep = [(d, ctx['ramp'][d] / 8.0) for d in range(db, db + D_RAMP_ON + 1) if d <= top]
+    why = None
+    if rows and rows[-1]['flags'] & FLAG_HALL:
+        why = 'not judged: the db row (the ramp) is HALL-flagged'
+    elif len(flat) < 2 or len(steep) < 2:
+        why = 'not judged: %d flat and %d steep step(s), 2 of each needed' % (len(flat), len(steep))
+    rests = 'ramp steps %d ... %d flat, %d ... %d steep%s' % (
+        RAMP_START, db - 1, db, db + D_RAMP_ON, ('; CAPPED, left out: %s' % ', '.join(map(str, capped))) if capped else '')
+    lf, ls = (lsq(flat), lsq(steep)) if why is None else (None, None)
+    if why is None and (lf is None or ls is None or ls[1] <= lf[1]):
+        why = 'not judged: the steep part is not steeper than the flat zone'
+    if why is not None:
+        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', None, 'V', rests, why, 'vdt'))
+        out['items'].append(item('I0 (arm D)', None, 'A', rests, why, 'i0'))
+        return
+    dk = (lf[0] - ls[0]) / (ls[1] - lf[1])
+    yk = lf[0] + lf[1] * dk
+    rests += '; the knee at %.2f steps, %.2f counts (flat %.3f, steep %.2f counts a step)' % (dk, yk, lf[1], ls[1])
+    vs = vstep(ctx)
+    if vs is None:
+        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', None, 'V', rests,
+                                 'not judged: no pack voltage in the dump (%s)' % VBAT_SYM, 'vdt'))
+    else:
+        v = dk * vs * SQ3 / 2.0
+        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', v, 'V',
+                                 rests + '; %.4f V a step (pack %.2f V)' % (vs, ctx['vbat_mv'] / 1000.0),
+                                 vdt_verdict(v), 'vdt'))
+    i0 = yk * SQ3 / 2.0 / ctx['k']
+    out['items'].append(item('I0 (arm D)', i0, 'A', rests + '; k %g counts / A%s' % (
+        ctx['k'], ' (assumed)' if ctx['k'] == K_ASSUMED else ''), 'reported', 'i0'))
+
+
+def fit_q(ctx, out):
+    """arm Q: Lq / Ld = the d step's increment / the q step's (the same duty, 0.25 -> 1.0 ms)"""
+    ps = [pulse_inc(ctx, k, 5) for k in range(2)]
+    out['pulses'] = ps
+    out['block_kind'] = 'step'
+    left = ['step %d: %s' % (p['k'], p['why']) for p in ps if p['inc'] is None]
+    rests = 'd step (copy 0, LUT %d) / q step (copy 1, LUT %d), records %d and %d' % (
+        ps[0]['angle'], ps[1]['angle'], INC_N0, INC_N1)
+    if left:
+        out['items'].append(item('Lq / Ld (arm Q)', None, '', rests, 'not judged: ' + '; '.join(left), 'ratio_Q'))
+    else:
+        out['items'].append(item('Lq / Ld (arm Q)', ps[0]['inc'] / ps[1]['inc'], '', rests,
+                                 'reported; compared with arm D\'s in GO / NO-GO', 'ratio_Q'))
+
+
+def fit_dump(ctx):
+    out = dict(arm=RUNS.get(ctx['run'], 'UNKNOWN %d' % ctx['run']), path=ctx['path'], items=[], pulses=[],
+               block_kind='pulse', fit=None)
+    if ctx['run'] == 1:
+        fit_block(ctx, out, 'A')
+        fit_vdt_a(ctx, out)
+    elif ctx['run'] == 2:
+        fit_block(ctx, out, 'D')
+        fit_knee_d(ctx, out)
+    elif ctx['run'] == 3:
+        fit_q(ctx, out)
+    return out
+
+
+def item_line(q):
+    v = '-' if q['value'] is None else ('%.3f%s' % (q['value'], (' ' + q['unit']) if q['unit'] else ''))
+    return '  %-36s %-12s -> %s\n      rests on: %s' % (q['name'], v, q['verdict'], q['rests'])
+
+
+def print_fits(fits, ctx):
+    print('\nFITS (arm %s; the page\'s go / no-go lines: Vdt %.1f ... %.1f V a leg; arm A\'s leftover angle %.0f ... '
+          '%+.0f deg, judged only with arm D\'s Lq / Ld above %.2f; no CAPPED step used)'
+          % (fits['arm'], VDT_LO, VDT_HI, ANGLE_LO, ANGLE_HI, SALIENCY_MIN))
+    print('  the currents along the vector: the firmware\'s Iq of each record (cordic_offset %d, biases %d / %d / %d);'
+          ' pack %s' % (ctx['cordic'], ctx['bias'][0], ctx['bias'][1], ctx['bias'][2],
+                        '%.3f V' % (ctx['vbat_mv'] / 1000.0) if ctx['vbat_mv'] else 'unknown'))
+    if not fits['items']:
+        print('  none for this arm (the fits are arms A, D and Q\'s)')
+        return
+    for p in fits['pulses']:
+        if p['inc'] is not None:
+            print('  %s %d: LUT %3d, applied %d: along %.1f at record %d, %.1f at %d: increment %.2f counts'
+                  % (fits['block_kind'], p['k'], p['angle'], p['applied'], p['a0'], INC_N0, p['a1'], INC_N1, p['inc']))
+        else:
+            print('  %s %d: LUT %3d: %s' % (fits['block_kind'], p['k'], p['angle'], p['why']))
+    for q in fits['items']:
+        print(item_line(q))
+
+
+def verdict(results):
+    """the session's lines across the dumps given: arm A's angle needs arm D's ratio"""
+    print('\n' + '=' * 100)
+    print('GO / NO-GO (%d dump%s: arms %s)' % (len(results), '' if len(results) == 1 else 's',
+                                               ', '.join(r['arm'] for r in results)))
+    get = lambda key: [(n, q) for n, r in enumerate(results) for q in r['items'] if q['key'] == key]
+    lines = []
+    d_ratios = get('ratio_D')
+    d_judged = [q['value'] for _, q in d_ratios if q['value'] is not None]
+    for n, q in get('vdt'):
+        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], 'V', q['verdict']))
+    vs = [q['value'] for _, q in get('vdt') if q['value'] is not None]
+    if len(vs) > 1:
+        lines.append(('Vdt spread over the arms', max(vs) - min(vs), 'V', 'reported'))
+    for n, q in d_ratios:
+        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], '',
+                      q['verdict'] if q['value'] is None else
+                      ('saliency: the angle is judged' if q['value'] > SALIENCY_MIN else
+                       'no saliency (%.2f or below): the angle is not judged' % SALIENCY_MIN)))
+    for n, q in get('ratio_A'):
+        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], '', q['verdict'] if q['value'] is None
+                      else 'reported, not judged'))
+    for n, q in get('angle_A'):
+        if q['value'] is None:
+            v = q['verdict']
+        elif not d_ratios:
+            v = 'not judged: no arm D dump given (arm D\'s ratio gates the angle)'
+        elif len(d_judged) < len(d_ratios):
+            v = 'not judged: arm D\'s ratio not judged'
+        elif min(d_judged) <= SALIENCY_MIN:
+            v = 'not judged: no saliency (arm D\'s Lq / Ld %.3f, %.2f or below)' % (min(d_judged), SALIENCY_MIN)
+        elif ANGLE_LO <= q['value'] <= ANGLE_HI:
+            v = 'GO'
+        else:
+            v = 'NO-GO (outside %.0f ... %+.0f deg: a flag that ends the session)' % (ANGLE_LO, ANGLE_HI)
+        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], 'deg', v))
+    for n, q in get('ratio_Q'):
+        if q['value'] is None:
+            v = q['verdict']
+        elif len(d_judged) != 1:
+            v = 'not judged: %d judged arm D ratio(s), one needed' % len(d_judged)
+        else:
+            dev = q['value'] / d_judged[0] - 1.0
+            v = ('GO' if abs(dev) <= Q_AGREE else 'NO-GO') + ' (%+.1f %% against arm D\'s %.3f; the line %.0f %%)' % (
+                dev * 100.0, d_judged[0], Q_AGREE * 100.0)
+        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], '', v))
+    for n, q in get('i0'):
+        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], 'A', q['verdict']))
+    if not lines:
+        print('  nothing to judge (no arm A, D or Q fits)')
+    for name, val, unit, v in lines:
+        print('  %-44s %-12s %s' % (name, '-' if val is None else '%.3f%s' % (val, (' ' + unit) if unit else ''), v))
+    nogo = [l for l in lines if l[3].startswith('NO-GO')]
+    print('  %s' % ('NO-GO: %d line(s)' % len(nogo) if nogo else 'no NO-GO line (lines not judged say so above)'))
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description='build 457: the fixed-vector test read out of pitstop RAM dumps')
+    ap.add_argument('dump', nargs='+',
+                    help='a pitstop folder (its %s) or a RAM file read from 0x%08X; one per arm' % (RAM_FILE, RAM_BASE))
+    ap.add_argument('--map', required=True, help="457's map")
+    ap.add_argument('--csv', metavar='OUTDIR', help='write the CSV files here (one sub-folder per dump when several)')
+    ap.add_argument('--k', type=float, default=K_ASSUMED,
+                    help='counts per amp for I0 (default %g: the page\'s assumption; arms K measure it)' % K_ASSUMED)
+    a = ap.parse_args(argv)
+    if not os.path.isfile(a.map):
+        refuse('no map: %s' % a.map)
+    syms = map_symbols(a.map)
+    results = []
+    for n, dump in enumerate(a.dump):
+        if a.csv is None:
+            csvdir = None
+        elif len(a.dump) == 1:
+            csvdir = a.csv
+        else:
+            csvdir = os.path.join(a.csv, 'dump%d' % (n + 1))
+        if n:
+            print('\n' + '=' * 100)
+        results.append(read_one(argparse.Namespace(dump=dump, map=a.map, csv=csvdir, k=a.k), syms))
+    verdict(results)
+    return 0
+
+
+def read_one(a, syms):
     # ---- the inputs ----
     ident = None
     if os.path.isdir(a.dump):
@@ -326,11 +717,8 @@ def main(argv):
         ram_path = a.dump
     if not os.path.isfile(ram_path):
         refuse('no RAM dump: %s' % ram_path)
-    if not os.path.isfile(a.map):
-        refuse('no map: %s' % a.map)
     ram = open(ram_path, 'rb').read()
-    syms = map_symbols(a.map)
-    need = {'fv': FV_T.size, 'l2_ram': L2_T.size, 'motor_isr': MOTOR_ISR_SIZE, 'fv_drive': 1}
+    need ={'fv': FV_T.size, 'l2_ram': L2_T.size, 'motor_isr': MOTOR_ISR_SIZE, 'fv_drive': 1}
     for name, size in need.items():
         if name not in syms:
             refuse('the map has no symbol %s' % name)
@@ -353,6 +741,11 @@ def main(argv):
     trip2 = mem.one('I', mi + MOTOR_ISR_OFF['m_trip_level2'])
     trip_hold = mem.one('B', mi + MOTOR_ISR_OFF['m_trip_hold'])
     peak = mem.one('B', mi + MOTOR_ISR_OFF['m_fault_phase_peak'])
+    cordic = mem.one('B', mi + MOTOR_ISR_OFF['m_cordic_offset'])
+    bias = tuple(mem.one('H', mi + MOTOR_ISR_OFF[b]) for b in ('m_bias_u', 'm_bias_v', 'm_bias_w'))
+    vbat_mv = None
+    if VBAT_SYM in syms and syms[VBAT_SYM][1] == 2 and mem.has(syms[VBAT_SYM][0], 2):
+        vbat_mv = mem.one('H', syms[VBAT_SYM][0])
 
     print('fv_read: %s, map %s' % (ram_path, a.map))
     print('  fv 0x%08X (%d B), l2_ram 0x%08X (%d B), motor_isr 0x%08X, fv_drive 0x%08X: sizes match the headers'
@@ -543,7 +936,28 @@ def main(argv):
             for t, ridx, r in frozen:
                 w.writerow([t, fr, ridx] + rec_csv(r))
         print('\nCSV: %s (fv_session, fv_results, fv_ramp, fv_copies, fv_frozen)' % a.csv)
-    return 0
+
+    # ---- the fits ----
+    ctx = dict(path=ram_path, run=fv['run'], axis=fv['axis'], db=fv['db'], ceiling=fv['ceiling'], copies=fv['copies'],
+               rows=res_rows, ramp=ramp, cordic=cordic, bias=bias, vbat_mv=vbat_mv, k=a.k,
+               copy=[dict(k=k, idx=ci, angle=fv['copy_angle', k], applied=fv['copy_applied', k], recs=recs)
+                     for k, ci, recs in copies])
+    fits = fit_dump(ctx)
+    print_fits(fits, ctx)
+    if a.csv:
+        with open(os.path.join(a.csv, 'fv_fits.csv'), 'w', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['quantity', 'value', 'unit', 'rests_on', 'verdict'])
+            for q in fits['items']:
+                w.writerow([q['name'], '' if q['value'] is None else ('%.4f' % q['value']), q['unit'], q['rests'],
+                            q['verdict']])
+            for p in fits['pulses']:
+                w.writerow(['increment %s %d' % (fits['block_kind'], p['k']),
+                            '' if p.get('inc') is None else '%.4f' % p['inc'], 'counts',
+                            'records %d / %d of copy %d, LUT %d' % (INC_N0, INC_N1, p['k'], p['angle']),
+                            p.get('why') or 'used'])
+        print('CSV: %s/fv_fits.csv' % a.csv)
+    return fits
 
 
 if __name__ == '__main__':

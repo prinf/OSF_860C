@@ -19,11 +19,17 @@ elf's symbol table through fv_read's map parser.
    frz_idx 300 (the wrap at the end); a pitstop folder with ident.bin. Case B: unknown codes everywhere (printed as
    unknown), no freeze, a RAM file given directly. Case C: frz_ring 7 (not decoded). Refusals (exit 2): the map's fv
    a byte short, no l2_ram in the map, a dump too short.
+3. The fits on the host model's arms (tools/foc_host/fv_free.py's plant, REPO/motor.c's LUT; numpy): known Ld / Lq,
+   theta_d, Vdt, I0 recovered within the tolerances stated at model_cases (above it); every go / no-go line outside
+   its range once (NO-GO), a capped and a HALL case (not judged / left out), the angle without arm D and without
+   saliency (not judged).
 Exit 1 on any failure; the last line "fv_read_test: ALL OK (N checks)".
 """
 import argparse
+import cmath
 import csv
 import glob
+import math
 import os
 import re
 import struct
@@ -37,6 +43,7 @@ import fv_read  # noqa: E402
 
 TOOLDIRS = ('', '/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/')
 RAM_BASE, RAM_SIZE = 0x20000000, 0x4000
+SQ3 = math.sqrt(3.0)
 N = [0]
 FAILS = []
 
@@ -427,6 +434,342 @@ def refusals(tmp, nm):
     eq(rc, 2, 'refusal (no dump) exit')
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# 3. the fits on the host model's arms (tools/foc_host/fv_free.py: h1_model's plant, its dead time Vdt / I0 per leg,
+# Ld / Lq in the rotor frame). The rotor is held (stiction 1e9 N m) at a known angle, so theta_d is known exactly; the
+# arms follow foc_fv.c's sequence (the ramp from 8 one step a 20 ms to the first mean over 20 counts; A: db + 2 for
+# 0.5 s, the levels with the firmware's skip, db between; D: on to db + 4, db + 2 for 0.5 s; the pulse block P at
+# db + 5, 23 cycles, 100 ms of 0 around each; Q: the d step on D, the rotor put on A for the q step at A - 64), every
+# duty through the firmware's min(asked, ceiling, 37) and every row's CAPPED mark as the firmware sets it. The copied
+# records are made from the model's current at ISR1's instant through the inverse of the firmware's Park / Clarke (the
+# readings rounded to whole counts) and packed by the l2_isr0_record port. Besides the tolerances against the truth,
+# every fit is recomputed with numpy from fv_read's own inputs (its CSV increments, the arm's ramp and rows) to 1e-3.
+#
+# The tolerances, and why:
+#   increments: fv_read's within 2.5 counts of the model's own (record 19 - record 5 of its trace): the readings are
+#     whole counts, so each record's Iq is off by at most 2/3 + 1/sqrt(3) = 1.24 counts, an increment by twice that;
+#   Lq / Ld (arms D and Q): -15 % ... +12 % of the truth: the page's own model figures read 1.04-1.11 for 1.00, 1.39-1.52
+#     for 1.47, 1.91-2.02 for 1.94 (the critic), and this held rotor's pulses read up to 12 % low at 1.94 (the dead
+#     time's band at the pulse's start is not a pure L); arm A's ratio is checked only to be reported, not judged;
+#   the leftover angle: within 6 deg of the true offset (the page: "within 0-5 deg of the truth wherever there is
+#     saliency", plus the whole-count readings);
+#   Vdt: within 3 % (seen: -0.7 ... +1.9 %; the model's LUT gives 0.1166-0.1174 V a step against the page's
+#     0.55 x pack / 256, and arm D's knee sits R x I0 above the intercept);
+#   I0: within 15 % (the knee is found between duty steps 0.12 V apart; the corner step itself is half in the band).
+FS = dict(GO='GO', NOGO='NO-GO', NJ='not judged')
+
+
+def sim_import(repo):
+    sys.path.insert(0, os.path.join(repo, 'tools', 'foc_host'))
+    import fv_free as F     # noqa
+    import h1_model as M    # noqa
+    return F, M, M.load_lut(os.path.join(repo, 'motor.c'))
+
+
+class Arm:
+    """one model arm as a RAM image; .exp holds what the fits must recover"""
+    CO = 128
+    BIAS = (2040, 2052, 2049)
+
+    def __init__(self, sim, run, Ld=180e-6, Lq=265e-6, off=33.0, vdt=1.84, i0=0.39, vdc=54.6, R=0.068, axis=43,
+                 hall=(), offq=0.0):
+        F, M, lut = sim
+        self.F = F
+        F.VDT, F.I0 = vdt, i0
+        mv = int(round(vdc * 1000))
+        self.ceiling = min(37, 1728000 // mv)
+        self.run, self.axis, self.vdc, self.mv = run, axis, vdc, mv
+        self.rows, self.ramp, self.copies = [], {}, []
+        self.model_incs = []
+        self.hall = set(hall)
+        ap = lambda d: min(d, self.ceiling, 37)
+        self.ap = ap
+        dax = (axis + 21) & 0xFF
+        ax = axis if run == 1 else dax
+        self.p = p = F.Plant(lut, R, Ld, Lq, 1e-4, 1e9, vdc, F.deg(axis) + off)
+        self.sq = sq = F.Seq(p)
+        d = 8
+        while True:
+            sq.run(ax, ap(d), F.ms(20), 'ramp')
+            m = sq.mean64()
+            self.ramp[d] = int(round(m * 8))
+            if int(m) > 20:
+                break
+            if d >= self.ceiling:
+                raise RuntimeError('model arm: no knee under the cap')
+            d += 1
+        db = self.db = d
+        self.row(1, 0, db, ax, m)
+        mean_db = int(m)
+        if run == 2:                                     # on to db + 4, db held a second 20 ms
+            for dd in [db] + list(range(db + 1, db + 5)):
+                sq.run(ax, ap(dd), F.ms(20), 'ramp')
+                self.ramp[dd] = int(round(sq.mean64() * 8))
+        al = db + (1 if run == 3 else 2)
+        sq.run(ax, ap(al), F.ms(500), 'align')
+        self.row(2, 0, al, ax, sq.mean64())
+        if run == 1:
+            ma = int(sq.mean64())
+            slope = (ma - mean_db) // 2 if ma > mean_db else 0
+            top = max([k for k in range(1, 5) if mean_db + slope * k <= 270] or [0])
+            for k in range(1, top + 1):
+                sq.run(ax, ap(db + k), F.ms(100), 'level')
+                self.row(3, k, db + k, ax, sq.mean64())
+                sq.run(ax, ap(db), F.ms(100), 'db')
+        if run in (1, 2):
+            for k, a in enumerate((ax, (ax + 43) & 0xFF, (ax - 43) & 0xFF)):
+                sq.run(a if k == 0 else self.copies[-1][0], 0, F.ms(100), 'zero')
+                self.pulse(a, db + 5, 23)
+                self.row(4, k, db + 5, a, 0.0)
+        else:
+            sq.run(ax, 0, F.ms(20), 'zero')
+            p.th = p.th0 = math.radians(F.deg(dax) + offq)           # the d step: the rotor on D
+            self.pulse(dax, db + 5, 57)
+            sq.run(dax, 0, F.ms(50), 'zero')
+            self.row(5, 0, db + 5, dax, 0.0)
+            p.th = p.th0 = math.radians(F.deg(axis) + offq)          # the second alignment turned it onto A
+            sq.run(axis, ap(db + 1), F.ms(500), 'align A')
+            self.row(2, 1, db + 1, axis, sq.mean64())
+            sq.run(axis, 0, F.ms(20), 'zero')
+            qa = (axis - 64) & 0xFF
+            self.pulse(qa, db + 5, 57)
+            sq.run(qa, 0, F.ms(20), 'zero')
+            self.row(5, 1, db + 5, qa, 0.0)
+        self.exp = dict(ratio=Lq / Ld, off=off, vdt=vdt, i0=i0, db=db)
+
+    def row(self, kind, k, asked, angle, mean):
+        flags = (1 if self.ap(asked) < asked else 0) | (2 if (kind, k) in self.hall else 0)
+        self.rows.append(dict(kind=kind, k=k, asked=asked, applied=self.ap(asked), flags=flags, angle=angle,
+                              iq=int(round(mean * 8)), id=0, t_ms=0))
+
+    def pulse(self, a, asked, cycles):
+        """a pulse / step: the model's 32 cycles from its start (its duty for `cycles`, then 0), as ring records"""
+        F = self.F
+        duty = self.ap(asked)
+        recs, along = [], []
+        u = cmath.exp(-1j * math.radians(F.deg(a)))
+        ph = 2 * math.pi * ((a + self.CO) & 0xFF) / 256.0
+        for n in range(32):
+            dn = duty if n < cycles else 0
+            z = self.p.cycle(a, dn) * u * F.S
+            along.append(z.real)
+            iab = complex(z.imag, z.real) * cmath.exp(1j * ph)        # Id + j Iq = I_ab e^(-j phi)
+            al, be = iab.real, iab.imag
+            ph3 = (al, -al / 2 + SQ3 / 2 * be, -al / 2 - SQ3 / 2 * be)
+            raw = tuple(max(0, min(4095, int(round(b + i)))) for b, i in zip(self.BIAS, ph3))
+            recs.append((raw, a << 8, dn))
+        for _ in range(cycles - 32 if cycles > 32 else 0):
+            self.p.cycle(a, duty)
+        isr = Isr0()
+        isr.record((0, 0, 0), recs[0][1], recs[0][2], 3, 1)           # primes record 0's meta
+        words = []
+        for n, (raw, ang, dn) in enumerate(recs):
+            nxt = recs[n + 1] if n + 1 < len(recs) else (None, ang, 0)
+            words.append(isr.record(raw, nxt[1], nxt[2], 3, 1))
+        self.copies.append((a, duty, words))
+        self.model_incs.append(along[19] - along[5])
+
+    def image(self, nm, dw):
+        ram = bytearray(RAM_SIZE)
+        f = Fv(ram, nm['fv'][0], dw)
+        for k, v in dict(state=7, run=self.run, axis=self.axis, db=self.db, rows=len(self.rows), copies=len(self.copies),
+                         frz_ring=0xFF, arms=1).items():
+            f.put(k, 'B', v)
+        f.put('ceiling', 'H', self.ceiling)
+        for d, v in self.ramp.items():
+            f.put('ramp_iq', 'h', max(-32768, min(32767, v)), d)
+        for i, r in enumerate(self.rows):
+            f.row(i, **r)
+        for k, (a, duty, words) in enumerate(self.copies):
+            f.put('copy_angle', 'B', a, k)
+            f.put('copy_applied', 'B', duty, k)
+            f.put('copy_idx', 'H', 100 + 40 * k, k)
+            for n, w in enumerate(words):
+                f.pulse(k, n, w)
+        mi = nm['motor_isr'][0] - RAM_BASE
+        struct.pack_into('<B', ram, mi, self.CO)
+        struct.pack_into('<3H', ram, mi + 6, *self.BIAS)
+        struct.pack_into('<I', ram, mi + 56, 160000)
+        struct.pack_into('<H', ram, nm[fv_read.VBAT_SYM][0] - RAM_BASE, self.mv)
+        return ram
+
+
+def fits_run(tmp, name, arms, nm, dw, mapf):
+    paths = []
+    for n, arm in enumerate(arms):
+        p = os.path.join(tmp, '%s_%d.bin' % (name, n))
+        open(p, 'wb').write(arm.image(nm, dw))
+        paths.append(p)
+    out = os.path.join(tmp, 'csv_' + name)
+    rc, txt = run(paths + ['--map', mapf, '--csv', out])
+    eq(rc, 0, '%s exit' % name)
+    if rc:
+        print(txt)
+    fits = []
+    for n in range(len(arms)):
+        d = out if len(arms) == 1 else os.path.join(out, 'dump%d' % (n + 1))
+        try:
+            fits.append({r['quantity']: r for r in rcsv(d, 'fv_fits.csv')})
+        except OSError:
+            fits.append({})
+    for n, arm in enumerate(arms):
+        exact_checks(fits, n, arm, '%s dump %d' % (name, n + 1))
+    gng = txt[txt.find('GO / NO-GO'):]
+    return fits, gng, txt
+
+
+def verdict_of(gng, n, name):
+    for line in gng.splitlines():
+        if line.startswith('  dump %d: %s' % (n, name)):
+            return line
+    return ''
+
+
+def val(fits, n, q):
+    r = fits[n].get(q)
+    return float(r['value']) if r and r['value'] else None
+
+
+def near(got, want, tol, what, rel=True):
+    ok = got is not None and abs(got - want) <= (tol * abs(want) if rel else tol)
+    check(ok, '%s: got %s, want %.3f %s %g%s' % (what, got, want, 'within', tol * 100 if rel else tol, ' %' if rel else ''))
+
+
+def check_incs(fits, n, arm, kind, what):
+    for k, mi in enumerate(arm.model_incs):
+        r = fits[n].get('increment %s %d' % (kind, k))
+        got = float(r['value']) if r and r['value'] else None
+        near(got, mi, 2.5, '%s increment %d against the model\'s' % (what, k), rel=False)
+
+
+def exact_checks(fits, n, arm, what):
+    """fv_read's arithmetic against numpy on the same inputs (its CSV increments, the arm's ramp and rows): the fit's
+    math exactly, separately from the model's tolerances"""
+    import numpy as np
+    vs = arm.mv / 1000.0 * 0.55 / 256.0
+    if arm.run in (1, 2):
+        incs = [fits[n].get('increment pulse %d' % k, {}).get('value') for k in range(3)]
+        if all(incs):
+            th = [2 * math.radians(c[0] * 360.0 / 256.0) for c in arm.copies]
+            m = np.array([[1.0, math.cos(t), math.sin(t)] for t in th])
+            c, a, b = np.linalg.solve(m, np.array([float(x) for x in incs]))
+            p = math.hypot(a, b)
+            q = 'Lq / Ld (arm A, phase axes)' if arm.run == 1 else 'Lq / Ld (arm D)'
+            near(val(fits, n, q), (c + p) / (c - p), 1e-3, '%s ratio against numpy' % what, rel=False)
+            if arm.run == 1:
+                ang = (math.degrees(math.atan2(b, a)) / 2.0 - arm.axis * 360.0 / 256.0 + 90.0) % 180.0 - 90.0
+                near(val(fits, n, 'leftover angle (arm A)'), ang, 1e-3, '%s angle against numpy' % what, rel=False)
+    if arm.run == 1:
+        lv = [r for r in arm.rows if r['kind'] == 3 and not r['flags']]
+        if len(lv) >= 2:
+            sl, ic = np.polyfit([r['applied'] for r in lv], [r['iq'] / 8.0 for r in lv], 1)
+            near(val(fits, n, 'Vdt a leg (arm A, intercept x 3/4)'), -ic / sl * vs * 0.75, 1e-3,
+                 '%s Vdt against numpy' % what, rel=False)
+    if arm.run == 2:
+        top = min(arm.ceiling, 37)
+        fl = [d for d in range(8, arm.db) if d <= top]
+        st = [d for d in range(arm.db, arm.db + 5) if d <= top]
+        bf, af = np.polyfit(fl, [arm.ramp[d] / 8.0 for d in fl], 1)
+        bs, as_ = np.polyfit(st, [arm.ramp[d] / 8.0 for d in st], 1)
+        dk = (af - as_) / (bs - bf)
+        near(val(fits, n, 'Vdt a leg (arm D, knee x sqrt(3)/2)'), dk * vs * SQ3 / 2, 1e-3,
+             '%s Vdt against numpy' % what, rel=False)
+        near(val(fits, n, 'I0 (arm D)'), (af + bf * dk) * SQ3 / 2 / 25.0, 1e-3, '%s I0 against numpy' % what, rel=False)
+
+
+def says(line, word, what):
+    if word == 'GO':
+        ok = bool(re.search(r'\sGO(\s|$)', line)) and 'NO-GO' not in line
+    else:
+        ok = FS[word] in line
+    check(ok, '%s says %s: %r' % (what, FS[word], line.strip() or '(no such line)'))
+
+
+def model_cases(tmp, nm, dw, mapf, repo):
+    sim = sim_import(repo)
+    A = 'leftover angle (arm A)'
+    RD = 'Lq / Ld (arm D)'
+    VA = 'Vdt a leg (arm A, intercept x 3/4)'
+    VD = 'Vdt a leg (arm D, knee x sqrt(3)/2)'
+    # M1: everything inside its line; A, D and Q together
+    a1, d1 = Arm(sim, 1, off=33.0), Arm(sim, 2, off=33.0)
+    q1 = Arm(sim, 3, offq=0.0)
+    fits, gng, txt = fits_run(tmp, 'm1', [a1, d1, q1], nm, dw, mapf)
+    check_incs(fits, 0, a1, 'pulse', 'M1 arm A')
+    check_incs(fits, 1, d1, 'pulse', 'M1 arm D')
+    check_incs(fits, 2, q1, 'step', 'M1 arm Q')
+    r = val(fits, 1, RD)
+    check(r is not None and 0.85 * d1.exp['ratio'] <= r <= 1.12 * d1.exp['ratio'],
+          'M1 arm D Lq / Ld %s within -15 / +12 %% of %.3f' % (r, d1.exp['ratio']))
+    check(val(fits, 0, 'Lq / Ld (arm A, phase axes)') is not None, 'M1 arm A ratio reported')
+    near(val(fits, 0, A), 33.0, 6.0, 'M1 leftover angle', rel=False)
+    near(val(fits, 0, VA), 1.84, 0.03, 'M1 Vdt arm A')
+    near(val(fits, 1, VD), 1.84, 0.03, 'M1 Vdt arm D')
+    near(val(fits, 1, 'I0 (arm D)'), 0.39, 0.15, 'M1 I0')
+    rq = val(fits, 2, 'Lq / Ld (arm Q)')
+    check(rq is not None and 0.85 * q1.exp['ratio'] <= rq <= 1.12 * q1.exp['ratio'],
+          'M1 arm Q Lq / Ld %s within -15 / +12 %% of %.3f' % (rq, q1.exp['ratio']))
+    says(verdict_of(gng, 1, A), 'GO', 'M1 angle')
+    says(verdict_of(gng, 1, VA), 'GO', 'M1 Vdt A')
+    says(verdict_of(gng, 2, VD), 'GO', 'M1 Vdt D')
+    says(verdict_of(gng, 3, 'Lq / Ld (arm Q)'), 'GO', 'M1 arm Q against D')
+    check('rests on: level rows' in txt and 'rests on: pulses 0 / 1 / 2 at LUT 43 / 86 / 0' in txt,
+          'M1 prints what the fits rest on')
+    check('no NO-GO line' in gng, 'M1 has no NO-GO line')
+    # the angle alone, without arm D: not judged
+    fits, gng, _ = fits_run(tmp, 'm1a', [a1], nm, dw, mapf)
+    says(verdict_of(gng, 1, A), 'NJ', 'M1 angle without arm D')
+    check('no arm D dump' in verdict_of(gng, 1, A), 'M1 angle without arm D says why')
+    # M2 / M3: the leftover angle outside -12 ... +70 (the rotor held at +80 / -30 deg)
+    for name, off in (('m2', 80.0), ('m3', -30.0)):
+        a = Arm(sim, 1, off=off)
+        fits, gng, _ = fits_run(tmp, name, [a, d1], nm, dw, mapf)
+        near(val(fits, 0, A), off, 6.0, '%s leftover angle' % name.upper(), rel=False)
+        says(verdict_of(gng, 1, A), 'NOGO', '%s angle %+.0f' % (name.upper(), off))
+    # M4: no saliency (Lq = Ld): arm D's ratio under 1.15, the angle not judged
+    a4, d4 = Arm(sim, 1, Lq=180e-6), Arm(sim, 2, Lq=180e-6)
+    fits, gng, _ = fits_run(tmp, 'm4', [a4, d4], nm, dw, mapf)
+    r = val(fits, 1, RD)
+    check(r is not None and 0.95 <= r <= 1.12, 'M4 arm D ratio %s near 1.00' % r)
+    says(verdict_of(gng, 1, A), 'NJ', 'M4 angle without saliency')
+    check('no saliency' in verdict_of(gng, 1, A), 'M4 says no saliency')
+    # M5: Vdt 1.0 V (under 1.2) on both arms; M6: 2.7 V (above 2.5) on arm D (arm A's ramp would pass the cap)
+    a5, d5 = Arm(sim, 1, vdt=1.0), Arm(sim, 2, vdt=1.0)
+    fits, gng, _ = fits_run(tmp, 'm5', [a5, d5], nm, dw, mapf)
+    near(val(fits, 0, VA), 1.0, 0.03, 'M5 Vdt arm A')
+    near(val(fits, 1, VD), 1.0, 0.03, 'M5 Vdt arm D')
+    says(verdict_of(gng, 1, VA), 'NOGO', 'M5 Vdt A 1.0 V')
+    says(verdict_of(gng, 2, VD), 'NOGO', 'M5 Vdt D 1.0 V')
+    d6 = Arm(sim, 2, vdt=2.7)
+    fits, gng, _ = fits_run(tmp, 'm6', [d6], nm, dw, mapf)
+    near(val(fits, 0, VD), 2.7, 0.03, 'M6 Vdt arm D')
+    says(verdict_of(gng, 1, VD), 'NOGO', 'M6 Vdt D 2.7 V')
+    # M7: the cap: Vdt 2.4 V puts db at 28 of 31 steps: level +4 (32) and the pulses (33) CAPPED
+    a7 = Arm(sim, 1, vdt=2.4)
+    check(a7.db + 5 > a7.ceiling and any(r['flags'] & 1 for r in a7.rows if r['kind'] == 3),
+          'M7 model arm: db %d, ceiling %d: a capped level and capped pulses' % (a7.db, a7.ceiling))
+    fits, gng, txt = fits_run(tmp, 'm7', [a7, d1], nm, dw, mapf)
+    says(verdict_of(gng, 1, A), 'NJ', 'M7 angle with capped pulses')
+    check('CAPPED (applied %d of %d)' % (a7.ceiling, a7.db + 5) in verdict_of(gng, 1, A), 'M7 angle names the cap')
+    capped_rows = [n for n, r in enumerate(a7.rows) if r['kind'] == 3 and r['flags'] & 1]
+    vr = fits[0].get(VA, {}).get('rests_on', '')
+    check(all('row %d (CAPPED)' % n in vr for n in capped_rows), 'M7 Vdt leaves the capped level out: %r' % vr)
+    near(val(fits, 0, VA), 2.4, 0.03, 'M7 Vdt arm A from the uncapped levels')
+    # M8: a HALL-flagged level (+2) and pulse (1): the level left out of Vdt, the block not judged
+    a8 = Arm(sim, 1, hall=((3, 2), (4, 1)))
+    fits, gng, _ = fits_run(tmp, 'm8', [a8, d1], nm, dw, mapf)
+    n2 = [n for n, r in enumerate(a8.rows) if r['kind'] == 3 and r['k'] == 2][0]
+    vr = fits[0].get(VA, {}).get('rests_on', '')
+    check('row %d (HALL)' % n2 in vr and ('rows %s ' % n2) not in vr, 'M8 Vdt leaves the HALL level out: %r' % vr)
+    near(val(fits, 0, VA), 1.84, 0.03, 'M8 Vdt arm A without the HALL level')
+    says(verdict_of(gng, 1, A), 'NJ', 'M8 angle with a HALL pulse')
+    check('pulse 1: HALL' in verdict_of(gng, 1, A), 'M8 names the HALL pulse')
+    # M9: arm Q against arm D outside 15 % (Q's motor Lq 350, D's 265)
+    q9 = Arm(sim, 3, Lq=350e-6)
+    fits, gng, _ = fits_run(tmp, 'm9', [d1, q9], nm, dw, mapf)
+    says(verdict_of(gng, 2, 'Lq / Ld (arm Q)'), 'NOGO', 'M9 arm Q against arm D')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--elf')
@@ -447,7 +790,11 @@ def main():
     if FAILS:
         print('fv_read_test: FAIL (%d of %d checks): the layout' % (len(FAILS), N[0]))
         return 1
+    vb = nm.get(fv_read.VBAT_SYM)
+    check(vb is not None and vb[1] == 2, 'nm: %s, 2 bytes, in the elf' % fv_read.VBAT_SYM)
     nm = {k: nm[k] for k in ('fv', 'l2_ram', 'motor_isr', 'fv_drive')}
+    nm_f = dict(nm)
+    nm_f[fv_read.VBAT_SYM] = vb
     if a.map:
         ms = fv_read.map_symbols(a.map)
         for k, v in nm.items():
@@ -460,6 +807,9 @@ def main():
         case_b(tmp, nm, dw, mapf)
         case_c(tmp, nm, dw, mapf)
         refusals(tmp, nm)
+        mapf_f = os.path.join(tmp, 'fits.map')
+        open(mapf_f, 'w').write(map_text(nm_f))
+        model_cases(tmp, nm_f, dw, mapf_f, a.repo)
     if FAILS:
         print('fv_read_test: FAIL (%d of %d checks)' % (len(FAILS), N[0]))
         return 1
