@@ -127,7 +127,6 @@ static uint8_t ui8_adc_pedal_torque_offset_adj = 0;
 static uint8_t ui8_adc_pedal_torque_delta_adj = 0;
 static uint8_t ui8_adc_pedal_torque_range_adj = 0;
 static uint16_t ui16_adc_pedal_torque_range = 160;
-static uint16_t ui16_adc_pedal_torque_range_ingrease_x100 = 0;
 static uint8_t ui8_adc_pedal_torque_angle_adj = 0;
 //static uint16_t ui16_adc_pedal_torque_range_target_max = 0; // mstrens not used anymore 
 uint16_t ui16_adc_coaster_brake_threshold = 0;
@@ -3265,7 +3264,6 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		// pedal torque range (Right ADC8 - Right ADC1, weight=max)
 		ui16_adc_pedal_torque_range = (((uint16_t) ui8_rx_buffer[79]) << 8) + ((uint16_t) ui8_rx_buffer[78]);
-		ui16_adc_pedal_torque_range_ingrease_x100 = (ADC_TORQUE_SENSOR_RANGE_TARGET * 50) / ui16_adc_pedal_torque_range; //  / 2 * 100
 		
 		// pedal torque range target max
 		//ui16_adc_pedal_torque_range_target_max = (ADC_TORQUE_SENSOR_RANGE_TARGET_MIN
