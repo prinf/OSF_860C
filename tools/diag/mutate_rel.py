@@ -389,11 +389,11 @@ M = [
      [('#define TQ_LIM_STALL_DEFAULT    8u', '#define TQ_LIM_STALL_DEFAULT    20u')]),
     # ---- M29 (S2, m6): mode 3's start value, and the riding modes
     ('M29 S2: start3 unbounded', 'tq_lim.h',
-     [('((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX)', 'start3')]),
+     [('((thr_cmd & 1u) || ped) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX)', '((thr_cmd & 1u) || ped) ? start3')]),   # (M47: anchored on the images' branch, not TQ_LIM_EXCESS's)
     ('M29 S2: start3 bound 19', 'tq_lim.h',
      [('#define TQ_LIM_START3_MAX       18u', '#define TQ_LIM_START3_MAX       19u')]),
     ('M29 S2: start3 ignored (none)', 'tq_lim.h',
-     [('((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX)', '0u')]),
+     [('((thr_cmd & 1u) || ped) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX)', '((thr_cmd & 1u) || ped) ? 0u')]),   # (M47: anchored on the images' branch, not TQ_LIM_EXCESS's)
     ('M29 S2: start3 not wired', 'systick.c',
      [('tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok()', 'tq_lim_start(&tq_lim, tq_lim_thr_cmd, 0u, tq_lim_mode_ok()')]),
     ('M29 m6: no riding-mode gate on the start', 'tq_lim.h',
@@ -865,7 +865,8 @@ M = [
     ("M41: 409 without the pedal record (diag_store.h)", 'diag_store.h',
      [('((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))', '((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 5))')]),
     ('M41: the identity names level 650', 'diag.c',
-     [('start3 18, raise off; lever: plain ceiling, level 900; latch)', 'start3 18, raise off; lever: plain ceiling, level 650; latch)')]),
+     [('#elif DIAG_TQ_BOOT == 4\n    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch)',
+       '#elif DIAG_TQ_BOOT == 4\n    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 650; latch)')]),   # anchored on its #elif: the text is in 7 identities since M42
     ('M41: the Makefile maps ped to boot 2', 'Makefile',
      [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 4\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
     # ---- M41 fallback: reg-rel-limit-ped0 (DIAG_TQ_BOOT 5, build 413: 409 with start3 0); glue_rel_boot5, variant_chain
@@ -984,6 +985,57 @@ def apply(src, f, edits):
         s = s.replace(old, new)
     return s, None
 
+# the killing suites: (name, command, limit), in the full run's order. BUILT: the tests the one make below builds first
+# (a mutant that one make can not build is an error of this script, not a kill); the others build in their own command
+# (a mutant they can not build counts against them, as before)
+BUILT = ('rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0'
+         ' glue_rel_boot3 glue_rel_boot4 glue_rel_boot5')
+BUILD = ('rm -f ' + BUILT + ' capret_test capret_ref.o capret_new.o store_test_rel_m33 && make -s ' + BUILT)
+SUITES = [
+    ('rel_test', './rel_test', TEST_LIMIT_S),
+    ('glue_rel_test', './glue_rel_test glue_rel_off.trace glue_rel_305.trace', TEST_LIMIT_S),
+    ('tq_test', './tq_test', TEST_LIMIT_S),
+    ('store_test_reg', './store_test_reg', TEST_LIMIT_S),
+    ('store_test_rel', 'mkdir -p rel && cd rel && ../store_test_rel', TEST_LIMIT_S),
+    ('glue_rel_boot2', './glue_rel_boot2', TEST_LIMIT_S),
+    ('glue_rel_boot0', './glue_rel_boot0', TEST_LIMIT_S),
+    ('glue_rel_boot1', './glue_rel_boot1', TEST_LIMIT_S),
+    ('glue_rel_boot3', './glue_rel_boot3', TEST_LIMIT_S),                                         # M37
+    ('glue_rel_boot4', './glue_rel_boot4', TEST_LIMIT_S),                                         # M41
+    ('glue_rel_boot5', './glue_rel_boot5', TEST_LIMIT_S),                                         # M41 fallback
+    ('tq_thr_fixed_test', 'rm -f tq_thr_fixed_test tq_thr_fixed_test_m28 && make -s tq_thr_fixed_test && ./tq_thr_fixed_test', BUILD_LIMIT_S),   # M41
+    ('lube_rx8', 'rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', BUILD_LIMIT_S),
+    # M33: the frame / hook test (its own build: a mutant it can not compile counts against it, as lube_rx8's), the
+    # save differential, the wiring checked by its text
+    ('capret_test', 'make -s capret_test && ./capret_test', BUILD_LIMIT_S),
+    ('store_m33_diff', 'make -s store_m33_diff', BUILD_LIMIT_S),
+    ('capret_wiring', 'make -s capret_wiring', TEST_LIMIT_S),
+    ('ped_test', 'make -s ped_test && ./ped_test', BUILD_LIMIT_S),           # M34 (its ref from the baseline's git read)
+    ('math_test', 'make -s math_test && ./math_test', BUILD_LIMIT_S),        # M35 part 3
+    ('store_test_ped', 'make -s store_test_ped_run', BUILD_LIMIT_S),         # M37 commit 2 (make rebuilds it from the mutated copy)
+    ('ped_wiring', 'make -s ped_wiring', TEST_LIMIT_S),                      # M37 commit 2
+    ('ksum_test', 'make -s ksum_test && ./ksum_test', BUILD_LIMIT_S),        # M37 commit 3
+    ('store_test_ksum', 'make -s store_test_ksum_run', BUILD_LIMIT_S),       # M37 commit 3 (make rebuilds it from the mutated copy)
+    ('ksum_wiring', 'make -s ksum_wiring', TEST_LIMIT_S),                    # M37 commit 3
+    ('variant_chain', 'make -s variant_chain', BUILD_LIMIT_S),               # M37 review m6
+]
+# --first-kill (the hub, 2026-12-09: development runs only; the FULL run stays the record before a commit that touches
+# the files mutated here, and once per build generation): the greedy cover of the full run of 2026-12-09 (each suite the
+# one that kills the most mutants the suites before it left alive), then the rest. A mutant stops at its first kill; a
+# survivor runs every suite, so the kills and the survivors by name are the full run's
+FIRST_KILL_ORDER = ['glue_rel_test', 'tq_test', 'store_test_ksum', 'ped_test', 'ksum_test', 'variant_chain', 'math_test',
+                    'capret_test', 'rel_test', 'glue_rel_boot4', 'store_test_ped', 'ksum_wiring', 'glue_rel_boot3',
+                    'glue_rel_boot1', 'lube_rx8', 'capret_wiring', 'ped_wiring', 'glue_rel_boot5', 'glue_rel_boot0',
+                    'glue_rel_boot2', 'store_m33_diff', 'store_test_reg', 'store_test_rel', 'tq_thr_fixed_test']
+assert sorted(FIRST_KILL_ORDER) == sorted(n for n, _, _ in SUITES)
+FIRST_KILL = False
+# the order the verdict lists its killers in (as since M41: the run's order, tq_test after the stores, tq_thr_fixed_test last)
+LIST_ORDER = ['rel_test', 'glue_rel_test', 'store_test_reg', 'store_test_rel', 'tq_test', 'glue_rel_boot2', 'glue_rel_boot0',
+              'glue_rel_boot1', 'glue_rel_boot3', 'glue_rel_boot4', 'glue_rel_boot5', 'lube_rx8', 'capret_test',
+              'store_m33_diff', 'capret_wiring', 'ped_test', 'math_test', 'store_test_ped', 'ped_wiring', 'ksum_test',
+              'store_test_ksum', 'ksum_wiring', 'variant_chain', 'tq_thr_fixed_test']
+assert sorted(LIST_ORDER) == sorted(n for n, _, _ in SUITES)
+
 def verdict(src, name, f, edits):
     """one mutation in one copy: ('killed', [suites]) / ('survived', []) / ('error', text); the copy is restored after"""
     d = os.path.join(src, 'tools', 'diag')
@@ -993,37 +1045,18 @@ def verdict(src, name, f, edits):
     if err: return ('error', '%s: %s' % (name, err))
     open(p, 'w').write(s)
     try:
-        b = run('rm -f rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 capret_test capret_ref.o capret_new.o store_test_rel_m33'
-                ' && make -s rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5', d, BUILD_LIMIT_S)
+        b = run(BUILD, d, BUILD_LIMIT_S)
         if b.returncode != 0:
             return ('error', '%s: does not compile' % name)
-        t1 = run('./rel_test', d); t2 = run('./glue_rel_test glue_rel_off.trace glue_rel_305.trace', d); t5 = run('./tq_test', d)
-        t3 = run('./store_test_reg', d); t4 = run('mkdir -p rel && cd rel && ../store_test_rel', d)
-        t6 = run('./glue_rel_boot2', d); t7 = run('./glue_rel_boot0', d); t7b = run('./glue_rel_boot1', d); t7c = run('./glue_rel_boot3', d)     # M37
-        t7d = run('./glue_rel_boot4', d)                                    # M41
-        t7e = run('./glue_rel_boot5', d)                                    # M41 fallback
-        t20 = run('rm -f tq_thr_fixed_test tq_thr_fixed_test_m28 && make -s tq_thr_fixed_test && ./tq_thr_fixed_test', d, BUILD_LIMIT_S)   # M41
-        t8 = run('rm -f ../lube_sim/lube_sim ../lube_sim/*.inc && make -s lube_rx8', d, BUILD_LIMIT_S)
-        # M33: the frame / hook test (its own build: a mutant it can not compile counts against it, as lube_rx8's), the
-        # save differential, the wiring checked by its text
-        t9 = run('make -s capret_test && ./capret_test', d, BUILD_LIMIT_S)
-        t10 = run('make -s store_m33_diff', d, BUILD_LIMIT_S)
-        t11 = run('make -s capret_wiring', d)
-        t12 = run('make -s ped_test && ./ped_test', d, BUILD_LIMIT_S)      # M34 (its ref from the baseline's git read)
-        t13 = run('make -s math_test && ./math_test', d, BUILD_LIMIT_S)    # M35 part 3
-        t14 = run('make -s store_test_ped_run', d, BUILD_LIMIT_S)          # M37 commit 2 (make rebuilds it from the mutated copy)
-        t15 = run('make -s ped_wiring', d)                                  # M37 commit 2
-        t16 = run('make -s ksum_test && ./ksum_test', d, BUILD_LIMIT_S)    # M37 commit 3
-        t17 = run('make -s store_test_ksum_run', d, BUILD_LIMIT_S)         # M37 commit 3 (make rebuilds it from the mutated copy)
-        t18 = run('make -s ksum_wiring', d)                                 # M37 commit 3
-        t19 = run('make -s variant_chain', d, BUILD_LIMIT_S)               # M37 review m6
-        if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
-        killed_by = [n + (' (timed out)' if t.timed_out else '') for n, t in
-                     (('rel_test', t1), ('glue_rel_test', t2), ('store_test_reg', t3), ('store_test_rel', t4), ('tq_test', t5),
-                      ('glue_rel_boot2', t6), ('glue_rel_boot0', t7), ('glue_rel_boot1', t7b), ('glue_rel_boot3', t7c), ('glue_rel_boot4', t7d), ('glue_rel_boot5', t7e), ('lube_rx8', t8), ('capret_test', t9),
-                      ('store_m33_diff', t10), ('capret_wiring', t11), ('ped_test', t12), ('math_test', t13),
-                      ('store_test_ped', t14), ('ped_wiring', t15), ('ksum_test', t16), ('store_test_ksum', t17),
-                      ('ksum_wiring', t18), ('variant_chain', t19), ('tq_thr_fixed_test', t20)) if t.returncode != 0]
+        by = {n: (c, lim) for n, c, lim in SUITES}
+        killed_by = []
+        for n in (FIRST_KILL_ORDER if FIRST_KILL else [n for n, _, _ in SUITES]):
+            t = run(by[n][0], d, by[n][1])
+            if STOPPING.is_set(): return ('error', '%s: the run was interrupted' % name)
+            if t.returncode != 0:
+                killed_by.append(n + (' (timed out)' if t.timed_out else ''))
+                if FIRST_KILL: break
+        killed_by.sort(key=lambda k: LIST_ORDER.index(k.replace(' (timed out)', '')))
         return ('killed', killed_by) if killed_by else ('survived', [])
     finally:
         open(p, 'w').write(orig)
@@ -1040,11 +1073,20 @@ def main():
                          ' at most 8 - %(default)s now); the run renices itself to 10')
     ap.add_argument('--only', nargs='+', metavar='PREFIX',
                     help='run only the mutations whose name starts with one of these (e.g. M37d M37m6); the default is all')
+    ap.add_argument('--first-kill', action='store_true',
+                    help='development runs: each mutant stops at its first kill (the full run stays the record)')
     a = ap.parse_args()
-    global M
+    global M, FIRST_KILL
+    FIRST_KILL = a.first_kill
     if a.only:
         M = [t for t in M if t[0].startswith(tuple(a.only))]
         if not M: ap.error('no mutation starts with %s' % ' / '.join(a.only))
+    # the hub (2026-12-09): a mutant whose text does not occur exactly once is an ERROR that fails the run - checked
+    # here, before anything is built (a mutant that silently stops applying is a test that silently stops testing)
+    stale = [(n, e) for n, f, ed in M for e in [apply(REPO, f, ed)[1]] if e]
+    if stale:
+        for n, e in stale: print('ERROR: %s: %s' % (n, e))
+        print('mutate_rel: %d of %d mutations do not apply: NOTHING RUN' % (len(stale), len(M))); return 2
     if os.nice(0) < 10: os.nice(10 - os.nice(0))
     jobs = max(1, min(a.jobs, len(M)))
     t0 = time.time()
@@ -1085,7 +1127,7 @@ def main():
         print('mutate_rel: %d mutations, %d killed, %d survived, %d errors: %s' % (
             len(M), len(M) - len(survivors) - len(errors), len(survivors), len(errors),
             'ALL KILLED' if not survivors and not errors else 'NOT ALL KILLED'))
-        print('mutate_rel: %d workers, %.0f s' % (jobs, time.time() - t0))
+        print('mutate_rel: %d workers, %.0f s, %s' % (jobs, time.time() - t0, 'FIRST-KILL (a development run, not the record)' if FIRST_KILL else 'the full run'))
         keep = bool(survivors or errors)
         return 0 if not survivors and not errors else 1
     except KeyboardInterrupt:
