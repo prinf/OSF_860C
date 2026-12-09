@@ -224,10 +224,12 @@ typedef struct scenario {
     int want_drive_seen;                          // 1: the drive must have been on during the run
     const char *cut; int cut_nth;                 // a named cut: the pass injected at the cut_nth access named cut, in the
                                                   // first clause pass that enables the drive; the race must then be seen
+    int abort_within_ms;                          // > 0: the abort must come within this time of the token
 } scenario_t;
 
 static int drive_seen;
-static double real_at_exit;
+static double real_at_exit, real_peak;
+static uint32_t abort_t;
 static uint8_t abort_seen;
 
 static void power_on(void)
@@ -335,7 +337,7 @@ static const scenario_t SCEN[] = {
     {"abort 3: a forward first transition, then refusal 13", ev_abort3, 36000, 0, 3, 13, 1, 1},
     {"abort 4: three transitions after the alignment", ev_abort4, 36000, 0, 4, 0, 0, 1},
     {"abort 5: a mean above 300", ev_abort5,          36000, 0, 5, 0, 1, 1},
-    {"abort 6: the app never enables (5 s)", ev_abort6, 8000, 0, 6, 0, 0, 0},
+    {"abort 6: the app never enables (200 ms)", ev_abort6, 8000, 0, 6, 0, 0, 0, NULL, 0, 300},
     {"abort 7: the hub's stop", ev_abort7,            8000, 0, 7, 0, 0, 1},
     {"abort 8: no current (an open phase)", ev_abort8, 8000, 0, 8, 0, 1, 1},
     {"abort 9: the phase trip at 400", ev_abort9,     8000, 0, 9, 0, 1, 1},
@@ -358,6 +360,10 @@ static const scenario_t SCEN[] = {
 static const scenario_t SCEN_K5[] = {
     {"refusal 12: the plan over 4.5 s (K held 5 s)", ev_ref12, 3000, 0, -1, 12, 0, 0},
 };
+static void ev_k5np(uint32_t t) { if (t == ARM_AT) hub_arm(FV_RUN_KA, FV_KEY); }
+static const scenario_t SCEN_K5NP[] = {
+    {"abort 6: the arm past 5 s (K held 5 s, the plan check off)", ev_k5np, 12000, 0, 6, 0, 0, 1},
+};
 
 static void reset_all(void)
 {
@@ -377,7 +383,8 @@ static void step_ms(const scenario_t *sc, uint32_t t)
     if (skip_tick) skip_tick = 0; else tick(0);
     isr_ms();
     if (bridge_on() && fv_drive) drive_seen = 1;
-    if (fv.abort && !abort_seen) { abort_seen = fv.abort; real_at_exit = real_counts; }
+    if (real_counts > real_peak) real_peak = real_counts;
+    if (fv.abort && !abort_seen) { abort_seen = fv.abort; real_at_exit = real_peak; abort_t = t; }
     props_ms();
     if (t >= horizon) _exit(10 + max_on_nodrive);       // a child: passed, and its longest bridge-on without fv_drive
 }
@@ -448,10 +455,12 @@ static int run_scenario(const scenario_t *sc, int sweep)
         else if (fv.ended != sc->want_ended) { bad = 1; snprintf(why, sizeof why, "ended %u, want %d", fv.ended, sc->want_ended); }
         else if (sc->want_drive_seen >= 0 && drive_seen != sc->want_drive_seen) { bad = 1; snprintf(why, sizeof why, "the drive %s", drive_seen ? "was on" : "never came on"); }
         else if (sc->cut && !(cut_hit && races_seen > 0)) { bad = 1; snprintf(why, sizeof why, "the cut %s (race %s)", cut_hit ? "taken" : "never reached", races_seen ? "seen" : "not seen"); }
+        else if (sc->abort_within_ms > 0 && (int) (abort_t - ARM_AT) > sc->abort_within_ms) { bad = 1; snprintf(why, sizeof why, "abort %u at %u ms after the token (> %d)", abort_seen, abort_t - ARM_AT, sc->abort_within_ms); }
         else if (sc->want_abort == 13 && real_at_exit > 750.0) { bad = 1; snprintf(why, sizeof why, "abort 13 at %.0f counts (> 750)", real_at_exit); }
         if (bad) { fprintf(stderr, "FAIL scenario %s: %s\n", sc->name, why); _exit(1); }
         printf("ok    %-58s abort %2u refused %2u ended %u", sc->name, abort_seen, fv.refused, fv.ended);
-        if (sc->want_abort == 13) printf("  (the true current at the abort: %.0f counts)", real_at_exit);
+        if (sc->want_abort == 13) printf("  (the true current's peak up to the abort: %.0f counts)", real_at_exit);
+        if (sc->abort_within_ms > 0) printf("  (at %u ms after the token)", abort_t - ARM_AT);
         if (sc->cut) printf("  (the race taken: the bridge on without fv_drive %d ms, at duty 0)", max_on_nodrive);
         if (sweep) printf("\n      sweep: %ld interleavings, %ld failed; %ld took a race (the bridge on without fv_drive), at most %d ms",
                           sweep_children, sweep_fail, sweep_races, sweep_max);
@@ -468,10 +477,14 @@ int main(int argc, char **argv)
 {
     int sweep = !(argc > 1 && strcmp(argv[1], "--quick") == 0);
     int k5 = (argc > 1 && strcmp(argv[1], "--k5") == 0);
-    const scenario_t *list = k5 ? SCEN_K5 : SCEN;
-    int n = k5 ? (int) (sizeof SCEN_K5 / sizeof SCEN_K5[0]) : (int) (sizeof SCEN / sizeof SCEN[0]);
+    int k5np = (argc > 1 && strcmp(argv[1], "--k5np") == 0);
+    const scenario_t *list = k5np ? SCEN_K5NP : k5 ? SCEN_K5 : SCEN;
+    int n = k5np ? (int) (sizeof SCEN_K5NP / sizeof SCEN_K5NP[0]) : k5 ? (int) (sizeof SCEN_K5 / sizeof SCEN_K5[0])
+            : (int) (sizeof SCEN / sizeof SCEN[0]);
+    if (k5np) k5 = 1;
     int bad = 0;
     for (int i = 0; i < n; i++) if (!run_scenario(&list[i], sweep && list[i].sweep)) bad++;
-    printf("fv_race%s: %s (%d scenarios)\n", k5 ? " (K held 5 s)" : "", bad ? "FAILED" : "ALL OK", n);
+    printf("fv_race%s: %s (%d scenarios)\n", k5np ? " (K held 5 s, the plan check off)" : k5 ? " (K held 5 s)" : "",
+           bad ? "FAILED" : "ALL OK", n);
     return bad ? 1 : 0;
 }

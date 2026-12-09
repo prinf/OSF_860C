@@ -166,7 +166,11 @@ def cmd_run(argv):
     rc5, out5, err5 = run_exe(exe5, ['--k5'])
     sys.stdout.write(out5)
     sys.stderr.write(err5)
-    return 0 if rc == 0 and rc5 == 0 else 1
+    exe6, _ = build('k5np', seq, extra=['-DFV_K_HOLD_MS=5000u', '-DFV_PLAN_MAX_MS=99999u'])
+    rc6, out6, err6 = run_exe(exe6, ['--k5np'])
+    sys.stdout.write(out6)
+    sys.stderr.write(err6)
+    return 0 if rc == 0 and rc5 == 0 and rc6 == 0 else 1
 
 
 # (name, where, old, new, what kills it) - each must be KILLED
@@ -216,7 +220,9 @@ MUTATIONS = [
     ('ab3', 'seq', '(fvr_in_hall_dir > 0 || halls > 2u)', '(halls > 2u)', 'abort 3 on the direction (round 11)'),
     ('ab4', 'seq', '    if (fv.state > FV_ALIGN && halls > 2u) { fv_exit(4u); return; }\n', '', 'abort 4'),
     ('ab5', 'seq', '    if (m > 300u) { fv_exit(5u); return; }\n', '', 'abort 5'),
-    ('ab6', 'seq', '    if (s.arm_ms > FV_ARM_MAX_MS) { fv_exit(6u); return; }\n', '', 'abort 6'),
+    ('ab6', 'seq', '    if (s.arm_ms > FV_ARM_MAX_MS) { fv_exit(6u); return; }\n', '', 'abort 6 (5 s)'),
+    ('ab6-enable', 'seq', '    if (!s.seen_on && s.arm_ms > FV_ENABLE_MAX_MS) { fv_exit(6u); return; }\n', '',
+     'abort 6 (not enabled within 200 ms, R3)'),
     ('ab8', 'seq', '        if (s.duty >= fv.ceiling) { fv_exit(8u); return; }\n', '', 'abort 8'),
     ('ab9', 'seq', '    if (phase_trip_hold || fault_phase_current_peak) { fv_exit(9u); return; }\n', '', 'abort 9'),
     ('ab10', 'seq', '    if (ui8_m_system_state != 0u || (s.seen_on && !ui8_motor_enabled)) { fv_exit(10u); return; }\n',
@@ -225,6 +231,8 @@ MUTATIONS = [
     ('ab12', 'seq', '    if (motor_isr.m_trip_level2 != FV_TRIP_LOW_LEVEL2) { fv_exit(12u); return; }\n', '', 'abort 12 (X4)'),
     ('ab13', 'seq', '    if (s.seen_on && ui8_adc_battery_current_filtered >= 4u && m < 50u) { fv_exit(13u); return; }\n',
      '', 'abort 13 (X8)'),
+    ('ab13-late', 'seq', 'ui8_adc_battery_current_filtered >= 4u && m < 50u', 'ui8_adc_battery_current_filtered >= 5u && m < 50u',
+     'abort 13 at 5 steps (the true current must stay at or under 750 counts)'),
     ('ended', 'seq', '    if (ends_session(code)) fv.ended = 1u;\n', '', 'the session-ending latch'),
     ('stop', 'seq', '    if (fv.stop) { fv.stop = 0u; fv_exit(7u); return; }\n', '', 'the hub\'s stop'),
     ('gate-trip', 'seq', '            fv.trip_low = 1u;                 // X4: lowered before the drive is asked for\n', '',
@@ -257,6 +265,11 @@ def cmd_mut(argv):
             exe5, _ = build('mut-' + name + '-k5', STANDIN, mutate=None if where == 'skip' else (where, old, new),
                             extra=['-DFV_K_HOLD_MS=5000u'], skip=(old,) if where == 'skip' else ())
             rc5, out5, err5 = run_exe(exe5, ['--k5'])
+            if rc5 == 0:
+                exe6, _ = build('mut-' + name + '-k5np', STANDIN, mutate=None if where == 'skip' else (where, old, new),
+                                extra=['-DFV_K_HOLD_MS=5000u', '-DFV_PLAN_MAX_MS=99999u'], skip=(old,) if where == 'skip' else ())
+                rc5, out5, err6 = run_exe(exe6, ['--k5np'])
+                err5 = err5 + err6
         except ExtractError as e:
             print('ERROR     %-11s %s' % (name, e))
             errors += 1

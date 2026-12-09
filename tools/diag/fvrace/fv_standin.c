@@ -6,7 +6,7 @@
 // One reading the page needs (told to the hub): in 457 the APP enables the bridge (its clause takes fv_drive in place of
 // the target) at its next 25 ms pass, so for up to 25 ms after fv_drive is set the drive is off with fv_drive set.
 // Abort 10's "drive found off with fv_drive set" is therefore applied only once the drive has been seen on in the arm,
-// and the ramp starts only then; an arm the app never enables ends at the 5 s limit (abort 6).
+// and the ramp starts only then; an arm the app has not enabled within 200 ms ends by abort 6 (R3, the hub 2026-12-09).
 #include "fvr_env.h"
 #include "fv_seq.h"
 
@@ -14,7 +14,10 @@
 #define FV_K_HOLD_MS 2000u                    // fv_race builds one copy with 5000 to reach refusal 12 (the plan's sum)
 #endif
 #define FV_ARM_MAX_MS     5000u
-#define FV_PLAN_MAX_MS    4500u
+#ifndef FV_PLAN_MAX_MS
+#define FV_PLAN_MAX_MS    4500u            // fv_race builds one copy with the plan check off, to reach abort 6 at 5 s
+#endif
+#define FV_ENABLE_MAX_MS  200u             // R3: the app enables at its next 25 ms pass; eight of them
 #define FV_REST_MS        30000u
 #define FV_PULSE_CYCLES   23u
 #define FV_STEP_CYCLES    57u
@@ -250,5 +253,6 @@ void fv_pass(void)
     if (fv.state == FV_ALIGN && s.in_first_align && halls >= 1u && (fvr_in_hall_dir > 0 || halls > 2u)) { fv_exit(3u); return; }
     if (fv.state > FV_ALIGN && halls > 2u) { fv_exit(4u); return; }
     if (s.arm_ms > FV_ARM_MAX_MS) { fv_exit(6u); return; }
+    if (!s.seen_on && s.arm_ms > FV_ENABLE_MAX_MS) { fv_exit(6u); return; }
     if (s.seen_on) arm_step();
 }
