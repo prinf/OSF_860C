@@ -320,7 +320,19 @@
 #if DIAG_L2H && (DIAG_L2_REC || !(DIAG_REG_VARIANT && DIAG_REG_REL && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 2)) && !DIAG_MATH_VARIANT && !DIAG_KSUM_VARIANT))
 #error "DIAG_L2H is reg-rel-l2h only: 409 (boot 4) or 373 (boot 2) plus the hall cure's counters, never with the L2 record"
 #endif
-#if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)
+// M43 (FAULT_OFF=1, fault_off.S): 433 = 409 and 437 = 373, each plus the fault handler that releases the six gate pins
+//   (every fault-like entry), the mark at 0x20003FDC and the reset on lockup (main.c). Nothing else differs.
+#ifndef DIAG_FAULT_OFF
+#define DIAG_FAULT_OFF          0
+#endif
+#if DIAG_FAULT_OFF && !(DIAG_REG_VARIANT && DIAG_REG_REL && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 2)) && !DIAG_L2_REC && !DIAG_L2H && !DIAG_MATH_VARIANT && !DIAG_KSUM_VARIANT)
+#error "DIAG_FAULT_OFF has ids for 409 + M43 (433) and 373 + M43 (437) only"
+#endif
+#if DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 4)
+#define DIAG_BUILD_ID           433
+#elif DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 2)
+#define DIAG_BUILD_ID           437
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)
 #define DIAG_BUILD_ID           417
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_L2_REC && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           421

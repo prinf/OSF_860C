@@ -769,7 +769,25 @@ isr_equal: isr_equal.py isr_cycles.py m0emu.py
 	python3 isr_equal.py $(REPO)
 .PHONY: isr_equal
 
-test: $(REPO)/diag_variant.h isr_equal math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
+# M43 (433 / 437): the fault handler on the emulator (every case, and 23 mutations each caught), then each newest M43
+# image against its newest base: the normalised diff (only main's lockup write, diag_ident, the build id, the handler,
+# the mark and the 27 names differ) and the handler and the veneers in the built image
+m43_check: fault_off_test.py m43_diff.py m0emu.py $(REPO)/fault_off.S
+	@python3 fault_off_test.py $(REPO) | tail -1 | grep -xF 'fault_off_test: ALL OK' || (python3 fault_off_test.py $(REPO); exit 1)
+	@set -e; R=$(REPO)/build/tsdz8_for_GPIO_TEST/Release; for v in reg-rel-limit-ped reg-rel-limit-on; do \
+	  b=$$(ls $$R/tsdz8-fw-*_*-$$v.elf | sort | tail -1); i=$$(ls $$R/tsdz8-fw-*_*-$$v-m43.elf | sort | tail -1); \
+	  python3 m43_diff.py $$b $$i | tail -1 | grep -xF 'm43_diff: OK' || (python3 m43_diff.py $$b $$i; exit 1); \
+	  python3 fault_off_test.py $(REPO) --elf $$i | tail -1 | grep -xF 'fault_off_test (elf): ALL OK' \
+	    || (python3 fault_off_test.py $(REPO) --elf $$i; exit 1); \
+	  echo "m43_check: $$(basename $$i) against $$(basename $$b): OK"; done
+.PHONY: m43_check
+
+# M43: the mark's read-out (magic AND complement before any field is believed; a cold power-on leaves random RAM)
+fault_mark_test: fault_mark.py
+	@python3 fault_mark.py --test | tail -1 | grep -xF 'fault_mark --test: ALL OK' || (python3 fault_mark.py --test; exit 1)
+.PHONY: fault_mark_test
+
+test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
 	./capret_test
 	./math_test
 	./ped_test

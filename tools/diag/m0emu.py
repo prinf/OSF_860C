@@ -90,6 +90,8 @@ class Emu:
         self.instr = 0
         self.flash_instr = 0
         self.trace = None
+        self.sysreg = {}            # M43: MRS's special registers by SYSm (5 IPSR, 8 MSP, 9 PSP); 0 if absent
+        self.primask = 0            # M43: CPSID / CPSIE (recorded only; MRS does not read it)
 
     # ---- memory ----
     def _mem(self, a):
@@ -190,7 +192,8 @@ class Emu:
                 cyc = 4
             elif (h & 0xFFE0) == 0xF3E0 or (h & 0xFFE0) == 0xF380:              # MRS / MSR
                 if (h & 0xFFE0) == 0xF3E0:
-                    r[(h2 >> 8) & 15] = 0
+                    sysm = h2 & 0xFF
+                    r[(h2 >> 8) & 15] = self.sysreg.get(sysm, 0) & 0xFFFFFFFF      # as before M43 (0) unless a test sets it
                 cyc = 4
             else:
                 raise Halt('32-bit instruction %04x %04x at %08x' % (h, h2, pc))
@@ -397,7 +400,8 @@ class Emu:
                     x = (x - 65536 if x & 0x8000 else x) & 0xFFFFFFFF
                 r[h & 7] = x
             elif (h & 0xFFEF) == 0xB662 or (h >> 8) == 0b10111111:      # CPS, hints
-                pass
+                if (h & 0xFFEF) == 0xB662:
+                    self.primask = (h >> 4) & 1
             else:
                 raise Halt('instruction %04x at %08x' % (h, pc))
         elif (h >> 12) == 0b1100:                           # STM / LDM

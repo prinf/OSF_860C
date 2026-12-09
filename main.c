@@ -359,6 +359,13 @@ int main(void)
    #if DIAG_BUILD
    diag_boot(); // CRC check of the two saved capture slots, before the watchdog runs
    #endif
+   #if DIAG_FAULT_OFF
+   // M43b: a lockup (a fault in a fault's entry, e.g. a stack overflow failing the stacking) resets the chip at once,
+   // so the gate pins go to their reset state; without it the core waits for the watchdog with the bridge as it was.
+   // After diag_boot's read of RSTSTAT, so a power-on still reads 0x0001; RSTSTAT bit 10 (LCKEN) then reads 1 until
+   // the next power-on: a setting, not a cause (FOC_ACT_START_RSTSTAT_MASK leaves it out)
+   SCU_RESET->RSTSET = SCU_RESET_RSTSET_LCKEN_Msk;
+   #endif
    XMC_WDT_Start();
    XMC_WDT_Service();
 

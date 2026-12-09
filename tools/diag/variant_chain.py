@@ -22,6 +22,7 @@ import sys
 import tempfile
 
 L2_TEXT = ' l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)'
+M43_TEXT = ' fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)'
 L2H_TEXT = ' l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x%02x)'
 
 # variant: (build id, DIAG_TQ_BOOT, TQ_PED_REC, TQ_KSUM, trip page form (0: no torque-law page), its checksummed
@@ -58,11 +59,19 @@ TABLE = {
                                                    ' ped_record=RECORDING(form 0x36)' + L2H_TEXT % 0x37),
     'reg-rel-l2h-373':   (429, 2, 0, 0, 0x38, 85, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'
                                                   + L2H_TEXT % 0x38),
+    # M43 (the hub's rulings 2026-12-09): the base's text, then the fault handler's; FAULT_OFF=1 pinned per id
+    'reg-rel-limit-ped-m43': (433, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+                                                       ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
+                                                       ' ped_record=RECORDING(form 0x36)' + M43_TEXT),
+    'reg-rel-limit-on-m43':  (437, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
+                                                      ' latch)' + M43_TEXT),
 }
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
 # (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
 MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373']),
-           'reg-rel-l2h-409': ('reg-rel-l2h', ['L2_BASE=409']), 'reg-rel-l2h-373': ('reg-rel-l2h', ['L2_BASE=373'])}
+           'reg-rel-l2h-409': ('reg-rel-l2h', ['L2_BASE=409']), 'reg-rel-l2h-373': ('reg-rel-l2h', ['L2_BASE=373']),
+           'reg-rel-limit-ped-m43': ('reg-rel-limit-ped', ['FAULT_OFF=1']),
+           'reg-rel-limit-on-m43': ('reg-rel-limit-on', ['FAULT_OFF=1'])}
 
 CHAIN_C = r'''
 #include <stdio.h>
@@ -70,8 +79,8 @@ CHAIN_C = r'''
 #include "ident.inc"
 int main(void)
 {
-    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC,
-           (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H);
+    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\nfault_off=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT,
+           (int) TQ_PED_REC, (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H, (int) DIAG_FAULT_OFF);
     printf("ident=%s\n", diag_ident);
     return 0;
 }
@@ -167,7 +176,8 @@ def main():
             build, boot, ped, ksum, form, rec, law = TABLE[v]
             want = {'build': str(build), 'boot': str(boot), 'ped': str(ped), 'ksum': str(ksum),
                     's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec),
-                    'l2': '1' if v.startswith('reg-rel-l2-') else '0', 'l2h': '1' if v.startswith('reg-rel-l2h-') else '0'}
+                    'l2': '1' if v.startswith('reg-rel-l2-') else '0', 'l2h': '1' if v.startswith('reg-rel-l2h-') else '0',
+                    'fault_off': '1' if v.endswith('-m43') else '0'}
             for key, val in want.items():
                 if got.get(key) != val:
                     errors.append('%s: %s is %s, pinned %s' % (v, key, got.get(key), val))
@@ -186,6 +196,8 @@ def main():
                 errors.append('%s: l2_record in the identity does not follow DIAG_L2_REC' % v)
             if (' l2h_record=' in ident) != v.startswith('reg-rel-l2h-'):
                 errors.append('%s: l2h_record in the identity does not follow DIAG_L2H' % v)
+            if (' fault_off=' in ident) != v.endswith('-m43'):
+                errors.append('%s: fault_off in the identity does not follow DIAG_FAULT_OFF' % v)
             if ('RECORDING' in re.sub(r' l2h?_record=RECORDING\(.*?\)(?=$| )', '', ident.replace(L2_TEXT, ''))) != bool(ped):
                 errors.append('%s: RECORDING in the identity does not follow TQ_PED_REC' % v)
             lv = re.search(r'(?i)level (\d+)', ident)
@@ -207,6 +219,14 @@ def main():
                                capture_output=True, text=True)
             if r.returncode == 0 or 'do not both fit in the trip page' not in r.stderr:
                 errors.append('%s: diag_store.h compiles with TQ_PED_REC and TQ_KSUM both on' % v)
+        # M43: FAULT_OFF=1 has ids for 409's and 373's variants only; any other variant, or a value but 0 / 1, stops make
+        for v, arg in [(x, 'FAULT_OFF=1') for x in sorted(set(MAKE_AS.get(t, (t,))[0] for t in TABLE))
+                       if x not in ('reg-rel-limit-ped', 'reg-rel-limit-on')] + [('reg-rel-limit-ped', 'FAULT_OFF=2')]:
+            r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v, arg], cwd=d, capture_output=True, text=True)
+            if r.returncode == 0 or 'FAULT_OFF' not in r.stderr:
+                errors.append('%s %s: make accepts it (or stops for another reason)' % (v, arg))
+        print('  FAULT_OFF=1 refused for every other variant, FAULT_OFF=2 refused: %s'
+              % ('ok' if not [e for e in errors if 'make accepts it' in e] else 'WRONG'))
     if errors:
         for e in errors:
             print('  ' + e)

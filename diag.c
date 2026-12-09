@@ -105,6 +105,12 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #elif DIAG_L2H && (DIAG_TQ_BOOT == 2)        // M42 image 2: 429 = 373's text plus the hall cure's counters
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)"
     " l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x38)";
+#elif DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 4)   // M43: 433 = 409's text plus the fault handler
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
+#elif DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 2)   // M43: 437 = 373's text plus the fault handler
+    " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_TQ_BOOT == 1
     " torque_law=mode-1-RECORDING-at-power-on(never acts)";
 #elif DIAG_TQ_BOOT == 3

@@ -78,6 +78,10 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-l2h [L2_BASE=409|373]   (M42 image 2: the base plus the hall cure's
 #                                              would-fire counters alone (foc_l2h.h, hall_shadow.h), saved in the trip
 #                                              page (forms 0x37 / 0x38); recording only; builds 425 (409) / 429 (373))
+#   make build CONFIG=Release VARIANT=reg-rel-limit-ped FAULT_OFF=1   (M43: the fault handler that releases the six gate
+#                                              pins, the mark at 0x20003FDC, the lockup reset; builds 433 = 409 + M43 and,
+#                                              with VARIANT=reg-rel-limit-on, 437 = 373 + M43. FAULT_OFF=0, the default,
+#                                              builds every earlier image unchanged)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -189,6 +193,19 @@ DIAG_VARIANT_TQ_BOOT := 5
 else
 $(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
+# M43: FAULT_OFF=1 (the hub's ruling 2026-12-09: every newly numbered image from M43 on; every earlier id rebuilds
+# without it). Its own ids, so only for the variants that have one so far; fault_off.S is left out of every other
+# image (as diag_math.c below: an empty object would still change the link)
+FAULT_OFF ?= 0
+ifeq ($(FAULT_OFF),1)
+ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on),$(VARIANT))
+$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433) and reg-rel-limit-on (437) only, not "$(VARIANT)")
+endif
+else ifeq ($(FAULT_OFF),0)
+CY_IGNORE += fault_off.S
+else
+$(error FAULT_OFF must be 0 or 1, not "$(FAULT_OFF)")
+endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id
 ifneq ($(DIAG_VARIANT_MATH),1)
@@ -199,6 +216,8 @@ ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),10)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
 else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),01)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
+else ifeq ($(FAULT_OFF),1)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m43
 else
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)
 endif
@@ -223,6 +242,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_KSUM_VARIANT $(DIAG_VARIANT_KSUM)' \
     '\043define DIAG_L2_REC $(DIAG_VARIANT_L2)' \
     '\043define DIAG_L2H $(DIAG_VARIANT_L2H)' \
+    '\043define DIAG_FAULT_OFF $(FAULT_OFF)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \
@@ -233,6 +253,8 @@ endif
 
 ifneq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),00)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)
+else ifeq ($(FAULT_OFF),1)
+APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m43
 else
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)
 endif

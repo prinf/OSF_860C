@@ -128,6 +128,10 @@ SECTIONS
 
       *(vtable)        
 
+      /* M43 (FAULT_OFF=1 only; nothing matches in any other image): the fault handler (fault_off.S) last in .text, so
+         that no function moves for it */
+      KEEP(*(.fault_off_text))
+
       . = ALIGN(4);
     } > FLASH
 
@@ -252,6 +256,14 @@ SECTIONS
     .l2_ram (NOLOAD) : ALIGN(8)
     {
         KEEP(*(.l2_ram))
+    } > SRAM
+
+    /* M43 (FAULT_OFF=1 only; empty, and so dropped, in every other image): the fault handler's mark (fault_off.S), 32 B
+       at a FIXED address directly under .no_init, the same in every M43 image. NOLOAD: neither copied nor cleared at
+       start-up, so a watchdog or lockup reset keeps it */
+    .fault_mark ORIGIN(SRAM) + LENGTH(SRAM) - no_init_size - 32 (NOLOAD) :
+    {
+        KEEP(*(.fault_mark))
     } > SRAM
 
     /* .no_init section contains SystemCoreClock. See system.c file */

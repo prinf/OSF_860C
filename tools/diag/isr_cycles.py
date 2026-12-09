@@ -131,6 +131,56 @@ def objects(img):
     return out
 
 
+# The handlers' own durations, exempt from the RAM comparison (the hub's item 4, 2026-12-09): irq0_max is a variable of
+# its own; irq1_max is a FIELD of motor_isr (motor.h), so exactly its two bytes are left out of motor_isr's comparison
+# and every other byte of the struct still counts. Its offset is read from motor.h's layout comment ("// 16  irq1_max"),
+# so a moved field stops the check instead of hiding a difference.
+def irq1_max_offset(repo):
+    import re
+    src = open(os.path.join(repo, 'motor.h')).read()
+    m = re.search(r'uint16_t\s+m_irq1_max;\s*//\s*(\d+)\s+irq1_max', src)
+    if not m:
+        raise SystemExit('isr_cycles: motor.h no longer states irq1_max\'s offset in motor_isr')
+    return int(m.group(1))
+
+
+EXEMPT_FIELDS = {}          # name -> [(offset, size)], filled in main from motor.h
+
+
+def ram_equal(name, x, y):
+    """x, y: the bytes of one RAM variable in A and B; equal but for the exempt fields"""
+    if len(x) != len(y):
+        return False
+    ex = EXEMPT_FIELDS.get(name, [])
+    if not ex:
+        return x == y
+    x, y = bytearray(x), bytearray(y)
+    for off, size in ex:
+        x[off:off + size] = bytes(size)
+        y[off:off + size] = bytes(size)
+    return x == y
+
+
+def test_exempt(repo):
+    """the exemption's own test: irq1_max's two bytes differ -> equal; any other byte of motor_isr -> different"""
+    off = irq1_max_offset(repo)
+    EXEMPT_FIELDS['motor_isr'] = [(off, 2)]
+    base = bytes(range(64))
+    bad = []
+    for i in range(64):
+        y = bytearray(base)
+        y[i] ^= 0xFF
+        eq = ram_equal('motor_isr', base, bytes(y))
+        if (off <= i < off + 2) != eq:
+            bad.append(i)
+    if ram_equal('other_var', base, bytes(bytearray(base[:16]) + b'\xff' + base[17:])):
+        bad.append('other variable')
+    print('isr_cycles --test-exempt: irq1_max at motor_isr+%d; %s' % (off, 'OK (its 2 bytes exempt, the other 62 '
+                                                                       'and every other variable compared)' if not bad
+                                                                       else 'FAIL at %s' % bad))
+    return 1 if bad else 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('a'); ap.add_argument('b')
@@ -143,10 +193,14 @@ def main(argv):
     ap.add_argument('--check', action='store_true', help='exit 1 on any difference the drive could see (the standing check)')
     ap.add_argument('--selftest', action='store_true', help='the check\'s own control: B\'s duty one step up at one cycle '
                     '(the check must then FAIL)')
+    if '--test-exempt' in argv:
+        return test_exempt(argv[argv.index('--test-exempt') + 1])
     a = ap.parse_args(argv[1:])
+    EXEMPT_FIELDS['motor_isr'] = [(irq1_max_offset(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')), 2)]
     A, B = Img(a.a), Img(a.b)
     rec = B.has('l2_ram')               # image 1: l2_t, r_post at offset 8
     shb = B.has('l2h_ram')              # image 2: l2h_t, hall_shadow_t at offset 0 (hold +6, cnt +8, resync_diff +20)
+    m43 = B.has('fault_mark')           # M43 (433 / 437): the fault handler only; its handlers must equal the base's
     global SEQ
     exp = [A.r('expected_pattern_table', i, 1) for i in range(8)]
     SEQ = [1]
@@ -243,7 +297,8 @@ def main(argv):
                 rows[which][cls].append((ra[0], rb[0], ra[1], rb[1]))
             for name in common:
                 va, sa = oa[name]; vb, sb = ob[name]
-                if sa == sb and A.emu.ram[va - 0x20000000:va - 0x20000000 + sa] != B.emu.ram[vb - 0x20000000:vb - 0x20000000 + sb]:
+                if sa == sb and not ram_equal(name.split('#')[0], A.emu.ram[va - 0x20000000:va - 0x20000000 + sa],
+                                              B.emu.ram[vb - 0x20000000:vb - 0x20000000 + sb]):
                     differs[name] += 1
     print('isr_cycles: A %s' % os.path.basename(a.a))
     print('            B %s' % os.path.basename(a.b))
@@ -276,11 +331,11 @@ def main(argv):
           % (', '.join('%s (%d)' % (n, c) for n, c in sorted(differs.items())) or 'none'))
     print('  in B only: %s' % ', '.join(only_b))
     if a.check:
-        own = {'irq0_max', 'irq1_max'}
+        own = {'irq0_max', 'irq1_max'}       # (irq1_max as a variable of its own in older trees; here a field, above)
         bad = sorted(n for n in differs if n.split('#')[0] not in own)     # (name#k: the k-th object of that name)
-        if out_diff or bad or not (rec or shb):
+        if out_diff or bad or not (rec or shb or m43):
             print('isr_cycles --check: FAIL (%d handler runs with other peripheral writes; RAM differs: %s%s)'
-                  % (out_diff, ', '.join(bad) or 'none', '' if (rec or shb) else '; B is no recording image'))
+                  % (out_diff, ', '.join(bad) or 'none', '' if (rec or shb or m43) else '; B is no recording image'))
             return 1
         print('isr_cycles --check: OK - B drives as A (every peripheral write, every shared RAM variable but %s)'
               % (' / '.join(sorted(differs)) or 'none'))

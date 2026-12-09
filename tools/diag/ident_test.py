@@ -20,6 +20,13 @@ ID397 = ("OSF860C-DIAG build=397 variant=reg-rel-limit-k wheel_speed=sensor lead
          "id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE "
          "4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg) torque_law=mode-0-at-power-on "
          "k_sums=whole-power-on(trip page form 0x35; a display Save freezes the part)")
+# M43: build 433's identity as the built image carries it (2026-12-09)
+ID433 = ("OSF860C-DIAG build=433 variant=reg-rel-limit-ped-m43 wheel_speed=sensor lead_trim=CORRECTED(mode 2) "
+         "id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE "
+         "4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg) torque_law=MODE-3-AT-POWER-ON(Power-mode "
+         "pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form "
+         "0x36) fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)")
+ID409_HEAD = "OSF860C-DIAG build=409 variant=reg-rel-limit-ped wheel_speed=sensor lead_trim=CORRECTED(mode 2)"
 
 
 def hex_image(path, ident):
@@ -53,6 +60,13 @@ def main():
             ("397-reg-rel-limit-k.hex", ID397, 0, ID397 + "\n"),
             ("copy-reg-rel-limit-650.hex", ID397, 1, "*** FILE NAME SAYS reg-rel-limit-650 ***"),
             ("image.hex", ID397, 0, "(no variant in the file name)"),
+            # M43: the -m43 name and its base's name told apart, both ways, stamped and not
+            ("tsdz8-fw-20261209_0349-reg-rel-limit-ped-m43.hex", ID433, 0, ID433 + "\n"),
+            ("tsdz8-fw-20261209_0349-reg-rel-limit-ped.hex", ID433, 1, "*** FILE NAME SAYS reg-rel-limit-ped ***"),
+            ("tsdz8-fw-20261209_0305-reg-rel-limit-ped-m43.hex", ID409_HEAD, 1,
+             "*** FILE NAME SAYS reg-rel-limit-ped-m43 ***"),
+            ("433-reg-rel-limit-ped-m43.hex", ID433, 0, ID433 + "\n"),
+            ("copy-reg-rel-limit-ped-m43.hex", ID409_HEAD, 1, "*** FILE NAME SAYS reg-rel-limit-ped-m43 ***"),
         ]
         for name, ident, rc_want, text in cases:
             p = os.path.join(d, name)

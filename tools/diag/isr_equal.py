@@ -19,8 +19,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 PAIRS = [('reg-rel-limit-ped', 'reg-rel-l2-409'), ('reg-rel-limit-on', 'reg-rel-l2-373'),
-         ('reg-rel-limit-ped', 'reg-rel-l2h-409'), ('reg-rel-limit-on', 'reg-rel-l2h-373')]
-SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h']
+         ('reg-rel-limit-ped', 'reg-rel-l2h-409'), ('reg-rel-limit-on', 'reg-rel-l2h-373'),
+         ('reg-rel-limit-ped', 'reg-rel-limit-ped-m43'), ('reg-rel-limit-on', 'reg-rel-limit-on-m43')]     # M43: 433 / 437
+SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h', 'fault_off.S', 'main.c']
 
 
 def newest(rel, name):
@@ -47,6 +48,7 @@ def main():
             extra = ['--freeze-every', '211'] if '-l2-' in img else []
             jobs.append((img, [sys.executable, os.path.join(here, 'isr_cycles.py'), a, b, '--erps', '150', '--cycles', cycles,
                                '--warm', '200', '--glitch', '7', '--check'] + extra))
+    jobs.append(('exempt', [sys.executable, os.path.join(here, 'isr_cycles.py'), '--test-exempt', repo]))
     if jobs:
         img0, cmd0 = jobs[0]
         jobs.append(('selftest', cmd0[:cmd0.index('--erps')] + ['--cycles', '400', '--warm', '100', '--check', '--selftest']))
@@ -65,7 +67,7 @@ def main():
     if bad:
         print('isr_equal: FAIL: ' + '; '.join(bad))
         return 1
-    print('isr_equal (M42 standing check): ALL OK - 417 / 421 / 425 / 429 drive as 409 / 373 in the emulator')
+    print('isr_equal (M42 standing check): ALL OK - 417 / 421 / 425 / 429 and 433 / 437 (M43) drive as 409 / 373 in the emulator')
     return 0
 
 
