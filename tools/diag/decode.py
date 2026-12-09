@@ -66,7 +66,7 @@ SAMPLES = 1024
 MAGIC = 0x47414944
 CRC_OFFSET = 254
 PWM_HZ = 19048
-TRIGGERS = {0: "none", 1: "now", 2: "start", 3: "rest", 4: "release", 5: "L2 event (builds 417 / 421)"}
+TRIGGERS = {0: "none", 1: "now", 2: "start", 3: "rest", 4: "release", 5: "L2 event"}
 # M42: the L2 record's slot (foc_l2.h): the header page with the event and the counts at 200 ... 253 (l2_slot_tail_t),
 # 12 pages of one ring (384 records in the capture format, in ring order: chronological from evt.frz_idx), 2 pages of
 # the rate histogram (4 speed bands x 3 current bands x 16 bins, 16-bit counts, then 128 zero bytes). The checksum
@@ -1308,9 +1308,6 @@ def decode_l2_slot(sb, h, s, valid, out, sin_table):
     reserved = t[4:10]
     print("  L2 EVENT (form 0x%04X): build %d  trigger %d (%s)  records %d (%d up to the trigger pass, %d after)"
           % (t[10], h["build_id"], h["trigger"], TRIGGERS.get(h["trigger"], "?"), h["samples"], L2_PRE, L2_RING_N - L2_PRE))
-    if h["trigger"] != L2_TRIG or h["samples"] != L2_RING_N or h["trig_aux"] != L2_PRE:
-        print("  WRONG: an L2 slot has trigger %d, %d records, %d before the trigger" % (L2_TRIG, L2_RING_N, L2_PRE))
-        valid = False
     print("  score %d counts (the pass mean Iq minus the last pass's, /8)  erps %d  duty step %d  battery target %d"
           % (e["score"], e["erps"], e["duty"], e["target"]))
     print("  pass means (15-bit): Iq %d (%.1f counts)  last pass Iq %d (%.1f)  Id %d (%.1f)  the law's level %d"
@@ -1420,8 +1417,16 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW, newest_bu
         return False, 0
     h, pages = parse_header(sb)
     valid, stored_crc, crc = slot_valid(sb, h, s)
-    print("  valid: %s (magic %08X, version %d, slot field %d, CRC stored %04X computed %04X)"
-          % ("YES" if valid else "NO", h["magic"], h["version"], h["slot"], stored_crc, crc))
+    l2_wrong = ""
+    if h["magic"] == MAGIC and is_l2_slot(sb) and (h["trigger"] != L2_TRIG or h["samples"] != L2_RING_N
+                                                   or h.get("trig_aux") != L2_PRE):
+        # the hub (2026-12-09): printed BEFORE the valid line, and the slot is not valid, so a reader cannot miss it
+        print("  WRONG: an L2 slot has trigger %d, %d records, %d before the trigger; this one has trigger %d, %d records,"
+              " %s before" % (L2_TRIG, L2_RING_N, L2_PRE, h["trigger"], h["samples"], h.get("trig_aux", "no field")))
+        valid = False
+        l2_wrong = "  - the L2 header is WRONG (above)"
+    print("  valid: %s (magic %08X, version %d, slot field %d, CRC stored %04X computed %04X)%s"
+          % ("YES" if valid else "NO", h["magic"], h["version"], h["slot"], stored_crc, crc, l2_wrong))
     if h["magic"] != MAGIC:
         print("  no capture header in this slot")
         return None

@@ -246,23 +246,28 @@ crc_extract.inc: $(REPO)/ebike_app.c
 	@grep -q "reply-crc end" $@ && grep -q "crc16(ui8_tx_buffer" $@ || (echo "ERROR: the reply checksum's extraction failed - markers moved?"; rm -f $@; exit 1)
 glue_rel_test: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/foc_rel.h $(REPO)/foc_act.h $(REPO)/tq_lim.h $(wildcard ../lead_sim/stubs/*.h) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# 2026-12-09: the headers systick.c pulls in on the host (gcc -MM) that glue_test does not already bring, and the linked
+# object. diag_variant.h is not among them: on the host lead_trim.h and systick.c include it (and diag.h) only under __arm__,
+# so -DDIAG_TQ_BOOT=N is the only source of the boot state here
+GLUE_REL_BOOT_HDRS := $(REPO)/foc_rel.h $(REPO)/foc_act.h $(REPO)/motor.h $(REPO)/common.h $(REPO)/adc.h $(REPO)/ebike_app.h \
+	$(REPO)/systick.h $(wildcard ../lead_sim/stubs/*.h) glue_ride.o
 # M30 (T3): the same glue with the ride image's power-on state (DIAG_TQ_BOOT 2) and with the stand image's (0), whatever
 # the last firmware build wrote into diag_variant.h: the start values and the latch only
-glue_rel_boot2: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+glue_rel_boot2: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=2 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M36: reg-rel-limit-rec's power-on state (mode 1, recording); its rides against mode 0's are glue_rel_test's T3
-glue_rel_boot1: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+glue_rel_boot1: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=1 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
-glue_rel_boot0: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+glue_rel_boot0: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=0 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M37: reg-rel-limit-650's power-on state (mode 2, path 2, level 650 instead of 900)
-glue_rel_boot3: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+glue_rel_boot3: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=3 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M41: reg-rel-limit-ped's power-on state (mode 3, start3 18) and its lever (TQ_LIM_THR_FIXED from diag.h: the plain ceiling)
-glue_rel_boot4: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+glue_rel_boot4: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M41 fallback: reg-rel-limit-ped0's power-on state (as boot 4, start3 0)
-glue_rel_boot5: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h Makefile
+glue_rel_boot5: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=5 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
 # M32: this test against build 305's systick.c / tq_lim.h: the traces for the differential. M38: the two files are

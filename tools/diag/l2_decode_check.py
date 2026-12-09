@@ -11,7 +11,37 @@ usage: l2_decode_check.py <dir>     (<dir>/decoded_l2.txt, <dir>/decoded_l2_shif
 import csv
 import os
 import re
+import struct
+import subprocess
 import sys
+
+
+def wrong_aux_case(d):
+    """the hub (2026-12-09): region_l2.bin with its slot 0's trig_aux changed (193 for 194) and the CRC made good again:
+    decode.py must print WRONG before the valid line and say valid: NO."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import decode
+    b = bytearray(open(os.path.join(d, 'region_l2.bin'), 'rb').read())
+    off = decode.HDR_V2_OFFSET + struct.calcsize(decode.HDR_V2_FMT) - 2      # trig_aux, the format's last H
+    if struct.unpack_from('<H', b, off)[0] != decode.L2_PRE:
+        return ['wrong trig_aux case: slot 0 trig_aux is %d before the change' % struct.unpack_from('<H', b, off)[0]]
+    struct.pack_into('<H', b, off, decode.L2_PRE - 1)
+    end = decode.PAGE * (1 + decode.L2_DATA_PAGES)
+    struct.pack_into('<H', b, decode.CRC_OFFSET, decode.crc16(bytes(b[decode.PAGE:end]), decode.crc16(bytes(b[:decode.CRC_OFFSET]))))
+    p = os.path.join(d, 'region_l2_aux.bin')
+    open(p, 'wb').write(b)
+    r = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'decode.py'), p,
+                        '--out', os.path.join(d, 'dec_aux')], capture_output=True, text=True)
+    open(os.path.join(d, 'decoded_l2_aux.txt'), 'w').write(r.stdout + r.stderr)
+    lines = r.stdout.splitlines()
+    i0 = next((i for i, l in enumerate(lines) if l.startswith('slot 0 ')), None)
+    if i0 is None:
+        return ['wrong trig_aux case: no slot 0 in decode.py\'s output']
+    w = next((i for i in range(i0, len(lines)) if 'WRONG: an L2 slot' in lines[i]), None)
+    v = next((i for i in range(i0, len(lines)) if lines[i].strip().startswith('valid: ')), None)
+    if w is None or v is None or w > v or not lines[v].strip().startswith('valid: NO') or '193 before' not in lines[w]:
+        return ['wrong trig_aux case: WRONG line %s, valid line %s (%r)' % (w, v, lines[v] if v is not None else None)]
+    return []
 
 
 def main():
@@ -63,12 +93,13 @@ def main():
     want_last = ' '.join('%5d' % (3 * i) for i in range(176, 192))
     if len(hist) != 12 or not hist[-1].rstrip().endswith(want_last):
         bad.append('histogram rows: %d, last %r' % (len(hist), hist[-1] if hist else None))
+    bad += wrong_aux_case(d)
     if bad:
         for b in bad:
             print('l2_decode_check: ' + b)
         return 1
     print('l2_decode_check: decode.py reads the L2 slot as written (event, counts, ring order, the pairing against the '
-          'firmware\'s own means at shift 0 and a one-cycle shift named -1, histogram)')
+          'firmware\'s own means at shift 0 and a one-cycle shift named -1, histogram; a wrong trig_aux: WRONG before "valid: NO")')
     return 0
 
 
