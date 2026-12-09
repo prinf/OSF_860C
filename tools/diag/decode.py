@@ -1258,6 +1258,45 @@ def l2_park(h, rec, sin_table, shift_angle=None):
     return s16(mult_q15(al, cs) + mult_q15(be, sn)), s16(mult_q15(be, cs) - mult_q15(al, sn))
 
 
+L2_TRIM_COS_DELTA_Q15 = 27482            # lead_trim.h LEAD_TRIM_COS_DELTA_Q15 (cos 33 deg x 32768)
+L2_TRIM_SIN_DELTA_Q15 = 17847            # LEAD_TRIM_SIN_DELTA_Q15
+L2_TRIM_EPS_MUL, L2_TRIM_EPS_SHIFT = 661, 13
+L2_TRIM_VEL_PER_ERPS = 67
+L2_WIN_STARTS = (-96, -95, -94)          # the trigger pass's mean: the 64 cycles from the previous pass (95.24 apart)
+
+
+def l2_trim_frame(id_sum, iq_sum, erps):
+    """the firmware's pass mean from a 64-cycle sum: systick.c (>> 6), then lead_trim_prepare's turn by delta and eps
+    (the same integer steps; the speed from the header's erps)"""
+    d0, q0 = id_sum >> 6, iq_sum >> 6
+    d1 = ((d0 * L2_TRIM_COS_DELTA_Q15) >> 15) + ((q0 * L2_TRIM_SIN_DELTA_Q15) >> 15)
+    q1 = ((q0 * L2_TRIM_COS_DELTA_Q15) >> 15) - ((d0 * L2_TRIM_SIN_DELTA_Q15) >> 15)
+    eps = (erps * L2_TRIM_VEL_PER_ERPS * L2_TRIM_EPS_MUL) >> L2_TRIM_EPS_SHIFT
+    clamp = lambda v: max(-32767, min(32767, v))
+    return clamp(d1 + ((q1 * eps) >> 15)), clamp(q1 - ((d1 * eps) >> 15))
+
+
+def l2_pairing(h, e, recs, sin_table, shifts=(-2, -1, 0, 1, 2)):
+    """{shift: (distance to the header's means, window start, Id, Iq)}: each record's currents parked with the angle
+    of record k + shift, summed over 64 records from each start in L2_WIN_STARTS, the best start kept"""
+    res = {}
+    for sh_k in shifts:
+        best = None
+        for ws in L2_WIN_STARTS:
+            sd = sq = 0
+            for kk in range(ws, ws + 64):
+                k = L2_PRE + kk
+                j = k + sh_k
+                d, q = l2_park(h, recs[k], sin_table, recs[j][5] if 0 <= j < L2_RING_N else None)
+                sd += d; sq += q
+            d, q = l2_trim_frame(sd, sq, e["erps"])
+            err = math.hypot(q - e["iq_mean"], d - e["id_mean"])
+            if best is None or err < best[0]:
+                best = (err, ws, d, q)
+        res[sh_k] = best
+    return res
+
+
 def decode_l2_slot(sb, h, s, valid, out, sin_table):
     """M42: an L2 slot. Returns (valid, 0)."""
     e = dict(zip(L2_EVT_FIELDS, struct.unpack_from(L2_EVT_FMT, sb, 200)))
@@ -1293,29 +1332,23 @@ def decode_l2_slot(sb, h, s, valid, out, sin_table):
     duties = [((w0 >> 8) & 0x80) | ((w1 >> 9) & 0x70) | (w2 >> 12) for (w0, w1, w2, w3) in chron]
     print("  ring: chronological from frz_idx, numbered -%d ... +%d: record -1 is the last one before the trigger pass"
           % (L2_PRE, L2_RING_N - L2_PRE - 1))
-    # the pairing: the ring's mean Iq / Id over the 64 records up to the trigger pass, with each record's own angle
-    # (shift 0) and with its neighbours' (-2 ... +2); the pass means are 64-cycle means (lead_trim_obs) taken before
-    # the pass, so shift 0 should be the nearest
+    # the pairing (critic round 8): the header's means are the trigger pass's lead_trim_obs.id_corr / iq_corr - the 64
+    # ISR1 cycles after the PREVIOUS pass (systick.c: i32_id_sum >> 6), parked in the daily frame (ISR1: the record's
+    # angle + cordic_offset), then turned by delta (33 deg) and the speed term eps (lead_trim_prepare). Passes are
+    # 95.24 cycles apart, so the window is records -95 ... -32, give or take one at each end (where the two passes fell
+    # in their PWM periods): starts -96 / -95 / -94 are tried and the best of the three kept for each shift. The
+    # speed term uses the header's erps x LEAD_TRIM_VEL_PER_ERPS (the firmware: pll_velocity_used; a small difference)
     if sin_table is not None:
-        lo = L2_PRE - 64
-        print("  pairing (the ring's mean over records %d ... -1 at the trigger, against the pass means):" % -64)
-        errs = {}
-        for sh_k in (-2, -1, 0, 1, 2):
-            sd = sq = 0
-            for k in range(lo, L2_PRE):
-                j = k + sh_k
-                if 0 <= j < L2_RING_N:
-                    d, q = l2_park(h, recs[k], sin_table, recs[j][5])
-                else:
-                    d, q = l2_park(h, recs[k], sin_table)
-                sd += d; sq += q
-            err = math.hypot(sq / 64 - e["iq_mean"], sd / 64 - e["id_mean"])
-            errs[sh_k] = err
-            print("    angle from record %+d: Iq %8.1f  Id %8.1f   (header: Iq %d  Id %d)  distance %7.1f%s"
-                  % (sh_k, sq / 64, sd / 64, e["iq_mean"], e["id_mean"], err, "   <- its own angle" if sh_k == 0 else ""))
-        best = min(errs, key=errs.get)
+        res = l2_pairing(h, e, recs, sin_table)
+        print("  pairing (the ring's 64-cycle mean in the trim's frame - turned 33 deg and by the speed term - over the"
+              " window after the previous pass, records -96 ... -31 tried, against the header's means):")
+        for sh_k in sorted(res):
+            err, ws, d, q = res[sh_k]
+            print("    angle from record %+d: Iq %7d  Id %7d   (header: Iq %d  Id %d)  distance %7.1f  window %d ... %d%s"
+                  % (sh_k, q, d, e["iq_mean"], e["id_mean"], err, ws, ws + 63, "   <- its own angle" if sh_k == 0 else ""))
+        best = min(res, key=lambda k: res[k][0])
         print("    nearest to the header's means: angle from record %+d%s" % (best, "" if best == 0 else
-              "  - NOT the record's own angle: the pairing is off by %d cycle(s), or the pass's window is not these 64" % best))
+              "  - NOT the record's own angle: the pairing is off by %d cycle(s)" % best))
     if out:
         os.makedirs(out, exist_ok=True)
         path = os.path.join(out, "slot%d_l2_ring.csv" % s)

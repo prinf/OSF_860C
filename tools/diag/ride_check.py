@@ -3,7 +3,7 @@
 """ride_check.py - a ride's read-out as pass / fail lines, straight from a pitstop dump (M37, after the E round: the hub's
 ruling of 2026-12-08). Each ride page's table "What the read-out must show for the ride to count" is one line per item.
 
-    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373 [--session N] [--stand-session N | --no-stand]
+    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373|417|421|425|429 [--session N] [--stand-session N | --no-stand] [--base-irq B0,B1]
 
 DUMPDIR: a folder pitstop.sh wrote (ident.bin, flash_region.bin, flash_low.bin). The flash is decoded by decode.py (run
 here, its text parsed), so every value is the one the hub would read in decoded_*.txt. Each line starts with
@@ -15,7 +15,9 @@ and the last line says whether the record items let the ride count. Exit 0 = eve
 fails, 2 = the dump cannot be read.
 
 The ride pages: ebike-docs research/m37-rides-2026-12-08 (ride-385-limit-650.md, ride-405-pedal-record.md,
-ride-401-k-sums.md, ride-409-pedals-act.md). The 373 ride of 2026-12-08 has no such table: --ride 373 prints what the hub's notes ask for
+ride-401-k-sums.md, ride-409-pedals-act.md; M42: ride-l2-image1.md for 417 / 421, ride-l2-image2.md for 425 / 429 -
+the base's rows (409's, or 373's as a ride with a table), the interrupt maxima against the stand's pass rule, and the
+recording's own rows). The 373 ride of 2026-12-08 has no such table: --ride 373 prints what the hub's notes ask for
 (research/foc/ride-build373-2026-12-08, the chain slips about 11:08) with the stand's counts of that morning taken out
 (research/foc/stand-build373-2026-12-08: in force 19.9 s, binding 53, acted 262 ms, feed-forward 40 passes / 43.8 duty
 steps), and PASS / FAIL only for what Ivan reported: no cut-out (no phase trip), no error, the law not latched.
@@ -40,8 +42,19 @@ MARK = b'OSF860C-DIAG '
 PASS_S = 0.005
 TRIP_FORM_OFFSET = 190
 EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limit-k', 373: 'reg-rel-limit-on',
-          409: 'reg-rel-limit-ped', 413: 'reg-rel-limit-ped0'}
-FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36, 413: 0x36}
+          409: 'reg-rel-limit-ped', 413: 'reg-rel-limit-ped0',
+          417: 'reg-rel-l2-409', 421: 'reg-rel-l2-373', 425: 'reg-rel-l2h-409', 429: 'reg-rel-l2h-373'}
+FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36, 413: 0x36, 417: 0x36, 421: 0x32, 425: 0x37, 429: 0x38}
+# M42: the recording images' pass rules (the hub's ruling after the critic's round 8, 2026-12-09; re-set from the
+# timing chain, research/foc/l2-isr-budget-2026-12-09.md): against the BASE's own maxima read on the stand the same day
+# (--base-irq), us; the two handlers' sum inside one period; the watchdog gap; the free stack
+IRQ0_ADD_L2 = 4.5           # irq0_max at most the base's + 4.5 (images 1 and 2)
+IRQ1_ADD_L2 = {417: 1.0, 421: 1.0, 425: 0.5, 429: 0.5}   # irq1_max at most the base's + this
+IRQ_SUM_L2 = 39             # irq0_max + irq1_max at most 39
+IRQ0_HALL_L2 = 21.4         # image 1, a glitch-preempted hall front with a freeze (the hub): up to this with hall errors
+                            # in the ride is expected, a LOOK, not a fail
+WDT_GAP_L2_MS = 12.0        # the longest watchdog gap under 12 ms (cycles of 30.5 us: wdt_gap_max / 32.768)
+STACK_FREE_L2 = 300         # bytes
 # 409 (M41): q above the level 900 by more than 385's margin (650 -> 715) is read as 385's: a margin finding with the
 # ramp-down seen and no trip, a fail otherwise [est: the margin is 385's, not measured at 900]
 Q_MAX_409 = 965
@@ -354,6 +367,145 @@ def ride409(rep, a, ident, summ, trips, build=409):
     rep.ask("rider's word", 'smooth; steady assist weaker than usual (up to about 15 %) is to be noted, not a fault')
 
 
+def ride_base373(rep, a, ident, summ, trips, build):
+    """M42: 421 / 429 carry 373's law as it was ridden (mode 2 from a power-on, path 2, level 900, the lever a plain
+    ceiling): its rows as a ride with a table - 409's, without the pedal leg (373 has no pedal record)."""
+    k = newest(summ, a.session)
+    print('ride %d (%s), session %s' % (build, EXPECT[build], k))
+    common(rep, build, ident, summ, [k])
+    s = page_common(rep, build, k, trips.get(k))
+    if s is None:
+        return
+    r = summ.get(k)
+    rep.check(s.i('tq_path') == 2 and s.i('tq_level_used') <= 900, 'path, level in force',
+              'path %d, level %d at the last pass in force' % (s.i('tq_path'), s.i('tq_level_used')), 'path 2, level 900 or less')
+    q = s.i('tq_q_max') / 8.0
+    qv = '%.1f counts (raw %d) at %d erps' % (q, s.i('tq_q_max'), s.i('tq_q_max_erps'))
+    no_trip = (s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0 and s.i('trip_count') == 0
+               and (r is None or r.i('trip_count') == 0))
+    if q > Q_MAX_409 and s.i('tq_down') > 0 and no_trip:
+        rep.line('LOOK', 'tq_q_max', qv + ' - above %d with down %d and no phase trip: A MARGIN FINDING, not a fault; the'
+                 ' ride still counts' % (Q_MAX_409, s.i('tq_down')))
+    else:
+        rep.check(q <= Q_MAX_409, 'tq_q_max', qv, '%d or less (above only with down above 0 and no phase trip: LOOK)'
+                  % Q_MAX_409)
+    rep.check(s.i('tq_trips_in') == 0 and s.i('tq_trips_bind') == 0, 'phase trips in force / within 250 ms of binding',
+              '%d / %d' % (s.i('tq_trips_in'), s.i('tq_trips_bind')), '0 / 0')
+    if r is not None:
+        p = ints(r.f['peak_all'])
+        rep.check(max(p) < 1300, 'phase peaks', ' / '.join(map(str, p)), 'under 1,300')
+    rep.read('the law', 'in force %.1f s, binding %.1f s, ramping down %.1f s, acted %.3f s; the lever in command %.1f s'
+             % (s.i('tq_in_force') * PASS_S, s.i('tq_bind') * PASS_S, s.i('tq_down') * PASS_S, s.i('tq_acted') / 1000.0,
+                s.i('tq_thr_on') * PASS_S))
+    if r is not None:
+        rep.ask('the Save at the end', '"Saved hh:mm" with record %d? (the newest record of session %d); drive on %.1f s'
+                ' of %.1f s powered' % (display_no(r.i('gen')), k, r.i('passes_on') * PASS_S, r.i('powered_ms') / 1000.0))
+    rep.ask("rider's word", 'smooth; it rode as 373')
+
+
+def l2_slots(secs):
+    """M42: the capture slots that hold an L2 event: [(slot number, section, its fields)]"""
+    out = []
+    for s in secs:
+        m = re.match(r'slot (\d) ', s.title)
+        if not m:
+            continue
+        f = {}
+        for ln in s.lines:
+            x = re.search(r'L2 EVENT \(form 0x4C32\): build (\d+)', ln)
+            if x:
+                f['build'] = int(x.group(1))
+            x = re.search(r'score (-?\d+) counts.*erps (\d+)', ln)
+            if x:
+                f['score'], f['erps'] = int(x.group(1)), int(x.group(2))
+            x = re.search(r'pass (\d+) \(([\d.]+) s after the power-on\)  ms (\d+)  power-on (\d+)', ln)
+            if x:
+                f['t_s'], f['poweron'] = float(x.group(2)), int(x.group(4))
+            x = re.search(r'nearest to the header\'s means: angle from record ([-+]\d)', ln)
+            if x:
+                f['nearest'] = int(x.group(1))
+        if 'build' in f:
+            out.append((int(m.group(1)), s, f))
+    return out
+
+
+def ride_l2(rep, a, ident, summ, trips, secs, build):
+    """M42: the recording images. The base's rows (409's for 417 / 425; 373's for 421 / 429), the interrupt maxima the
+    stand's pass rule names, then image 1's L2 slots (417 / 421) or image 2's hall cure counters (425 / 429)."""
+    if build in (417, 425):
+        ride409(rep, a, ident, summ, trips, build)
+    else:
+        ride_base373(rep, a, ident, summ, trips, build)
+    k = newest(summ, a.session)
+    r = summ.get(k)
+    if r is not None:
+        i0, i1 = r.i('irq0_max'), r.i('irq1_max')
+        if a.base_irq is None:
+            rep.read('irq0_max (us), session %d' % k, i0)
+            rep.read('irq1_max (us), session %d' % k, i1)
+            rep.ask('the base\'s maxima', 'irq0_max / irq1_max of the base read on the stand that day (its Part 0): give'
+                    ' --base-irq B0,B1 for the rules (irq0_max <= B0 + %.1f, irq1_max <= B1 + %.1f)'
+                    % (IRQ0_ADD_L2, IRQ1_ADD_L2[build]))
+        else:
+            b0, b1 = a.base_irq
+            lim0 = b0 + IRQ0_ADD_L2
+            hall = r.i('hall_errors') if r.has('hall_errors') else 0
+            if i0 <= lim0:
+                rep.check(True, 'irq0_max (us), session %d' % k, i0, '%.1f or less (the base\'s %d + %.1f)' % (lim0, b0, IRQ0_ADD_L2))
+            elif build in (417, 421) and hall > 0 and i0 <= IRQ0_HALL_L2:
+                rep.line('LOOK', 'irq0_max (us), session %d' % k, '%d with %d hall errors in the ride: a glitch-preempted'
+                         ' front with a freeze reads about 21.4 (expected, not a fail)' % (i0, hall))
+            else:
+                rep.check(False, 'irq0_max (us), session %d' % k, i0, '%.1f or less (the base\'s %d + %.1f)%s'
+                          % (lim0, b0, IRQ0_ADD_L2, '; with hall errors up to 21.4' if build in (417, 421) else ''))
+            lim1 = b1 + IRQ1_ADD_L2[build]
+            rep.check(i1 <= lim1, 'irq1_max (us), session %d' % k, i1, '%.1f or less (the base\'s %d + %.1f)'
+                      % (lim1, b1, IRQ1_ADD_L2[build]))
+        rep.check(i0 + i1 <= IRQ_SUM_L2, 'irq0_max + irq1_max (us), session %d' % k, i0 + i1,
+                  '%d or less (the two handlers inside one 52.5 us period)' % IRQ_SUM_L2)
+        if r.has('wdt_gap_max'):
+            g = r.i('wdt_gap_max') / 32.768
+            rep.check(g < WDT_GAP_L2_MS, 'watchdog gap, session %d' % k, '%.2f ms' % g, 'under %.0f ms' % WDT_GAP_L2_MS)
+        else:
+            rep.check(False, 'watchdog gap, session %d' % k, 'not in the record', 'wdt_gap_max in the ride record')
+        rep.check(r.i('stack_free') >= STACK_FREE_L2, 'stack_free, session %d' % k, '%d bytes' % r.i('stack_free'),
+                  '%d or more' % STACK_FREE_L2)
+    if build in (417, 421):
+        slots = l2_slots(secs)
+        if not slots:
+            rep.read('L2 event', 'none saved: no pass met the trigger above the floor (150), or no Save came after it. The'
+                     ' rate histogram is saved only with an event: with none it is in RAM only (l2_ram) - read it'
+                     ' before the power-off')
+        for n, s, f in slots:
+            rep.check(s.f.get('valid', '').startswith('YES') and f['build'] == build, 'L2 slot %d' % n,
+                      'build %d, %s' % (f['build'], 'valid' if s.f.get('valid', '').startswith('YES') else 'NOT VALID'),
+                      'valid, build %d' % build)
+            rep.read('L2 event in slot %d' % n, 'score %d counts at %d erps, %.2f s after power-on %d of the record'
+                     % (f.get('score', 0), f.get('erps', 0), f.get('t_s', 0.0), f.get('poweron', 0)))
+            rep.check(f.get('nearest') == 0, 'the pairing, slot %d' % n, 'nearest shift %+d' % f['nearest']
+                      if 'nearest' in f else 'not printed', 'shift +0 (the record\'s own angle nearest the pass means)')
+        if slots:
+            rep.ask('which ride', 'slot 0 holds the newest power-on\'s best event, slot 1 the best that beat it; is the'
+                    ' event this ride\'s? (its time after the power-on against the ride)')
+    else:
+        tp = trips.get(k)
+        hl = [ln for ln in (tp[0].lines if tp else []) if 'hall cure, would have fired' in ln]
+        if hl:
+            rep.read('hall cure, would have fired', hl[0].split(': ', 1)[1])
+            # the hub: no rule-2 count with assist asked on a clean run (no hall error in the ride)
+            m2 = re.search(r'rule 2 \(early front\) (\d+) / (\d+)', hl[0])
+            hall = r.i('hall_errors') if (r is not None and r.has('hall_errors')) else None
+            if m2 and hall == 0:
+                rep.check(int(m2.group(2)) == 0, 'rule 2 with assist asked (a clean run: 0 hall errors)', m2.group(2), '0')
+            elif m2:
+                rep.read('rule 2 with assist asked', '%s (%s hall errors in the ride: the clean-run rule does not apply)'
+                         % (m2.group(2), hall if hall is not None else 'no record of'))
+            else:
+                rep.check(False, 'rule 2 with assist asked', 'not printed', 'decode.py\'s hall cure line')
+        else:
+            rep.check(False, 'hall cure counters (trip page)', 'not in the page', 'form 0x%02X with its 14 bytes' % FORM[build])
+
+
 def ride401(rep, a, ident, summ, trips, text):
     frozen = sorted(k for k, (s, form) in trips.items() if form == 0x35 and s.has('k_frozen') and s.i('k_frozen') == 1)
     print('ride 401 (reg-rel-limit-k), frozen k pages of sessions %s' % frozen)
@@ -494,9 +646,11 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('dumpdir')
     ap.add_argument('--ride', type=int, required=True, choices=sorted(EXPECT))
-    ap.add_argument('--session', type=int, help='385 / 405 / 409: the ride\'s power-on (default: the newest that saved)')
+    ap.add_argument('--session', type=int, help='385 / 405 / 409 / 417 ...: the ride\'s power-on (default: the newest that saved)')
     ap.add_argument('--stand-session', type=int, help='373: the stand\'s power-on (default: the first 373 one)')
     ap.add_argument('--no-stand', action='store_true', help='373: take no stand counts out')
+    ap.add_argument('--base-irq', type=lambda v: tuple(int(x) for x in v.split(',')), metavar='B0,B1',
+                    help='417 / 421 / 425 / 429: the base\'s irq0_max,irq1_max read on the stand that day (its Part 0)')
     a = ap.parse_args(argv[1:])
     ident, text, secs, low = load(a.dumpdir)
     summ = summaries(secs)
@@ -514,6 +668,8 @@ def main(argv):
         ride401(rep, a, ident, summ, trips, text)
     elif a.ride in (409, 413):
         ride409(rep, a, ident, summ, trips, a.ride)      # 413: 409 with start3 0, the same rows
+    elif a.ride in (417, 421, 425, 429):
+        ride_l2(rep, a, ident, summ, trips, secs, a.ride)
     else:
         ride373(rep, a, ident, summ, trips)
     if a.ride == 373:

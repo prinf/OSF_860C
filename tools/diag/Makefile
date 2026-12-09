@@ -427,14 +427,39 @@ store_test_l2h_run: store_test_l2h store_test_l2h373 decode.py
 	  && ! grep -qF 'PEDAL LEG' l2h373/decoded_trip.txt || { echo "ERROR: decode.py, the 0x37 / 0x38 pages' validity or the pedal leg"; exit 1; }
 	@echo "store_test_l2h: ALL OK (the 0x37 / 0x38 trip pages: the hall cure's counters at 235 / 203 in the checksum, the page for one count alone, decoded)"
 .PHONY: store_test_l2h_run
-store_test_l2: store_test.c store_test_regp.h store_test_l2.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/foc_l2.h
+# M42 (critic round 8): the L2 header's pass means made by the firmware's own lines (l2_pair_fw.h), extracted here
+L2PAIR_INCS := l2pair_defs.inc l2pair_clarke.inc l2pair_ab.inc l2pair_sum.inc l2pair_mean.inc l2pair_turn.inc
+l2pair_defs.inc: $(REPO)/motor.c $(REPO)/motor.h $(REPO)/lead_trim.h $(REPO)/systick.c Makefile
+	grep -hE '^#define (DIV_SQRT3_Q14|SCALE_DIV_3|DIV_3|SIN_TABLE_SIZE|ANGLE_TO_INDEX_SHIFT) ' $(REPO)/motor.c > $@
+	grep -hE '^#define ID_IQ_COUNTER ' $(REPO)/motor.h >> $@
+	grep -hE '^#define LEAD_TRIM_(COS_DELTA_Q15|SIN_DELTA_Q15|EPS_MUL|EPS_SHIFT) ' $(REPO)/lead_trim.h >> $@
+	awk 'index($$0,"static inline int32_t clamp32(int32_t val, int32_t min, int32_t max)")==1{f=1} f{print} f&&/^}/{exit}' $(REPO)/systick.c >> $@
+	@[ $$(grep -c '^#define' $@) -eq 10 ] && grep -q 'return val;' $@ || (echo "ERROR: l2pair_defs.inc extraction failed"; rm -f $@; exit 1)
+l2pair_clarke.inc: $(REPO)/motor.c Makefile
+	awk 'index($$0,"int32_t i32_Iu = (i32_raw_Iu -(int32_t)ADC_Bias_Iu ) << 3;"){f=1} f{print} f&&index($$0,"i32_Iw -= i_avg;"){exit}' $< > $@
+	@[ $$(wc -l < $@) -eq 8 ] && [ $$(grep -c '^ *//' $@) -eq 0 ] || (echo "ERROR: ISR1's phase currents extraction from motor.c failed"; rm -f $@; exit 1)
+l2pair_ab.inc: $(REPO)/motor.c Makefile
+	awk 'index($$0,"I_Alpha_1Q31 = (((i32_Iu << 1) - (i32_Iv + i32_Iw)) * (int32_t) DIV_3) >> SCALE_DIV_3 ;") || index($$0,"I_Beta_1Q31 = ((i32_Iv - i32_Iw) * (int32_t) DIV_SQRT3_Q14) >> SCALE_DIV_3;")' $< > $@
+	@[ $$(grep -c '^ *I_' $@) -eq 2 ] && [ $$(wc -l < $@) -eq 2 ] || (echo "ERROR: ISR1's Clarke extraction from motor.c failed"; rm -f $@; exit 1)
+l2pair_sum.inc: $(REPO)/motor.c Makefile
+	awk 'index($$0,"uint16_t ui16_angle = ui16_angle_for_id_prev_q8_8 + (((uint16_t)cordic_offset) <<8);"){f=1} f{print} f&&index($$0,"ui8_id_iq_counter--;"){exit}' $< > $@
+	@grep -q 'park_transform_q15((int16_t) I_Alpha_1Q31, (int16_t) I_Beta_1Q31, ui16_angle, &i16_id, &i16_iq);' $@ && grep -q 'i32_iq_sum += i16_iq;' $@ \
+	  || (echo "ERROR: ISR1's Park sum extraction from motor.c failed"; rm -f $@; exit 1)
+l2pair_mean.inc: $(REPO)/systick.c Makefile
+	awk 'index($$0,"Id_filt = i32_id_sum >> 6;") || index($$0,"Iq_filt = i32_iq_sum >> 6;")' $< > $@
+	@[ $$(wc -l < $@) -eq 2 ] || (echo "ERROR: the pass's mean extraction from systick.c failed"; rm -f $@; exit 1)
+l2pair_turn.inc: $(REPO)/systick.c Makefile
+	awk 'index($$0,"// turn by delta, then by the small speed term eps"){f=1} f{print} f&&index($$0,"o->iq_corr = "){exit}' $< > $@
+	@[ $$(wc -l < $@) -eq 7 ] && grep -q 'o->id_corr = ' $@ || (echo "ERROR: lead_trim_prepare's turn extraction from systick.c failed"; rm -f $@; exit 1)
+store_test_l2: store_test.c store_test_regp.h store_test_l2.h crc16_extract.inc l2_pair_fw.h sin_table_extract.inc park_extract.inc $(L2PAIR_INCS) $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/foc_l2.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -DDIAG_L2_REC=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
 store_test_l2_run: store_test_l2 decode.py l2_decode_check.py
 	mkdir -p l2st && cd l2st && ../store_test_l2 > store_test_l2.log 2>&1 || (cat l2st/store_test_l2.log; exit 1)
 	@grep -q 'ALL OK' l2st/store_test_l2.log && grep 'L2 Save timing' -A2 l2st/store_test_l2.log
 	python3 decode.py l2st/region_l2.bin --out l2st/dec > l2st/decoded_l2.txt 2>&1 || (cat l2st/decoded_l2.txt; exit 1)
+	python3 decode.py l2st/region_l2_shift.bin --out l2st/dec_shift > l2st/decoded_l2_shift.txt 2>&1 || (cat l2st/decoded_l2_shift.txt; exit 1)
 	@python3 l2_decode_check.py l2st || (cat l2st/decoded_l2.txt; exit 1)
-	@echo 'store_test_l2: ALL OK (and decode.py reads the L2 slot: the event, the counts, the ring in time order, the pairing at shift 0, the histogram)'
+	@echo 'store_test_l2: ALL OK (and decode.py reads the L2 slot: the event, the counts, the ring in time order, the pairing against the means made by the firmware lines: shift 0, and a one-cycle shift named; the histogram)'
 .PHONY: store_test_l2_run
 # M42 (L2, the recording image), parts R and A: foc_l2.h against synthetic cycles (l2_test); l2_mut: 43 text mutations of
 # the header, each must fail l2_test
@@ -515,7 +540,7 @@ flash_bounds_test: flash_bounds.py $(REPO)/bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLC
 
 # the read-out checker (ride_check.py: each ride page's "must show" table as pass / fail lines from a pitstop dump; 385,
 # 405, 401 with kfit, and the 373 ride of 2026-12-08) on synthetic dumps decoded by decode.py
-ride_check_test: ride_check.py ride_check_test.py decode.py kfit.py
+ride_check_test: ride_check.py ride_check_test.py decode.py kfit.py store_test_l2_run
 	@python3 ride_check_test.py | tail -1 | grep -xF 'ride_check_test: ALL OK' || (python3 ride_check_test.py; exit 1)
 .PHONY: ride_check_test
 

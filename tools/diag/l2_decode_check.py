@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """M42: checks what decode.py printed for the L2 slot that store_test_l2 wrote (l2st/region_l2.bin; its content is
 set in store_test_l2.h part 4): the event and the counts, the ring in time order (record k of the time order carries
-hall 1 + k % 6, duty k & 0xFF, angle k x 2000), the pairing (the ring's mean Iq at shift 0 is the 1600 the currents
-were made from, and no other shift gives it), the histogram (count i x 3 at index i).
+hall 1 + k % 6, duty k & 0xFF, angle k x 516), the pairing (the header's means made by the firmware's own lines,
+l2_pair_fw.h: shift 0 meets them, every other shift is at least 20 counts away; and in l2st/region_l2_shift.bin, made
+with each record's currents at the angle of the record before, decode.py names -1), the histogram (count i x 3 at
+index i).
 
-usage: l2_decode_check.py <dir>     (<dir>/decoded_l2.txt, <dir>/dec/slot0_l2_ring.csv); exit 1 on a mismatch
+usage: l2_decode_check.py <dir>     (<dir>/decoded_l2.txt, <dir>/decoded_l2_shift.txt, <dir>/dec/slot0_l2_ring.csv); exit 1 on a mismatch
 """
 import csv
 import os
@@ -28,27 +30,32 @@ def main():
                  ' trip page)\n'):
         if want not in txt:
             bad.append('not printed: %r' % want)
-    shifts = dict((int(m.group(1)), (float(m.group(2)), float(m.group(3))))
-                  for m in re.finditer(r'angle from record ([-+]\d): Iq +(-?[\d.]+)  Id +(-?[\d.]+)', txt))
+    pat = r'angle from record ([-+]\d): Iq +(-?\d+)  Id +(-?\d+) .*distance +([\d.]+)'
+    shifts = dict((int(m.group(1)), float(m.group(4))) for m in re.finditer(pat, txt))
     if sorted(shifts) != [-2, -1, 0, 1, 2]:
         bad.append('pairing lines: %s' % sorted(shifts))
     else:
-        # the table's 256 steps (1.4 deg) leave up to about 1.4 % of the vector in the other axis
-        iq0, id0 = shifts[0]
-        if abs(iq0 - 1600) > 25 or abs(id0 + 320) > 25:
-            bad.append('shift 0 gives Iq %.1f Id %.1f, the currents were made from 1600 / -320' % (iq0, id0))
+        # the header's means were made by the firmware's own lines (l2_pair_fw.h) from these records: shift 0 meets them
+        # exactly, a neighbour's angle (2.8 deg at 150 erps) misses by about 50 counts
+        if shifts[0] > 1.0:
+            bad.append('shift 0 is %.1f from the firmware\'s means: the tool\'s frame or window is not the firmware\'s' % shifts[0])
         for k in (-2, -1, 1, 2):
-            if abs(shifts[k][0] - 1600) + abs(shifts[k][1] + 320) < 100:
-                bad.append('shift %d also gives Iq %.1f Id %.1f: the check cannot tell the pairing' % (k, *shifts[k]))
+            if shifts[k] < 20.0:
+                bad.append('shift %d is only %.1f from the means: the check cannot tell the pairing' % (k, shifts[k]))
         if 'nearest to the header\'s means: angle from record +0\n' not in txt:
             bad.append('decode.py does not name shift 0 as the nearest')
+    # the second slot: ISR1 given the angle of the record before - decode.py must name -1
+    tsh = open(os.path.join(d, 'decoded_l2_shift.txt')).read()
+    sh2 = dict((int(m.group(1)), float(m.group(4))) for m in re.finditer(pat, tsh))
+    if 'nearest to the header\'s means: angle from record -1  - NOT the record\'s own angle' not in tsh or sh2.get(-1, 99) > 1.0:
+        bad.append('the slot whose means were made one cycle off: decode.py does not name -1 (%s)' % sh2)
     rows = list(csv.DictReader(open(os.path.join(d, 'dec', 'slot0_l2_ring.csv'))))
     if len(rows) != 384:
         bad.append('%d ring rows' % len(rows))
     for i, r in enumerate(rows):
         k = int(r['k'])
         if (k != i - 194 or int(r['hall']) != 1 + i % 6 or int(r['duty_step']) != i & 0xFF
-                or int(r['angle_q8_8']) != (i * 2000) & 0xFFFF or int(r['drive_enabled']) != 1):
+                or int(r['angle_q8_8']) != (i * 516) & 0xFFFF or int(r['drive_enabled']) != 1):
             bad.append('ring row %d: %s' % (i, dict(r)))
             break
     hist = [l for l in txt.splitlines() if re.match(r'\s+\d+-\d+ erps ', l)]
@@ -59,8 +66,8 @@ def main():
         for b in bad:
             print('l2_decode_check: ' + b)
         return 1
-    print('l2_decode_check: decode.py reads the L2 slot as written (event, counts, ring order, pairing at shift 0, '
-          'histogram)')
+    print('l2_decode_check: decode.py reads the L2 slot as written (event, counts, ring order, the pairing against the '
+          'firmware\'s own means at shift 0 and a one-cycle shift named -1, histogram)')
     return 0
 
 
