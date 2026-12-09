@@ -817,7 +817,20 @@ l2_wiring: $(REPO)/diag.c $(REPO)/systick.c
 	@echo "l2_wiring (M42 review item 5): the record's 15 glue lines in diag.c / systick.c as reviewed"
 .PHONY: l2_wiring
 
-test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
+# the L2 record's GLUE executed (the image review of M42, m2 / K06; the hub's order of 2026-12-09): diag.c compiled whole as
+# each recording image has it (441 445 449 453, and the M42 twins 417 421 425 429), the record's lines of motor.c / systick.c
+# and diag_standstill extracted, the flash at its addresses; every slot and trip page the test writes read back by
+# decode.py. Then .l2_ram NOLOAD in the elfs (with its selftest). The mutations: make l2_glue_mut (not in test: ~minutes)
+L2GLUE_DEPS := l2_glue.py l2_glue_test.c l2glue_stubs/cybsp.h l2glue_stubs/xmc_flash.h crc16_extract.inc sin_table_extract.inc decode.py \
+  $(REPO)/diag.c $(REPO)/diag.h $(REPO)/diag_store.c $(REPO)/diag_store.h $(REPO)/foc_l2.h $(REPO)/foc_l2h.h $(REPO)/motor.c $(REPO)/systick.c $(REPO)/ebike_app.c
+l2_glue: $(L2GLUE_DEPS)
+	python3 -I l2_glue.py run
+	python3 -I l2_glue.py elf --selftest
+l2_glue_mut: $(L2GLUE_DEPS)
+	python3 -I l2_glue.py mut
+.PHONY: l2_glue l2_glue_mut
+
+test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring l2_glue math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
 	./capret_test
 	./math_test
 	./ped_test
