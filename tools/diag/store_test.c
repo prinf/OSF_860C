@@ -24,6 +24,16 @@
 #include <string.h>
 #include <setjmp.h>
 #include "diag_store.h"
+#if DIAG_L2_REC
+// M42 (store_test_l2): the L2 image's capture phase - 14 data pages from l2_ram (the ring's 12, the histogram's 2)
+#include "../../foc_l2.h"
+l2_t l2_ram __attribute__((aligned(8)));
+#define CAP_OPS  ((long) (2u + L2_DATA_PAGES))      // erase the header page, 14 pages, the header page: 16
+#define CAP_BUF  ((const uint8_t *) (const void *) l2_ram.ring[0])
+#else
+#define CAP_OPS  34L
+#define CAP_BUF  buf
+#endif
 
 #define crc16 crc16_real
 #include "crc16_extract.inc"
@@ -144,9 +154,9 @@ static uint8_t run_save(diag_save_t *sv, long still_until)
         uint8_t still = (still_until < 0) || (ops < still_until);
 #ifdef STORE_M33_NO_CAPTURE_PTRS
         // M33: reg-rel passes no header and no buffer (diag.c diag_save_poll): a save without the capture must not need them
-        uint8_t r = diag_save_run(sv, now_ms, still, &ride, sv->want_capture ? &hdr : 0, sv->want_capture ? buf : 0);
+        uint8_t r = diag_save_run(sv, now_ms, still, &ride, sv->want_capture ? &hdr : 0, sv->want_capture ? CAP_BUF : 0);
 #else
-        uint8_t r = diag_save_run(sv, now_ms, still, &ride, &hdr, buf);
+        uint8_t r = diag_save_run(sv, now_ms, still, &ride, &hdr, CAP_BUF);
 #endif
         if ((ops != ops0) && (crc_calls != crc0)) passes_both++;
         CHECK(ops - ops0 <= 1, "more than one page operation in one pass");
@@ -180,6 +190,26 @@ static void new_capture(void)
     hdr.f.slot = 0xFF;
     hdr.f.samples = DIAG_SAMPLES;
     for (unsigned i = 0; i < sizeof(buf); i++) buf[i] = (uint8_t) rnd();
+#if DIAG_L2_REC
+    hdr.f.trigger = L2_TRIG;
+    hdr.f.samples = L2_RING_N;
+    hdr.b[L2_SLOT_FORM_OFFSET] = (uint8_t) (L2_SLOT_FORM & 0xFFu);
+    hdr.b[L2_SLOT_FORM_OFFSET + 1u] = (uint8_t) (L2_SLOT_FORM >> 8);
+    uint8_t *rb = (uint8_t *) (void *) l2_ram.ring[0], *hb = (uint8_t *) (void *) l2_ram.hist;
+    for (unsigned i = 0; i < L2_RING_PAGES * DIAG_PAGE_BYTES; i++) rb[i] = (uint8_t) rnd();
+    for (unsigned i = 0; i < (L2_DATA_PAGES - L2_RING_PAGES) * DIAG_PAGE_BYTES; i++) hb[i] = (uint8_t) rnd();
+#endif
+}
+// the slot holds the capture just saved (header page aside)
+static int slot_holds_capture(size_t own)
+{
+#if DIAG_L2_REC
+    return !memcmp(diag_host_flash + own + DIAG_PAGE_BYTES, l2_ram.ring[0], L2_RING_PAGES * DIAG_PAGE_BYTES)
+           && !memcmp(diag_host_flash + own + (1u + L2_RING_PAGES) * DIAG_PAGE_BYTES, l2_ram.hist,
+                      (L2_DATA_PAGES - L2_RING_PAGES) * DIAG_PAGE_BYTES);
+#else
+    return !memcmp(diag_host_flash + own + DIAG_PAGE_BYTES, buf, sizeof(buf));
+#endif
 }
 
 // ---- 1. command freshness ----------------------------------------------------------------
@@ -299,7 +329,7 @@ static void captures(void)
         new_capture();
         diag_save_scan(&sv);
         diag_save_start(&sv, 0, 1, s, 1, now_ms);
-        CHECK(run_save(&sv, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_CAP_OK) && ops == 34 * (s + 1), "capture save to slot %d", s);
+        CHECK(run_save(&sv, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_CAP_OK) && ops == CAP_OPS * (s + 1), "capture save to slot %d", s);
     }
     diag_save_scan(&sv);
     CHECK(sv.slot_valid[0] && sv.slot_valid[1], "slots not valid after two saves");
@@ -315,7 +345,7 @@ static void captures(void)
         other = (size_t) (1 - s) * DIAG_SLOT_PAGES * DIAG_PAGE_BYTES;
         own = (size_t) s * DIAG_SLOT_PAGES * DIAG_PAGE_BYTES;
         for (mode = 0; mode < 3; mode++) {              // 0 a page fails, 1 power lost, 2 the bike moves
-            for (at = 0; at < 34; at++, cases++) {
+            for (at = 0; at < CAP_OPS; at++, cases++) {
                 memcpy(diag_host_flash, snap, sizeof(snap));
                 diag_save_scan(&sv);
                 new_capture();
@@ -332,6 +362,8 @@ static void captures(void)
                     loss_at = (mode == 1) ? at + NP : -1;
                     r = run_save(&sv, (mode == 2) ? at + NP : -1);
                     CHECK((r & DIAG_SAVE_R_SUM_OK) && (r & DIAG_SAVE_R_CAP_FAIL) && !(r & DIAG_SAVE_R_CAP_OK), "slot %d mode %d page %ld: result %02X", s, mode, at, r);
+                    // (M42) the bike moved: no page operation after the one refused - the write is abandoned there
+                    if (mode == 2) CHECK(ops == at + NP, "slot %d page %ld: %ld page operations after the bike moved", s, at, ops - (at + NP));
                 }
                 // after it (and after a restart): summary there, other slot as it was, own slot never "valid" with wrong data
                 CHECK(newest_of(sv.cur_session) == 777777, "slot %d mode %d page %ld: the summary written before the capture is not there", s, mode, at);
@@ -358,14 +390,14 @@ static void captures(void)
         arm(-1, -1);
         diag_save_start(&sv, 1, 1, s, 1, now_ms);
         uint8_t r = run_save(&sv, -1);
-        CHECK(r == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK | DIAG_SAVE_R_CAP_OK) && ops == 34 + NP, "undisturbed Save: result %02X, %ld pages", r, ops);
+        CHECK(r == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK | DIAG_SAVE_R_CAP_OK) && ops == CAP_OPS + NP, "undisturbed Save: result %02X, %ld pages", r, ops);
         diag_save_t after;
         diag_save_scan(&after);
-        CHECK(after.slot_valid[s] && !memcmp(diag_host_flash + own + DIAG_PAGE_BYTES, buf, sizeof(buf)), "undisturbed Save: slot content");
+        CHECK(after.slot_valid[s] && slot_holds_capture(own), "undisturbed Save: slot content");
     }
-    printf("capture save: a page failing, power lost, or the bike moving at each of the 34 pages, both slots (%ld cases):\n"
+    printf("capture save: a page failing, power lost, or the bike moving at each of the %ld pages, both slots (%ld cases):\n"
            "  the summary (written first) is there, the other slot and all other summary places are untouched,\n"
-           "  the slot being written never reads as valid unless complete\n", cases);
+           "  the slot being written never reads as valid unless complete\n", CAP_OPS, cases);
 }
 
 // ---- 4. automatic save --------------------------------------------------------------------
@@ -572,6 +604,9 @@ static void old_versions(void)
 // ---- M14 item 4: the extension page (high-speed cells) ---------------------------------
 #if DIAG_REG_VARIANT
 #include "store_test_regp.h"
+#if DIAG_L2_REC
+#include "store_test_l2.h"
+#endif
 #else
 static diag_ext_t ext;
 static uint16_t ext_build = 0;  // build number written into the records of ext_save()
@@ -797,6 +832,9 @@ int main(void)
     printf("THIS IS THE STORE AS THE REG IMAGE HAS IT (-DDIAG_REG_VARIANT=1): everything above ran on it unchanged.\n");
     test_regp();
     test_low();
+#if DIAG_L2_REC
+    test_l2();
+#endif
 #else
     test_ext();
     moved_region();
