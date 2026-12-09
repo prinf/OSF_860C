@@ -73,7 +73,8 @@ static uint32_t horizon = UINT32_MAX;
 static const char *scen = "";
 static int clause_no;
 static const char *cut_label; static int cut_nth, cut_armed, cut_count, cut_done, cut_hit, cut_kind;
-static int on_flag0_ms, max_on_flag0;            // the bridge on with ui8_motor_enabled 0 (the enable clause's window)
+static int on_flag0_ms, max_on_flag0;
+static int bridge_ms, enabled_ms, duty_ms;       // M46, no assist: ms with the bridge on / the drive enabled / a duty            // the bridge on with ui8_motor_enabled 0 (the enable clause's window)
 
 // ghosts: the independent gate, the arm's legitimacy, the timers of P2 / P3
 static int ghost_token_ok, arm_legit, drive_was;
@@ -225,6 +226,9 @@ static void props_ms(void)
     if (on_nodrive_ms == 1) races_seen++;
     if (on_nodrive_ms > 6) fail("P2", "the bridge on without fv_drive for more than 6 ms");
     if (on_brake_ms > 6) fail("P3", "the bridge on with a lever held for more than 6 ms");
+    if (bridge_on()) bridge_ms++;
+    if (h_motor_enabled) enabled_ms++;
+    if (isr0_duty() != 0u) duty_ms++;
     on_flag0_ms = (bridge_on() && !h_motor_enabled) ? on_flag0_ms + 1 : 0;
     if (on_flag0_ms > max_on_flag0) max_on_flag0 = on_flag0_ms;
     on_hold_ms = (bridge_on() && h_phase_trip_hold) ? on_hold_ms + 1 : 0;
@@ -258,6 +262,7 @@ typedef struct scenario {
     int abort_within_ms;                          // > 0: the abort must come within this time of the token
     int cut_isr1;                                 // M46: the named cut is ISR1's trip (motor.c phase_trip_cut), not the tick
     int flag0_max_ms;                             // > 0: the bridge on with ui8_motor_enabled 0 must be seen, and end within it
+    int no_assist;                                // M46 (X1): the bridge never runs, ui8_motor_enabled never 1, the duty 0
 } scenario_t;
 
 static int drive_seen;
@@ -285,6 +290,19 @@ static void ev_throttle_rest(uint32_t t)
     ev_A(t);
     if (t == 6000u) { h_throttle_adc_in = 60; h_adc_battery_current_target = 50; }
     if (t == 38000u) { h_throttle_adc_in = 0; h_adc_battery_current_target = 0; }
+}
+// M46, no assist with 457 on the bike (X1): a ride without a token - pedals, throttle, speed up and down, the levers,
+// a walk-assist-like low target - the drive never comes on (the enable clause needs fv_drive)
+static void ev_ride_no_token(uint32_t t)
+{
+    uint32_t s = t % 20000u;
+    h_pedal_cadence_RPM = (uint8_t) ((s > 1000u && s < 15000u) ? 40u + (t / 977u) % 60u : 0u);
+    h_adc_battery_current_target = (uint8_t) (h_pedal_cadence_RPM ? 20u + (t / 1313u) % 80u : 0u);
+    h_throttle_adc_in = (uint8_t) ((s > 9000u && s < 12000u) ? 120u : 0u);
+    if (h_throttle_adc_in) h_adc_battery_current_target = 90;
+    h_motor_speed_erps = (uint16_t) ((s < 10000u) ? s / 40u : (20000u - s) / 40u);   // 0 ... 250 ... 0
+    h_brake_state = (uint8_t) ((s > 16000u && s < 17500u) ? 1u : 0u);
+    if ((t % 5000u) == 4000u) h_adc_battery_current_target = 1;
 }
 static void ev_pedal_rest(uint32_t t)
 {
@@ -369,6 +387,8 @@ static const scenario_t SCEN[] = {
     {"a lever from the arm through the whole rest", ev_lever_rest, 45000, 1, 1, 0, 0, 1},
     {"throttle through the rest and idle", ev_throttle_rest, 40000, 1, 0, 0, 0, 1},
     {"pedals through the rest and idle", ev_pedal_rest, 40000, 0, 0, 0, 0, 1},
+    {"no assist: a 60 s ride without a token (pedals, throttle, speed 0-250 erps, levers)", ev_ride_no_token, 60000, 0,
+     0, 0, 0, 0, NULL, 0, 0, 0, 0, 1},
     {"the hub's stop while the app enables", ev_stop_at_enable, 3000, 1, 7, 0, 0, -1},
     {"a lever while the app enables", ev_lever_at_enable, 3000, 1, 1, 0, 0, -1},
     {"cut (a): the pass between the enable test and 'enabled = 1'", ev_stop_at_enable, 3000, 0, 7, 0, 0, -1,
@@ -555,6 +575,7 @@ static int run_scenario(const scenario_t *sc, int sweep)
         else if (fv.refused != sc->want_refused) { bad = 1; snprintf(why, sizeof why, "refused %u, want %d", fv.refused, sc->want_refused); }
         else if (fv.ended != sc->want_ended) { bad = 1; snprintf(why, sizeof why, "ended %u, want %d", fv.ended, sc->want_ended); }
         else if (sc->want_drive_seen >= 0 && drive_seen != sc->want_drive_seen) { bad = 1; snprintf(why, sizeof why, "the drive %s", drive_seen ? "was on" : "never came on"); }
+        else if (sc->no_assist && (bridge_ms || enabled_ms || duty_ms)) { bad = 1; snprintf(why, sizeof why, "assist: the bridge on %d ms, the drive enabled %d ms, a duty %d ms", bridge_ms, enabled_ms, duty_ms); }
         else if (sc->flag0_max_ms > 0 && !(cut_hit && max_on_flag0 > 0)) { bad = 1; snprintf(why, sizeof why, "the window %s (the bridge on with the flag 0: %d ms)", cut_hit ? "taken but not opened" : "never reached", max_on_flag0); }
         else if (sc->flag0_max_ms > 0 && max_on_flag0 > sc->flag0_max_ms) { bad = 1; snprintf(why, sizeof why, "the bridge on with ui8_motor_enabled 0 for %d ms (> %d)", max_on_flag0, sc->flag0_max_ms); }
         else if (sc->cut && !sc->cut_isr1 && !(cut_hit && races_seen > 0)) { bad = 1; snprintf(why, sizeof why, "the cut %s (race %s)", cut_hit ? "taken" : "never reached", races_seen ? "seen" : "not seen"); }
@@ -565,6 +586,7 @@ static int run_scenario(const scenario_t *sc, int sweep)
         if (sc->want_abort == 13) printf("  (the true current's peak up to the abort: %.0f counts)", real_at_exit);
         if (sc->abort_within_ms > 0) printf("  (at %u ms after the token)", abort_t - ARM_AT);
         if (sc->cut && !sc->cut_isr1) printf("  (the race taken: the bridge on without fv_drive %d ms, at duty 0)", max_on_nodrive);
+        if (sc->no_assist) printf("  (no assist: the bridge on 0 ms, the drive enabled 0 ms, a duty 0 ms)");
         if (sc->flag0_max_ms > 0) printf("  (the window taken: the bridge on with ui8_motor_enabled 0 for %d ms, bound %d)", max_on_flag0, sc->flag0_max_ms);
         if (sweep) printf("\n      sweep: %ld interleavings, %ld failed; %ld took a race (the bridge on without fv_drive), at most %d ms",
                           sweep_children, sweep_fail, sweep_races, sweep_max);

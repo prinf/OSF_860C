@@ -19,10 +19,8 @@
 
 fv_t fv;
 static volatile uint8_t ui8_curr_hall_pattern = 1u;
-static const uint8_t expected_pattern_table[8] = { 3, 3, 6, 2, 5, 1, 4, 1 };     // motor.c's, value for value
-static const uint8_t hall_to_sector[8] = { 0, 0, 2, 1, 4, 5, 3, 0 };
-static const uint16_t ui16_base_sector_q8_8[6] = { 0, 10923, 21845, 32768, 43691, 54613 };
-static uint8_t hall_reference_angle;
+static uint8_t hall_reference_angle = 60u;              // set from DEFAULT_HALL_REFERENCE_ANGLE (extracted) in part 3
+// (the firmware's tables - expected_pattern_table, hall_to_sector, ui16_base_sector_q8_8 - come in the extract)
 #define l2_ram (*F)
 #include "fv_ring_adapter.inc"
 #undef l2_ram
@@ -191,6 +189,48 @@ static void part2(void)
     CHECK(f7_guard_ok(), "2: a write before the record");
 }
 
+// ---- 3. the axis table and "backward" pinned, on the firmware's own tables (design page items 2 and 7) ----
+static void part3(void)
+{
+    // the page's table (fv_free.py axes): sector -> the A axis's LUT index
+    static const uint8_t page_axis[6] = { 43u, 85u, 128u, 171u, 213u, 0u };
+    hall_reference_angle = DEFAULT_HALL_REFERENCE_ANGLE;
+    for (uint8_t s = 0; s < 6u; s++)
+        CHECK(fva_axis_for(s) == page_axis[s], "3: sector %u: the A axis %u, the page's %u", s, fva_axis_for(s), page_axis[s]);
+    // the run-time calibration overwrites the table (within 1.2 deg on this motor): the choice holds to +-10 deg
+    uint16_t keep[6]; memcpy(keep, ui16_base_sector_q8_8, sizeof keep);
+    unsigned moved = 0;
+    for (uint8_t s = 0; s < 6u; s++) for (int dq = -1820; dq <= 1820; dq += 91) {      // +-10 deg in q8.8 steps of 0.5
+        ui16_base_sector_q8_8[s] = (uint16_t) (keep[s] + dq);
+        if (fva_axis_for(s) != page_axis[s]) moved++;
+        ui16_base_sector_q8_8[s] = keep[s];
+    }
+    CHECK(moved == 0, "3: the A axis moves for %u sector bases within 10 deg of the table", moved);
+    // "backward" pinned: the firmware's forward successor steps the sector index up by one (1, 3, 2, 6, 4, 5 is sectors
+    // 0 ... 5), and the sequencer's scan calls that +1, the reverse -1: the abort-3 test's "forward first transition"
+    unsigned bad = 0;
+    for (uint8_t p = 1; p <= 6u; p++) {
+        uint8_t n = expected_pattern_table[p];
+        if (n < 1u || n > 6u || hall_to_sector[n] != (int8_t) ((hall_to_sector[p] + 1) % 6)) bad++;
+    }
+    CHECK(bad == 0, "3: %u of 6 forward successors do not step the sector up by one", bad);
+    clean_record(); g_cc = 0;
+    for (uint8_t p0 = 1; p0 <= 6u; p0++) {
+        for (int dir = 1; dir >= -1; dir -= 2) {
+            uint8_t p1 = 0;
+            for (uint8_t q = 1; q <= 6u; q++)
+                if ((dir == 1 && expected_pattern_table[p0] == q) || (dir == -1 && expected_pattern_table[q] == p0)) p1 = q;
+            memset(&fva_scan, 0, sizeof fva_scan); g_hall_fwd = g_hall_back = g_hall_odd = 0;
+            ui8_curr_hall_pattern = p0; cyc(p0); fva_hall_poll();
+            for (int k = 0; k < 3; k++) cyc(p0);
+            for (int k = 0; k < 3; k++) cyc(p1);
+            cyc(p1); fva_hall_poll();
+            CHECK((dir == 1) ? (g_hall_fwd == 1u && g_hall_back == 0u) : (g_hall_back == 1u && g_hall_fwd == 0u),
+                  "3: %u -> %u: the scan says forward %u back %u (want %s)", p0, p1, g_hall_fwd, g_hall_back, dir == 1 ? "forward" : "back");
+        }
+    }
+}
+
 int main(void)
 {
     f7_map();
@@ -235,6 +275,8 @@ int main(void)
            runs, g_copies, g_frozen);
     f7_case = "part 2";
     part2();
+    f7_case = "part 3";
+    part3();
     printf("fv_ring_test: %s (%d of %d checks failed)\n", g_fail ? "FAIL" : "ALL OK", g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

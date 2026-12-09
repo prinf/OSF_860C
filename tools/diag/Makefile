@@ -480,6 +480,14 @@ fv_ring_adapter.inc: $(REPO)/foc_fv.c Makefile
 	grep -E '^#define (FV_HALL_OFFSET_Q8_8|FV_FRZ_POST) ' $(REPO)/foc_fv.c > $@.tmp
 	sed -n '/^\/\/ the hall transitions, from the ring/,/^#endif \/\* DIAG_BUILD && DIAG_FV \*\//p' $(REPO)/foc_fv.c | sed '$$d' >> $@.tmp
 	[ $$(grep -c '^#define FV_' $@.tmp) = 2 ]
+	@# the firmware's tables, verbatim: the hall successor (forward), hall -> sector, 457's sector table (DIAG_BUILD's,
+	@# one line), the reference's default
+	sed -n '/^const uint8_t expected_pattern_table\[8\] = {/,/^};/p' $(REPO)/motor.c > $@.tab
+	sed -n '/^const int8_t hall_to_sector\[8\] = {/,/^};/p' $(REPO)/motor.c >> $@.tab
+	grep -E '^uint16_t ui16_base_sector_q8_8\[6\] = \{' $(REPO)/motor.c >> $@.tab
+	grep -E '^#define DEFAULT_HALL_REFERENCE_ANGLE ' $(REPO)/main.h >> $@.tab
+	[ $$(grep -cE 'expected_pattern_table|hall_to_sector|ui16_base_sector_q8_8|DEFAULT_HALL_REFERENCE_ANGLE' $@.tab) = 4 ]
+	cat $@.tab $@.tmp > $@.both && rm -f $@.tab $@.tmp && mv $@.both $@.tmp
 	[ $$(grep -cE '^static (void fva_hall_poll|uint8_t fva_freeze|uint8_t fva_frozen|uint32_t fva_rec_duty|uint16_t fva_copy)\(' $@.tmp) = 5 ]
 	mv $@.tmp $@
 fv_ring_test: fv_ring_test.c fv_ring_adapter.inc l2_test.c $(REPO)/foc_l2.h $(REPO)/foc_fv.h Makefile
