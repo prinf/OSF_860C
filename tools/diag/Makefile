@@ -473,6 +473,20 @@ store_test_l2_run: store_test_l2 decode.py l2_decode_check.py
 # the header, each must fail l2_test
 l2_test: l2_test.c $(REPO)/foc_l2.h $(REPO)/hall_shadow.h $(REPO)/diag_analysis.h Makefile
 	$(CC) -O2 -g -Wall -Wextra -Wno-unused-parameter -DDIAG_HOST -I $(REPO) -I . -o $@ l2_test.c
+# M46: the kept record fuzzed on the ring as 457 uses it - foc_fv.c's ring adapter (from the hall scan to the copy)
+# extracted verbatim, run on l2_test's guarded record (fv_ring_test.c says what); the extract must hold the five
+# functions, so a moved marker stops the build instead of testing less
+fv_ring_adapter.inc: $(REPO)/foc_fv.c Makefile
+	grep -E '^#define (FV_HALL_OFFSET_Q8_8|FV_FRZ_POST) ' $(REPO)/foc_fv.c > $@.tmp
+	sed -n '/^\/\/ the hall transitions, from the ring/,/^#endif \/\* DIAG_BUILD && DIAG_FV \*\//p' $(REPO)/foc_fv.c | sed '$$d' >> $@.tmp
+	[ $$(grep -c '^#define FV_' $@.tmp) = 2 ]
+	[ $$(grep -cE '^static (void fva_hall_poll|uint8_t fva_freeze|uint8_t fva_frozen|uint32_t fva_rec_duty|uint16_t fva_copy)\(' $@.tmp) = 5 ]
+	mv $@.tmp $@
+fv_ring_test: fv_ring_test.c fv_ring_adapter.inc l2_test.c $(REPO)/foc_l2.h $(REPO)/foc_fv.h Makefile
+	$(CC) -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -DDIAG_HOST -I $(REPO) -I . -o $@ fv_ring_test.c
+.PHONY: fv_ring
+fv_ring: fv_ring_test
+	./fv_ring_test
 .PHONY: l2_mut
 l2_mut: l2_test l2_mut.py
 	python3 l2_mut.py
@@ -908,7 +922,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
+test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
 	./capret_test
 	./math_test
 	./ped_test

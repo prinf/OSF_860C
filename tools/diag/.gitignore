@@ -125,3 +125,5 @@ l2h373/
 l2pair_*.inc
 l2glue/
 fvrace_build/
+fv_ring_test
+fv_ring_adapter.inc
