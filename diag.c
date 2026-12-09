@@ -93,7 +93,23 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #endif
 #if FOC_REL_ON
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
-#if DIAG_L2_REC && (DIAG_TQ_BOOT == 4)       // M42: 417 = 409's text plus the record
+#if DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)       // M43 generation: 441 = 417's text plus M43's
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
+#elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 2)     // 445 = 421's text plus M43's
+    " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)"
+    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
+#elif DIAG_FAULT_OFF && DIAG_L2H && (DIAG_TQ_BOOT == 4)        // 449 = 425's text plus M43's
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+    " l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x37)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
+#elif DIAG_FAULT_OFF && DIAG_L2H && (DIAG_TQ_BOOT == 2)        // 453 = 429's text plus M43's
+    " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)"
+    " l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x38)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
+#elif DIAG_L2_REC && (DIAG_TQ_BOOT == 4)       // M42: 417 = 409's text plus the record
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
     " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)";
 #elif DIAG_L2_REC && (DIAG_TQ_BOOT == 2)     // M42: 421 = 373's text plus the record
@@ -266,7 +282,11 @@ typedef char diag_l2_tail_check[((sizeof(l2_slot_tail_t) == 54u) && (200u + 54u 
 static uint8_t diag_l2_cap_begin(uint8_t *slot)
 {
     if (!l2_cap_begin(&l2_ram)) return 0u;  // from here no freeze (a trigger is counted as missed)
+#if DIAG_FAULT_OFF
+    *slot = (uint8_t) (l2_ram.cap_slot & 1u);   // image review M42, K06 (the M43 generation: 441 / 445): masked at the use
+#else
     *slot = l2_ram.cap_slot;
+#endif
     return 1u;
 }
 #endif

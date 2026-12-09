@@ -325,10 +325,20 @@
 #ifndef DIAG_FAULT_OFF
 #define DIAG_FAULT_OFF          0
 #endif
-#if DIAG_FAULT_OFF && !(DIAG_REG_VARIANT && DIAG_REG_REL && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 2)) && !DIAG_L2_REC && !DIAG_L2H && !DIAG_MATH_VARIANT && !DIAG_KSUM_VARIANT)
-#error "DIAG_FAULT_OFF has ids for 409 + M43 (433) and 373 + M43 (437) only"
+//   The M43 generation's recording images (the hub's ruling 2026-12-09): 441 / 445 = the L2 record on 433 / 437,
+//   449 / 453 = the hall cure's counters on 433 / 437.
+#if DIAG_FAULT_OFF && !(DIAG_REG_VARIANT && DIAG_REG_REL && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 2)) && !DIAG_MATH_VARIANT && !DIAG_KSUM_VARIANT)
+#error "DIAG_FAULT_OFF has ids for 409 / 373 + M43 (433 / 437) and their L2 (441 / 445) and L2H (449 / 453) images only"
 #endif
-#if DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 4)
+#if DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)
+#define DIAG_BUILD_ID           441
+#elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 2)
+#define DIAG_BUILD_ID           445
+#elif DIAG_FAULT_OFF && DIAG_L2H && (DIAG_TQ_BOOT == 4)
+#define DIAG_BUILD_ID           449
+#elif DIAG_FAULT_OFF && DIAG_L2H && (DIAG_TQ_BOOT == 2)
+#define DIAG_BUILD_ID           453
+#elif DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 4)
 #define DIAG_BUILD_ID           433
 #elif DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           437

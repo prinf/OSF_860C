@@ -3,7 +3,7 @@
 """ride_check.py - a ride's read-out as pass / fail lines, straight from a pitstop dump (M37, after the E round: the hub's
 ruling of 2026-12-08). Each ride page's table "What the read-out must show for the ride to count" is one line per item.
 
-    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373|417|421|425|429|433|437 [--session N] [--stand-session N | --no-stand] [--base-irq B0,B1]
+    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373|417|421|425|429|433|437|441|445|449|453 [--session N] [--stand-session N | --no-stand] [--base-irq B0,B1]
 
 DUMPDIR: a folder pitstop.sh wrote (ident.bin, flash_region.bin, flash_low.bin). The flash is decoded by decode.py (run
 here, its text parsed), so every value is the one the hub would read in decoded_*.txt. Each line starts with
@@ -44,13 +44,14 @@ TRIP_FORM_OFFSET = 190
 EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limit-k', 373: 'reg-rel-limit-on',
           409: 'reg-rel-limit-ped', 413: 'reg-rel-limit-ped0',
           417: 'reg-rel-l2-409', 421: 'reg-rel-l2-373', 425: 'reg-rel-l2h-409', 429: 'reg-rel-l2h-373',
-          433: 'reg-rel-limit-ped-m43', 437: 'reg-rel-limit-on-m43'}
+          433: 'reg-rel-limit-ped-m43', 437: 'reg-rel-limit-on-m43',
+          441: 'reg-rel-l2-409-m43', 445: 'reg-rel-l2-373-m43', 449: 'reg-rel-l2h-409-m43', 453: 'reg-rel-l2h-373-m43'}
 FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36, 413: 0x36, 417: 0x36, 421: 0x32, 425: 0x37, 429: 0x38,
-        433: 0x36, 437: 0x32}
+        433: 0x36, 437: 0x32, 441: 0x36, 445: 0x32, 449: 0x37, 453: 0x38}
 # M43 (433 = 409 + M43, 437 = 373 + M43): their power-on's reset reason is labelled. RSTSTAT bits 0 ... 7 (decode.py's
 # names); bit 10 = LCKEN, the reset on lockup armed by M43b - it reads 1 after any reset but a power-on, and names no
 # cause. A power-on that began with a watchdog or a lockup reset is a LOOK: a fault or a hang ended the one before.
-M43_BUILDS = (433, 437)
+M43_BUILDS = (433, 437, 441, 445, 449, 453)
 RESET_NAMES = ['power-on', 'master reset', 'software', 'LOCKUP', 'flash ECC', 'WATCHDOG', 'clock loss', 'RAM parity']
 
 
@@ -63,13 +64,21 @@ def reset_label(v):
 # M42: the recording images' pass rules (the hub's ruling after the critic's round 8, 2026-12-09; re-set from the
 # timing chain, research/foc/l2-isr-budget-2026-12-09.md): against the BASE's own maxima read on the stand the same day
 # (--base-irq), us; the two handlers' sum inside one period; the watchdog gap; the free stack
-IRQ0_ADD_L2 = 4.5           # irq0_max at most the base's + 4.5 (images 1 and 2)
-IRQ1_ADD_L2 = {417: 1.0, 421: 1.0, 425: 0.5, 429: 0.5}   # irq1_max at most the base's + this
+# the image review's addendum (research/code-review-m42-2026-12-09.md, 2026-12-09), for every recording image (417 ...
+# 429 and the M43 generation's 441 ... 453): whole us, as the readings are. irq0_max at most B0 + 5, exactly B0 + 5 a
+# LOOK (the workload once more on both, noted), from B0 + 6 a FAIL; irq1_max at most B1 + 1 for both images; B0 / B1
+# read on the base after two workloads
+IRQ0_ADD_L2 = 5
+IRQ1_ADD_L2 = 1
 IRQ_SUM_L2 = 39             # irq0_max + irq1_max at most 39
 IRQ0_HALL_L2 = 21.4         # image 1, a glitch-preempted hall front with a freeze (the hub): up to this with hall errors
                             # in the ride is expected, a LOOK, not a fail
-WDT_GAP_L2_MS = 12.0        # the longest watchdog gap under 12 ms (cycles of 30.5 us: wdt_gap_max / 32.768)
+WDT_GAP_L2 = 392            # the longest watchdog gap: the value at most 392 cycles of 30.5 us (11.96 ms)
 STACK_FREE_L2 = 300         # bytes
+# the M43 generation's recording images: 441 / 445 = L2 on 433 / 437, 449 / 453 = L2H on them
+L2_M43 = (441, 445, 449, 453)
+L2_IMG1 = (417, 421, 441, 445)          # the L2 record (slots); the others carry the hall cure's counters
+L2_ON_409 = (417, 425, 441, 449)
 # 409 (M41): q above the level 900 by more than 385's margin (650 -> 715) is read as 385's: a margin finding with the
 # ramp-down seen and no trip, a fail otherwise [est: the margin is 385's, not measured at 900]
 Q_MAX_409 = 965
@@ -455,7 +464,7 @@ def l2_slots(secs):
 def ride_l2(rep, a, ident, summ, trips, secs, build):
     """M42: the recording images. The base's rows (409's for 417 / 425; 373's for 421 / 429), the interrupt maxima the
     stand's pass rule names, then image 1's L2 slots (417 / 421) or image 2's hall cure counters (425 / 429)."""
-    if build in (417, 425):
+    if build in L2_ON_409:
         ride409(rep, a, ident, summ, trips, build)
     else:
         ride_base373(rep, a, ident, summ, trips, build)
@@ -466,34 +475,38 @@ def ride_l2(rep, a, ident, summ, trips, secs, build):
         if a.base_irq is None:
             rep.read('irq0_max (us), session %d' % k, i0)
             rep.read('irq1_max (us), session %d' % k, i1)
-            rep.ask('the base\'s maxima', 'irq0_max / irq1_max of the base read on the stand that day (its Part 0): give'
-                    ' --base-irq B0,B1 for the rules (irq0_max <= B0 + %.1f, irq1_max <= B1 + %.1f)'
-                    % (IRQ0_ADD_L2, IRQ1_ADD_L2[build]))
+            rep.ask('the base\'s maxima', 'irq0_max / irq1_max of the base read on the stand that day after two'
+                    ' workloads: give --base-irq B0,B1 for the rules (irq0_max <= B0 + %d, B0 + %d a LOOK;'
+                    ' irq1_max <= B1 + %d)' % (IRQ0_ADD_L2, IRQ0_ADD_L2, IRQ1_ADD_L2))
         else:
             b0, b1 = a.base_irq
-            lim0 = b0 + IRQ0_ADD_L2
             hall = r.i('hall_errors') if r.has('hall_errors') else 0
-            if i0 <= lim0:
-                rep.check(True, 'irq0_max (us), session %d' % k, i0, '%.1f or less (the base\'s %d + %.1f)' % (lim0, b0, IRQ0_ADD_L2))
-            elif build in (417, 421) and hall > 0 and i0 <= IRQ0_HALL_L2:
+            if i0 < b0 + IRQ0_ADD_L2:
+                rep.check(True, 'irq0_max (us), session %d' % k, i0, '%d or less (the base\'s %d + %d)'
+                          % (b0 + IRQ0_ADD_L2, b0, IRQ0_ADD_L2))
+            elif i0 == b0 + IRQ0_ADD_L2:
+                rep.line('LOOK', 'irq0_max (us), session %d' % k, '%d = the base\'s %d + %d exactly: run the workload once'
+                         ' more on both images and note it (from + %d the base goes back on)'
+                         % (i0, b0, IRQ0_ADD_L2, IRQ0_ADD_L2 + 1))
+            elif build in L2_IMG1 and hall > 0 and i0 <= IRQ0_HALL_L2:
                 rep.line('LOOK', 'irq0_max (us), session %d' % k, '%d with %d hall errors in the ride: a glitch-preempted'
                          ' front with a freeze reads about 21.4 (expected, not a fail)' % (i0, hall))
             else:
-                rep.check(False, 'irq0_max (us), session %d' % k, i0, '%.1f or less (the base\'s %d + %.1f)%s'
-                          % (lim0, b0, IRQ0_ADD_L2, '; with hall errors up to 21.4' if build in (417, 421) else ''))
-            lim1 = b1 + IRQ1_ADD_L2[build]
-            rep.check(i1 <= lim1, 'irq1_max (us), session %d' % k, i1, '%.1f or less (the base\'s %d + %.1f)'
-                      % (lim1, b1, IRQ1_ADD_L2[build]))
+                rep.check(False, 'irq0_max (us), session %d' % k, i0, '%d or less (the base\'s %d + %d; from + %d the'
+                          ' base goes back on)%s' % (b0 + IRQ0_ADD_L2, b0, IRQ0_ADD_L2, IRQ0_ADD_L2 + 1,
+                                                    '; with hall errors up to 21.4' if build in L2_IMG1 else ''))
+            rep.check(i1 <= b1 + IRQ1_ADD_L2, 'irq1_max (us), session %d' % k, i1, '%d or less (the base\'s %d + %d)'
+                      % (b1 + IRQ1_ADD_L2, b1, IRQ1_ADD_L2))
         rep.check(i0 + i1 <= IRQ_SUM_L2, 'irq0_max + irq1_max (us), session %d' % k, i0 + i1,
                   '%d or less (the two handlers inside one 52.5 us period)' % IRQ_SUM_L2)
         if r.has('wdt_gap_max'):
-            g = r.i('wdt_gap_max') / 32.768
-            rep.check(g < WDT_GAP_L2_MS, 'watchdog gap, session %d' % k, '%.2f ms' % g, 'under %.0f ms' % WDT_GAP_L2_MS)
+            rep.check(r.i('wdt_gap_max') <= WDT_GAP_L2, 'watchdog gap, session %d' % k, '%d cycles (%.2f ms)'
+                      % (r.i('wdt_gap_max'), r.i('wdt_gap_max') / 32.768), '%d cycles or less' % WDT_GAP_L2)
         else:
             rep.check(False, 'watchdog gap, session %d' % k, 'not in the record', 'wdt_gap_max in the ride record')
         rep.check(r.i('stack_free') >= STACK_FREE_L2, 'stack_free, session %d' % k, '%d bytes' % r.i('stack_free'),
                   '%d or more' % STACK_FREE_L2)
-    if build in (417, 421):
+    if build in L2_IMG1:
         slots = l2_slots(secs)
         if not slots:
             rep.read('L2 event', 'none saved: no pass met the trigger above the floor (150), or no Save came after it. The'
@@ -677,7 +690,7 @@ def main(argv):
     ap.add_argument('--stand-session', type=int, help='373: the stand\'s power-on (default: the first 373 one)')
     ap.add_argument('--no-stand', action='store_true', help='373: take no stand counts out')
     ap.add_argument('--base-irq', type=lambda v: tuple(int(x) for x in v.split(',')), metavar='B0,B1',
-                    help='417 / 421 / 425 / 429: the base\'s irq0_max,irq1_max read on the stand that day (its Part 0)')
+                    help='417 / 421 / 425 / 429 (441 / 445 / 449 / 453: after two workloads): the base\'s irq0_max,irq1_max read on the stand that day')
     a = ap.parse_args(argv[1:])
     ident, text, secs, low = load(a.dumpdir)
     summ = summaries(secs)
@@ -697,7 +710,7 @@ def main(argv):
         ride409(rep, a, ident, summ, trips, a.ride)      # 413: 409 with start3 0, the same rows; 433: 409 + M43
     elif a.ride == 437:
         ride_base373(rep, a, ident, summ, trips, a.ride)  # 437: 373 + M43, 373's law as a ride with a table
-    elif a.ride in (417, 421, 425, 429):
+    elif a.ride in (417, 421, 425, 429) + L2_M43:
         ride_l2(rep, a, ident, summ, trips, secs, a.ride)
     else:
         ride373(rep, a, ident, summ, trips)

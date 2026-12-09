@@ -65,13 +65,28 @@ TABLE = {
                                                        ' ped_record=RECORDING(form 0x36)' + M43_TEXT),
     'reg-rel-limit-on-m43':  (437, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
                                                       ' latch)' + M43_TEXT),
+    # the M43 generation's recording images (the hub's ruling 2026-12-09): 417 / 421 / 425 / 429's text, then M43's
+    'reg-rel-l2-409-m43':  (441, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+                                                     ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
+                                                     ' ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT),
+    'reg-rel-l2-373-m43':  (445, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'
+                                                    + L2_TEXT + M43_TEXT),
+    'reg-rel-l2h-409-m43': (449, 4, 1, 0, 0x37, 117, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+                                                     ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
+                                                     ' ped_record=RECORDING(form 0x36)' + L2H_TEXT % 0x37 + M43_TEXT),
+    'reg-rel-l2h-373-m43': (453, 2, 0, 0, 0x38, 85, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'
+                                                    + L2H_TEXT % 0x38 + M43_TEXT),
 }
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
 # (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
 MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373']),
            'reg-rel-l2h-409': ('reg-rel-l2h', ['L2_BASE=409']), 'reg-rel-l2h-373': ('reg-rel-l2h', ['L2_BASE=373']),
            'reg-rel-limit-ped-m43': ('reg-rel-limit-ped', ['FAULT_OFF=1']),
-           'reg-rel-limit-on-m43': ('reg-rel-limit-on', ['FAULT_OFF=1'])}
+           'reg-rel-limit-on-m43': ('reg-rel-limit-on', ['FAULT_OFF=1']),
+           'reg-rel-l2-409-m43': ('reg-rel-l2', ['L2_BASE=409', 'FAULT_OFF=1']),
+           'reg-rel-l2-373-m43': ('reg-rel-l2', ['L2_BASE=373', 'FAULT_OFF=1']),
+           'reg-rel-l2h-409-m43': ('reg-rel-l2h', ['L2_BASE=409', 'FAULT_OFF=1']),
+           'reg-rel-l2h-373-m43': ('reg-rel-l2h', ['L2_BASE=373', 'FAULT_OFF=1'])}
 
 CHAIN_C = r'''
 #include <stdio.h>
@@ -219,9 +234,10 @@ def main():
                                capture_output=True, text=True)
             if r.returncode == 0 or 'do not both fit in the trip page' not in r.stderr:
                 errors.append('%s: diag_store.h compiles with TQ_PED_REC and TQ_KSUM both on' % v)
-        # M43: FAULT_OFF=1 has ids for 409's and 373's variants only; any other variant, or a value but 0 / 1, stops make
+        # M43: FAULT_OFF=1 has ids for 409's and 373's variants and their L2 / L2H images only (441 ... 453); any other
+        # variant, or a value but 0 / 1, stops make
         for v, arg in [(x, 'FAULT_OFF=1') for x in sorted(set(MAKE_AS.get(t, (t,))[0] for t in TABLE))
-                       if x not in ('reg-rel-limit-ped', 'reg-rel-limit-on')] + [('reg-rel-limit-ped', 'FAULT_OFF=2')]:
+                       if x not in ('reg-rel-limit-ped', 'reg-rel-limit-on', 'reg-rel-l2', 'reg-rel-l2h')] + [('reg-rel-limit-ped', 'FAULT_OFF=2')]:
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v, arg], cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'FAULT_OFF' not in r.stderr:
                 errors.append('%s %s: make accepts it (or stops for another reason)' % (v, arg))

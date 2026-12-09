@@ -20,7 +20,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 PAIRS = [('reg-rel-limit-ped', 'reg-rel-l2-409'), ('reg-rel-limit-on', 'reg-rel-l2-373'),
          ('reg-rel-limit-ped', 'reg-rel-l2h-409'), ('reg-rel-limit-on', 'reg-rel-l2h-373'),
-         ('reg-rel-limit-ped', 'reg-rel-limit-ped-m43'), ('reg-rel-limit-on', 'reg-rel-limit-on-m43')]     # M43: 433 / 437
+         ('reg-rel-limit-ped', 'reg-rel-limit-ped-m43'), ('reg-rel-limit-on', 'reg-rel-limit-on-m43'),     # M43: 433 / 437
+         ('reg-rel-limit-ped', 'reg-rel-l2-409-m43'), ('reg-rel-limit-on', 'reg-rel-l2-373-m43'),          # 441 / 445
+         ('reg-rel-limit-ped', 'reg-rel-l2h-409-m43'), ('reg-rel-limit-on', 'reg-rel-l2h-373-m43')]        # 449 / 453
 SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h', 'fault_off.S', 'main.c']
 
 
@@ -67,7 +69,7 @@ def main():
     if bad:
         print('isr_equal: FAIL: ' + '; '.join(bad))
         return 1
-    print('isr_equal (M42 standing check): ALL OK - 417 / 421 / 425 / 429 and 433 / 437 (M43) drive as 409 / 373 in the emulator')
+    print('isr_equal (M42 standing check): ALL OK - 417 / 421 / 425 / 429, 433 / 437 (M43) and 441 / 445 / 449 / 453 drive as 409 / 373 in the emulator')
     return 0
 
 

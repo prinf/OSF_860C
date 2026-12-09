@@ -198,8 +198,8 @@ endif
 # image (as diag_math.c below: an empty object would still change the link)
 FAULT_OFF ?= 0
 ifeq ($(FAULT_OFF),1)
-ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on),$(VARIANT))
-$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433) and reg-rel-limit-on (437) only, not "$(VARIANT)")
+ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h),$(VARIANT))
+$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE) and reg-rel-l2h (449 / 453) only, not "$(VARIANT)")
 endif
 else ifeq ($(FAULT_OFF),0)
 CY_IGNORE += fault_off.S
@@ -212,7 +212,12 @@ ifneq ($(DIAG_VARIANT_MATH),1)
 CY_IGNORE += diag_math.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
-ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),10)
+# M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well
+ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H)$(FAULT_OFF),101)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)-m43
+else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H)$(FAULT_OFF),011)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)-m43
+else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),10)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
 else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),01)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
@@ -252,7 +257,11 @@ $(error could not write diag_variant.h)
 endif
 
 ifneq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),00)
+ifeq ($(FAULT_OFF),1)
+APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)-m43
+else
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)
+endif
 else ifeq ($(FAULT_OFF),1)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m43
 else

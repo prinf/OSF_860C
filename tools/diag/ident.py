@@ -28,7 +28,8 @@ MARK = b"OSF860C-DIAG "
 KNOWN = ("ride", "stand", "trim", "reg", "reg-hold", "reg-edge", "reg-rel", "reg-rel-limit-off", "reg-rel-limit-rec",
          "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-limit-k", "reg-rel-math",
          "reg-rel-l2-409", "reg-rel-l2-373", "reg-rel-l2h-409", "reg-rel-l2h-373",     # M42: the base in the name
-         "reg-rel-limit-ped-m43", "reg-rel-limit-on-m43")                                # M43: 433 / 437
+         "reg-rel-limit-ped-m43", "reg-rel-limit-on-m43",                                # M43: 433 / 437
+         "reg-rel-l2-409-m43", "reg-rel-l2-373-m43", "reg-rel-l2h-409-m43", "reg-rel-l2h-373-m43")  # 441 ... 453
 
 
 def image_bytes(path):

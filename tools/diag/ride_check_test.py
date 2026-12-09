@@ -344,6 +344,49 @@ def l2_slot(build=417, means=None, slot=0, region=L2_REGION):
     return bytes(sb)
 
 
+def t_l2_m43(base):
+    """the M43 generation's recording images: 441 / 445 (L2 on 433 / 437), 449 / 453 (L2H on them); the addendum's
+    whole-us rules (irq0 <= B0 + 5, exactly + 5 a LOOK; irq1 <= B1 + 1; gap <= 392 cycles)"""
+    good409 = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
+    good373 = dict(in_force=40000, bind=3000, down=50, acted=4000, level=900, q_max=880 * 8, q_erps=120)
+    variant = {441: 'reg-rel-l2-409-m43', 445: 'reg-rel-l2-373-m43', 449: 'reg-rel-l2h-409-m43', 453: 'reg-rel-l2h-373-m43'}
+    form = {441: 0x36, 445: 0x32, 449: 0x37, 453: 0x38}
+
+    def mk(name, build, rec=None, slots=None, l2h=(3, 40, 2, 9, 0, 1, 5)):
+        d = os.path.join(base, name)
+        f = form[build]
+        dump(d, ident(build, variant[build]), [record(11, 40, build, **(rec or {}))],
+             [trip_page(11, 40, f, tq=dict(good409 if build in (441, 449) else good373), ped={} if f in (0x36, 0x37) else None,
+                        l2h=l2h if build in (449, 453) else None)],
+             slots=[(0, l2_slot(build))] if (slots is None and build in (441, 445)) else (slots or []))
+        return d
+    bi = ['--base-irq', '15,17']
+    expect('441 good', mk('g441', 441, rec=dict(irq=(19, 18))), ['--ride', '441'] + bi, 0, [
+        'ride 441 (reg-rel-l2-409-m43)', 'READ  reset reason, session 11: 0x0001: power-on', 'PASS  the pedals acted (ped_in)',
+        'PASS  irq0_max (us), session 11: 19', 'PASS  irq1_max (us), session 11: 18', 'PASS  irq0_max + irq1_max (us), session 11: 37',
+        'PASS  watchdog gap, session 11: 200 cycles', 'PASS  stack_free, session 11: 400 bytes', 'PASS  L2 slot 0: build 441, valid',
+        'ride_check 441: the record items PASS'])
+    expect('441 irq0 exactly B0 + 5', mk('e441', 441, rec=dict(irq=(20, 17))), ['--ride', '441'] + bi, 0, [
+        'LOOK  irq0_max (us), session 11: 20 = the base\'s 15 + 5 exactly: run the workload once more'])
+    expect('441 irq0 B0 + 6, no hall error', mk('f441', 441, rec=dict(irq=(21, 17), hall=0)), ['--ride', '441'] + bi, 1, [
+        'FAIL  irq0_max (us), session 11: 21'])
+    expect('441 irq0 B0 + 6 with hall errors', mk('h441', 441, rec=dict(irq=(21, 17), hall=40)), ['--ride', '441'] + bi, 0, [
+        'LOOK  irq0_max (us), session 11: 21 with 40 hall errors'])
+    expect('441 slot of 417', mk('s441', 441, slots=[(0, l2_slot(417))]), ['--ride', '441'] + bi, 1,
+           ['FAIL  L2 slot 0: build 417, valid'])
+    expect('445 good', mk('g445', 445), ['--ride', '445'] + bi, 0, ['ride 445 (reg-rel-l2-373-m43)',
+           'PASS  L2 slot 0: build 445', 'ride_check 445: the record items PASS'], ['ped_in'])
+    expect('445 irq1 B1 + 2', mk('i445', 445, rec=dict(irq=(15, 19))), ['--ride', '445'] + bi, 1, ['FAIL  irq1_max (us), session 11: 19'])
+    expect('449 irq1 B1 + 1 (425 had + 0.5)', mk('g449', 449, rec=dict(irq=(15, 18))), ['--ride', '449'] + bi, 0, [
+        'ride 449 (reg-rel-l2h-409-m43)', 'PASS  irq1_max (us), session 11: 18', 'READ  hall cure, would have fired',
+        'ride_check 449: the record items PASS'])
+    expect('453 gap 392', mk('g453', 453, rec=dict(wdt=392)), ['--ride', '453'] + bi, 0, ['PASS  watchdog gap, session 11: 392 cycles'])
+    expect('453 gap 393', mk('w453', 453, rec=dict(wdt=393)), ['--ride', '453'] + bi, 1, ['FAIL  watchdog gap, session 11: 393 cycles'])
+    expect('453 after a watchdog reset', mk('r453', 453, rec=dict(reset=0x0420)), ['--ride', '453'] + bi, 0, [
+        'LOOK  reset reason, session 11: 0x0420: WATCHDOG'])
+    expect('453 no base maxima', mk('n453', 453), ['--ride', '453'], 0, ['after two workloads'])
+
+
 def t_l2(base):
     """M42: 417 / 421 (image 1: the base's rows, the maxima, the L2 slots), 425 / 429 (image 2: the counters)"""
     good409 = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
@@ -362,14 +405,16 @@ def t_l2(base):
     expect('417 good', mk('g417', 417, rec=dict(irq=(19, 18))), ['--ride', '417', '--base-irq', '15,17'], 0, [
         'ride 417 (reg-rel-l2-409)', 'PASS  the pedals acted (ped_in)', 'PASS  irq0_max (us), session 11: 19',
         'PASS  irq1_max (us), session 11: 18', 'PASS  irq0_max + irq1_max (us), session 11: 37',
-        'PASS  watchdog gap, session 11: 6.10 ms', 'PASS  stack_free, session 11: 400 bytes', 'PASS  L2 slot 0: build 417, valid',
+        'PASS  watchdog gap, session 11: 200 cycles (6.10 ms)', 'PASS  stack_free, session 11: 400 bytes', 'PASS  L2 slot 0: build 417, valid',
         'READ  L2 event in slot 0: score 211 counts at 150 erps, 21.61 s after power-on 3', 'PASS  the pairing, slot 0: nearest shift +0',
         'LOOK  kept record rejected, slot 0: 2: a start found the marker with a selector out of range',
         'ASK   which ride', 'ride_check 417: the record items PASS'])
     expect('417 no base', mk('nb', 417), ['--ride', '417'], 0, ['READ  irq0_max (us), session 11: 15',
            'ASK   the base\'s maxima', 'PASS  irq0_max + irq1_max'])
-    expect('417 irq0 20 no hall', mk('i0', 417, rec=dict(irq=(20, 17), hall=0)), ['--ride', '417', '--base-irq', '15,17'], 1,
-           ['FAIL  irq0_max (us), session 11: 20'])
+    expect('417 irq0 21 no hall (B0 + 6)', mk('i0', 417, rec=dict(irq=(21, 17), hall=0)), ['--ride', '417', '--base-irq', '15,17'], 1,
+           ['FAIL  irq0_max (us), session 11: 21'])
+    expect('417 irq0 20 no hall (B0 + 5: LOOK)', mk('i05', 417, rec=dict(irq=(20, 17), hall=0)), ['--ride', '417', '--base-irq', '15,17'], 0,
+           ['LOOK  irq0_max (us), session 11: 20 = the base\'s 15 + 5 exactly'])
     expect('417 irq0 21 hall', mk('i0h', 417, rec=dict(irq=(21, 17))), ['--ride', '417', '--base-irq', '15,17'], 0,
            ['LOOK  irq0_max (us), session 11: 21 with 40 hall errors'])
     expect('417 irq0 22 hall', mk('i0h2', 417, rec=dict(irq=(22, 17))), ['--ride', '417', '--base-irq', '15,17'], 1,
@@ -378,7 +423,9 @@ def t_l2(base):
            ['PASS  irq0_max (us), session 11: 19', 'FAIL  irq1_max (us), session 11: 19'])
     expect('417 sum 40', mk('is', 417, rec=dict(irq=(22, 18))), ['--ride', '417', '--base-irq', '18,17'], 1,
            ['PASS  irq0_max (us), session 11: 22', 'PASS  irq1_max', 'FAIL  irq0_max + irq1_max (us), session 11: 40'])
-    expect('417 wdt 12.2 ms', mk('wd', 417, rec=dict(wdt=400)), ['--ride', '417', '--base-irq', '15,17'], 1, ['FAIL  watchdog gap, session 11: 12.21 ms'])
+    expect('417 wdt 400 (12.2 ms)', mk('wd', 417, rec=dict(wdt=400)), ['--ride', '417', '--base-irq', '15,17'], 1, ['FAIL  watchdog gap, session 11: 400 cycles'])
+    expect('417 wdt 393 (11.99 ms, under 12 but over 392)', mk('wd3', 417, rec=dict(wdt=393)), ['--ride', '417', '--base-irq', '15,17'], 1,
+           ['FAIL  watchdog gap, session 11: 393 cycles'])
     expect('417 stack 296', mk('sk', 417, rec=dict(stack_free=296)), ['--ride', '417', '--base-irq', '15,17'], 1, ['FAIL  stack_free, session 11: 296 bytes'])
     expect('417 no event', mk('ne', 417, slots=[]), ['--ride', '417'], 0, ['READ  L2 event: none saved', 'ride_check 417: the record'],
            ['ASK   which ride'])
@@ -399,10 +446,12 @@ def t_l2(base):
         'READ  hall cure, would have fired: rule 1 (out of sequence) 3 / 40  rule 2 (early front) 2 / 9  rule 4 (hold'
         ' expired) 0 / 1  re-syncs that differed 5', 'READ  rule 2 with assist asked: 9 (40 hall errors in the ride',
         'ride_check 425: the record items PASS'], ['L2 slot'])
-    expect('425 irq0 20 hall', mk('h0', 425, rec=dict(irq=(20, 17))), ['--ride', '425', '--base-irq', '15,17'], 1,
-           ['FAIL  irq0_max (us), session 11: 20'])
-    expect('425 irq1 +1', mk('h1', 425, rec=dict(irq=(15, 18))), ['--ride', '425', '--base-irq', '15,17'], 1,
-           ['FAIL  irq1_max (us), session 11: 18'])
+    expect('425 irq0 21 hall (no 21.4 allowance in image 2)', mk('h0', 425, rec=dict(irq=(21, 17))), ['--ride', '425', '--base-irq', '15,17'], 1,
+           ['FAIL  irq0_max (us), session 11: 21'])
+    expect('425 irq1 +1 (the addendum: as image 1)', mk('h1', 425, rec=dict(irq=(15, 18))), ['--ride', '425', '--base-irq', '15,17'], 0,
+           ['PASS  irq1_max (us), session 11: 18'])
+    expect('425 irq1 +2', mk('h2', 425, rec=dict(irq=(15, 19))), ['--ride', '425', '--base-irq', '15,17'], 1,
+           ['FAIL  irq1_max (us), session 11: 19'])
     expect('425 clean, rule 2 asked', mk('hc', 425, rec=dict(hall=0)), ['--ride', '425'], 1,
            ['FAIL  rule 2 with assist asked (a clean run: 0 hall errors): 9'])
     expect('425 clean, no rule 2', mk('hc0', 425, rec=dict(hall=0), l2h=(3, 40, 2, 0, 0, 1, 5)), ['--ride', '425'], 0,
@@ -423,6 +472,7 @@ def main():
         t373(base)
         t_l2(base)
         t_m43(base)
+        t_l2_m43(base)
         expect('missing file', os.path.join(base, 'nothing'), ['--ride', '385'], 1, ['ERROR - not in the dump'])
     print('ride_check_test: %s' % ('ALL OK' if not FAILS else '%d FAILED: %s' % (len(FAILS), '; '.join(FAILS))))
     return 1 if FAILS else 0

@@ -10,7 +10,7 @@ lockup at boot, the identity text, the mark's section), by a NORMALISED comparis
      with the same bytes, words that are addresses mapped to symbols as above;
   3. the initial RAM images (.data, .ram_code, .VENEER_Code) word by word, normalised the same way.
 
-usage: m43_diff.py BASE.elf IMAGE.elf [--allow NAME[,NAME...]]
+usage: m43_diff.py BASE.elf IMAGE.elf [--allow NAME[,NAME...]] [--l2-clamp]
   The allowed differences (default: M43's) are printed as ALLOWED; anything else as DIFF, and the exit code is 1.
   The default allowed set: functions main (the lockup reset's store) and Fault_Off_Handler (new); objects diag_ident
   (the identity text) and fault_mark (new). New symbols that are aliases of Fault_Off_Handler (the 27 names) are
@@ -30,6 +30,15 @@ DEFAULT_ALLOW = {'Fault_Off_Handler', 'diag_ident', 'fault_mark'}
 MAIN_INSERT = ['movs r2, #128', 'ldr r3, =0x40010400', 'lsls r2, r2, #3', 'str r2, [r3, #4]']
 MAIN_LITERAL = ['.word 0x40010400']
 BRANCH_TARGET = re.compile(r'\bmain\+\d+\b')
+# the M43 generation's L2 images (441 / 445 against 417 / 421, --l2-clamp): diag_l2_cap_begin may differ ONLY by the
+# cap_slot clamp (diag.c: *slot = cap_slot & 1u, the image review's K06), compiled as one 'ands' inserted, an alignment
+# nop before the literal pool dropped, and branch offsets inside the function moved behind them
+CLAMP_FUNC = 'diag_l2_cap_begin'
+CLAMP_INSERT = re.compile(r'^ands r\d, r\d$')
+CLAMP_TARGET = re.compile(r'\bdiag_l2_cap_begin\+\d+\b')
+# a function holding the L2 slot header's (build id << 16 | version) word (diag.c's L2 capture header, inlined into
+# diag_task): it may differ ONLY in that word, from the base's id to the image's, with the low half the same
+BUILD_WORD_FUNCS = {'diag_task'}
 
 
 def check_main(xa, xb):
@@ -54,6 +63,66 @@ def check_main(xa, xb):
     return True, 'main: exactly the LCKEN store (4 instructions + its literal), %d branch offset(s) moved' % moved
 
 
+def check_clamp(xa, xb):
+    """(ok, text): diag_l2_cap_begin in BASE (xa) and IMAGE (xb): exactly one 'ands' inserted, at most one nop dropped,
+    branch offsets moved; nothing else"""
+    ops = [op for op in difflib.SequenceMatcher(None, xa, xb, autojunk=False).get_opcodes() if op[0] != 'equal']
+    ins = nops = 0
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == 'insert' and j2 - j1 == 1 and CLAMP_INSERT.match(xb[j1]):
+            ins += 1
+        elif tag == 'delete' and xa[i1:i2] == ['nop']:
+            nops += 1
+        elif tag == 'replace' and (i2 - i1) == (j2 - j1) and all(
+                CLAMP_TARGET.search(x) and CLAMP_TARGET.sub('F+N', x) == CLAMP_TARGET.sub('F+N', y)
+                for x, y in zip(xa[i1:i2], xb[j1:j2])):
+            pass
+        else:
+            return False, '%s: a difference other than the clamp: %s BASE[%d:%d] %s -> IMAGE[%d:%d] %s' % (
+                CLAMP_FUNC, tag, i1, i2, xa[i1:i2], j1, j2, xb[j1:j2])
+    if ins != 1 or nops > 1:
+        return False, '%s: the clamp\'s ands inserted %d time(s), nops dropped %d (want 1 and at most 1)' % (CLAMP_FUNC, ins, nops)
+    # the clamp's operand: the register the ands masks with must hold 1 (movs rN, #1 earlier in the function)
+    k = next(j for j, x in enumerate(xb) if CLAMP_INSERT.match(x))
+    src = xb[k].split(', ')[1]
+    if ('movs %s, #1' % src) not in xb[:k]:
+        return False, '%s: the inserted %s masks with %s, which is not set to 1 before it' % (CLAMP_FUNC, xb[k], src)
+    return True, '%s: exactly the cap_slot clamp (%s, the mask 1), %d nop dropped' % (CLAMP_FUNC, xb[k], nops)
+
+
+def build_id(img):
+    m = re.search(rb'OSF860C-DIAG build=(\d+) ', img.raw)
+    return int(m.group(1)) if m else None
+
+
+def check_build_word(name, xa, xb, ida, idb):
+    if len(xa) != len(xb) or ida is None or idb is None:
+        return False, None
+    num = re.compile(r'0x[0-9a-f]+')
+    d = [(x, y) for x, y in zip(xa, xb) if x != y]
+    for x, y in d:
+        nx, ny = num.findall(x), num.findall(y)
+        if num.sub('N', x) != num.sub('N', y) or len(nx) != len(ny):
+            return False, None
+        for u, v in zip(nx, ny):
+            u, v = int(u, 16), int(v, 16)
+            if u != v and not (u >> 16 == ida and v >> 16 == idb and (u & 0xFFFF) == (v & 0xFFFF)):
+                return False, None
+    return True, 'function %s: differs only in the slot header\'s build id word (%d -> %d): %s' % (
+        name, ida, idb, '; '.join('[%s] / [%s]' % xy for xy in d))
+
+
+def selftest_clamp():
+    base = ['push {r4, r5, r6, lr}', 'movs r4, r0', 'beq.n diag_l2_cap_begin+36', 'movs r0, #1', 'uxtb r3, r3',
+            'strb r3, [r4, #0]', 'pop {r4, r5, r6, pc}', 'nop', '.word 0x1']
+    img = ['push {r4, r5, r6, lr}', 'movs r4, r0', 'beq.n diag_l2_cap_begin+38', 'movs r0, #1', 'uxtb r3, r3',
+           'ands r3, r0', 'strb r3, [r4, #0]', 'pop {r4, r5, r6, pc}', '.word 0x1']
+    return [('clamp as built', base, img, True), ('clamp missing', base, base, False),
+            ('clamp twice', base, img[:5] + ['ands r3, r0'] + img[5:], False),
+            ('clamp mask not 1', base, [x.replace('movs r0, #1', 'movs r0, #3') for x in img], False),
+            ('clamp plus another change', base, [x.replace('strb r3, [r4, #0]', 'strb r3, [r4, #1]') for x in img], False)]
+
+
 def selftest_main():
     base = ['push {r4, lr}', 'bl foo', 'cmp r0, #0', 'bne.n main+20', 'movs r0, #1', 'b.n main+8', 'pop {r4, pc}',
             '.word 0x12345678']
@@ -68,7 +137,16 @@ def selftest_main():
              ('a branch condition changed', [x.replace('bne.n', 'beq.n') for x in img], False),
              ('an extra instruction', img[:8] + ['nop'] + img[8:], False)]
     bad = [n for n, x, want in cases if check_main(base, x)[0] != want]
-    print('m43_diff --selftest: %d cases, %s' % (len(cases), 'ALL OK' if not bad else 'FAIL: ' + ', '.join(bad)))
+    clamp = selftest_clamp()
+    bad += [n for n, xa, xb, want in clamp if check_clamp(xa, xb)[0] != want]
+    w = ['ldr r2, =0x1a10002', 'movs r0, #1', '.word 0x1a10002']
+    words = [('build word as built', w, [x.replace('0x1a10002', '0x1b90002') for x in w], True),
+             ('build word, low half changed', w, [x.replace('0x1a10002', '0x1b90003') for x in w], False),
+             ('build word, wrong id', w, [x.replace('0x1a10002', '0x1bd0002') for x in w], False),
+             ('build word plus another change', w, [x.replace('0x1a10002', '0x1b90002').replace('#1', '#2') for x in w], False)]
+    bad += [n for n, xa, xb, want in words if check_build_word('t', xa, xb, 417, 441)[0] != want]
+    n_cases = len(cases) + len(clamp) + len(words)
+    print('m43_diff --selftest: %d cases, %s' % (n_cases, 'ALL OK' if not bad else 'FAIL: ' + ', '.join(bad)))
     return 1 if bad else 0
 # functions that hold the build id (diag.c: DIAG_BUILD_ID at :235, :661, :716, :743): allowed to differ ONLY in numbers,
 # with the same instructions otherwise; every differing pair is printed
@@ -213,6 +291,15 @@ def main(argv):
             if all(num.sub('N', x) == num.sub('N', y) for x, y in d):
                 allowed.append('function %s: differs only in %d number(s), the build id: %s' % (
                     name, len(d), '; '.join('[%s] / [%s]' % xy for xy in d)))
+                continue
+        if name == CLAMP_FUNC and '--l2-clamp' in argv and name in fa and name in fb and fa[name] != fb[name]:
+            ok, msg = check_clamp(fa[name], fb[name])
+            (allowed if ok else bad).append(msg)
+            continue
+        if name in BUILD_WORD_FUNCS and name in fa and name in fb and fa[name] != fb[name]:
+            ok, msg = check_build_word(name, fa[name], fb[name], build_id(a), build_id(b))
+            if ok:
+                allowed.append(msg)
                 continue
         if name == 'main' and name in fa and name in fb:
             ok, msg = check_main(fa[name], fb[name])
