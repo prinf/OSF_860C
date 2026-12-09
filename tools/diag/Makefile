@@ -408,6 +408,13 @@ ped_wiring: $(REPO)/systick.c
 .PHONY: ped_wiring
 
 # M37 commit 3: the k sums (ksum.h): every gate, the settle rule, the extremes, random passes against a model
+# M42 (L2, the recording image), parts R and A: foc_l2.h against synthetic cycles (l2_test); l2_mut: 43 text mutations of
+# the header, each must fail l2_test
+l2_test: l2_test.c $(REPO)/foc_l2.h $(REPO)/hall_shadow.h $(REPO)/diag_analysis.h Makefile
+	$(CC) -O2 -g -Wall -Wextra -Wno-unused-parameter -DDIAG_HOST -I $(REPO) -I . -o $@ l2_test.c
+.PHONY: l2_mut
+l2_mut: l2_test l2_mut.py
+	python3 l2_mut.py
 ksum_test: ksum_test.c $(REPO)/ksum.h Makefile
 	$(CC) -O2 -g -Wall -Wextra -DDIAG_HOST -I $(REPO) -o $@ ksum_test.c
 # the store with the k sums (reg-rel-limit-k, form 0x34): the sums at 203 ... 250 in the checksum; run in ksum/, its trip
@@ -702,13 +709,14 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
+test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
 	./capret_test
 	./math_test
 	./ped_test
 	./rel_test
 	./tq_test
 	./ksum_test
+	./l2_test
 	./glue_rel_off glue_rel_off.trace
 	./glue_rel_305 glue_rel_305.trace
 	./glue_rel_test glue_rel_off.trace glue_rel_305.trace

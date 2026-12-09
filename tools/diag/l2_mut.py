@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# l2_mut.py - M42 parts R and A: text mutations of foc_l2.h, each built into l2_test ahead of the real header;
+# each must fail a check. (Part H's are tools/feel_sim/hall_shadow_mut.py.)
+import os, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
+SRC = open(os.path.join(REPO, 'foc_l2.h')).read()
+MUTS = [
+    ('index not checked before the store', '    if (idx >= L2_RING_N) idx = 0u;                 // the index checked BEFORE', '    // (removed)                 // the index checked BEFORE'),
+    ('no wrap after the store',  '    idx++;\n    if (idx >= L2_RING_N) idx = 0u;\n', '    idx++;\n'),
+    ('freeze one record early',  '#define L2_POST             190u', '#define L2_POST             189u'),
+    ('no flip at the freeze',    '            L->r_run = (uint8_t) (L->r_run ^ 1u);\n', ''),
+    ('frz_idx before the advance', '            L->frz_idx = (uint16_t) idx;            // its oldest record', '            L->frz_idx = (uint16_t) (idx ? idx - 1u : L2_RING_N - 1u);'),
+    ('hall bits shifted',        '(hall << 12)', '(hall << 11)'),
+    ('enabled bit dropped',      '((en & 1u) << 12)', '0u'),
+    ('duty bits 4-6 shifted',    '((duty & 0x70u) << 9)', '((duty & 0x70u) << 8)'),
+    ('no brake condition',       'if (!in->target || in->brake ||', 'if (!in->target ||'),
+    ('no assist condition',      'if (!in->target || in->brake ||', 'if (in->brake ||'),
+    ('erps low edge',            '(in->erps < L2_ERPS_LO)', '(in->erps <= L2_ERPS_LO)'),
+    ('erps high edge',           '(in->erps >= L2_ERPS_HI)', '(in->erps > L2_ERPS_HI)'),
+    ('0.5 s off by one',         '(L->on_passes <= L2_ON_PASSES)', '(L->on_passes < L2_ON_PASSES)'),
+    ('no fresh condition',       'uint32_t on = in->enabled && in->fresh;', 'uint32_t on = in->enabled;'),
+    ('no previous-pass condition', '    if (!on || !prev_ok) return 0;', '    if (!on) return 0;'),
+    ('floor inclusive',          'if (score < (int32_t) floor) return 0;', 'if (score <= (int32_t) floor) return 0;'),
+    ('no duty clause',           'if ((int32_t) in->duty - (int32_t) d2 > 1) {', 'if (0) {'),
+    ('duty clause over one pass', 'if ((int32_t) in->duty - (int32_t) d2 > 1) {', 'if ((int32_t) in->duty - (int32_t) d1 > 1) {'),
+    ('duty clause allows 2',     'if ((int32_t) in->duty - (int32_t) d2 > 1) {', 'if ((int32_t) in->duty - (int32_t) d2 > 2) {'),
+    ('duty failures not counted', '        if (L->cnt_duty != 0xFFFFu) L->cnt_duty++;\n', ''),
+    ('rising target not counted', '        if (L->cnt_target != 0xFFFFu) L->cnt_target++;\n', ''),
+    ('rising target stops it',   '        if (L->cnt_target != 0xFFFFu) L->cnt_target++;\n    }', '        if (L->cnt_target != 0xFFFFu) L->cnt_target++;\n        return 0;\n    }'),
+    ('over-floor not counted',   '    if (L->over_floor != 0xFFFFu) L->over_floor++;\n', ''),
+    ('a lower score freezes',    'if ((L->best != 0xFFu) && (score <= L->best_score)) return 0;', 'if (0) return 0;'),
+    ('no pending check',         'if (L->pending || L->save_busy ||', 'if (L->save_busy ||'),
+    ('no Save check',            'if (L->pending || L->save_busy ||', 'if (L->pending ||'),
+    ('no re-arm wait',           '(L->frozen_any && ((uint32_t) (in->ms - L->last_freeze_ms) < L2_REARM_MS))', '0'),
+    ('missed not counted',       '        if (L->missed != 0xFFFFu) L->missed++;\n', ''),
+    ('best moved at the trigger', '    L->pending_score = (int16_t) score;         // the best stays', '    L->best = (uint8_t) (L->r_run ^ 1u); L->best_score = (int16_t) score; L->pending_score = (int16_t) score;         // the best stays'),
+    ('freeze not taken as best', '        L->best = ring;                         // the old best', '        // L->best = ring;                         // the old best'),
+    ('score not taken at the freeze', '        L->best_score = L->pending_score;\n', ''),
+    ('header: wrong mean',       '    e->iq_mean = in->iq;', '    e->iq_mean = iq_prev;'),
+    ('header: no frz_idx',       '        L->evt[ring].frz_idx = L->frz_idx;\n', ''),
+    ('fall counted as an event', '    int32_t score = dq / 8;                     // the law\'s counts', '    int32_t score = (dq < 0 ? -dq : dq) / 8;'),
+    ('histogram speed band /50', '(uint32_t) (in->erps - L2_ERPS_LO) / 40u', '(uint32_t) (in->erps - L2_ERPS_LO) / 41u'),
+    ('histogram current band 199', '(m < 200) ? 0u', '(m < 199) ? 0u'),
+    ('histogram band from the old mean', '        int32_t m = in->iq / 8;', '        int32_t m = iq_prev / 8;'),
+    ('histogram bin edge',       '192, 256, 384, 512, 768 };', '192, 256, 384, 500, 768 };'),
+    ('histogram not saturating', '        if (*h != 0xFFFFu) (*h)++;', '        (*h)++;'),
+    ('boot: marker not checked', '    if (L->marker != L2_MARKER) {', '    if (1) {'),
+    ('boot: no running-ring fix', '        if (L->best != 0xFFu) L->r_run = (uint8_t) ((L->best ^ 1u) & 1u);', ''),
+    ('boot: pending kept',       '        L->r_post = 0u;                         // a freeze cut short', '        // a freeze cut short'),
+    ('boot: floor not set',      '    L->floor = L2_FLOOR_DEFAULT;', ''),
+]
+out = os.path.join(HERE, 'out_l2mut')
+os.makedirs(out, exist_ok=True)
+survived = []
+for name, a, b in MUTS:
+    if SRC.count(a) != 1: sys.exit('mutation %r: anchor found %d times' % (name, SRC.count(a)))
+    open(os.path.join(out, 'foc_l2.h'), 'w').write(SRC.replace(a, b))
+    exe = os.path.join(out, 'l2_test')
+    r = subprocess.run(['gcc', '-O2', '-w', '-DDIAG_HOST', '-I', out, '-I', REPO, '-I', HERE, '-o', exe,
+                        os.path.join(HERE, 'l2_test.c')], capture_output=True, text=True)
+    if r.returncode:
+        print('%-36s killed (does not compile)' % name); continue
+    p = subprocess.run([exe], capture_output=True, text=True, timeout=60)
+    n = p.stdout.count('  FAIL ')
+    if p.returncode < 0: print('%-36s killed (crashed, signal %d)' % (name, -p.returncode)); continue
+    ok = (p.returncode == 0) and ('PASS:' in p.stdout)
+    print('%-36s %s' % (name, 'SURVIVED' if ok else 'killed (%d failing checks)' % n))
+    if ok: survived.append(name)
+sys.exit(1 if survived else 0)

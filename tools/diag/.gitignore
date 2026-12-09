@@ -114,3 +114,5 @@ ksum/
 store_test_ksum
 ksum_test
 variant_chain.log
+l2_test
+out_l2mut/
