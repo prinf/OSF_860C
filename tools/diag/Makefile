@@ -825,6 +825,13 @@ fv_noflash: fv_noflash.py
 	python3 -I fv_noflash.py --repo $(REPO)
 .PHONY: fv_noflash
 
+# M46 A1 and the ISR cost: 457's real ISR0 / ISR1 on the emulator with the test ON (the duty min(pulse or hold, ceiling,
+# 37) and its three compares, the angle, a pulse ending by itself, the exit, the app's drive under the test's leftovers;
+# the handlers' maxima summed <= 39 us), then four patched-ISR0 controls that must fail; the newest 457 elf, as above
+fv_isr: fv_isr.py isr_cycles.py m0emu.py
+	python3 -I fv_isr.py --repo $(REPO)
+.PHONY: fv_isr
+
 # M43 (433 / 437; 441 / 445 / 449 / 453 against 417 / 421 / 425 / 429, 441 / 445 with exactly the cap_slot clamp): the fault handler on the emulator (every case, and 23 mutations each caught), then each newest M43
 # image against its newest base: the normalised diff (main: exactly the LCKEN store, else FAIL - T1; diag_ident, the build id, the handler,
 # the mark and the 27 names differ) and the handler and the veneers in the built image
@@ -901,7 +908,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal fv_noflash m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
+test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
 	./capret_test
 	./math_test
 	./ped_test
