@@ -145,7 +145,9 @@ def main(argv):
     print('fv_cost: %s' % os.path.basename(elf))
     from concurrent.futures import ProcessPoolExecutor
     names = ('A', 'D', 'Q', 'Ka', 'Kb', 'Kc')
-    with ProcessPoolExecutor(len(names) + 3) as ex:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    import runbudget
+    with ProcessPoolExecutor(runbudget.jobs(len(names) + 3)) as ex:
         futs = [ex.submit(one_arm, elf, n) for n in names] + [ex.submit(scans, elf, True), ex.submit(scans, elf, False),
                                                            ex.submit(scans, elf, True, PASS_RECORDS)]
         got = [f.result() for f in futs]

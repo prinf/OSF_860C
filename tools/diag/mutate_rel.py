@@ -1033,7 +1033,9 @@ def main():
     # the hub's rule (2026-12-07): sized from what is free NOW - max(2, cores - round(1-minute load)), at most 8 - since
     # several parties run sets at once; and the whole run (its children inherit it) under nice 10
     free = (os.cpu_count() or 2) - int(round(os.getloadavg()[0]))
-    ap.add_argument('--jobs', '-j', type=int, default=max(2, min(8, free)),
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    import runbudget                    # the machine's run budget (RUN_JOBS; the load) caps it too
+    ap.add_argument('--jobs', '-j', type=int, default=runbudget.jobs(max(2, min(8, free))),
                     help='parallel workers, each on its own copy (default: max(2, cores - round(1-minute load average)),'
                          ' at most 8 - %(default)s now); the run renices itself to 10')
     ap.add_argument('--only', nargs='+', metavar='PREFIX',

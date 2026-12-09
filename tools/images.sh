@@ -1,0 +1,103 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# tools/images.sh - every image id built IN PARALLEL, one fresh tree per image, and their hex md5s compared with a
+# stored list: the "every image id rebuilds bit-identical" check (from M45's scratch script, now kept here).
+#
+#   tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "v[:base[:fault]] ..."]
+#
+# Trees: build/images/LABEL/t<i> (git-ignored), each a git archive of the working tree's state (git stash create;
+# HEAD when clean: new files must be staged) and a COPY of libs/ with mtb_shared made absolute (no links). Each tree is
+# removed when its image is read; the run's folder at the end. Results: build/images/LABEL.md5 ("name hexmd5"), the
+# images in build/images/LABEL.keep/.
+#
+# --cache 1 (the default): every compile through ccache (the machine's shared cache, tools/README-tests.md): the
+#   compiler given on the make command line (MTB_TOOLCHAIN_GCC_ARM__CC), never in a makefile; CCACHE_BASEDIR per tree
+#   and CCACHE_NOHASHDIR, so the trees' different paths still hit; TIMESTAMP pinned (ModusToolbox puts
+#   -DCY_APPNAME_<name with the build minute> on every compile line). The cache changes no byte of the hex: proven
+#   2026-12-09 (all 24 ids equal from scratch and cached, cold and warm). The elf differs anyway (paths, debug info):
+#   the hex is the id.
+# --cache 0: from scratch, CCACHE_DISABLE=1 - for any image that is archived, offered or flashed, and the
+#   reproducibility proof.
+# --jobs: default by the machine's run budget (hub active/run-budget.md): the 1-minute load above 16 -> wait; above
+#   12 -> 6 jobs; else 12.
+# The closing line: wall time, jobs, trees alive at the peak, the run's disk at the peak, free disk.
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+SHARED=$(cd "$REPO/.." && pwd)/mtb_shared
+GCC=/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/arm-none-eabi-gcc
+export CY_TOOLS_PATHS=/opt/Tools/ModusToolbox/tools_3.5
+L=${1:?usage: tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "..."]}; shift
+AGAINST=""; CACHE=1; J=""
+SPECS="ride stand trim reg-hold reg-edge reg-rel-limit-off reg-rel-limit-rec reg-rel-limit-on reg-rel-limit-650
+reg-rel-limit-ped reg-rel-limit-ped0 reg-rel-limit-k reg-rel-math reg-rel-l2:409 reg-rel-l2:373 reg-rel-l2h:409
+reg-rel-l2h:373 reg-rel-limit-ped::1 reg-rel-limit-on::1 reg-rel-l2:409:1 reg-rel-l2:373:1 reg-rel-l2h:409:1
+reg-rel-l2h:373:1 reg-rel-fv::1"
+while [ $# -gt 0 ]; do
+  case $1 in
+    --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; shift 2;;
+    *) echo "images.sh: unknown $1"; exit 2;;
+  esac
+done
+free_gb() { df -BG --output=avail "$REPO" | tail -1 | tr -dc 0-9; }
+load1() { cut -d' ' -f1 /proc/loadavg | cut -d. -f1; }
+[ "$(free_gb)" -ge 8 ] || { echo "images.sh: STOP: under 8 GB free (the run budget)"; exit 1; }
+if [ -z "$J" ]; then
+  while [ "$(load1)" -gt 16 ]; do echo "images.sh: the load is $(load1) (> 16): waiting"; sleep 30; done
+  if [ "$(load1)" -gt 12 ]; then J=6; else J=12; fi
+fi
+ROOT=$REPO/build/images/$L
+[ -e "$ROOT" ] && { echo "images.sh: STOP: $ROOT exists"; exit 1; }
+mkdir -p "$ROOT/res" "$ROOT.keep"
+cd "$REPO" || exit 1
+C=$(git stash create); C=${C:-HEAD}
+git archive --format=tar "$C" > "$ROOT/src.tar"
+
+one() {   # one spec -> one line in $ROOT/res/<i>
+  local spec=$1 i=$2 v b f name extra t cc
+  IFS=: read -r v b f <<< "$spec"
+  name=$v; extra=""
+  [ -n "$b" ] && { name="$name-$b"; extra="L2_BASE=$b"; }
+  [ "$f" = "1" ] && { name="$name-m43"; extra="$extra FAULT_OFF=1"; }
+  t=$ROOT/t$i
+  mkdir -p "$t" && tar -xf "$ROOT/src.tar" -C "$t" && cp -r "$REPO/libs" "$t/libs" || { echo "$i $name SETUP_FAILED" > "$ROOT/res/$i"; return; }
+  sed -i "s#=\.\./mtb_shared/#=$SHARED/#" "$t/libs/mtb.mk"
+  touch "$ROOT/alive.$i"
+  if [ "$CACHE" = 1 ]; then
+    (cd "$t" && CCACHE_BASEDIR="$t" CCACHE_NOHASHDIR=1 make build CONFIG=Release VARIANT=$v $extra TIMESTAMP=00000000_0000 \
+       CY_GETLIBS_SHARED_PATH="$(dirname "$SHARED")/" "MTB_TOOLCHAIN_GCC_ARM__CC=ccache $GCC" > "$ROOT/$name.log" 2>&1)
+  else
+    (cd "$t" && CCACHE_DISABLE=1 make build CONFIG=Release VARIANT=$v $extra \
+       CY_GETLIBS_SHARED_PATH="$(dirname "$SHARED")/" > "$ROOT/$name.log" 2>&1)
+  fi
+  if [ $? = 0 ]; then
+    h=$(ls "$t"/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-*-"$name".hex | head -1)
+    echo "$i $name $(md5sum < "$h" | cut -c1-32)" > "$ROOT/res/$i"
+    cp "${h%.hex}.hex" "${h%.hex}.elf" "${h%.hex}.map" "$ROOT.keep/" 2>/dev/null
+  else
+    echo "$i $name BUILD_FAILED (log kept: $ROOT.keep/$name.log)" > "$ROOT/res/$i"; cp "$ROOT/$name.log" "$ROOT.keep/"
+  fi
+  du -sm "$ROOT" 2>/dev/null | cut -f1 >> "$ROOT/disk"
+  ls "$ROOT"/alive.* 2>/dev/null | wc -l >> "$ROOT/trees"
+  rm -f "$ROOT/alive.$i"
+  if [ -z "$(find "$t" -type l -print -quit)" ]; then rm -rf -- "$t"; else echo "$i LINK_FOUND_TREE_KEPT" >> "$ROOT/res/$i"; fi
+}
+export -f one; export ROOT REPO SHARED GCC CACHE
+t0=$(date +%s)
+i=0; for s in $SPECS; do i=$((i+1)); echo "$s $i"; done | xargs -P "$J" -n 2 bash -c 'one "$0" "$1"'
+t1=$(date +%s)
+OUT=$REPO/build/images/$L.md5
+sort -n "$ROOT"/res/* | cut -d' ' -f2- > "$OUT"
+peak_disk=$(sort -n "$ROOT/disk" | tail -1); peak_trees=$(sort -n "$ROOT/trees" | tail -1)
+rm -f "$ROOT/src.tar" "$ROOT/disk" "$ROOT/trees" "$ROOT"/*.log
+rm -r -- "$ROOT/res"; rmdir -- "$ROOT"
+rc=0
+grep -q "FAILED\|LINK_FOUND" "$OUT" && rc=1
+if [ -n "$AGAINST" ]; then
+  if diff <(cut -d' ' -f1,2 "$AGAINST" | sort) <(cut -d' ' -f1,2 "$OUT" | sort) > "$ROOT.diff"; then
+    echo "images.sh: every id equal to $(basename "$AGAINST") ($(wc -l < "$OUT") images)"; rm -f "$ROOT.diff"
+  else
+    echo "images.sh: IDS DIFFER from $(basename "$AGAINST"):"; cat "$ROOT.diff"; rc=1
+  fi
+fi
+echo "images.sh: $L done: $((t1-t0)) s wall, $J jobs, cache $CACHE, $(wc -l < "$OUT") images, trees alive at the peak ${peak_trees:-0}, the run's disk at the peak ${peak_disk:-0} MB, $(free_gb) GB free; from ${C:0:8}"
+exit $rc

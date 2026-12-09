@@ -339,7 +339,8 @@ def cmd_mut(argv):
     todo = [m for m in MUTATIONS if not names or m[0] in names]
     from concurrent.futures import ProcessPoolExecutor
     n = {'killed': 0, 'survived': 0, 'equiv': 0, 'error': 0}
-    with ProcessPoolExecutor(max(1, min(len(todo), os.cpu_count() or 1))) as ex:
+    import sys as _s; _s.path.insert(0, os.path.join(HERE, '..')); import runbudget
+    with ProcessPoolExecutor(runbudget.jobs(len(todo))) as ex:
         for kind, line in ex.map(mut_one, todo, [seq] * len(todo)):
             print(line, flush=True)
             n[kind] += 1

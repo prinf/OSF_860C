@@ -211,7 +211,9 @@ def main(argv):
         return rc
     bad = []
     from concurrent.futures import ProcessPoolExecutor       # one control per core
-    with ProcessPoolExecutor(len(MUTANTS)) as ex:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    import runbudget
+    with ProcessPoolExecutor(runbudget.jobs(len(MUTANTS))) as ex:
         rs = list(ex.map(run, [argv + ['--cycles', '3000']] * len(MUTANTS), MUTANTS, [True] * len(MUTANTS)))
     for (name, _), r in zip(MUTANTS, rs):
         print('  control %-38s %s' % (name, 'caught (FAIL)' if r else 'NOT CAUGHT'))
