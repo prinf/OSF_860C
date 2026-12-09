@@ -839,13 +839,14 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     #if DIAG_BUILD && DIAG_L2_REC
     {   // M42 H (hall_shadow.h): the hall cure's would-fire counters on a shadow of the block's state, before the block
         // runs; the block below is unchanged and reads nothing of it
-        bool sh_track = l2_sh_tracking();
-        uint32_t sh_v = l2_sh_velocity();
+        // the PLL is read only when it is needed: at an event, and while an event is held (rule 4); a cycle with
+        // neither tests one byte (hall_shadow_tick's own first test, made here)
         if (hall_event_pending_local)
-            hall_shadow_event(&l2_ram.sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, sh_track,
-                              ui8_prev_hall_pattern, ui16_prev_hall_ticks, valid_prev_hall_ticks, sh_v, expected_pattern_table);
-        else
-            hall_shadow_tick(&l2_ram.sh, sh_track, ui16_curr_ISR0_ticks, sh_v);
+            hall_shadow_event(&l2_ram.sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, l2_sh_tracking(),
+                              ui8_prev_hall_pattern, ui16_prev_hall_ticks, valid_prev_hall_ticks, l2_sh_velocity(),
+                              expected_pattern_table);
+        else if (l2_ram.sh.hold)
+            hall_shadow_tick(&l2_ram.sh, l2_sh_tracking(), ui16_curr_ISR0_ticks, l2_sh_velocity());
     }
     #endif
 

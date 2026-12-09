@@ -231,15 +231,14 @@ static void diag_l2_header(void)
     h->hall_error_counter = hall_pattern_error_counter;
     h->start_ms = e->ms;
     h->trig_aux = L2_PRE;                   // records up to the trigger pass, chronological from evt.frz_idx
-    l2_slot_tail_t t;
-    t.evt = *e;
-    t.cnt_duty = l2_ram.cnt_duty;
-    t.cnt_target = l2_ram.cnt_target;
-    t.missed = l2_ram.missed;
-    for (uint32_t r = 0; r < 3u; r++) for (uint32_t a = 0; a < 2u; a++) t.sh_cnt[r][a] = l2_ram.sh.cnt[r][a];   // 16-bit each
-    t.sh_resync = l2_ram.sh.resync_diff;
-    t.form = L2_SLOT_FORM;
-    memcpy(&hp->b[200], &t, sizeof(t));
+    l2_slot_tail_t *t = (l2_slot_tail_t *) (void *) &hp->b[200];    // written in place (packed): no copy on the stack
+    memcpy(&t->evt, e, sizeof(*e));
+    t->cnt_duty = l2_ram.cnt_duty;
+    t->cnt_target = l2_ram.cnt_target;
+    t->missed = l2_ram.missed;
+    for (uint32_t r = 0; r < 3u; r++) for (uint32_t a = 0; a < 2u; a++) t->sh_cnt[r][a] = l2_ram.sh.cnt[r][a];   // 16-bit each
+    t->sh_resync = l2_ram.sh.resync_diff;
+    t->form = L2_SLOT_FORM;
 }
 typedef char diag_l2_tail_check[((sizeof(l2_slot_tail_t) == 54u) && (200u + 54u == DIAG_HEADER_CRC_OFFSET)) ? 1 : -1];
 
@@ -1039,6 +1038,7 @@ static void diag_save_poll(void)
                               (const uint8_t *) (const void *) l2_ram.ring[l2_ram.cap_ring & 1u]);
     if (r & DIAG_SAVE_DONE) {
         if (l2_ram.save_busy && (r & DIAG_SAVE_R_CAP_OK)) l2_save_done(&l2_ram);
+        if (!diag_sv.slot_valid[1]) l2_ram.slot1_ok = 0u;  // a slot 1 write cut short: it holds no score any more
         l2_ram.save_busy = 0u;
         l2_ram.cap_prep = 0u;
     }

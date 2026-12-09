@@ -265,6 +265,36 @@ int main(void)
     CHECK(L->r_idx == 0, "5: the index does not wrap at 384");
     canaries("5");
 
+    // ---- 6. the Save's choice of slot (l2_save_pick / l2_save_done) and the histogram during a Save ----
+    fresh_start();
+    CHECK(l2_save_pick(L) == 0u, "6: a slot picked with no event");
+    ride_steady(150); g_in.iq = 800 + 8 * 200; run_passes(1); run_passes(4);
+    CHECK(l2_save_pick(L) == 1u, "6: the unsaved best does not go to slot 0 (%u)", l2_save_pick(L));
+    L->cap_slot = 0; l2_save_done(L);
+    CHECK(l2_save_pick(L) == 2u, "6: slot 1 empty: the saved best does not go to slot 1 next (%u)", l2_save_pick(L));
+    L->cap_slot = 1; l2_save_done(L);
+    CHECK(l2_save_pick(L) == 0u && L->slot1_ok && L->slot1_score == 200, "6: after both slots, a third write");
+    g_in.iq = 800; run_passes(10); g_in.iq = 800 + 8 * 250; run_passes(1); run_passes(4);      // a higher best
+    CHECK(l2_save_pick(L) == 1u, "6: a new best does not go to slot 0");
+    L->cap_slot = 0; l2_save_done(L);
+    CHECK(l2_save_pick(L) == 2u, "6: a new best over slot 1's score does not go to slot 1");
+    L->slot1_score = 250;
+    CHECK(l2_save_pick(L) == 0u, "6: a best equal to slot 1's score goes to slot 1");
+    L->slot1_score = 300;
+    CHECK(l2_save_pick(L) == 0u, "6: a best under slot 1's score goes to slot 1");
+    L->slot1_ok = 0;                                    // slot 1 invalid (a write cut short): its old score does not count
+    CHECK(l2_save_pick(L) == 2u, "6: an invalid slot 1 kept its old score");
+    L->slot1_ok = 1;
+    // no histogram count while a Save's capture phase runs
+    memset(L->hist, 0, sizeof L->hist); L->save_busy = 1;
+    g_in.iq = 800; run_passes(1); g_in.iq = 800 + 8 * 30; run_passes(1);
+    unsigned tot6 = 0; for (unsigned a = 0; a < 4; a++) for (unsigned b = 0; b < 3; b++) for (unsigned c = 0; c < 16; c++) tot6 += L->hist[a][b][c];
+    CHECK(tot6 == 0, "6: the histogram counted during a Save (%u)", tot6);
+    L->save_busy = 0; run_passes(1);
+    tot6 = 0; for (unsigned a = 0; a < 4; a++) for (unsigned b = 0; b < 3; b++) for (unsigned c = 0; c < 16; c++) tot6 += L->hist[a][b][c];
+    CHECK(tot6 == 1, "6: the histogram does not count after the Save (%u)", tot6);
+    canaries("6");
+
     printf("%s: %d of %d checks failed\n", g_fail ? "FAIL" : "PASS", g_fail, g_checks);
     return g_fail ? 1 : 0;
 }

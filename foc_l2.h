@@ -27,6 +27,7 @@
 #define FOC_L2_H_
 
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include "hall_shadow.h"
 
@@ -87,19 +88,22 @@ typedef struct {
 #define L2_DATA_PAGES       14u         // the ring's 12 pages and the histogram's 2 (hist and hist_pad, 512 B)
 
 typedef struct {
+    // what ISR0 / ISR1 touch every cycle first: short offsets (a halfword's reach is 62 bytes, a byte's 31), no
+    // literal-pool load per field
+    volatile uint16_t lat[3];           // 0: ISR1: the three raw readings of its cycle
+    volatile uint16_t r_idx;            // 6: ISR0: the next record's index in the running ring
+    volatile uint16_t r_post;           // 8: records still to write before the freeze (0 = none)
+    volatile uint16_t frz_idx;          // 10: ISR0: r_idx at the freeze
+    volatile uint8_t  r_run;            // 12: ISR0: the running ring (0 / 1)
+    volatile uint8_t  frz_done;         // 13: ISR0: 1 at the freeze (the pass clears it)
+    hall_shadow_t sh;                   // 14: H (hall_shadow.h); the 5 ms pass writes sh.assist
     uint32_t marker;                    // L2_MARKER while valid
     uint32_t poweron;                   // power-ons seen (incremented at each start without a marker... and with one)
-    l2_rec_t ring[2][L2_RING_N];        // 6,144 B
+    uint32_t spare;                     // 0 (the ring at offset 48)
+    l2_rec_t ring[2][L2_RING_N];        // 6,144 B (8-aligned: a flash page's source)
     l2_evt_t evt[2];                    // the event header of each ring
     uint16_t hist[L2_SPEED_BANDS][L2_CURR_BANDS][L2_BINS];   // 384 B; saved as two pages with the pad
     uint16_t hist_pad[64];              // 128 B of zeros: the second page's rest
-    hall_shadow_t sh;                   // H (hall_shadow.h); the 5 ms pass writes sh.assist
-    volatile uint16_t lat[3];           // ISR1: the three raw readings of its cycle
-    volatile uint16_t r_idx;            // ISR0: the next record's index in the running ring
-    volatile uint16_t r_post;           // records still to write before the freeze (0 = none)
-    volatile uint8_t  r_run;            // ISR0: the running ring (0 / 1)
-    volatile uint8_t  frz_done;         // ISR0: 1 at the freeze (the pass clears it)
-    volatile uint16_t frz_idx;          // ISR0: r_idx at the freeze
     // the 5 ms pass's own state
     uint32_t pass;
     uint32_t last_freeze_ms;
@@ -122,11 +126,13 @@ typedef struct {
     uint32_t hdr_w[64];                 // 256 B: diag_header_t
     int16_t  slot1_score;               // slot 1's saved score (valid while slot1_ok; read from flash at every boot)
     uint8_t  slot1_ok;                  // slot 1 holds a valid L2 event
-    uint8_t  in_slot1;                  // the best is the one in slot 1
     uint8_t  cap_slot;                  // the slot this Save's capture phase writes (0 / 1)
     uint8_t  cap_ring;                  // the ring it writes (the best when it started)
     uint8_t  cap_prep;                  // the header page is made (the capture phase may start)
 } l2_t;
+typedef char l2_layout_check[((offsetof(l2_t, sh) + offsetof(hall_shadow_t, hold) <= 31u) && (offsetof(l2_t, frz_idx) <= 62u)
+                              && ((offsetof(l2_t, ring) & 7u) == 0u) && ((offsetof(l2_t, hist) & 3u) == 0u)
+                              && (offsetof(l2_t, hist_pad) == offsetof(l2_t, hist) + 384u)) ? 1 : -1];
 
 // ---- ISR1: the latch (motor.c, after the three reads): three stores, no test ----
 __attribute__((always_inline)) static inline void l2_isr1_latch(volatile l2_t *L, uint16_t I1, uint16_t I2, uint16_t I3)
@@ -226,7 +232,6 @@ static inline uint32_t l2_pass(l2_t *L, const l2_in_t *in)
         L->best = ring;                         // the old best's ring is now the running one
         L->best_score = L->pending_score;
         L->best_saved = 0u;
-        L->in_slot1 = 0u;
         L->frozen_any = 1u;
         L->pending = 0u;
         L->last_freeze_ms = in->ms;
@@ -307,7 +312,7 @@ static inline uint32_t l2_save_pick(const l2_t *L)
 {
     if (L->best > 1u) return 0u;
     if (!L->best_saved) return 1u;
-    if (!L->in_slot1 && (!L->slot1_ok || (L->best_score > L->slot1_score))) return 2u;
+    if (!L->slot1_ok || (L->best_score > L->slot1_score)) return 2u;     // (once written, slot 1's score is the best's)
     return 0u;
 }
 // a capture phase that ended with the slot verified
@@ -316,7 +321,6 @@ static inline void l2_save_done(l2_t *L)
     if (L->cap_slot == 0u) {
         L->best_saved = 1u;
     } else {
-        L->in_slot1 = 1u;
         L->slot1_ok = 1u;
         L->slot1_score = L->best_score;
     }
