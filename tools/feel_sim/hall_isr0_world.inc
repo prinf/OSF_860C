@@ -85,7 +85,7 @@ static unsigned cnt_r1, cnt_r2, cnt_r3, cnt_r4;
 #define SH_COMPARE 1
 #endif
 static hall_shadow_t g_sh;
-static unsigned long g_sh_cycles, g_sh_mismatch, g_sh_valid_seen, g_sh_invalid_tracking;
+static unsigned long g_sh_cycles, g_sh_mismatch, g_sh_valid_seen, g_sh_invalid_tracking, g_sh_vel_checked, g_sh_vel_differs;
 static char g_sh_first[200];
 static double g_min_ratio = 1e9;   // shortest valid front / the stored speed's sector time (case 7)
 static uint16_t now_us(void);
@@ -218,11 +218,13 @@ static void isr0_hall(void)
     {   // the shadow, on the state as it stands before the gate and the block (as ISR0 in the image)
         bool tr = HALL_SHADOW_TRACKING(pll);
         if (tr) { g_sh_valid_seen++; if (!valid_prev_hall_ticks) g_sh_invalid_tracking++; }
+        uint32_t v = HALL_SHADOW_VELOCITY(pll.ui32_hall_step_q8_24);     // as the image computes it
+        g_sh_vel_checked++; if (v != pll_get_velocity()) g_sh_vel_differs++;
         if (hall_event_pending_local)
             hall_shadow_event(&g_sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, tr, ui8_prev_hall_pattern,
-                              ui16_prev_hall_ticks, valid_prev_hall_ticks, pll_get_velocity(), expected_pattern_table);
+                              ui16_prev_hall_ticks, valid_prev_hall_ticks, v, expected_pattern_table);
         else
-            hall_shadow_tick(&g_sh, tr, now_us(), pll_get_velocity());
+            hall_shadow_tick(&g_sh, tr, now_us(), v);
     }
     if (getenv("EV_TRACE") && g_cure == 1 && (hall_event_pending_local || oos_pending))
         printf("      t %8u us: event %d pattern %u (prev %u), oos %d held %u at %u, tracking %d, vel %lu\n", (unsigned) now_us(),

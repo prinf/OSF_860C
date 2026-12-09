@@ -246,6 +246,14 @@ SECTIONS
     } > SRAM
     __bss_size = __bss_end - __bss_start;
     
+    /* M42 (reg-rel-l2 only; empty, and so dropped, in every other image): the L2 record's RAM (foc_l2.h l2_t), in the
+       heap bank behind .bss. NOLOAD: the start-up code neither copies nor clears it, so a watchdog reset keeps it; the
+       record's marker tells a power-on from a reset. Nothing uses the heap (no malloc / sbrk in the image) */
+    .l2_ram (NOLOAD) : ALIGN(8)
+    {
+        KEEP(*(.l2_ram))
+    } > SRAM
+
     /* .no_init section contains SystemCoreClock. See system.c file */
     .no_init ORIGIN(SRAM) + LENGTH(SRAM) - no_init_size (NOLOAD) : 
     {

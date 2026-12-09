@@ -35,6 +35,13 @@
 // speed. p: the PLL's state struct (motor.c's pll)
 #define HALL_SHADOW_TRACKING(p)  (((p).hall_transition_count >= 10u) && ((p).ui32_hall_step_q8_24 > 0u))
 
+// the stored speed as pll_get_velocity() computes it (motor.c:1760-1763), inline for ISR0 (which runs from RAM and
+// must not call into flash). hall_cure_sim checks it against the real function in every cycle
+#define HALL_SHADOW_VELOCITY(step_q8_24)  ((uint32_t) ((((uint32_t) (step_q8_24) >> 8) * 4981u) >> 16))
+
+// always inlined: the image calls these from ISR0, which runs from RAM and must not call into flash
+#define HS_INLINE static inline __attribute__((always_inline))
+
 enum { HS_PASS = 0, HS_REPEAT = 1, HS_R1 = 2, HS_R2 = 3, HS_R4 = 4 };
 enum { HS_RULE1 = 0, HS_RULE2 = 1, HS_RULE4 = 2 };
 
@@ -49,14 +56,14 @@ typedef struct {
     uint16_t resync_diff;       // 20: re-syncs that found the shadow's prev pattern or ticks different from the block's
 } hall_shadow_t;                // 22 bytes
 
-static inline void hall_shadow_count(hall_shadow_t *s, uint32_t rule)
+HS_INLINE void hall_shadow_count(hall_shadow_t *s, uint32_t rule)
 {
     uint16_t *c = &s->cnt[rule][s->assist ? 1u : 0u];
     if (*c != 0xFFFFu) (*c)++;
 }
 
 // the explicit re-sync: the shadow takes the block's state (at motor_just_starting, and from hall_shadow_event)
-static inline void hall_shadow_resync(hall_shadow_t *s, uint8_t blk_pattern, uint16_t blk_ticks)
+HS_INLINE void hall_shadow_resync(hall_shadow_t *s, uint8_t blk_pattern, uint16_t blk_ticks)
 {
     s->prev_pattern = blk_pattern;
     s->prev_ticks = blk_ticks;
@@ -65,7 +72,7 @@ static inline void hall_shadow_resync(hall_shadow_t *s, uint8_t blk_pattern, uin
 
 // one hall event, before today's block runs. blk_*: the block's previous pattern / timestamp / valid flag as they
 // stand before this event; expected: expected_pattern_table; vel: pll_get_velocity() (the stored speed)
-static inline uint32_t hall_shadow_event(hall_shadow_t *s, uint8_t pat, uint16_t ticks, bool tracking,
+HS_INLINE uint32_t hall_shadow_event(hall_shadow_t *s, uint8_t pat, uint16_t ticks, bool tracking,
                                          uint8_t blk_pattern, uint16_t blk_ticks, bool blk_valid,
                                          uint32_t vel, const uint8_t *expected)
 {
@@ -106,7 +113,7 @@ static inline uint32_t hall_shadow_event(hall_shadow_t *s, uint8_t pat, uint16_t
 }
 
 // every ISR0 cycle without a hall event (the gate's rule4_due). now: the capture timer, us
-static inline uint32_t hall_shadow_tick(hall_shadow_t *s, bool tracking, uint16_t now, uint32_t vel)
+HS_INLINE uint32_t hall_shadow_tick(hall_shadow_t *s, bool tracking, uint16_t now, uint32_t vel)
 {
     if (!s->hold) return HS_PASS;
     if (tracking && ((uint32_t) (uint16_t) (now - s->held_ticks) * vel < HALL_SHADOW_K)) return HS_PASS;

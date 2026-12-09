@@ -21,6 +21,9 @@ import subprocess
 import sys
 import tempfile
 
+L2_TEXT = (' l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; hall cure'
+           ' rules 1/2/4 would-fire; capture slots 0/1)')
+
 # variant: (build id, DIAG_TQ_BOOT, TQ_PED_REC, TQ_KSUM, trip page form (0: no torque-law page), its checksummed
 #           record bytes, the torque-law / sums text the identity must end with, or None)
 TABLE = {
@@ -42,7 +45,15 @@ TABLE = {
     'reg-rel-limit-k':   (401, 0, 0, 1, 0x35, 120, ' torque_law=mode-0-at-power-on k_sums=power-on(form 0x35; a Save'
                                                    ' freezes, kept)'),
     'reg-rel-math':      (381, 0, 0, 0, 0x32, 71, ' torque_law=mode-0-at-power-on'),
+    # M42: one Makefile variant, two images (L2_BASE): the base's text, then the record's
+    'reg-rel-l2-409':    (417, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+                                                   ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
+                                                   ' ped_record=RECORDING(form 0x36)' + L2_TEXT),
+    'reg-rel-l2-373':    (421, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'
+                                                  + L2_TEXT),
 }
+# M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
+MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373'])}
 
 CHAIN_C = r'''
 #include <stdio.h>
@@ -50,7 +61,8 @@ CHAIN_C = r'''
 #include "ident.inc"
 int main(void)
 {
-    printf("build=%d\nboot=%d\nped=%d\nksum=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM);
+    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM,
+           (int) DIAG_L2_REC);
     printf("ident=%s\n", diag_ident);
     return 0;
 }
@@ -90,8 +102,9 @@ def main():
 
     # every variant the Makefile maps must be in the table, and no other
     names = re.findall(r'^(?:else )?ifeq \(\$\(VARIANT\),([a-z0-9-]+)\)', mk, re.M)
-    if sorted(names) != sorted(TABLE):
-        fail('the Makefile maps %s, the table pins %s' % (sorted(names), sorted(TABLE)))
+    pinned = sorted(set(MAKE_AS.get(v, (v,))[0] for v in TABLE))
+    if sorted(names) != pinned:
+        fail('the Makefile maps %s, the table pins %s' % (sorted(names), pinned))
 
     # the Makefile's variant block, as written: from 'VARIANT ?=' up to the stamp's use
     m = re.search(r'^VARIANT \?=.*?(?=^ifeq \(\$\(DIAG_VARIANT_STAMP\),\)$)', mk, re.M | re.S)
@@ -129,7 +142,8 @@ def main():
         sexe = os.path.join(d, 'store')
         inc = ['-DDIAG_HOST', '-w', '-I', d, '-I', repo, '-I', os.path.join(repo, 'tools', 'lead_sim', 'stubs')]
         for v in sorted(TABLE):
-            r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v], cwd=d, capture_output=True, text=True)
+            mv, margs = MAKE_AS.get(v, (v, []))
+            r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + mv] + margs, cwd=d, capture_output=True, text=True)
             if r.returncode != 0:
                 errors.append('%s: make: %s' % (v, (r.stderr or r.stdout).strip()[:200]))
                 continue
@@ -143,7 +157,8 @@ def main():
             got = dict(line.split('=', 1) for line in out.splitlines() if '=' in line)
             build, boot, ped, ksum, form, rec, law = TABLE[v]
             want = {'build': str(build), 'boot': str(boot), 'ped': str(ped), 'ksum': str(ksum),
-                    's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec)}
+                    's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec),
+                    'l2': '1' if v in MAKE_AS else '0'}
             for key, val in want.items():
                 if got.get(key) != val:
                     errors.append('%s: %s is %s, pinned %s' % (v, key, got.get(key), val))
@@ -158,7 +173,9 @@ def main():
                 errors.append('%s: the identity ends %r, not %r' % (v, ident[-len(law) - 10:], law))
             if ('k_sums=' in ident) != bool(ksum):
                 errors.append('%s: k_sums in the identity does not follow TQ_KSUM' % v)
-            if ('RECORDING' in ident) != bool(ped):
+            if (' l2_record=' in ident) != (v in MAKE_AS):
+                errors.append('%s: l2_record in the identity does not follow DIAG_L2_REC' % v)
+            if ('RECORDING' in ident.replace(L2_TEXT, '')) != bool(ped):
                 errors.append('%s: RECORDING in the identity does not follow TQ_PED_REC' % v)
             lv = re.search(r'(?i)level (\d+)', ident)
             if boot in boot_level:

@@ -30,6 +30,9 @@
 #include "ksum.h"               // M37 commit 4: a display Save freezes the k sums (systick.c z_zz_ksum)
 extern ksum_t z_zz_ksum;
 #endif
+#if DIAG_L2_REC
+#include "foc_l2.h"               // M42: the L2 record (l2_ram below)
+#endif
 
 // ---- motor.c / ebike_app.c state read here (not all of it is in a header) ----
 // (ADC_Bias_Iu / Iv / Iw, cordic_offset, irq1_max, ui16_angle_for_id_prev_q8_8, the battery readings and the
@@ -87,7 +90,13 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #endif
 #if FOC_REL_ON
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
-#if DIAG_TQ_BOOT == 1
+#if DIAG_L2_REC && (DIAG_TQ_BOOT == 4)       // M42: 417 = 409's text plus the record
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; hall cure rules 1/2/4 would-fire; capture slots 0/1)";
+#elif DIAG_L2_REC && (DIAG_TQ_BOOT == 2)     // M42: 421 = 373's text plus the record
+    " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)"
+    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; hall cure rules 1/2/4 would-fire; capture slots 0/1)";
+#elif DIAG_TQ_BOOT == 1
     " torque_law=mode-1-RECORDING-at-power-on(never acts)";
 #elif DIAG_TQ_BOOT == 3
     " torque_law=MODE-2-AT-POWER-ON(path 2, LEVEL 650; latch)";
@@ -187,6 +196,64 @@ static diag_an_t diag_an;
 // P0, P1, P4 of the last result; P3 of the last REST (kept apart: only a REST writes it);
 // row 2 unused (P2 is live)
 static int16_t diag_res[DIAG_PAGES][DIAG_PAGE_VALUES];
+#endif
+
+#if DIAG_L2_REC
+// M42: the L2 record (foc_l2.h), in the NOLOAD section .l2_ram (linker.ld): neither copied nor cleared at start-up
+l2_t l2_ram __attribute__((section(".l2_ram"), aligned(8)));
+
+// the slot's header page for the capture phase: the capture header's fields that describe the angle and the currents
+// (as a capture's header has them, read now: the bike stands), the event and the counts in bytes 200 ... 253
+static void diag_l2_header(void)
+{
+    diag_header_t *hp = (diag_header_t *) (void *) l2_ram.hdr_w;
+    memset(hp, 0, sizeof(*hp));
+    diag_header_fields_t *h = &hp->f;
+    const l2_evt_t *e = &l2_ram.evt[l2_ram.cap_ring];
+    h->magic = DIAG_HEADER_MAGIC;
+    h->version = DIAG_HEADER_VERSION;
+    h->build_id = DIAG_BUILD_ID;
+    h->trigger = L2_TRIG;
+    h->decimation = 1u;
+    h->slot = 0xFF;
+    h->samples = L2_RING_N;
+    h->pwm_hz = DIAG_PWM_HZ;
+    h->bias_u = ADC_Bias_Iu;
+    h->bias_v = ADC_Bias_Iv;
+    h->bias_w = ADC_Bias_Iw;
+    h->cordic_offset = motor_isr.m_cordic_offset;
+    h->hall_reference_angle = hall_reference_angle;
+    h->duty_start = (uint16_t) (e->duty << 8);
+    h->erps_start = e->erps;
+    h->battery_voltage_x1000 = ui16_battery_voltage_filtered_x1000;
+    h->hall_calib_state = hall_calib_state;
+    for (uint8_t i = 0; i < 6u; i++) h->sector_q8_8[i] = ui16_sector_angle_q8_8[i];
+    h->hall_error_counter = hall_pattern_error_counter;
+    h->start_ms = e->ms;
+    h->trig_aux = L2_PRE;                   // records up to the trigger pass, chronological from evt.frz_idx
+    l2_slot_tail_t t;
+    t.evt = *e;
+    t.cnt_duty = l2_ram.cnt_duty;
+    t.cnt_target = l2_ram.cnt_target;
+    t.missed = l2_ram.missed;
+    for (uint32_t r = 0; r < 3u; r++) for (uint32_t a = 0; a < 2u; a++) t.sh_cnt[r][a] = l2_ram.sh.cnt[r][a];   // 16-bit each
+    t.sh_resync = l2_ram.sh.resync_diff;
+    t.form = L2_SLOT_FORM;
+    memcpy(&hp->b[200], &t, sizeof(t));
+}
+typedef char diag_l2_tail_check[((sizeof(l2_slot_tail_t) == 54u) && (200u + 54u == DIAG_HEADER_CRC_OFFSET)) ? 1 : -1];
+
+// a Save's capture phase for the record: which slot, if any (CMD_SAVE and the automatic save)
+static uint8_t diag_l2_cap_begin(uint8_t *slot)
+{
+    uint32_t pick = l2_save_pick(&l2_ram);
+    if (!pick) return 0u;
+    l2_ram.save_busy = 1u;                  // from here no freeze (a trigger is counted as missed)
+    l2_ram.cap_slot = (uint8_t) (pick - 1u);
+    l2_ram.cap_prep = 0u;
+    *slot = l2_ram.cap_slot;
+    return 1u;
+}
 #endif
 
 static uint8_t diag_state = ST_NO_DATA;
@@ -585,6 +652,17 @@ void diag_boot(void)
 #if TQ_LIM_ON
     tq_lim_boot();                      // M26: the torque law's start values (systick.c; off, level 900, gain 21)
 #endif
+#if DIAG_L2_REC
+    {   // M42: the L2 record - cleared at a power-on (no marker), kept at a watchdog reset; slot 1's score from flash
+        uint8_t cleared;
+        l2_boot(&l2_ram, &cleared);
+        l2_ram.slot1_ok = 0u;
+        if (diag_sv.slot_valid[1] && (*(const volatile uint16_t *) (DIAG_SLOT_BASE(1) + L2_SLOT_FORM_OFFSET) == L2_SLOT_FORM)) {
+            l2_ram.slot1_ok = 1u;
+            l2_ram.slot1_score = *(const volatile int16_t *) (DIAG_SLOT_BASE(1) + 200u + offsetof(l2_evt_t, score));
+        }
+    }
+#endif
     XMC_FLASH_ClearStatus();
 }
 
@@ -813,7 +891,12 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
 #if DIAG_CAPTURE_RETIRED
         // M33: no capture is ever held. A constant, so that the Save's capture phase (diag_store.c) - which would
         // program 8 KB read from where the capture buffer was - can not be entered
+#if DIAG_L2_REC
+        // M42: the capture phase writes the L2 record's slot (foc_l2.h l2_save_pick), not the display's slot argument
+        uint8_t do_cap = (l2_save_pick(&l2_ram) != 0u);
+#else
         const uint8_t do_cap = 0u;
+#endif
 #else
         uint8_t do_cap = ((diag_state != ST_NO_DATA) && diag_capture_held);
 #endif
@@ -824,6 +907,11 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
 #endif
         diag_ride_seal();
         diag_save_start(&diag_sv, do_sum, do_cap, arg, 1u, ui32_ms_counter);
+#if DIAG_L2_REC
+        // accepted: the record's slot (not the display's argument), the Save phase marked (l2_save_pick stays non-zero
+        // from the test above: only l2_save_done, here in the main loop, makes it 0)
+        if (do_cap && !diag_l2_cap_begin(&diag_sv.slot)) diag_sv.want_capture = 0u;
+#endif
         diag_state = ST_SAVING;
         return ANS_ACCEPTED;
     }
@@ -935,9 +1023,25 @@ static void diag_finish(void)
 static void diag_save_poll(void)
 {
     uint8_t manual = diag_sv.manual;
-#if DIAG_CAPTURE_RETIRED
+#if DIAG_CAPTURE_RETIRED && !DIAG_L2_REC
     // M33: no header, no buffer: the capture phase that reads them is not entered (do_cap 0, diag_execute)
     uint8_t r = diag_save_run(&diag_sv, ui32_ms_counter, diag_standstill(), &diag_ride, 0, 0);
+#elif DIAG_L2_REC
+    // M42: the capture phase writes the L2 record. Its header page is made before its first step, once no freeze is
+    // under way (one that ISR0 is completing ends within 10 ms; none starts now: save_busy)
+    if ((diag_sv.phase == 2u) && !l2_ram.cap_prep) {
+        if (l2_ram.pending || l2_ram.frz_done) return;
+        l2_ram.cap_ring = l2_ram.best;
+        diag_l2_header();
+        l2_ram.cap_prep = 1u;
+    }
+    uint8_t r = diag_save_run(&diag_sv, ui32_ms_counter, diag_standstill(), &diag_ride, (diag_header_t *) (void *) l2_ram.hdr_w,
+                              (const uint8_t *) (const void *) l2_ram.ring[l2_ram.cap_ring & 1u]);
+    if (r & DIAG_SAVE_DONE) {
+        if (l2_ram.save_busy && (r & DIAG_SAVE_R_CAP_OK)) l2_save_done(&l2_ram);
+        l2_ram.save_busy = 0u;
+        l2_ram.cap_prep = 0u;
+    }
 #else
     uint8_t r = diag_save_run(&diag_sv, ui32_ms_counter, diag_standstill(), &diag_ride, &diag_hdr, (const uint8_t *) diag_buf);
 #endif
@@ -1070,7 +1174,13 @@ void diag_task(void)
                && (diag_state != ST_CAPTURING) && (diag_state != ST_ANALYSING) && (diag_state != ST_SAVING)
                && diag_auto_due(&diag_auto, ui32_ms_counter, diag_standstill(), diag_ride.passes_on)) {
         diag_ride_seal();
+#if DIAG_L2_REC
+        uint8_t l2_slot = 0u;
+        uint8_t l2_cap = diag_l2_cap_begin(&l2_slot);   // M42: the automatic save also writes the record's slot
+        diag_save_start(&diag_sv, 1u, l2_cap, l2_slot, 0u, ui32_ms_counter);
+#else
         diag_save_start(&diag_sv, 1u, 0u, 0u, 0u, ui32_ms_counter);
+#endif
     }
 }
 

@@ -16,6 +16,10 @@
 #endif
 #if FOC_REL_ON
 #define FOC_REL_DECL_ONLY
+#if DIAG_L2_REC
+#include "foc_l2.h"       // M42: the L2 record's capture pages (diag.c l2_ram; the host test has its own)
+extern l2_t l2_ram;
+#endif
 #include "foc_rel.h"      // M22: foc_rel (systick.c; the host test has its own) - no pointer in diag_sv: RAM is full
 #define DIAG_REL_BYTES ((const uint8_t *) &foc_rel)
 #endif
@@ -108,7 +112,13 @@ bool diag_slot_check(uint8_t s)
     uint16_t version = rd16(base + 4u);
     if ((rd32(base) != DIAG_HEADER_MAGIC) || (version < 1u) || (version > DIAG_HEADER_VERSION) || (h[10] != s)) return false;
     uint16_t crc = diag_crc(0xFFFF, h, DIAG_HEADER_CRC_OFFSET);
+#if DIAG_L2_REC
+    // M42: an L2 slot's checksum covers its 14 data pages; a slot of another image keeps its 32
+    uint32_t pages = (rd16(base + L2_SLOT_FORM_OFFSET) == L2_SLOT_FORM) ? L2_DATA_PAGES : DIAG_DATA_PAGES;
+    crc = diag_crc(crc, DIAG_FLASH_PTR(base + DIAG_PAGE_BYTES), (uint16_t) (pages * DIAG_PAGE_BYTES));
+#else
     crc = diag_crc(crc, DIAG_FLASH_PTR(base + DIAG_PAGE_BYTES), DIAG_DATA_PAGES * DIAG_PAGE_BYTES);
+#endif
     // a double-bit ECC error while reading a half-written page is reported by the flash
     if (!diag_flash_read_ok()) return false;
     return crc == rd16(base + DIAG_HEADER_CRC_OFFSET);
@@ -519,22 +529,39 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
     // invalid from here), then per data page k: 2 + 2k its checksum, 3 + 2k the page;
     // 66 header with the checksum over header + data (the commit), 67 read back
     uint32_t base = DIAG_SLOT_BASE(sv->slot);
+#if DIAG_L2_REC
+    // M42: 14 data pages - buf: the ring's 12, then the histogram's 2 (l2_ram.hist and hist_pad, 512 B). The same
+    // steps and the same 52 ms gap before every page; the header page erased first and written last, as before
+    const uint32_t step_hdr = 2u + 2u * L2_DATA_PAGES;
+#define DIAG_CAP_PAGE(k) (((k) < L2_RING_PAGES) ? (buf + (k) * DIAG_PAGE_BYTES) \
+                          : ((const uint8_t *) (const void *) l2_ram.hist + ((k) - L2_RING_PAGES) * DIAG_PAGE_BYTES))
+#else
     const uint32_t step_hdr = 2u + 2u * DIAG_DATA_PAGES;
+#define DIAG_CAP_PAGE(k) (buf + (k) * DIAG_PAGE_BYTES)
+#endif
     bool ok = true;
     if (step == 0u) {
         hdr->f.slot = sv->slot;
         sv->crc = diag_crc(0xFFFF, hdr->b, DIAG_HEADER_CRC_OFFSET);
     } else if (step == step_hdr + 1u) {
         diag_flash_read_begin();
+#if DIAG_L2_REC
+        ok = !memcmp(DIAG_FLASH_PTR(base), hdr->b, DIAG_PAGE_BYTES)
+             && !memcmp(DIAG_FLASH_PTR(base + DIAG_PAGE_BYTES), buf, L2_RING_PAGES * DIAG_PAGE_BYTES)
+             && !memcmp(DIAG_FLASH_PTR(base + (1u + L2_RING_PAGES) * DIAG_PAGE_BYTES), DIAG_CAP_PAGE(L2_RING_PAGES),
+                        (L2_DATA_PAGES - L2_RING_PAGES) * DIAG_PAGE_BYTES)
+             && diag_flash_read_ok();
+#else
         ok = !memcmp(DIAG_FLASH_PTR(base), hdr->b, DIAG_PAGE_BYTES)
              && !memcmp(DIAG_FLASH_PTR(base + DIAG_PAGE_BYTES), buf, DIAG_DATA_PAGES * DIAG_PAGE_BYTES)
              && diag_flash_read_ok();
+#endif
         if (ok) sv->slot_valid[sv->slot] = 1;
         sv->result |= ok ? DIAG_SAVE_R_CAP_OK : DIAG_SAVE_R_CAP_FAIL;
         return diag_save_next(sv);
     } else if ((step >= 2u) && (step < step_hdr) && ((step & 1u) == 0u)) {
         uint32_t k = (step - 2u) / 2u;
-        sv->crc = diag_crc(sv->crc, buf + k * DIAG_PAGE_BYTES, DIAG_PAGE_BYTES);
+        sv->crc = diag_crc(sv->crc, DIAG_CAP_PAGE(k), DIAG_PAGE_BYTES);
     } else {
         ok = false;
         if (still) {
@@ -547,7 +574,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
                 ok = diag_flash_page(base, hdr->w);
             } else {
                 uint32_t k = (step - 3u) / 2u;
-                ok = diag_flash_page(base + (k + 1u) * DIAG_PAGE_BYTES, (const uint32_t *) (const void *) (buf + k * DIAG_PAGE_BYTES));
+                ok = diag_flash_page(base + (k + 1u) * DIAG_PAGE_BYTES, (const uint32_t *) (const void *) DIAG_CAP_PAGE(k));
             }
             sv->last_ms = now_ms;
         }
@@ -558,6 +585,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
     }
     sv->step = (uint8_t) (step + 1u);
     return 0;
+#undef DIAG_CAP_PAGE
 }
 
 // ---- automatic save ------------------------------------------------------------------

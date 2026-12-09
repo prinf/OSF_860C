@@ -568,6 +568,10 @@ typedef char foc_page_ceil_check[((FOC_PAGE_CEIL_DUTY == FW_DUTY_TARGET) && (FOC
 foc_poll_t foc_poll;                    // RAM, address from the map: one row per 200 Hz pass for the hub's fast poll (foc_act.h)
 // ---- the regulator's record (foc_rec.h, M17 item 1; the cells and counters: stand variant only): observe only
 #include "foc_rec.h"
+#if DIAG_L2_REC
+#include "foc_l2.h"                         // M42: the L2 record (recording only)
+extern l2_t l2_ram;                         // diag.c, in the NOLOAD section .l2_ram
+#endif
 #include "phase_trip.h"
 // the record's cause tables cover the cause numbers exactly (M19f, review B3: a cause beyond is lost or counted as 13)
 typedef char foc_rec_causes_check[((FOC_REC_EXITS == FOC_ACT_WHY_COUNT) && (FOC_REC_HOLDS == FOC_ACT_HOLD_COUNT)
@@ -786,6 +790,22 @@ static void __attribute__((noinline)) tq_lim_pass(void)
         ki.rel_flags = in.rel_flags;
         ki.tq_flags = tq_lim.flags;
         ksum_step(&z_zz_ksum, &ki);
+    }
+#endif
+#if DIAG_L2_REC
+    {   // M42 R / A: the L2 record's pass (foc_l2.h), after the law's (its level in force); observe only
+        l2_in_t li;
+        li.iq = in.iq;
+        li.id = in.id;
+        li.fresh = in.fresh;
+        li.erps = in.erps;
+        li.enabled = in.enabled;
+        li.brake = in.brake;
+        li.target = ui8_controller_adc_battery_current_target;
+        li.duty = (uint8_t) (ui16_g_duty_cycle >> 8);
+        li.level = tq_lim.level_used;
+        li.ms = ui32_ms_counter;
+        l2_pass(&l2_ram, &li);
     }
 #endif
     uint32_t latch = tq_lim_latch(z_tq_grade.tq_latch, mode, tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);

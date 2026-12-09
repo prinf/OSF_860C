@@ -549,6 +549,9 @@ static void case_shadow(void)
     printf("  (c) tracking cycles seen %lu, of them with the block's valid flag false: %lu (so rule 2's valid test never "
            "decides while tracking)\n", g_sh_valid_seen, g_sh_invalid_tracking);
 
+    CHECK(g_sh_vel_checked > 100000 && g_sh_vel_differs == 0, "HALL_SHADOW_VELOCITY differs from pll_get_velocity() in %lu "
+          "of %lu cycles", g_sh_vel_differs, g_sh_vel_checked);
+    printf("  (c) the inline speed against pll_get_velocity(): %lu cycles, %lu differ\n", g_sh_vel_checked, g_sh_vel_differs);
     // (c) the header on synthetic calls: what no rotor case reaches
     hall_shadow_t t; static const uint8_t exp6[8] = { 0, 3, 6, 2, 5, 1, 4, 0 };
     struct { uint16_t hall_transition_count; uint32_t ui32_hall_step_q8_24; } p9 = { 9, 1 }, p10 = { 10, 1 }, p10z = { 10, 0 };

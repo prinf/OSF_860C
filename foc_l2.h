@@ -81,6 +81,10 @@ typedef struct {
     uint16_t form;          // 252: L2_SLOT_FORM
 } __attribute__((packed)) l2_slot_tail_t;   // 54 bytes; the header's checksum follows at 254
 #define L2_SLOT_FORM        0x4C32u
+#define L2_SLOT_FORM_OFFSET 252u        // in the slot's header page
+#define L2_TRIG             5u          // the header's trigger field: an L2 event (capture triggers are 1 ... 4)
+#define L2_RING_PAGES       12u         // one ring, 3,072 B
+#define L2_DATA_PAGES       14u         // the ring's 12 pages and the histogram's 2 (hist and hist_pad, 512 B)
 
 typedef struct {
     uint32_t marker;                    // L2_MARKER while valid
@@ -114,6 +118,14 @@ typedef struct {
     int16_t  pending_score;             // the score of the event being frozen
     uint16_t over_floor;
     uint16_t cnt_duty, cnt_target, missed;
+    // the main loop's Save (diag.c): the slot's header page, made at the start of the capture phase
+    uint32_t hdr_w[64];                 // 256 B: diag_header_t
+    int16_t  slot1_score;               // slot 1's saved score (valid while slot1_ok; read from flash at every boot)
+    uint8_t  slot1_ok;                  // slot 1 holds a valid L2 event
+    uint8_t  in_slot1;                  // the best is the one in slot 1
+    uint8_t  cap_slot;                  // the slot this Save's capture phase writes (0 / 1)
+    uint8_t  cap_ring;                  // the ring it writes (the best when it started)
+    uint8_t  cap_prep;                  // the header page is made (the capture phase may start)
 } l2_t;
 
 // ---- ISR1: the latch (motor.c, after the three reads): three stores, no test ----
@@ -169,6 +181,7 @@ static inline void l2_boot(l2_t *L, uint8_t *cleared)
         L->frozen_any = 0u;
         L->frz_done = 0u;
         L->save_busy = 0u;
+        L->cap_prep = 0u;
         L->on_passes = 0u;
         L->iq_prev_ok = 0u;
         if (L->best != 0xFFu) L->r_run = (uint8_t) ((L->best ^ 1u) & 1u);   // a reset inside the flip: never run on the best
@@ -213,6 +226,7 @@ static inline uint32_t l2_pass(l2_t *L, const l2_in_t *in)
         L->best = ring;                         // the old best's ring is now the running one
         L->best_score = L->pending_score;
         L->best_saved = 0u;
+        L->in_slot1 = 0u;
         L->frozen_any = 1u;
         L->pending = 0u;
         L->last_freeze_ms = in->ms;
@@ -243,7 +257,9 @@ static inline uint32_t l2_pass(l2_t *L, const l2_in_t *in)
         int32_t m = in->iq / 8;
         uint32_t cb = (m < 200) ? 0u : ((m < 500) ? 1u : 2u);
         uint16_t *h = &L->hist[sb][cb][l2_bin(a)];
-        if (*h != 0xFFFFu) (*h)++;
+        // not while a Save's capture phase runs: its two pages are written from here (counted in a pass that the
+        // Save's next page ends anyway: a pass that counts has the drive on, and a page needs the standstill)
+        if (!L->save_busy && (*h != 0xFFFFu)) (*h)++;
     }
     uint32_t floor = L->floor;
     if (score < (int32_t) floor) return 0;
@@ -283,6 +299,27 @@ static inline uint32_t l2_pass(l2_t *L, const l2_in_t *in)
     L->pending = 1u;
     L->r_post = (uint16_t) L2_POST;
     return 1;
+}
+
+// ---- the Save (diag.c, main loop): which slot this Save writes. 0: none; 1: slot 0 (the best not yet saved);
+// 2: slot 1 (the best is saved in slot 0 and beats slot 1's score, or slot 1 holds none). One slot per Save ----
+static inline uint32_t l2_save_pick(const l2_t *L)
+{
+    if (L->best > 1u) return 0u;
+    if (!L->best_saved) return 1u;
+    if (!L->in_slot1 && (!L->slot1_ok || (L->best_score > L->slot1_score))) return 2u;
+    return 0u;
+}
+// a capture phase that ended with the slot verified
+static inline void l2_save_done(l2_t *L)
+{
+    if (L->cap_slot == 0u) {
+        L->best_saved = 1u;
+    } else {
+        L->in_slot1 = 1u;
+        L->slot1_ok = 1u;
+        L->slot1_score = L->best_score;
+    }
 }
 
 #endif /* FOC_L2_H_ */

@@ -122,6 +122,10 @@
 #ifndef DIAG_REG_REL
 #define DIAG_REG_REL            0
 #endif
+// M42: the L2 record (reg-rel-l2 only; the same definition in diag.h; a host test may set it itself)
+#ifndef DIAG_L2_REC
+#define DIAG_L2_REC             0
+#endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), in reg-rel only (the same definition in diag.h)
 // M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t) - reg-rel-limit-rec only (DIAG_TQ_BOOT 1); every other image

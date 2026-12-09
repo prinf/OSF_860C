@@ -16,6 +16,13 @@
 #include <math.h>
 #include "systick.h"
 #include "diag_isr.h"
+#if DIAG_BUILD && DIAG_L2_REC
+#include "foc_l2.h"                 // M42: the L2 record (recording only)
+extern l2_t l2_ram;                 // diag.c, in the NOLOAD section .l2_ram
+// the PLL's state is defined further down; ISR0's shadow reads it through these (inlined, as pll_on_pwm_tick is)
+static __RAM_FUNC __attribute__((always_inline)) inline bool l2_sh_tracking(void);
+static __RAM_FUNC __attribute__((always_inline)) inline uint32_t l2_sh_velocity(void);
+#endif
 #include "battery_zero.h"
 
 // two members of motor_isr (motor.h) under their old names, for this file only
@@ -797,6 +804,12 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         
     // get now timestamp
     uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
+    #if DIAG_BUILD && DIAG_L2_REC
+    // M42 R: the previous cycle's currents (ISR1's latch) with what that cycle used: the angle ISR1 used (not yet
+    // overwritten below at the publish), the duty step (not yet overwritten at the diag_isr0_duty store), the hall
+    // pattern (not yet updated), the enable. Observe only
+    l2_isr0_record(&l2_ram, ui16_angle_for_id_prev_q8_8, diag_isr0_duty, ui8_curr_hall_pattern, ui8_motor_enabled);
+    #endif
     
     #if MOTOR_DEBUG_STORES
     debug_isr0_timer_start = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
@@ -818,7 +831,23 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
         ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
         pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
+        #if DIAG_BUILD && DIAG_L2_REC
+        hall_shadow_resync(&l2_ram.sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks);   // M42 H: the shadow's re-sync at a start
+        #endif
     }
+
+    #if DIAG_BUILD && DIAG_L2_REC
+    {   // M42 H (hall_shadow.h): the hall cure's would-fire counters on a shadow of the block's state, before the block
+        // runs; the block below is unchanged and reads nothing of it
+        bool sh_track = l2_sh_tracking();
+        uint32_t sh_v = l2_sh_velocity();
+        if (hall_event_pending_local)
+            hall_shadow_event(&l2_ram.sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, sh_track,
+                              ui8_prev_hall_pattern, ui16_prev_hall_ticks, valid_prev_hall_ticks, sh_v, expected_pattern_table);
+        else
+            hall_shadow_tick(&l2_ram.sh, sh_track, ui16_curr_ISR0_ticks, sh_v);
+    }
+    #endif
 
     // an event reporting the pattern already processed is a glitch on a hall line (the sector did not change):
     // drop it, else it moves the timestamp and the next front computes a full sector over a partial time
@@ -1009,6 +1038,9 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     diag_isr_store(I1, I2, I3); // diagnostics capture: store or not, nothing else
     diag_isr_peak(I1, I2, I3);  // phase-current peak-hold and counters: observe only, nothing acts on them
     diag_isr_latch(I1, I2, I3); // FOC shadow: one sample per millisecond for the 1 kHz consumer, observe only
+    #if DIAG_L2_REC
+    l2_isr1_latch(&l2_ram, I1, I2, I3);  // M42 R: the three readings for ISR0's record (three stores)
+    #endif
     #endif
     
     // take care that result registers from ADC could contains different phase currents depending on rotor position (alias being used)
@@ -1380,6 +1412,10 @@ typedef struct {
 
 // used variable (only in the 3 pll functions)
 pll_state_t pll;
+#if DIAG_BUILD && DIAG_L2_REC
+static __RAM_FUNC __attribute__((always_inline)) inline bool l2_sh_tracking(void) { return HALL_SHADOW_TRACKING(pll); }
+static __RAM_FUNC __attribute__((always_inline)) inline uint32_t l2_sh_velocity(void) { return HALL_SHADOW_VELOCITY(pll.ui32_hall_step_q8_24); }
+#endif
 /* ---------------- Volatile / ISR shared ---------------- */
 uint16_t g_pll_phase_q8_8 = 0; // is best position
 
