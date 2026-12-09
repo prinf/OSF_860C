@@ -3186,21 +3186,8 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_torque_sensor_calibration_enabled = (ui8_temp & 8) >> 3;
 		ui8_assist_with_error_enabled = (ui8_temp & 16) >> 4;
 		ui8_assist_without_pedal_rotation_enabled = (ui8_temp & 32) >> 5;
-		uint8_t ui8_motor_type = (ui8_temp & 64) >> 6;
 		ui8_eMTB_based_on_power = (ui8_temp & 128) >> 7;
 		
-		//ui8_motor_inductance_x1048576
-		// motor inductance & cruise pid parameter
-		/* mstrens not used anymore due to optimised lead angle
-		if (ui8_motor_type == 0) {
-			// 48 V motor
-			ui8_foc_angle_multiplicator = FOC_ANGLE_MULTIPLIER; // mstrens : for TSDZ8, we do not take care of the motor type
-		}
-		else {
-			// 36 V motor
-			ui8_foc_angle_multiplicator = FOC_ANGLE_MULTIPLIER; // mstrens : for TSDZ8, we do not take care of the motor type
-		}
-		*/
 		// startup boost
 #if !DIAG_STAND_LEAN
 		// the table's start value and step (M23 item 1: the rest is computed on demand, startup_boost_factor())
