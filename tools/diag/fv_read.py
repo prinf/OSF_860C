@@ -50,8 +50,10 @@ points are too few:
   dumps are printed side by side;
 - arms K: k = the level row's counts / the clamp's amps (--clamp N:AMPS, N the dump's number), FLAG outside 17 ... 30;
   with readings, k = their line through zero (each one's deviation printed), R = R / k x k: GO within +-30 % of 68 mOhm;
+  fewer than 3 readings: said so (a single-point value, not a fit);
   without, k is --k, else 25 assumed (printed with every amp figure);
-- arm Q: Lq / Ld = the d step's increment / the q step's; FLAG beyond 25 % of arm D's (not a NO-GO).
+- arm Q: Lq / Ld = the d step's increment / the q step's; FLAG beyond 25 % of arm D's (not a NO-GO); with several
+  judged arm D ratios each difference is printed and none judged.
 A CAPPED row or pulse (applied below asked) is never used: a level is left out of its line, a pulse leaves the block
 not judged. Not here (the desk): Ld from arm A's rise, the delay, the curvature correction, Lq.
 
@@ -813,6 +815,8 @@ def verdict(results, sess):
                 v = ('GO' if abs(r / R_NOM - 1.0) <= R_TOL else 'NO-GO') + ' (%+.1f %% of 68 mOhm; the line +-30 %%)' % (
                     (r / R_NOM - 1.0) * 100.0)
                 lines.append(('dump %d: R (R / k x the clamp\'s k)' % (n + 1), r * 1000.0, 'mOhm', v))
+        if len(sess['k_pts']) < 3:
+            lines.append(('k', None, '', 'k from fewer than 3 clamp readings: a single-point value, not a fit'))
     straddle = bool(d_judged) and min(d_judged) <= SALIENCY_MIN < max(d_judged)
     for n, q in d_ratios:
         add(n, q, q['verdict'] if q['value'] is None else
@@ -842,8 +846,12 @@ def verdict(results, sess):
     for n, q in get('ratio_Q'):
         if q['value'] is None:
             v = q['verdict']
-        elif len(d_judged) != 1:
-            v = 'not judged: %d judged arm D ratio(s), one needed' % len(d_judged)
+        elif not d_judged:
+            v = 'not judged: no judged arm D ratio'
+        elif len(d_judged) > 1:                          # the hub (2026-12-09): each difference printed, none judged
+            v = 'reported, not judged (%d judged arm D ratios): %s' % (len(d_judged), ', '.join(
+                '%+.1f %% against dump %d\'s %.3f' % ((q['value'] / dq['value'] - 1.0) * 100.0, dn + 1, dq['value'])
+                for dn, dq in d_ratios if dq['value'] is not None))
         else:
             dev = q['value'] / d_judged[0] - 1.0
             v = ('agrees' if abs(dev) <= Q_AGREE else 'FLAG: disagrees') + \

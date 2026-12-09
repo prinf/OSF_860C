@@ -621,7 +621,7 @@ class Arm:
 
 # the exit code each case must give (the hub's ruling: a NO-GO line exits 1; FLAG and 'not judged' alone exit 0)
 WANT_RC = dict(m1=0, m1a=0, m2=1, m3=1, m4=0, m5=1, m6=1, m7=0, m8=0, m9=0, rk=1, resid=0, i0lo=0, i0d=0, sal=0,
-               twoA=0, ring0=0, ringflat=0, kbad=0, m350=0, ang3=0, ang63=0, resid2=0, resid0=0, q350=0, ringhole=0, k22=0)
+               twoA=0, ring0=0, ringflat=0, kbad=0, m350=0, ang3=0, ang63=0, resid2=0, resid0=0, q350=0, ringhole=0, k22=0, k2=0, q2d=0)
 
 
 def fits_run(tmp, name, arms, nm, dw, mapf, extra=(), images=None):
@@ -870,6 +870,16 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
     q35 = Arm(sim, 3, Lq=350e-6)
     fits, gng, _ = fits_run(tmp, 'q350', [d1, q35], nm, dw, mapf)
     check(' agrees (+24.' in verdict_of(gng, 2, Q_Q) and 'disagrees' not in verdict_of(gng, 2, Q_Q), 'Q at +24 %% agrees: %r' % verdict_of(gng, 2, Q_Q))
+    # arm Q with two judged arm D dumps (1.387 and 1.866): each difference printed, none judged - even the one beyond
+    # 25 % (the hub, 2026-12-09)
+    a35, d35 = Arm(sim, 1, Lq=350e-6), Arm(sim, 2, Lq=350e-6)
+    fits, gng, _ = fits_run(tmp, 'q2d', [d1, d35, q1], nm, dw, mapf)
+    ql = verdict_of(gng, 3, Q_Q)
+    qv, r1, r2 = val(fits, 2, Q_Q), val(fits, 0, Q_D), val(fits, 1, Q_D)
+    check('reported, not judged (2 judged arm D ratios)' in ql and 'FLAG' not in ql and 'agrees' not in ql
+          and '%+.1f %% against dump 1\'s %.3f' % ((qv / r1 - 1) * 100, r1) in ql
+          and '%+.1f %% against dump 2\'s %.3f' % ((qv / r2 - 1) * 100, r2) in ql, 'Q with two D dumps: %r' % ql)
+    check(abs(qv / r2 - 1) > 0.25, 'q2d: one difference beyond 25 %% (%.3f / %.3f), still not judged' % (qv, r2))
     # R / k outside +-30 % (R 120 mOhm): NO-GO
     ar = Arm(sim, 1, R=0.120)
     fits, gng, _ = fits_run(tmp, 'rk', [ar, d1], nm, dw, mapf)
@@ -935,6 +945,12 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
     rl = [l for l in gng.splitlines() if 'R (R / k x the clamp\'s k)' in l]
     want = val(fits, 0, Q_RK) * 22.0
     check(len(rl) == 1 and ('%.3f mOhm' % want) in rl[0], 'R = R / k x 22 = %.3f mOhm: %r' % (want, rl))
+    K1 = 'k from fewer than 3 clamp readings: a single-point value, not a fit'
+    check(K1 not in gng, 'k from 3 readings: no single-point line')
+    # two clamp readings: k said to be a single-point value (the hub, 2026-12-09)
+    fits, gng, _ = fits_run(tmp, 'k2', [a1] + ks[:2], nm, dw, mapf, c22[:4])
+    check(K1 in gng, 'k from 2 readings: %r' % K1)
+    check('k (counts / A, the clamp, 2 readings through zero)' in gng, 'k from 2 readings still printed')
     # a nonsense clamp reading (10 x): its k flagged at once
     fits, gng, _ = fits_run(tmp, 'kbad', [ks[0]], nm, dw, mapf, ['--clamp', '1:%.4f' % (ks[0].rows[-1]['iq'] / 20.0)])
     says(verdict_of(gng, 1, Q_K), 'FLAG', 'a clamp reading giving k 2.5')
@@ -942,7 +958,6 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
     eq(rc, 2, 'a clamp reading for an arm A dump: refused')
     # (b) only: more of the method's bias (Lq 350, the angle at +3 / +63) - their numbers checked against numpy, their
     # bias printed
-    a35, d35 = Arm(sim, 1, Lq=350e-6), Arm(sim, 2, Lq=350e-6)
     fits, gng, _ = fits_run(tmp, 'm350', [a35, d35], nm, dw, mapf)
     exact_checks(fits, 1, d35, 0, 'm350 D')
     method('Lq 350', Q_D, a35.exp['ratio'], val(fits, 1, Q_D))
