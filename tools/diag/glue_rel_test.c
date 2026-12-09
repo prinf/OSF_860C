@@ -1346,8 +1346,14 @@ static void l_tq_fw2(void) { l_tq_fw(TQ_LIM_MODE_ACT); }
 static void l_tq_fw3(void) { l_tq_fw(TQ_LIM_MODE_ACT_SCALED); }
 #endif
 
+#ifdef GLUE_M47
+#include "glue_m47.h"      // M47 step 1: cure 3 against 369 / 373 in a closed loop (glue_rel_m47, glue_rel_m47_433)
+#endif
 int main(int argc, char **argv)
 {
+#ifdef GLUE_M47
+    return m47_main(argc, argv);
+#endif
     // the lead side first: the children must start from RAM as after a power-on (the duty cases below leave state behind)
     in_child(l_brake_start);
     in_child(l_armed);

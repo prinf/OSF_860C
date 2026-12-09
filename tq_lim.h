@@ -127,6 +127,25 @@
 #define TQ_LIM_THR_FIXED        0
 #endif
 #endif
+// M47 (cure 3 of the hub's research/foc/pedal-start-delay-433-2026-12-09.md, the hub's ruling of 2026-12-09: the
+// response first, never slower than 373 / 369): TQ_LIM_EXCESS 1 = in mode 3 while the pedals command (the lever does
+// not) the law LIMITS ONLY THE EXCESS - (i) a step >= 0 does not slow the duty's rise (today's up-step), the law only
+// ramps down (step < 0: q more than 3 counts over the ceiling); (ii) the feed-forward only at q >= the ceiling (band 0);
+// (iii) the start value today's 30, but none after the law has ramped down in the same assist run (systick.c: from
+// the ramp-down until the battery target is 0 or the motor off), so a start against a held wheel does not cycle
+// between 30 and the ramp-down. The ceiling = the demand + TQ_LIM_EXCESS_MARGIN (below). Below the ceiling the duty is
+// then mode 0's (369), ms by ms (glue_rel_m47). The original lines are untouched: each point is a line added before. 0 = every
+// image so far; no image sets it yet (host tests: -DTQ_LIM_EXCESS=1)
+#ifndef TQ_LIM_EXCESS
+#define TQ_LIM_EXCESS           0
+#endif
+// M47 (critique Round 15, adopted by the hub 2026-12-09): the ceiling is the demand + this margin (counts; bounded by the
+// level setting, then the cap 500 + 7 x erps), and the feed-forward is armed only at or over that ceiling - at the first
+// level 373's steady current sits 2-10 counts under the demand while the pass mean moves 8-56 counts from pass to pass;
+// a ceiling at the demand would trim at every pedal stroke. Used only with TQ_LIM_EXCESS (a host test may set it)
+#ifndef TQ_LIM_EXCESS_MARGIN
+#define TQ_LIM_EXCESS_MARGIN    40u
+#endif
 
 // ---- flags (tq_lim_t.flags, this pass)
 #define TQ_LIM_F_IN_FORCE       0x01u
@@ -421,6 +440,13 @@ static inline uint32_t tq_lim_mode(const tq_lim_t *s)
 {
     return (s->mode <= TQ_LIM_MODE_TOP) ? s->mode : TQ_LIM_MODE_OFF;
 }
+#if TQ_LIM_EXCESS
+// M47: the law limits only the excess - mode 3, the pedals commanding (a demand), the lever not (bit 0)
+static inline uint32_t tq_lim_excess(const tq_lim_t *s, uint32_t thr_cmd, uint32_t ped)
+{
+    return (tq_lim_mode(s) == TQ_LIM_MODE_ACT_SCALED) && !(thr_cmd & 1u) && ped;
+}
+#endif
 static inline uint32_t tq_lim_level(const tq_lim_t *s)
 {
     uint32_t l = s->level;
@@ -511,6 +537,9 @@ static inline uint32_t tq_lim_start(const tq_lim_t *s, uint32_t thr_cmd, uint32_
 #if TQ_LIM_THR_FIXED
     if ((m == TQ_LIM_MODE_ACT_SCALED) && (thr_cmd & 1u)) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;
 #endif
+#if TQ_LIM_EXCESS
+    if ((m == TQ_LIM_MODE_ACT_SCALED) && !(thr_cmd & 1u)) return TQ_LIM_START_TODAY;     // M47: the pedals start at 30
+#endif
     if (m == TQ_LIM_MODE_ACT_SCALED) return ((thr_cmd & 1u) || ped) ? ((start3 < TQ_LIM_START3_MAX) ? start3 : TQ_LIM_START3_MAX) : TQ_LIM_START_TODAY;
     if (m == TQ_LIM_MODE_ACT) return (s->start2 < TQ_LIM_START_TODAY) ? s->start2 : TQ_LIM_START_TODAY;
     return TQ_LIM_START_TODAY;
@@ -590,6 +619,10 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
         }
         s->thr_dem = (uint16_t) dem;
         uint32_t lev = in->thr_cmd ? ((level * dem) >> 8) : 0u;
+#if TQ_LIM_EXCESS
+        if (tq_lim_excess(s, in->thr_cmd, in->ped_dem))     // M47 (Round 15): the ceiling = the demand + the margin
+            ped = ((ped + TQ_LIM_EXCESS_MARGIN) < level) ? ped + TQ_LIM_EXCESS_MARGIN : level;
+#endif
         level = (ped > lev) ? ped : lev;
         uint32_t cap = TQ_LIM_CAP_BASE + TQ_LIM_CAP_SLOPE * erps;
 #if TQ_LIM_THR_FIXED
@@ -625,6 +658,9 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
             if (fall > s->fall_max) s->fall_max = (uint8_t) fall;
         }
         // the speed feed-forward (path 2, acting, near the level, a fall): bounded per pass
+#if TQ_LIM_EXCESS
+        if (tq_lim_excess(s, in->thr_cmd, in->ped_dem) && (s->q < (int32_t) (level * 8u))) fall = 0u;  // M47: band 0 (fall: no later use)
+#endif
         if ((f & TQ_LIM_F_ACT) && (tq_lim_path(s) == TQ_LIM_PATH_FF) && fall
                 && ((int32_t) s->q >= ((int32_t) level - (int32_t) (((level >> 1) < TQ_LIM_FF_BAND) ? (level >> 1) : TQ_LIM_FF_BAND)) * 8)) {
             uint32_t lim = tq_lim_ff_max(s);

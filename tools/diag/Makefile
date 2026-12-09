@@ -269,6 +269,46 @@ glue_rel_boot4: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc1
 # M41 fallback: reg-rel-limit-ped0's power-on state (as boot 4, start3 0)
 glue_rel_boot5: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=5 -DGLUE_TQ_BOOT_ONLY -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# M47 step 1 (cure 3 of the hub's pedal-start-delay-433 page: TQ_LIM_EXCESS, "the law limits only the excess"; glue_m47.h):
+# 433's power-on state (DIAG_TQ_BOOT 4) with the switch on, closed loop, against 369 (mode 0) and 373 (mode 2 at 900) from
+# the same state - = 369 ms by ms below the demand, = 373 until 373's own law limits, the start value 30 in every assist
+# run, no throw-back after a ramp-down, the excess cut at a held wheel, all equal above the edge. glue_rel_m47_433 (the
+# switch off = 433) is the CONTROL: the same differential must fail there; its numbers (m47_433.txt) are the table's 433
+# rows (`./glue_rel_m47 m47_cure3.txt m47_433.txt table`). Round 15: the ceiling = the demand + TQ_LIM_EXCESS_MARGIN (40;
+# a host build may set it), checked by 30 s of steady first-level pedalling with no ramp-down or feed-forward pass;
+# `./glue_rel_m47 steady [NOISE]` / `floor` / `over` print the margin's numbers. The switch's mutants: glue_rel_m47_mut (not
+# in test, as the other *_mut suites)
+glue_rel_m47: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+glue_rel_m47_433: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+glue_rel_m47_mut: glue_rel_m47 m47_mut.py
+	python3 -I m47_mut.py
+.PHONY: glue_rel_m47_mut
+# M47 Part A (the hub, 2026-12-09: the pedal torque as a wave; glue_m47w.h): 433's own torque code, extracted verbatim,
+# in the glue's closed loop - `./glue_rel_m47w wave [VAR [RIPPLE [THETA0]]]` prints one line a crank turn (373 and cure 3
+# at margin 60; _m40 at 40; _433 the switch off). Not in test: a measurement, not a check.
+m47w_statics_extract.inc: $(REPO)/ebike_app.c
+	awk '/^\/\/ torque sensor$$/{f=1} f{print} /^static uint8_t ui8_hybrid_torque_parameter/{if(f)exit}' $< > $@
+	@grep -q "ui16_adc_pedal_torque_delta_no_boost" $@ || (echo "ERROR: the torque statics' extraction failed"; rm -f $@; exit 1)
+m47w_torque_extract.inc: $(REPO)/ebike_app.c
+	awk '/^unsigned int expou\(/{f=1} f{print} /^#endif \/\/ get_pedal_torque/{if(f)exit}' $< > $@
+	@grep -q "^static void get_pedal_torque(void)" $@ && grep -q "^void new_torque_sample()" $@ || (echo "ERROR: the torque code's extraction failed"; rm -f $@; exit 1)
+m47w_common_extract.inc: $(REPO)/common.c
+	awk '/^uint16_t map_ui16\(/{f=1} /^uint16_t filter\(uint16_t ui16_new_value/{f=1} f{print} f&&/^}/{f=0}' $< > $@
+	@test "$$(grep -c '^uint16_t \(map_ui16\|filter\)(' $@)" = 2 || (echo "ERROR: map_ui16 / filter extraction failed"; rm -f $@; exit 1)
+m47w_adcf_extract.inc: $(REPO)/systick.c
+	awk '/\/\/filter it \(3 X previous \+ 1 X new\)/{f=1} f{print} /ui16_adc_torque_filtered = ui16_adc_torque_new_filtered;/{if(f)exit}' $< > $@
+	@grep -q "ui16_adc_torque_filtered = ui16_adc_torque_new_filtered;" $@ || (echo "ERROR: the torque ADC filter's extraction failed"; rm -f $@; exit 1)
+M47W_INC = m47w_statics_extract.inc m47w_torque_extract.inc m47w_common_extract.inc m47w_adcf_extract.inc
+M47W_DEPS = glue_rel_test.c glue_m47.h glue_m47w.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(M47W_INC) $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
+M47W_CC = $(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DGLUE_M47W -I . -I ../lead_sim/stubs -I $(REPO)
+glue_rel_m47w: $(M47W_DEPS)
+	$(M47W_CC) -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_MARGIN=60u -o $@ glue_rel_test.c glue_ride.o -lm
+glue_rel_m47w_m40: $(M47W_DEPS)
+	$(M47W_CC) -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_MARGIN=40u -o $@ glue_rel_test.c glue_ride.o -lm
+glue_rel_m47w_433: $(M47W_DEPS)
+	$(M47W_CC) -DTQ_LIM_EXCESS=0 -o $@ glue_rel_test.c glue_ride.o -lm
 # M27: the same glue with systick.c compiled WITHOUT the law (TQ_LIM_ON 0): writes the ride's trace for the mode-0 proof
 # M32: this test against build 305's systick.c / tq_lim.h: the traces for the differential. M38: the two files are
 # vendored in ref305_src/ (the lost commit 30bff86's, see its README), so the differential runs without git history;
@@ -952,7 +992,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
+test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
 	./capret_test
 	./math_test
 	./ped_test
@@ -971,6 +1011,8 @@ test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost 
 	./glue_rel_boot3
 	./glue_rel_boot4
 	./glue_rel_boot5
+	./glue_rel_m47_433 m47_433.txt
+	./glue_rel_m47 m47_cure3.txt
 	./tq_thr_fixed_test
 	@if ./tq_thr_fixed_test_m28 >/dev/null; then echo "tq_thr_fixed_test: FAIL: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence holds"; exit 1; fi
 	@echo "tq_thr_fixed_test: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence fails, as it must"
@@ -1148,7 +1190,7 @@ test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost 
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
-	rm -rf rel ped ksum ref305 rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test tq_thr_fixed_test_m28 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok variant_chain.log
+	rm -rf rel ped ksum ref305 m47mut rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47 glue_rel_m47_433 glue_rel_m47w glue_rel_m47w_m40 glue_rel_m47w_433 m47_433.txt m47_cure3.txttq_thr_fixed_test tq_thr_fixed_test_m28 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok variant_chain.log
 	rm -rf decoded decoded_v1
 
 .PHONY: all test clean foc_v2_refs

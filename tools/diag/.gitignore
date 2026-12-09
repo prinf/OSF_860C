@@ -90,6 +90,14 @@ glue_rel_boot0
 glue_rel_boot3
 glue_rel_boot4
 glue_rel_boot5
+glue_rel_m47
+glue_rel_m47_433
+glue_rel_m47w
+glue_rel_m47w_m40
+glue_rel_m47w_433
+m47_433.txt
+m47_cure3.txt
+m47mut/
 tq_thr_fixed_test
 tq_thr_fixed_test_m28
 capret_*.inc

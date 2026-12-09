@@ -1657,6 +1657,9 @@ uint32_t debug_overshoot_cut_cnt = 0;   // ms the overshoot cutback acted (debug
 // cutback: while those hold, the duty is being forced down and the E07 line stays at its value (never
 // above the pre-drop line). Keep this update running every ms - the E07 line depends on it.
 volatile uint8_t ui8_overshoot_ref_cap = 0;
+#if TQ_LIM_EXCESS
+static uint8_t tq_excess_down = 0;  // M47 (tq_lim.h): the law ramped down in this assist run - no start value until it ends
+#endif
 
 void update_duty_cycle(void){
 #if DIAG_BUILD && DIAG_FV
@@ -1705,6 +1708,9 @@ void update_duty_cycle(void){
 #endif
 #if TQ_LIM_ON
     int32_t tq_step = tq_lim_act_step(&tq_lim);     // M27: TQ_LIM_NO_LIMIT unless mode 2 and in force
+#if TQ_LIM_EXCESS
+    if (!ui8_motor_enabled || !ui8_controller_adc_battery_current_target) tq_excess_down = 0;   // M47: the assist run ended
+#endif
     {   // M27, path 2: the speed feed-forward's duty (tq_lim.h), taken once, on top of any ramp below; only ever down
         uint32_t ff = tq_lim.ff_due;
         if (ff) {
@@ -1781,6 +1787,9 @@ void update_duty_cycle(void){
             if (tq_step < 0) {              // M27: the torque law's ramp-down (tq_lim_down: the agreed hook)
                 if (cut_why == 0u) tq_lim.acted++;
                 ui16_ramp_down_step = (uint16_t) tq_lim_down(ui16_ramp_down_step, tq_step, cut_why != 0u);
+#if TQ_LIM_EXCESS
+                if (tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem)) tq_excess_down = 1u;     // M47
+#endif
             }
 #endif
 #if FOC_REL_ON
@@ -1832,6 +1841,9 @@ void update_duty_cycle(void){
                 && (ui8_controller_adc_battery_current_target > ui8_adc_battery_current_filtered)) { //Requested current is higher than actual
 #if TQ_LIM_ON
             uint32_t up = ui16_controller_duty_cycle_ramp_up_step;
+#if TQ_LIM_EXCESS
+            if (tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem)) tq_step = TQ_LIM_NO_LIMIT;   // M47: (i) no law on a rise
+#endif
             if (tq_step < (int32_t) up) {   // M27: the torque law's up-step (tq_step >= 0 here: < 0 ramped down above)
                 up = (uint32_t) tq_step;
                 tq_lim.acted++;
@@ -1839,6 +1851,9 @@ void update_duty_cycle(void){
             // M29: the start value - 30 as today; mode 3 while the lever commands: start3 (0 at power-on); mode 2: start2;
             // in the riding modes 1 ... 5 only (tq_lim_start)
             uint32_t start = tq_lim_start(&tq_lim, tq_lim_thr_cmd, z_tq_start3, tq_lim_mode_ok() && !z_tq_grade.tq_latch, tq_ped_dem != 0u) << 8;
+#if TQ_LIM_EXCESS
+            if (tq_excess_down && tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem)) start = 0;   // M47: (iii) no throw-back
+#endif
             if (up) {                       // step 0: no ramp-up (and no start value)
             uint32_t temp_duty = ui16_g_duty_cycle + up;
             if (temp_duty < start) {
