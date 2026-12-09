@@ -5,6 +5,8 @@
 # repo; no links), compiled into glue_rel_m47 and run: every mutant must make it fail. Run from tools/diag:
 #   python3 -I m47_mut.py [--keep]
 import os, shutil, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # python3 -I: the tool's own folder
+import safe_rm   # the one way a folder of ours is removed (AGENTS.md: resolved, no links, errors shown)
 REPO = os.path.abspath('../..')
 OUT = os.path.abspath('m47mut')
 MUTANTS = [
@@ -58,7 +60,8 @@ def main():
         name, fn, old, new = mu[:4]
         suites = mu[4] if len(mu) > 4 else ['m47']
         d = os.path.join(OUT, name)
-        shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        if not safe_rm.remove_tree(d, OUT): return 1
+        os.makedirs(d)
         for h in os.listdir(REPO):
             if h.endswith('.h'): shutil.copy2(os.path.join(REPO, h), d)
         shutil.copy2(os.path.join(REPO, 'systick.c'), d)
@@ -88,8 +91,8 @@ def main():
         else:
             alive.append(name)
             print('m47_mut: %-28s ALIVE (%s)' % (name, ' '.join(suites)))
-        if not keep: shutil.rmtree(d, ignore_errors=True)
-    if not keep: shutil.rmtree(OUT, ignore_errors=True)
+        if not keep and not safe_rm.remove_tree(d, OUT): return 1
+    if not keep and not safe_rm.remove_tree(OUT, os.path.dirname(OUT)): return 1
     print('m47_mut: %d mutants, %d killed%s' % (len(MUTANTS), len(killed), (', ALIVE: ' + ' '.join(alive)) if alive else ''))
     return 1 if alive else 0
 if __name__ == '__main__':

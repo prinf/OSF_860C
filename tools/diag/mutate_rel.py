@@ -14,6 +14,8 @@ Every program a run starts has a time limit (TEST_LIMIT_S for a test, BUILD_LIMI
 forever counts as caught by that test ("timed out"). Each program runs in its own process group, which is killed at
 its limit and, for every program still running, when this script ends or is interrupted: nothing is left behind."""
 import argparse, concurrent.futures, os, queue, shutil, signal, subprocess, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # python3 -I: the tool's own folder
+import safe_rm   # the one way a folder of ours is removed (AGENTS.md: resolved, no links, errors shown)
 
 # the slowest test of the set took 0.41 s (tq_test) and a rebuild of all of them 5.3 s on 2026-12-07, alone on the
 # machine; with every worker busy they take a few times that. The limits are wide on purpose: a limit hit means a loop
@@ -1135,7 +1137,7 @@ def main():
     finally:
         kill_all()              # no program of this run outlives it
         if keep: print('mutate_rel: the worker copies are kept in ' + run_dir)
-        else: shutil.rmtree(run_dir, ignore_errors=True)
+        elif not safe_rm.remove_tree(run_dir, base): print('mutate_rel: the worker copies could not be removed: ' + run_dir)
 
 def on_term(signum, frame):
     raise KeyboardInterrupt     # SIGTERM / SIGHUP end the run like ^C: main's finally kills every process group

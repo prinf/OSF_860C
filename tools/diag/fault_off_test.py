@@ -29,6 +29,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import m0emu  # noqa: E402
+import safe_rm  # noqa: E402  the one way a folder of ours is removed
 
 PORT0 = 0x40040000
 IOCR0, IOCR8, IN, HWSEL = PORT0 + 0x10, PORT0 + 0x18, PORT0 + 0x24, PORT0 + 0x74
@@ -269,7 +270,9 @@ def main(argv):
         print('fault_off_test (elf): %s' % ('ALL OK' if not bad else 'FAIL'))
         return 1 if bad else 0
     src = open(os.path.join(repo, 'fault_off.S')).read()
-    tmp = tempfile.mkdtemp(prefix='fault_off_test_')
+    base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')     # scratch on disk, never in /tmp
+    os.makedirs(base, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix='fault_off_test_', dir=base)
     try:
         e, err = build(repo, tmp, src)
         if e is None:
@@ -296,7 +299,7 @@ def main(argv):
         print('fault_off_test: %s' % ('ALL OK' if ok else 'FAIL'))
         return 0 if ok else 1
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        safe_rm.remove_tree(tmp, base)          # a refusal or an error is printed (AGENTS.md: never hidden)
 
 
 if __name__ == '__main__':
