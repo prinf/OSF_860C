@@ -689,6 +689,52 @@ boost_test: boost_test.c boost_extract.inc
 crc16_extract.inc: $(REPO)/common.c Makefile
 	awk '/^void crc16\(uint8_t ui8_data, uint16_t \*ui16_crc\) \{/{f=1} f{print} f && /^\}/{exit}' $< > $@
 	@grep -q "0xA001" $@ || (echo "ERROR: crc16 extraction from common.c failed"; rm -f $@; exit 1)
+# M48 (build 465): the torque recorder (tq_rec.c, the real code with DIAG_HOST); its image feeds tqrec_decode_test
+diag_crc_extract.inc: $(REPO)/diag_store.c Makefile
+	awk '/^uint16_t diag_crc\(uint16_t crc, const uint8_t \*p, uint16_t n\)$$/{f=1} f{print} f && /^\}/{exit}' $< > $@
+	@grep -q "^}" $@ || (echo "ERROR: diag_crc extraction from diag_store.c failed"; rm -f $@; exit 1)
+# diag.c's command code verbatim (diag.c is not compiled on the host), for the answers' order and the arg-0 differential
+# against 469's text (tqrec_frame_tu.c built with TQ_WAVE_REC 0 and 1); the recorder's functions inside their #if
+TQREC_FNS := 'static uint8_t diag_rec_kind(uint8_t arg)' 'static uint8_t diag_rec_save(void)' 'static void diag_rec_poll(void)'
+# the reply level (the hub's ten stand-in assumptions, 2026-12-09; Ivan's yes to this change): diag.c's diag_page,
+# diag_frame, diag_seq_reset and the answer's start value, and diag_store.c's diag_seq_check, verbatim; diag_task's
+# recorder block from the erase mailbox's line
+TQREC_REPLY_FNS := 'static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])' \
+  'uint8_t diag_frame(const volatile uint8_t *rx, uint8_t rx_len, volatile uint8_t *tx)' 'void diag_seq_reset(void)'
+tqrec_frame.inc: $(REPO)/diag.c $(REPO)/diag_store.c $(REPO)/ebike_app.h $(REPO)/motor.h Makefile
+	grep -E '^#define ((ST|ANS|CMD)_[A-Z_]+|DIAG_REC_PHASE) +[0-9]+u' $(REPO)/diag.c > $@
+	awk '$$0 == "static bool diag_busy(uint8_t st)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@
+	echo '#if TQ_WAVE_REC' >> $@
+	for f in $(TQREC_FNS); do awk -v h="$$f" '$$0 == h {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@; done
+	(echo 'static void diag_task_rec(void)'; echo '{'; \
+	 awk '/^    tqrec_erase_poll\(/ {f=1} f {print} f && $$0 == "    }" {exit}' $(REPO)/diag.c; \
+	 echo '    task_reached = 1u;'; echo '}') >> $@
+	echo '#endif' >> $@
+	awk '$$0 == "static uint8_t diag_execute(uint8_t cmd, uint8_t arg)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@
+	grep -x 'static uint8_t diag_answer = ANS_ACCEPTED;' $(REPO)/diag.c >> $@
+	grep -E '^#define ERROR_NOT_INIT ' $(REPO)/ebike_app.h >> $@
+	grep -E '^#define HALL_CALIBRATED ' $(REPO)/motor.h >> $@
+	awk '$$0 == "uint8_t diag_seq_check(diag_seq_t *q, uint8_t is_command, uint8_t seq, uint8_t ready)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag_store.c >> $@
+	for f in $(TQREC_REPLY_FNS); do awk -v h="$$f" '$$0 == h {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@; done
+	@test $$(grep -c '^}' $@) -eq 10 && grep -q 'diag_rec_poll();' $@ && grep -q 'return diag_rec_save();' $@ \
+	  && grep -q 'return diag_rec_kind(arg);' $@ && grep -q '^#define DIAG_REC_PHASE ' $@ \
+	  && grep -q '^    tqrec_erase_poll(' $@ && grep -q '^    tqrec_main(' $@ && grep -q 'tqrec_page5(v);' $@ \
+	  && grep -q '^    diag_page(page, v);' $@ && grep -q 'diag_answer = diag_execute(cmd, arg);' $@ \
+	  && grep -q '^#define ERROR_NOT_INIT ' $@ && grep -q '^#define HALL_CALIBRATED ' $@ \
+	  || (echo "ERROR: extraction of the recorder's command and reply code from diag.c / diag_store.c failed"; rm -f $@; exit 1)
+tqrec_frame_ref.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_store.h Makefile
+	$(CC) $(CFLAGS) -Werror -Wno-unused-function -DTAG=ref -DTQ_WAVE_REC=0 -c -o $@ tqrec_frame_tu.c
+tqrec_frame_new.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_store.h $(REPO)/tq_rec.h Makefile
+	$(CC) $(CFLAGS) -Werror -Wno-unused-function -DTAG=new -DTQ_WAVE_REC=1 -c -o $@ tqrec_frame_tu.c
+tqrec_test: tqrec_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_test.c $(REPO)/tq_rec.c tqrec_frame_ref.o tqrec_frame_new.o
+tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py
+	./tqrec_test tqrec_test.img
+	python3 -I tqrec_decode_test.py tqrec_test.img
+# the recorder's mutants (tq_rec.c, diag.c's command code), each on a copy; not in `test` (about 75 s), as m47_mut
+tqrec_mut: tqrec_mut.py tqrec_run
+	python3 -I tqrec_mut.py
+.PHONY: tqrec_run tqrec_mut
 
 # the derived-wheel-speed factor the firmware is built with (diag.h is not host-includable)
 speed_k_extract.inc: $(REPO)/diag.h Makefile
@@ -1003,7 +1049,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
+test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run
 	./capret_test
 	./math_test
 	./ped_test

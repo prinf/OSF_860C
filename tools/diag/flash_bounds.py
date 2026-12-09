@@ -15,6 +15,9 @@ THE BOUNDS
 - the identity inside 0x10008600 ... 0x1000AA00, REAL (fails): the hub's pitstop.sh reads `savebin ident.bin
   0x10008600 0x2400` (~/tzdz8test/new-controller-2026-12-03/live/pitstop.sh, 2026-12-06) to tell which build is on the
   bike. An identity string outside that window is not found by it.
+- 0x1000C000 ... 0x1000C3FF, REAL (fails), build 465 alone (M48): linker.ld's TQCODE region (read from linker.ld
+  here), the torque recorder's cold code (tq_rec.c TQREC_CODE). A load segment inside it is checked against its end,
+  not against 0x1000BC00; one that starts in it and runs past it fails. The recorder's area follows at 0x1000C400.
 - 0x1000B000, NOT A LIMIT (printed only): the start of the 4 KB block that also holds the saved pages. It would matter
   only for a flasher that erases 4 KB sectors; the hub's J-Link log of 2026-12-03 shows erase units of 1 KB or less,
   and the saved pages are read out before every flash anyway (diag_store.h, linker.ld comment).
@@ -44,18 +47,28 @@ def linker_end(path=LINKER):
     return int(m.group(1), 16) + int(m.group(2), 16)
 
 
-def read_elf(path):
-    """(the end of the flash image: the highest load address + file size of a PT_LOAD below SRAM, (ident start, size))"""
+def tqcode_region(path=LINKER):
+    """(start, end) of linker.ld's TQCODE region (M48), or None"""
+    m = re.search(r'TQCODE\(RX\)\s*:\s*ORIGIN\s*=\s*(0x[0-9A-Fa-f]+)\s*,\s*LENGTH\s*=\s*(0x[0-9A-Fa-f]+)', open(path).read())
+    return (int(m.group(1), 16), int(m.group(1), 16) + int(m.group(2), 16)) if m else None
+
+
+def read_elf(path, tq=None):
+    """(the end of the flash image: the highest load address + file size of a PT_LOAD below SRAM, (ident start, size),
+    the end of the load segments that start in the TQCODE region tq (None: none))"""
     b = open(path, 'rb').read()
     if b[:4] != b'\x7fELF' or b[4] != 1 or b[5] != 1:
         raise SystemExit('flash_bounds: ERROR - %s is not a 32-bit little-endian ELF' % path)
     (e_phoff, e_shoff) = struct.unpack_from('<II', b, 28)
     (e_phentsize, e_phnum, e_shentsize, e_shnum) = struct.unpack_from('<HHHH', b, 42)
-    end = 0
+    end, tq_end = 0, None
     for i in range(e_phnum):
         p_type, p_off, p_vaddr, p_paddr, p_filesz = struct.unpack_from('<IIIII', b, e_phoff + i * e_phentsize)
         if p_type == 1 and p_filesz and p_paddr < SRAM:
-            end = max(end, p_paddr + p_filesz)
+            if tq and tq[0] <= p_paddr < tq[1]:
+                tq_end = max(tq_end or 0, p_paddr + p_filesz)
+            else:
+                end = max(end, p_paddr + p_filesz)
     ident = None
     secs = [struct.unpack_from('<IIIIIIIIII', b, e_shoff + i * e_shentsize) for i in range(e_shnum)]
     for s in secs:
@@ -68,11 +81,11 @@ def read_elf(path):
             name = b[n0:b.index(b'\0', n0)]
             if name == b'diag_ident':
                 ident = (st_value, st_size)
-    return end, ident
+    return end, ident, tq_end
 
 
-def check(path, variant, lend):
-    end, ident = read_elf(path)
+def check(path, variant, lend, tq=None):
+    end, ident, tq_end = read_elf(path, tq)
     bad = []
     left = lend - end
     line = 'flash_bounds %s: image ends 0x%08X, %d B below 0x%08X (the linker\'s limit)' % (variant, end, left, lend)
@@ -87,6 +100,10 @@ def check(path, variant, lend):
             bad.append('the identity 0x%08X ... 0x%08X is outside pitstop\'s read 0x%08X ... 0x%08X' % (a, a + n, IDENT_LO, IDENT_HI))
     s = SECTOR_4K - end
     line += '; %d B %s 0x%08X (not a limit: the saved pages\' 4 KB block)' % (abs(s), 'below' if s >= 0 else 'past', SECTOR_4K)
+    if tq_end is not None:
+        line += '; code pages 0x%08X ... 0x%08X, %d B below 0x%08X (TQCODE\'s end)' % (tq[0], tq_end, tq[1] - tq_end, tq[1])
+        if tq_end > tq[1]:
+            bad.append('the code pages end %d B past TQCODE\'s end 0x%08X' % (tq_end - tq[1], tq[1]))
     print(line)
     for e in bad:
         print('flash_bounds %s: ERROR - %s' % (variant, e))
@@ -103,27 +120,31 @@ def quarantine(path):
             print('flash_bounds: %s renamed to %s.FAILED (not to be flashed)' % (os.path.basename(p), os.path.basename(p)))
 
 
-def run(path, variant, lend):
-    rc = check(path, variant, lend)
+def run(path, variant, lend, tq=None):
+    rc = check(path, variant, lend, tq)
     if rc:
         quarantine(path)
     return rc
 
 
-def elf_bytes(load_end, ident):
-    """a minimal ELF32: one PT_LOAD at 0x10001000 up to load_end, a symtab with diag_ident at ident (or none)"""
+def elf_bytes(load_end, ident, seg2=None):
+    """a minimal ELF32: one PT_LOAD at 0x10001000 up to load_end (and seg2 = (start, end): a second one), a symtab with
+    diag_ident at ident (or none)"""
+    nph = 2 if seg2 else 1
     strtab = b'\0diag_ident\0' if ident else b'\0'
     shstr = b'\0.symtab\0.strtab\0.shstrtab\0'
     sym = b'\0' * 16 + (struct.pack('<IIIBBH', 1, ident[0], ident[1], 0x11, 0, 1) if ident else b'')
     ph_off = 52
-    data_off = ph_off + 32
+    data_off = ph_off + 32 * nph
     sym_off = data_off
     str_off = sym_off + len(sym)
     shs_off = str_off + len(strtab)
     sh_off = (shs_off + len(shstr) + 3) & ~3
     hdr = b'\x7fELF\x01\x01\x01' + b'\0' * 9 + struct.pack('<HHIIIIIHHHHHH', 2, 40, 1, 0x10001000, ph_off, sh_off, 0, 52, 32,
-                                                            1, 40, 4, 3)
+                                                            nph, 40, 4, 3)
     ph = struct.pack('<IIIIIIII', 1, 0, 0x10001000, 0x10001000, load_end - 0x10001000, load_end - 0x10001000, 5, 4)
+    if seg2:
+        ph += struct.pack('<IIIIIIII', 1, 0, seg2[0], seg2[0], seg2[1] - seg2[0], seg2[1] - seg2[0], 5, 4)
     body = hdr + ph + sym + strtab + shstr
     body += b'\0' * (sh_off - len(body))
     sh = b'\0' * 40
@@ -142,6 +163,10 @@ def self_test():
     if lend != 0x1000BC00:
         print('flash_bounds self-test: FAIL - linker.ld\'s FLASH ends 0x%08X, not 0x1000BC00 (diag_store.h DIAG_LOW_BASE)' % lend)
         fails += 1
+    tq = tqcode_region()
+    if tq != (0x1000C000, 0x1000C400):
+        print('flash_bounds self-test: FAIL - linker.ld\'s TQCODE is %s, not 0x1000C000 ... 0x1000C3FF (tq_rec.h)' % (tq,))
+        fails += 1
     cases = [  # (load end, ident, exit, text)
         (0x1000AFE4, (0x10009D78, 0x154), 0, '28 B below 0x1000B000'),
         (0x1000B484, (0x1000A19C, 0x120), 0, '1156 B past 0x1000B000'),        # the stand-only math image: allowed
@@ -150,14 +175,20 @@ def self_test():
         (0x1000A000, (0x10009F00, 0x2B01), 1, 'is outside pitstop\'s read'),
         (0x1000A000, (0x10008500, 0x10), 1, 'is outside pitstop\'s read'),
         (0x1000A000, None, 1, 'no diag_ident symbol'),
+        # M48: 465's code pages
+        (0x1000BA00, (0x1000A000, 0x100), 0, 'code pages 0x1000C000 ... 0x1000C388, 120 B below 0x1000C400', (0x1000C000, 0x1000C388)),
+        (0x1000BA00, (0x1000A000, 0x100), 0, '0 B below 0x1000C400', (0x1000C000, 0x1000C400)),
+        (0x1000BA00, (0x1000A000, 0x100), 1, 'the code pages end 1 B past TQCODE\'s end', (0x1000C000, 0x1000C401)),
+        (0x1000BA00, (0x1000A000, 0x100), 1, 'ERROR - the image ends 528 B past the linker\'s limit', (0x1000BE00, 0x1000BE00 + 0x10)),
     ]
     with tempfile.TemporaryDirectory(prefix='flash_bounds.') as d:
-        for end, ident, want, text in cases:
+        for c in cases:
+            end, ident, want, text = c[:4]
             p = os.path.join(d, 't.elf')
-            open(p, 'wb').write(elf_bytes(end, ident))
+            open(p, 'wb').write(elf_bytes(end, ident, c[4] if len(c) > 4 else None))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = check(p, 'test', lend)
+                rc = check(p, 'test', lend, tq)
             if rc != want or text not in out.getvalue():
                 print('flash_bounds self-test: FAIL - end 0x%08X ident %s: exit %d (want %d)\n%s' % (end, ident, rc, want, out.getvalue()))
                 fails += 1
@@ -183,7 +214,7 @@ def main(argv):
     if len(argv) not in (2, 3):
         print(__doc__)
         return 2
-    return run(argv[1], argv[2] if len(argv) == 3 else os.path.basename(argv[1]), linker_end())
+    return run(argv[1], argv[2] if len(argv) == 3 else os.path.basename(argv[1]), linker_end(), tqcode_region())
 
 
 if __name__ == '__main__':

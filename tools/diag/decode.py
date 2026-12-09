@@ -1242,7 +1242,9 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409, 413, 433, 437, 461, 469)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+TQREC_AREA_MAGIC = 0x41525154     # M48: "TQRA", tq_rec.h TQREC_AREA_MAGIC (the area page at 0x1000C400, region offset 0x400)
+TQREC_AREA_OFF = 0x400            # M48: tq_rec.h TQREC_AREA_BASE - 0x1000C000 (465's code pages before it)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409, 413, 433, 437, 461, 469, 465)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def l2_park(h, rec, sin_table, shift_angle=None):
@@ -1429,6 +1431,10 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW, newest_bu
           % ("YES" if valid else "NO", h["magic"], h["version"], h["slot"], stored_crc, crc, l2_wrong))
     if h["magic"] != MAGIC:
         print("  no capture header in this slot")
+        if s == 0 and len(region) >= TQREC_AREA_OFF + 4 and struct.unpack_from("<I", region, TQREC_AREA_OFF)[0] == TQREC_AREA_MAGIC:
+            # M48 (build 465): slot 0's first 4 pages are 465's code, the torque recorder's area follows
+            print("  build 465: 0x1000C000 ... 0x1000C3FF its code pages, the torque recorder's area page at 0x1000C400:"
+                  " read it with tqrec_decode.py (the dump's region file)")
         return None
     if is_l2_slot(sb):
         return decode_l2_slot(sb, h, s, valid, out, sin_table)

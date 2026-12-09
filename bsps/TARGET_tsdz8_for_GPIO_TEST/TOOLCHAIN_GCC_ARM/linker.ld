@@ -90,6 +90,9 @@ MEMORY
        verified: the hub's J-Link log of 2026-12-03 shows erase units of 1 KB or less). Read them out before flashing. */
     FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0xAC00
     SRAM(!RX) : ORIGIN = 0x20000000, LENGTH = 0x4000
+    /* M48 (build 465 alone; nothing else puts anything in .tqrec_code, so no other image changes): the torque
+       recorder's cold code in the first 4 pages of the old capture region; its area follows at 0x1000C400 (tq_rec.h) */
+    TQCODE(RX) : ORIGIN = 0x1000C000, LENGTH = 0x400
 }
 
 stack_size = DEFINED(stack_size) ? stack_size : 1024;
@@ -132,6 +135,11 @@ SECTIONS
          that no function moves for it */
       KEEP(*(.fault_off_text))
 
+      /* M48 (465 only; nothing matches in any other image): tq_rec.c's TQREC_TAIL function (the erase mailbox) after
+         everything else in .text, so that neither the identity string (.rodata, inside pitstop's read) nor the fault
+         handler moves for it */
+      *(.tqrec_tail)
+
       . = ALIGN(4);
     } > FLASH
 
@@ -159,6 +167,14 @@ SECTIONS
     } > FLASH
     __exidx_end = .;
     . = ALIGN(4);
+
+    /* M48: tq_rec.c's TQREC_CODE functions (465 only; empty, and so not output, in every other image). After the
+       exidx symbols, so that no symbol taken from the location counter moves */
+    .tqrec_code :
+    {
+      *(.tqrec_code)
+    } > TQCODE
+    __tqrec_code_lc = MAX(ORIGIN(TQCODE), .);   /* M48: the code pages' end (or their start, empty), for ASSERT (c) */
 
     /* DSRAM layout (Lowest to highest)*/
     /* Veneer <-> Stack <-> DATA <-> BSS <-> HEAP */
@@ -257,6 +273,7 @@ SECTIONS
     {
         KEEP(*(.l2_ram))
     } > SRAM
+    __l2_ram_end_lc = .;      /* M48: the location counter here (the ring's end; .bss's end if it is empty), for ASSERT (e) */
 
     /* M43 (FAULT_OFF=1 only; empty, and so dropped, in every other image): the fault handler's mark (fault_off.S), 32 B
        at a FIXED address directly under .no_init, the same in every M43 image. NOLOAD: neither copied nor cleared at
@@ -277,6 +294,21 @@ SECTIONS
     Heap_Bank1_Size  = Heap_Bank1_End - Heap_Bank1_Start;
 
     ASSERT(Heap_Bank1_Start <= Heap_Bank1_End, "region SRAM overflowed no_init section")
+
+    /* M48 (the hub's ruling of 2026-12-09): every boundary a LINK-TIME check - a build that grows fails here instead of
+       overlapping. They read symbols only; no output byte changes. tools/diag/flash_bounds.py repeats them after the link */
+    ASSERT(__exidx_end <= 0x1000BC00 && LOADADDR(.VENEER_Code) + SIZEOF(.VENEER_Code) <= 0x1000BC00
+           && LOADADDR(.data) + SIZEOF(.data) <= 0x1000BC00 && LOADADDR(.ram_code) + SIZEOF(.ram_code) <= 0x1000BC00,
+           "M48 (a): the main image reaches past 0x1000BC00 (the trip / regulator pages)")
+    ASSERT(diag_ident >= 0x10008600 && diag_ident_end > diag_ident && diag_ident_end <= 0x1000AA00,
+           "M48 (b): the identity string is not inside pitstop.sh's ident read 0x10008600 ... 0x1000A9FF")
+    ASSERT(ORIGIN(TQCODE) == 0x1000C000 && ORIGIN(TQCODE) + LENGTH(TQCODE) <= 0x1000C400 && __tqrec_code_lc <= 0x1000C400,
+           "M48 (c): the code pages reach past 0x1000C400 (the recorder's area)")
+    /* (d), (e): only where .fault_mark exists (FAULT_OFF=1); without it .bss may run up to .no_init (the ASSERT above) */
+    ASSERT(SIZEOF(.fault_mark) == 0 || __bss_end <= ADDR(.fault_mark),
+           "M48 (d): .bss reaches into .fault_mark (0x20003FDC)")
+    ASSERT(SIZEOF(.fault_mark) == 0 || (__l2_ram_end_lc <= ADDR(.fault_mark) && __l2_ram_end_lc >= __bss_end),
+           "M48 (e): the ring (.l2_ram) reaches into .fault_mark (0x20003FDC)")
 
     /DISCARD/ :
     {

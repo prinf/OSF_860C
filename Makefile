@@ -91,6 +91,8 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1   (M47 F1: build 469 = 461 with the drive
 #                                              obeying the lower of 373's law at the level setting and the excess
 #                                              ceiling (TQ_LIM_EXCESS_373, tq_lim.h); FAULT_OFF=1 required)
+#   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1   (M48: build 465 = 469 plus the torque recorder
+#                                              (TQ_WAVE_REC, tq_rec.c): cmd 6, SAVE arg 2 block-only, page 5; FAULT_OFF=1 required)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -110,6 +112,7 @@ DIAG_VARIANT_L2 := 0
 DIAG_VARIANT_L2H := 0
 DIAG_VARIANT_FV := 0
 DIAG_VARIANT_EXCESS := 0
+DIAG_VARIANT_TQREC := 0
 ifeq ($(VARIANT),ride)
 DIAG_VARIANT_SWITCH := 0
 else ifeq ($(VARIANT),stand)
@@ -227,6 +230,18 @@ DIAG_VARIANT_EXCESS := 2
 ifneq ($(FAULT_OFF),1)
 $(error VARIANT=reg-rel-limit-excess373 (469) is built on 461: FAULT_OFF=1 is required)
 endif
+else ifeq ($(VARIANT),reg-rel-tqrec)
+# M48: 469's settings (DIAG_EXCESS 2) plus the recorder
+DIAG_VARIANT_TQREC := 1
+DIAG_VARIANT_EXCESS := 2
+DIAG_VARIANT_TQ_BOOT := 4
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_SWITCH := 0
+ifneq ($(FAULT_OFF),1)
+$(error VARIANT=reg-rel-tqrec (465) is built on 469: FAULT_OFF=1 is required)
+endif
 else ifeq ($(VARIANT),reg-rel-limit-ped0)
 DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
@@ -234,15 +249,15 @@ DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
 DIAG_VARIANT_TQ_BOOT := 5
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-fv", "reg-rel-limit-excess", "reg-rel-limit-excess373", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-fv", "reg-rel-limit-excess", "reg-rel-limit-excess373", "reg-rel-tqrec", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # M43: FAULT_OFF=1 (the hub's ruling 2026-12-09: every newly numbered image from M43 on; every earlier id rebuilds
 # without it). Its own ids, so only for the variants that have one so far; fault_off.S is left out of every other
 # image (as diag_math.c below: an empty object would still change the link)
 FAULT_OFF ?= 0
 ifeq ($(FAULT_OFF),1)
-ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h reg-rel-fv reg-rel-limit-excess reg-rel-limit-excess373),$(VARIANT))
-$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457), reg-rel-limit-excess (461) and reg-rel-limit-excess373 (469) only, not "$(VARIANT)")
+ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h reg-rel-fv reg-rel-limit-excess reg-rel-limit-excess373 reg-rel-tqrec),$(VARIANT))
+$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457), reg-rel-limit-excess (461), reg-rel-limit-excess373 (469) and reg-rel-tqrec (465) only, not "$(VARIANT)")
 endif
 else ifeq ($(FAULT_OFF),0)
 CY_IGNORE += fault_off.S
@@ -257,6 +272,10 @@ endif
 # M46: the fixed-vector sequencer (foc_fv.c) is linked into 457 alone (an empty object would change every other link)
 ifneq ($(DIAG_VARIANT_FV),1)
 CY_IGNORE += foc_fv.c
+endif
+# M48: the torque recorder (tq_rec.c) is linked into 465 alone
+ifneq ($(DIAG_VARIANT_TQREC),1)
+CY_IGNORE += tq_rec.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
 # M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well
@@ -299,6 +318,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_FAULT_OFF $(FAULT_OFF)' \
     '\043define DIAG_FV $(DIAG_VARIANT_FV)' \
     '\043define DIAG_EXCESS $(DIAG_VARIANT_EXCESS)' \
+    '\043define TQ_WAVE_REC $(DIAG_VARIANT_TQREC)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \

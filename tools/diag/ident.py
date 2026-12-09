@@ -31,7 +31,8 @@ KNOWN = ("ride", "stand", "trim", "reg", "reg-hold", "reg-edge", "reg-rel", "reg
          "reg-rel-limit-ped-m43", "reg-rel-limit-on-m43",                                # M43: 433 / 437
          "reg-rel-l2-409-m43", "reg-rel-l2-373-m43", "reg-rel-l2h-409-m43", "reg-rel-l2h-373-m43",  # 441 ... 453
          "reg-rel-fv-m43", "reg-rel-limit-excess-m43",   # M46: 457 (missing since M46), M47: 461
-         "reg-rel-limit-excess373-m43")                  # M47 F1: 469
+         "reg-rel-limit-excess373-m43",                  # M47 F1: 469
+         "reg-rel-tqrec-m43")                            # M48: 465
 
 
 def image_bytes(path):

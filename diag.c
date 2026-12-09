@@ -36,6 +36,9 @@ extern ksum_t z_zz_ksum;
 #if DIAG_L2H
 #include "foc_l2h.h"              // M42 image 2: the hall cure's would-fire counters (l2h_ram below)
 #endif
+#if TQ_WAVE_REC
+#include "tq_rec.h"               // M48: the torque recorder (cmd 6, SAVE arg 2, page 5)
+#endif
 #if DIAG_FV
 uint32_t diag_save_running(void);   // M46: foc_fv.c reads it (refusal 9, abort 11; 457 never starts a Save)
 #endif
@@ -101,8 +104,13 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub's token; trip 400 while armed; cap 37)";
-#elif DIAG_EXCESS >= 2                                         // M47 F1: 469 = 461's text, never above 373's law
+#elif DIAG_EXCESS >= 2
+#if TQ_WAVE_REC     // M48: 465 = 469 plus the torque recorder; its law NAMED by its base, not repeated (the hub's ruling of
+                    // 2026-12-09: the main image's room; variant_chain checks the reference against the build)
+    " torque_law=AS-469(excess over demand+60, never above 373's law) torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)"
+#else               // M47 F1: 469 = 461's text, never above 373's law
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+#endif
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_EXCESS                                              // M47: 461 = 433's text, the pedals' law limiting only the excess
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
@@ -165,6 +173,21 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #else
     " lead_trim=present(mode 0)";
 #endif
+// M48 (the hub's ruling of 2026-12-09, link-time check (b)): diag_ident_end, a zero-length object at the identity's
+// end, for linker.ld's ASSERT that the string lies inside pitstop.sh's ident read (to 0x1000AA00). It goes into the
+// identity's own section, subsection 1 (the section name carries the assembler's .subsection; the rest of the line is
+// an ARM comment), which the assembler places after subsection 0, the string, whichever the compiler emits first (it
+// emits it first in some images). No byte and no section is added (images.sh: every image bit-identical). Were it ever
+// at the string's start, the ASSERT (diag_ident_end > diag_ident) stops the link
+// The comment character is the assembler's: "#" on the host's x86 (the host tests compile this file, some with
+// -D__arm__, so __arm__ can not tell), "@" on the target
+#if defined(__x86_64__) || defined(__i386__)
+#define DIAG_ASM_COMMENT "#"
+#else
+#define DIAG_ASM_COMMENT "@"
+#endif
+extern const char diag_ident_end[0];
+const char diag_ident_end[0] __attribute__((section(".rodata.diag_ident\n\t.subsection 1\n\t" DIAG_ASM_COMMENT))) = {};
 
 // phase-current peak-hold and counters, read by address over the debug link. Observe
 // only. ISR1 (diag_isr.h) tests each sample and rings the ones that matter; PendSV below
@@ -221,6 +244,12 @@ void PendSV_Handler(void)
 #define CMD_ARM_START   3u
 #define CMD_SAVE        4u
 #define CMD_CANCEL      5u
+#if TQ_WAVE_REC
+#define ANS_FULL        5u      // M48: the recording area is full, or not ready (SAVE arg 2)
+#define ANS_UNSAVED     6u      // M48: a segment is unsaved (REC_KIND to another kind)
+#define CMD_REC_KIND    6u      // M48: arm the recorder's kind, arg 1 STROKES / 2 RAW / 3 EDGES
+#define DIAG_REC_PHASE  3u      // M48: diag_sv.phase while a block Save runs (every "a Save runs" test sees it)
+#endif
 
 #define DIAG_AN_SLICE   32u     // records per main-loop pass (analysis)
 
@@ -690,6 +719,9 @@ void diag_boot(void)
     diag_ride.reset_reason = diag_reset_reason;
     diag_save_scan(&diag_sv);           // capture slots and ride summary places (before the watchdog runs)
     diag_sv.ext = &diag_ext;
+#if TQ_WAVE_REC
+    tqrec_boot();                       // M48: the recording area's walk (the slots' bytes: before the watchdog runs)
+#endif
 #if DIAG_REG_VARIANT
     diag_regp.type = FOC_PAGE_TYPE;
     diag_regp.build_id = DIAG_BUILD_ID;
@@ -901,6 +933,43 @@ static bool diag_busy(uint8_t st)
 #endif
 }
 
+#if TQ_WAVE_REC
+// M48 (contract, "DIAG type 5: the torque recorder"): cmd 6, refused 4 -> 2 -> 6 -> 1; the armed kind again: no effect
+static uint8_t diag_rec_kind(uint8_t arg)
+{
+    if ((arg < TQREC_STROKES) || (arg > TQREC_EDGES)) return ANS_UNKNOWN;
+    if (diag_busy(diag_state)) return ANS_BUSY;
+    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;    // a key never throws a segment away
+    if (!diag_standstill()) return ANS_NOT_STILL;
+    tqrec_arm(arg);
+    return ANS_ACCEPTED;
+}
+
+// M48: SAVE arg 2, BLOCK-ONLY (2 busy is tested by the caller): 3 -> 5 -> 1. Nothing of the ride record; byte 3 unchanged
+static uint8_t diag_rec_save(void)
+{
+    if (!tqrec_unsaved()) return ANS_NO_CAPTURE;
+    if (!tqrec_fits()) {
+        tqrec_a.last_res = TQREC_RES_FULL;
+        return ANS_FULL;
+    }
+    if (!diag_standstill()) return ANS_NOT_STILL;
+    tqrec_save_start(ui32_ms_counter, (uint16_t) diag_sv.cur_session);
+    diag_sv.phase = DIAG_REC_PHASE;
+    diag_state = ST_SAVING;
+    return ANS_ACCEPTED;
+}
+
+// M48: one pass of a block Save; its page-5 values are written in the same step that sets the state 6 / 7
+static void diag_rec_poll(void)
+{
+    uint8_t r = tqrec_save_step(ui32_ms_counter, diag_standstill());
+    if (r == TQREC_RUNNING) return;
+    diag_sv.phase = 0u;
+    diag_state = (r == TQREC_DONE_OK) ? ST_SAVED : ST_SAVE_FAILED;
+}
+#endif
+
 // refusal order (contract): 4 unknown -> 2 busy -> 3 no capture -> 1 not at standstill
 static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
 {
@@ -937,6 +1006,9 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
 
     case CMD_SAVE: {
         if (diag_busy(diag_state)) return ANS_BUSY;
+#if TQ_WAVE_REC
+        if (arg == 2u) return diag_rec_save();      // M48: block-only; every other arg is today's Save
+#endif
 #if DIAG_FV
         return ANS_BUSY;        // M46 (hub ruling): 457 writes NO flash - the display's Save is answered busy, always
 #endif
@@ -970,6 +1042,11 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
         diag_state = ST_SAVING;
         return ANS_ACCEPTED;
     }
+
+#if TQ_WAVE_REC
+    case CMD_REC_KIND:
+        return diag_rec_kind(arg);
+#endif
 
 #if !DIAG_CAPTURE_RETIRED
     case CMD_CANCEL:
@@ -1029,6 +1106,11 @@ static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])
     case 2:
         diag_page_p2(v);
         break;
+#if TQ_WAVE_REC
+    case 5:
+        tqrec_page5(v);         // M48: the recorder's page, in every state (P5.0 = 1)
+        break;
+#endif
     default:
         for (i = 0; i < DIAG_PAGE_VALUES; i++) v[i] = 0;
         break;
@@ -1218,6 +1300,16 @@ void diag_task(void)
 #endif
 #if DIAG_MATH_CHECK
     if (!diag_math_page_ok()) return;   // review M35 M1: no Save page (nor a start) in the pass that ran a check step
+#endif
+#if TQ_WAVE_REC
+    tqrec_erase_poll(diag_standstill(), diag_sv.phase != 0u);  // M48: the probe's erase request (the hub's ruling of 2026-12-09)
+#endif
+#if TQ_WAVE_REC
+    tqrec_main(diag_standstill());              // M48: the standstill for SysTick, the boot zero, a window in time order
+    if (diag_sv.phase == DIAG_REC_PHASE) {      // M48: a block Save runs (the record's Save and the automatic one wait)
+        diag_rec_poll();
+        return;
+    }
 #endif
     // saving: a running save goes on; else the summary saves itself at a stop
     if (!DIAG_FV && (diag_sv.phase != 0u)) {   // M46: in 457 no Save runs (none starts: the phase stays 0), and the

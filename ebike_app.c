@@ -22,6 +22,9 @@
 #if DIAG_MATH_CHECK
 #include "diag_math.h"
 #endif
+#if DIAG_BUILD && TQ_WAVE_REC
+#include "tq_rec.h"     // M48: the recorder's two staged bytes and its header values (recording only)
+#endif
 
 //#include "uart.h"
 
@@ -2167,6 +2170,9 @@ void new_torque_sample() {
 			ui16_TorqueDeltaADC_norm = ADC_TORQUE_SENSOR_RANGE_TARGET;
 		}
 	}
+#if DIAG_BUILD && TQ_WAVE_REC
+	tqrec_stage_sample(ui16_TorqueDeltaADC_norm);   // M48: the ring's own sample of this edge
+#endif
     #if ((USE_SPIDER_LOGIC_FOR_TORQUE == (1)) || (USE_SPIDER_LOGIC_FOR_TORQUE == (2)))
 	// when define == 3, we do not reset the buffer
 	if (ui16_TorqueDeltaADC_norm == 0) {   // perhaps this could be omitted
@@ -2315,6 +2321,26 @@ static uint16_t torque_assist_linearize(uint16_t ui16_norm_old) {
 	return ui16_lin;
 }
 
+#if DIAG_BUILD && TQ_WAVE_REC
+// M48: the recorder's header values (tq_rec.h); 1 once the boot zero is taken
+uint32_t tqrec_app_values(tqrec_hdr_t *h)
+{
+	uint16_t c = ui16_adc_pedal_torque_offset_init;     // the report path's clamp (torque_report_linearize)
+	if (c > ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD) {
+		c = ui16_adc_pedal_torque_offset_set + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+	} else if (c + ADC_TORQUE_SENSOR_OFFSET_THRESHOLD < ui16_adc_pedal_torque_offset_set) {
+		c = ui16_adc_pedal_torque_offset_set - ADC_TORQUE_SENSOR_OFFSET_THRESHOLD;
+	}
+	h->off_raw = ui16_adc_pedal_torque_offset_init;
+	h->off_clamp = c;
+	h->off_set = ui16_adc_pedal_torque_offset_set;
+	h->range = ui16_adc_pedal_torque_range;
+	h->assist = ui8_riding_mode_parameter;
+	h->mode = ui8_riding_mode;
+	return toffset_cycle_counter >= TOFFSET_CYCLES;
+}
+#endif
+
 static void get_pedal_torque(void) {
 	if (toffset_cycle_counter < TOFFSET_CYCLES) {  // less than 3 sec
 		ui16_adc_pedal_torque_offset_init = filter(ui16_adc_torque_filtered, ui16_adc_pedal_torque_offset_init , 4) ; // get filtered torque captured in motor.c irq1
@@ -2345,6 +2371,9 @@ static void get_pedal_torque(void) {
 	} else {
 		ui16_adc_pedal_torque_filtered_noExpo = 0 ;  // reset filtered no expo when torque is 0
 	}	
+#if DIAG_BUILD && TQ_WAVE_REC
+	tqrec_stage_live(ui16_TorqueDeltaADC_norm);     // M48: this 25 ms cycle's live norm
+#endif
 #if ((USE_SPIDER_LOGIC_FOR_TORQUE == (1)) || (USE_SPIDER_LOGIC_FOR_TORQUE == (3)) )
 	// when TSampleNum == 20,
 	//                     if difference with previous at the same position,is low, use the average (no filter because already average over one rotation)

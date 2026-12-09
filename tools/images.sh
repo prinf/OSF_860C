@@ -37,7 +37,7 @@ AGAINST=""; CACHE=1; J=""
 SPECS="ride stand trim reg-hold reg-edge reg-rel-limit-off reg-rel-limit-rec reg-rel-limit-on reg-rel-limit-650
 reg-rel-limit-ped reg-rel-limit-ped0 reg-rel-limit-k reg-rel-math reg-rel-l2:409 reg-rel-l2:373 reg-rel-l2h:409
 reg-rel-l2h:373 reg-rel-limit-ped::1 reg-rel-limit-on::1 reg-rel-l2:409:1 reg-rel-l2:373:1 reg-rel-l2h:409:1
-reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1"
+reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1 reg-rel-tqrec::1"
 while [ $# -gt 0 ]; do
   case $1 in
     --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; shift 2;;

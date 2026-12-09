@@ -240,6 +240,25 @@ def t_m47(base):
     expect('469 form 0x32', mk9('m469f', form=0x32), ['--ride', '469'], 1, ['FAIL  trip page form, session 11: 0x32'])
 
 
+def t_m48(base):
+    """M48: 465 = 469 plus the torque recorder - 469's rows, M43's reset reason, 469's rider's word"""
+    good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
+
+    def mk(name, idt=None, form=0x36):
+        d = os.path.join(base, name)
+        dump(d, idt or ident(465, 'reg-rel-tqrec-m43'), [record(11, 40, 465, reset=1)],
+             [trip_page(11, 40, form, tq=dict(good), ped=dict() if form == 0x36 else None)])
+        return d
+    expect('465 good, a power-on', mk('m465'), ['--ride', '465'], 0, [
+        'ride 465 (reg-rel-tqrec-m43)', 'READ  reset reason, session 11: 0x0001: power-on',
+        'PASS  path, level in force: path 2, level 700', 'no 1-2 s catch', 'the kerb / a firm push felt as on 373',
+        'ride_check 465: the record items PASS'],
+        ['LOOK  reset reason', 'up to about 15 %'])
+    expect("465 with 469's identity", mk('m465i', idt=ident(469, 'reg-rel-limit-excess373-m43')), ['--ride', '465'], 1,
+           ['FAIL  identity on the controller'])
+    expect('465 form 0x32', mk('m465f', form=0x32), ['--ride', '465'], 1, ['FAIL  trip page form, session 11: 0x32'])
+
+
 def t409(base):
     good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
     def mk(name, ped=None, tq=None, form=0x36, rec=None, latch=0, idt=None, build=409):
@@ -506,6 +525,7 @@ def main():
         t_l2(base)
         t_m43(base)
         t_m47(base)
+        t_m48(base)
         t_l2_m43(base)
         expect('missing file', os.path.join(base, 'nothing'), ['--ride', '385'], 1, ['ERROR - not in the dump'])
     print('ride_check_test: %s' % ('ALL OK' if not FAILS else '%d FAILED: %s' % (len(FAILS), '; '.join(FAILS))))

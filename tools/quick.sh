@@ -24,12 +24,15 @@ for f in $CHANGED; do
     motor.c|motor.h|main.h)       add fv_race fv_race_fw fv_ring l2_glue trip_test; FW=1;;
     systick.c)                    add glue_rel_test rel_test l2_glue glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373; FW=1;;
     tq_lim.h)                     add tq_test glue_rel_test glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373; FW=1;;
-    diag.c|diag.h|diag_store.c|diag_store.h|diag_ride.h) add store_test l2_glue ride_test; FW=1;;
+    diag.c|diag.h|diag_store.c|diag_store.h|diag_ride.h) add store_test l2_glue ride_test tqrec_run; FW=1;;
+    tq_rec.c|tq_rec.h)            add tqrec_run; FW=1;;
     fault_off.S)                  add m43_check; FW=1;;
     *.c|*.h|*.S|Makefile|bsps/*)  FW=1;;
     tools/diag/fv_race*|tools/diag/fvrace/*) add fv_race fv_race_fw;;
     tools/diag/fv_ring_test.c)    add fv_ring;;
     tools/diag/l2_*)              add l2_test l2_glue;;
+    tools/diag/tqrec_mut.py)      ;;
+    tools/diag/tqrec_*)           add tqrec_run;;
     tools/diag/*) n=$(basename "${f%.*}")   # its own target, if it has one; never a mutation suite (*mut*)
                   case $n in *mut*) ;; *) grep -q "^$n:" tools/diag/Makefile && add "$n";; esac;;
   esac

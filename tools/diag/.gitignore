@@ -140,3 +140,8 @@ l2glue/
 fvrace_build/
 fv_ring_test
 fv_ring_adapter.inc
+tqrec_test
+tqrec_test.img
+tqrec_frame.inc
+tqrec_frame_ref.o
+tqrec_frame_new.o

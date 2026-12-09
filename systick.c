@@ -17,6 +17,10 @@ extern diag_peak_t diag_peak;
 #if DIAG_BUILD && DIAG_FV
 #include "foc_fv.h"                         // M46: fv_tick / fv_pass / fv (the sequencer: foc_fv.c)
 #endif
+#if DIAG_BUILD && TQ_WAVE_REC
+#include "tq_rec.h"                         // M48: the torque recorder (tq_rec.c), fed below every ms
+static uint8_t tqrec_ev;                    // M48: this ms's PAS events (TQREC_EV_*)
+#endif
 #endif
 #endif
 #if DIAG_FOC_ACT
@@ -183,6 +187,9 @@ void SysTick_Handler(void) {
                 i8_prev_cadence_index = -1;
                 i8_last_fwd_cadence_index = -1;
                 ui8_pas_new_transition = 0x80; // used in mspider logic for torque sensor // to do
+#if DIAG_BUILD && TQ_WAVE_REC
+                tqrec_ev |= TQREC_EV_RESET | TQREC_EV_BACK;     // M48: a back-pedal reset
+#endif
             }
             // else: ignore this isolated reverse - keep cadence and the torque buffer intact
             // (and do not refresh the stop timeout: the crank did not advance)
@@ -220,6 +227,9 @@ void SysTick_Handler(void) {
                     ui32_ref_cadence_tick_seen = ui32_curr_cadence_tick;
                     
                     ui8_pas_new_transition = 1; // mspider logic for torque sensor;mark for one of the 20 transitions per rotation
+#if DIAG_BUILD && TQ_WAVE_REC
+                    tqrec_ev |= TQREC_EV_EDGE;              // M48: a reference edge
+#endif
                     ui8_pas_counter++; // mstrens : increment the counter when the transition is valid           
                 } else {
                     // when max timestamp changed (but not yet the timestamp of reference transition)
@@ -241,6 +251,9 @@ void SysTick_Handler(void) {
         i8_last_fwd_cadence_index = -1;
         ui32_prev_cadence_tick = 0;
         ui8_pas_new_transition = 0x80; // for mspider logic for torque sensor
+#if DIAG_BUILD && TQ_WAVE_REC
+        tqrec_ev |= TQREC_EV_RESET;                 // M48: the stop timeout's reset
+#endif
         ui8_pas_counter = 0; // mstrens :  reset the counter for full rotation
     }
      
@@ -326,7 +339,12 @@ void SysTick_Handler(void) {
     }
 
     //      3)  get raw adc torque sensor (in 10 bits) and filter
+#if DIAG_BUILD && TQ_WAVE_REC
+    uint16_t ui16_tqrec_raw12 = XMC_VADC_GROUP_GetResult(vadc_0_group_0_HW , VADC_TORQUE_RESULT_REG ) & 0xFFF;    // M48: the 12 bits, read once
+    uint16_t ui16_adc_torque_raw   = ui16_tqrec_raw12 >> 2;
+#else
     uint16_t ui16_adc_torque_raw   = (XMC_VADC_GROUP_GetResult(vadc_0_group_0_HW , VADC_TORQUE_RESULT_REG ) & 0xFFF) >> 2; // torque gr0 ch7 result 7 in bg p2.2
+#endif
     //filter it (3 X previous + 1 X new)
     uint16_t ui16_adc_torque_new_filtered = ( ui16_adc_torque_raw + (ui16_adc_torque_filtered<<1) + ui16_adc_torque_filtered) >> 2;
     if (ui16_adc_torque_new_filtered == ui16_adc_torque_filtered){ // code to ensure it reaches the limits
@@ -362,6 +380,12 @@ void SysTick_Handler(void) {
 
     //     6) get brake state-
     ui8_brake_state = XMC_GPIO_GetInput(IN_BRAKE_PORT, IN_BRAKE_PIN) == 0; // Low level means that brake is on
+#if DIAG_BUILD && TQ_WAVE_REC
+    // M48: the recorder's ms (recording only: it reads, and writes its own ring)
+    tqrec_tick(ui16_tqrec_raw12, (uint8_t) (tqrec_ev | (ui8_brake_state << 2) | ((ui16_cadence_sensor_ticks != 0u) << 3)));
+                                            // TQREC_EV_BRAKE 0x04 (ui8_brake_state is 0 / 1), TQREC_EV_CAD 0x08
+    tqrec_ev = 0;
+#endif
         
     /*  Has been commented for testing PLL; to be activated later on !!!!!!!!!!!!!!!!!!!!!!
     //     5) get lead angle 
@@ -1890,3 +1914,13 @@ void update_duty_cycle(void){
     }    
 }
 
+#if DIAG_BUILD && TQ_WAVE_REC
+// M48: the recorder's status values (tq_rec.h): q in counts / 4 (tq_lim.q / 32), erps / 2, the battery target
+uint32_t tqrec_status_vals(void)
+{
+    int32_t q = tq_lim.q >> 5;
+    uint32_t e = ui16_motor_speed_erps >> 1;
+    return (uint32_t) ((q < 0) ? 0 : ((q > 255) ? 255 : q)) | ((e > 255u) ? 255u : e) << 8
+         | (uint32_t) ui8_controller_adc_battery_current_target << 16;
+}
+#endif
