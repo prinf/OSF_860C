@@ -14,7 +14,12 @@ the true catch T = LAG + 0.95 RISE. On the statuses' 100 ms grid a catch T must 
            a start whose q is still rising when the push ends (rise 3.5 s, held 3 s: flagged), a push of 1.5 s (no
            plateau), 3 s of pedalling with the target never leaving 0 (no event);
   the mean over image 1's events with a plateau (the rising one left out): N = 4;
-  image 2: the phase sweep.
+  image 2: the phase sweep;
+  image 3 (the delta review's D1): a wrapped ring that STARTS inside a 35 s push, then a 1 s coast and a re-push with a
+           true catch of 300.25 ms: the start is "not an event", the mean is the re-push's alone (300, not 150);
+  image 4 (the delta review's D3): a start held 27.3 s: the ring's first fill, exactly 8,148 B and NOT flagged
+           wrapped by the recorder - its period 0 is dropped (p0 = 1);
+  by hand (statuses built here): a push after 3 statuses at 0 from the block's start: not an event; after 5: one.
 The copies of the mutants live under ~/.cache/osf-mutate and are removed through safe_rm (the one way).
 """
 import importlib.util, math, os, shutil, subprocess, sys, tempfile, time
@@ -27,6 +32,9 @@ SPECS1 = ["start:20:190:0", "start:50:2053:0", "repush:20:190:3000:30:300:0", "s
           "none:3000"]
 TRUE1 = [[200.5], [2000.35], [200.5, 315.0], [None], [None], []]
 SPECS2 = ["start:20:263:%d" % ph for ph in range(0, 100, 10)]
+SPECS3 = ["inpush:35000:1000:20:295"]
+SPECS4 = ["start:20:190:0:27300"]
+T3 = 20 + 0.95 * 295       # 300.25
 T2 = 20 + 0.95 * 263       # 269.85: between two grid points, so the phase decides
 
 MUTANTS = [
@@ -37,6 +45,9 @@ MUTANTS = [
     ("no rising flag", "> 0.05 * pl", "> 5 * pl", None, None),
     ("a short push gets a plateau", "REPLY_MIN_RUN = 20 ", "REPLY_MIN_RUN = 10 ", None, None),
     ("the mean takes the rising events", 'and x["q_plateau"] and not x["q_rising"]]', 'and x["q_plateau"]]', None, None),
+    ("D1: a block starting inside a push kept as an event", "if zero >= REPLY_ZERO and i < REPLY_ZERO:", "if False:", None, None),
+    ("D1: only a push at the block's very first status", "if zero >= REPLY_ZERO and i < REPLY_ZERO:", "if zero >= REPLY_ZERO and i == 0:", None, None),
+    ("D1: not said", '    for t, z in skipped:\n        out.append(', '    for t, z in []:\n        out.append(', None, None),
     ("the catch from the first current", 'x["catch"] = x["q_t95"]', 'x["catch"] = x["q_t95"] - (x["first_q"] or 0) if x["q_t95"] is not None else None', None, None),
 ]
 
@@ -60,9 +71,41 @@ def grid_ok(m, T):
     return m in (math.floor(T / 100.0) * 100, math.ceil(T / 100.0) * 100)
 
 
-def run_checks(mod, img1, img2, quiet=False):
+def by_hand(mod, zeros, pushed=25):
+    """a STROKES block built here: `zeros` statuses at 0, then `pushed` with the target 80 and q at its plateau 200"""
+    d = bytearray()
+    for k in range(zeros + pushed):
+        on = k >= zeros
+        d += bytes([0, 15] * 10) + bytes([0, 200 if on else 0, 120 if on else 0, 80 if on else 0, 0xFF, 0xFF, 0xFF, 0xFF])
+    h = {"data": bytes(d), "off_clamp": 241, "p0": 0, "seq": 9}
+    sk = []
+    return mod.reply_events(h, sk), sk, mod.reply_lines(h)
+
+
+def run_checks(mod, img1, img2, img3, quiet=False):
     bad = []
     say = (lambda *a: None) if quiet else print
+    # D1: the wrapped ring that starts inside a push (the real recorder)
+    ev3, lines3 = events(mod, img3)
+    for s_ in lines3[0] if lines3 else []:
+        say("  " + s_)
+    raw4 = open(img3[:-5] + "4.img", "rb").read()[mod.AREA_BASE - mod.REGION_BASE:][:mod.AREA_PAGES * mod.PAGE]
+    bl4, _, _ = mod.walk(raw4, mod.area(raw4)[0]["epoch"])
+    if len(bl4) != 1 or not (bl4[0]["len"] == 8148 and (bl4[0]["flags"] & 3) == 0 and bl4[0].get("p0") == 1):
+        bad.append("D3: the ring's first fill by the real recorder: %s" % ([(b["len"], b["flags"] & 3, b.get("p0")) for b in bl4],))
+    if len(ev3) != 1 or len(ev3[0]) != 1:
+        bad.append("D1: the block starting inside a push: %s events, not 1 (the re-push)" % ([len(e) for e in ev3],))
+    else:
+        n3, m3, _ = mod.reply_mean(ev3[0])
+        if not (n3 == 1 and m3 == ev3[0][0]["catch"] and grid_ok(m3, T3)):
+            bad.append("D1: the mean %s over N = %d, not the re-push's own catch (floor / ceil of %.2f)" % (m3, n3, T3))
+        if not any(l.startswith("  block starts inside a push: not an event") for l in lines3[0]):
+            bad.append("D1: the output does not say the block starts inside a push")
+    # D1 by hand: fewer than REPLY_ZERO statuses at 0 seen before the push: not an event; REPLY_ZERO: an event
+    for zeros, want in ((0, 0), (3, 0), (4, 0), (5, 1), (7, 1)):
+        e, sk, ln = by_hand(mod, zeros)
+        if len(e) != want or len(sk) != 1 - want or (want == 0 and not any("not an event" in l for l in ln)):
+            bad.append("D1 by hand: %d statuses at 0, then a push: %d events, %d skipped (want %d, %d)" % (zeros, len(e), len(sk), want, 1 - want))
     ev, lines = events(mod, img1)
     if len(ev) != len(SPECS1):
         return ["image 1: %d blocks, not %d" % (len(ev), len(SPECS1))]
@@ -119,14 +162,15 @@ def main(argv):
     root = tempfile.mkdtemp(prefix="tqrecreply-%s-" % time.strftime("%Y%m%d-%H%M%S"), dir=base)
     rc = 1
     try:
-        img1, img2 = os.path.join(root, "r1.img"), os.path.join(root, "r2.img")
-        for img, sp in ((img1, SPECS1), (img2, SPECS2)):
+        img1, img2, img3 = os.path.join(root, "r1.img"), os.path.join(root, "r2.img"), os.path.join(root, "r3.img")
+        img4 = os.path.join(root, "r4.img")         # read by run_checks beside img3
+        for img, sp in ((img1, SPECS1), (img2, SPECS2), (img3, SPECS3), (img4, SPECS4)):
             r = subprocess.run([gen, img] + sp, capture_output=True, text=True, timeout=120)
             if r.returncode:
                 print("tqrec_reply_test: the generator failed:\n" + r.stdout + r.stderr)
                 return 1
         print("tqrec_reply_test: tqrec_decode.py --reply on blocks written by the real tq_rec.c")
-        bad = run_checks(load(os.path.join(HERE, "tqrec_decode.py")), img1, img2)
+        bad = run_checks(load(os.path.join(HERE, "tqrec_decode.py")), img1, img2, img3)
         for b in bad:
             print("FAIL " + b)
         if bad:
@@ -144,7 +188,7 @@ def main(argv):
                 p = os.path.join(root, "mut%d.py" % mi)
                 open(p, "w").write(m)
                 try:
-                    why = run_checks(load(p), img1, img2, quiet=True)
+                    why = run_checks(load(p), img1, img2, img3, quiet=True)
                 except Exception as e:      # a mutant that breaks the code is caught too
                     why = ["raised %s" % e.__class__.__name__]
                 print("tqrec_reply_test: mutant %-44s %s" % (name, ("killed (%s)" % why[0][:90]) if why else "ALIVE"))

@@ -43,7 +43,8 @@ The scaling (note section 7; the calibration of 2026-08-23, ebike_app.c torque_r
 473 (the review of 465, F3 / F5):
   STROKES, wrapped and not cut: period 0 is dropped - the ring's slot being written at the Save holds the newest
   period's first part and the oldest period's rest (half new, half old); the times keep the block's own grid (the
-  first row is t = 100 ms). The summary says so.
+  first row is t = 100 ms). The summary says so. The same for a block of exactly the whole ring (8,148 B) that is not
+  cut, wrapped flagged or not (the delta review's D3: the ring's first fill is not flagged).
   STROKES: a run of 30 or more periods without a PAS edge (29 at the block's end) holds a stop that the ring paused
   in: 20 periods, then the pause (of unknown length: nothing is recorded), then the window's last whole periods. The
   summary flags it "TIME NOT CONTINUOUS" with the run's place; the times after it are the block's grid, not the clock.
@@ -60,7 +61,10 @@ The CSVs (one a block, DIR/block<seq>_<kind>.csv):
   the statuses at 10 Hz (q4 = q in counts / 4, erps2, the battery target; one snapshot each, at the period's end) and
   the 10 ms words (the rider's torque, the PAS edges to 1 ms). Times in ms from the block's first period; a status at
   its period's end (period i: 100 i + 100).
-  An EVENT: the target leaves 0 after at least REPLY_ZERO statuses (0.5 s) at 0 (or at the block's start). The block
+  An EVENT: the target leaves 0 after at least REPLY_ZERO statuses (0.5 s) at 0. A block that starts inside a push
+  (the target above 0 with fewer than REPLY_ZERO statuses at 0 before it, from the block's first status: a wrapped
+  ring) has no t0 in it: printed "block starts inside a push: not an event", left out of the events and the mean (the
+  delta review's D1; it read as a catch of 0 ms). A block from a power-on or a pause starts at 0. The block
   holds no wheel speed and the motor stands in a coast as at rest, so a start from rest and a re-push after a coast look
   alike; their order in the block (the session's script) names them. The zero run before each event is printed.
   Per event: t0 (the first status with target > 0); the first current (the first status at or after t0 with q > 0);
@@ -88,6 +92,7 @@ AREA_CRC = 254
 FORM = 1
 KINDS = {1: "STROKES", 2: "RAW", 3: "EDGES"}
 PERIOD = 28
+STROKES_CAP = 291 * PERIOD     # tq_rec.h TQREC_STROKES_CAP: 8,148 B, the whole STROKES ring
 RAW_HALF = 2000
 LIN_DELTA = (0, 9, 25, 45, 69, 137, 213, 224, 225)
 LIN_NORM = (0, 5, 12, 20, 27, 45, 80, 132, 160)
@@ -181,8 +186,11 @@ def walk(img, epoch):
             if crc16(data, crc16(img[p * PAGE: p * PAGE + 30])) != h["crc"]:
                 bad.append("the crc does not check")
             h["data"], h["p0"] = data, 0
-            # F3: a wrapped STROKES block that was not cut starts with the slot being written at the Save: dropped
-            if h["kind"] == 1 and (h["flags"] & 3) == 1 and len(data) >= PERIOD:
+            # F3: a wrapped STROKES block that was not cut starts with the slot being written at the Save: dropped.
+            # Delta review D3: also a ring exactly full and not cut (tq_rec.c tqrec_grow flags `wrapped` only when the
+            # segment would EXCEED the ring, so the first fill reaches 8,148 B unflagged, its period 0 as half-old)
+            if h["kind"] == 1 and ((h["flags"] & 3) == 1 or ((h["flags"] & 2) == 0 and len(data) == STROKES_CAP)) \
+                    and len(data) >= PERIOD:
                 h["data"], h["p0"] = data[PERIOD:], 1
         if (h["flags"] >> 4) != FORM:
             bad.append("form %d" % (h["flags"] >> 4))
@@ -335,8 +343,9 @@ REPLY_WIN = 10        # the plateau: q's mean over the push's last 10 statuses (
 REPLY_MIN_RUN = 20    # a push shorter than 2.0 s (from t0) has no plateau
 
 
-def reply_events(h):
-    """the motor's reply per event in a STROKES block (see --reply above): a list of dicts"""
+def reply_events(h, skipped=None):
+    """the motor's reply per event in a STROKES block (see --reply above): a list of dicts; a push the block starts
+    inside is not an event (D1): (its first status's t, the statuses at 0 before it) appended to skipped"""
     d, base, oc, p0 = h["data"], max(h["off_clamp"] - 16, 0), h["off_clamp"], h.get("p0", 0)
     n = len(d) // PERIOD
     st, words = [], []
@@ -346,10 +355,17 @@ def reply_events(h):
         for w in range(10):
             b = p[2 * w + 1]
             words.append((pi * 100 + w * 10, p[2 * w] + base - oc, None if (b & 15) == 15 else pi * 100 + w * 10 + (b & 15)))
-    ev, zero = [], REPLY_ZERO          # the block's start counts as a zero run
+    ev, zero = [], REPLY_ZERO          # the block's start counts as a zero run (only to reach the D1 check below)
     for i, (t, q, e, tg) in enumerate(st):
         if tg == 0:
             zero += 1
+            continue
+        if zero >= REPLY_ZERO and i < REPLY_ZERO:
+            # D1: the target above 0 with fewer than REPLY_ZERO statuses at 0 seen in the block: the push began before
+            # the block did (its t0 is not in it). Not an event, not in the mean
+            if skipped is not None:
+                skipped.append((t, i))
+            zero = 0
             continue
         if zero >= REPLY_ZERO:
             x = {"t0": t, "zero_ms": min(zero, i) * 100}
@@ -385,10 +401,13 @@ def reply_events(h):
 
 
 def reply_lines(h):
-    out = []
-    evs = reply_events(h)
+    out, skipped = [], []
+    evs = reply_events(h, skipped)
     out.append("block %d STROKES: %d events (the target leaving 0 after >= %.1f s at 0); times in ms, the statuses' 100 ms grid"
                % (h["seq"], len(evs), REPLY_ZERO / 10.0))
+    for t, z in skipped:
+        out.append("  block starts inside a push: not an event (the target above 0 at t %d after %d ms at 0 in the block;"
+                   " the push's start is before the block's; left out of the events and the mean)" % (t, z * 100))
     for k, x in enumerate(evs, 1):
         f = lambda v: "-" if v is None else "%d" % v
         if x["q_plateau"] is None:
@@ -470,7 +489,7 @@ def summary(h):
         e = [r for r in rows if r[7] != ""]
         s += ", %d edges" % len(e)
         if h.get("p0"):
-            s += ", period 0 dropped (wrapped: half new, half old)"
+            s += ", period 0 dropped (%s: half new, half old)" % ("wrapped" if h["flags"] & 1 else "the whole ring, not flagged (D3)")
         for a0, a1, at_end in strokes_gaps(rows):
             s += (", TIME NOT CONTINUOUS in t %d ... %d ms (%d periods without an edge%s: a stop the ring paused in,"
                   " its length not recorded)" % (a0, a1, (a1 - a0) // 100, ", at the block's end" if at_end else ""))

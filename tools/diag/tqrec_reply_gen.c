@@ -5,6 +5,9 @@
 //   SPEC  start:LAG:RISE:PHASE[:HOLD]             stand 3 s (+ PHASE ms), a start from rest, ride HOLD ms (3000), stop
 //         repush:LAG:RISE:COAST:LAG2:RISE2:PHASE  as start, then coast COAST ms (cranks still, no target) and re-push
 //         none:HOLD                               stand 3 s, pedal HOLD ms with the target never leaving 0, stop
+//         inpush:HOLD1:COAST:LAG2:RISE2           the delta review's D1: stand 3 s, a start (LAG 20, RISE 190) held HOLD1
+//                                                 ms, a coast of COAST ms, a re-push held 3 s: with HOLD1 over the ring
+//                                                 (29.1 s) the block is a wrapped ring that STARTS inside the first push
 // The scripted reply of each push: the battery target 0 -> 80 at t0 (150 ms after the push and the first PAS edge);
 // q (counts / 4) 0 until t0 + LAG, then linear to its plateau 200 over RISE ms; erps / 2 the same shape to 120. So the
 // true catch (q at 95 % of its plateau, from t0) is LAG + 0.95 RISE ms. Each push is held 3 s after t0 (start: HOLD).
@@ -99,6 +102,7 @@ int main(int argc, char **argv)
         if (((n = sscanf(argv[a], "start:%u:%u:%u:%u", &lag, &rise, &phase, &hold)) == 3) || (n == 4)) rp = 0;
         else if (sscanf(argv[a], "none:%u", &hold) == 1) { lag = rise = phase = 0; no_target = 1; }
         else if (sscanf(argv[a], "repush:%u:%u:%u:%u:%u:%u", &lag, &rise, &coast, &lag2, &rise2, &phase) == 6) rp = 1;
+        else if (sscanf(argv[a], "inpush:%u:%u:%u:%u", &hold, &coast, &lag2, &rise2) == 4) { lag = 20u; rise = 190u; phase = 0; rp = 1; }
         else { printf("tqrec_reply_gen: bad spec %s\n", argv[a]); return 2; }
         stand(3000u + phase, 1);                // at rest: the ring pauses after 2 s and keeps the last second
         push(lag, rise, hold);

@@ -23,9 +23,11 @@ import io, os, struct, sys, tempfile, contextlib, csv, types, runpy
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 MUTANTS = [
-    ("f3-period0-kept", 'if h["kind"] == 1 and (h["flags"] & 3) == 1 and len(data) >= PERIOD:', 'if 0:'),
-    ("f3-dropped-when-cut", 'if h["kind"] == 1 and (h["flags"] & 3) == 1 and len(data) >= PERIOD:',
-     'if h["kind"] == 1 and (h["flags"] & 1) and len(data) >= PERIOD:'),
+    ("f3-period0-kept", 'if h["kind"] == 1 and ((h["flags"] & 3) == 1 or', 'if 0 and ((h["flags"] & 3) == 1 or'),
+    ("f3-dropped-when-cut", '((h["flags"] & 3) == 1 or ((h["flags"] & 2)', '((h["flags"] & 1) or ((h["flags"] & 2)'),
+    ("d3-full-unflagged-kept", '((h["flags"] & 3) == 1 or ((h["flags"] & 2) == 0 and len(data) == STROKES_CAP))', '((h["flags"] & 3) == 1)'),
+    ("d3-full-cut-dropped", '((h["flags"] & 2) == 0 and len(data) == STROKES_CAP)', '(len(data) == STROKES_CAP)'),
+    ("d3-ring-one-period-short", "STROKES_CAP = 291 * PERIOD", "STROKES_CAP = 290 * PERIOD"),
     ("f3-times-shift", 'row = [(pi + p0) * 100 + w * 10,', 'row = [pi * 100 + w * 10,'),
     ("gap-run-31", "GAP_RUN = 30 ", "GAP_RUN = 31 "),
     ("gap-end-not-29", "(at_end and len(run) >= GAP_RUN - 1)", "(at_end and len(run) >= GAP_RUN)"),
@@ -246,6 +248,22 @@ for flags, dropped in ((0x11, True), (0x13, False), (0x10, False)):
               and s1[1][0] == "100" and s1[1][1] == "1", "F3: wrapped, not cut: period 0 dropped, t from 100: %r %s" % (out, s1[1] if s1 else None))
     else:
         check(rc == 0 and "dropped" not in out and len(s1) == 1 + 400 and s1[1][0] == "0", "F3: flags %02x: period 0 kept" % flags)
+
+# the delta review's D3: a STROKES block of exactly the whole ring (291 periods, 8,148 B) that is not cut drops period 0
+# even without the wrapped flag (the ring's first fill); cut, or one period short: kept
+w291, w290 = strokes(291, set(range(291))), strokes(290, set(range(290)))
+check(len(w291) == T.STROKES_CAP == 8148, "D3: the ring is 8,148 B")
+for d_, flags, dropped, what in ((w291, 0x10, True, "full, not flagged, not cut"), (w291, 0x11, True, "full, wrapped"),
+                                 (w291, 0x12, False, "full, cut"), (w290, 0x10, False, "one period short, not flagged")):
+    rc, out, files = run(image([block(1, 1, 3, d_, flags=flags, dur=len(d_) // 28)]))
+    s1 = files.get("block1_strokes.csv")
+    n_ = len(d_) // 28
+    if dropped:
+        check(rc == 0 and ("period 0 dropped (%s: half new, half old)" % ("wrapped" if flags & 1 else "the whole ring, not flagged (D3)")) in out
+              and s1 and len(s1) == 1 + (n_ - 1) * 10 and s1[1][0] == "100" and s1[1][1] == "1",
+              "D3: %s: period 0 dropped, t from 100: %s" % (what, s1[1] if s1 else None))
+    else:
+        check(rc == 0 and "dropped" not in out and s1 and len(s1) == 1 + n_ * 10 and s1[1][0] == "0", "D3: %s: period 0 kept" % what)
 
 # the stops: 30 periods without an edge inside (flagged), 29 inside (not), 29 at the block's end (flagged)
 for n, edges, want in ((70, set(range(20)) | set(range(50, 70)), ["t 2000 ... 5000 ms (30 periods without an edge:"]),
