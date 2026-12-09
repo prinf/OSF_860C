@@ -580,18 +580,6 @@ HALL_COUNTER_OFFSET_UP:    29 -> 44
 #define ERROR_WRITE_EEPROM  			9 // E09 shared (E08 blinking for XH18)
 #define ERROR_MOTOR_CHECK              	9 // E09 shared (E08 blinking for XH18)
 
-/* // this has been changed in ebike_app.c because it was used only one one place
-// optional ADC function
-#if ENABLE_TEMPERATURE_LIMIT && ENABLE_THROTTLE
-#define OPTIONAL_ADC_FUNCTION                 		NOT_IN_USE
-#elif ENABLE_TEMPERATURE_LIMIT
-#define OPTIONAL_ADC_FUNCTION                 		TEMPERATURE_CONTROL
-#elif ENABLE_THROTTLE && ENABLE_BRAKE_SENSOR
-#define OPTIONAL_ADC_FUNCTION                 		THROTTLE_CONTROL
-#else
-#define OPTIONAL_ADC_FUNCTION                 		NOT_IN_USE
-#endif
-*/
 // temperature sensor type
 #define LM35						0
 #define TMP36						1
