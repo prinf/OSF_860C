@@ -6,6 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 SRC = open(os.path.join(REPO, 'foc_l2.h')).read()
 MUTS = [
+    ('K06: cap_slot = pick', '    L->cap_slot = (uint8_t) (pick - 1u);', '    L->cap_slot = (uint8_t) pick;'),
     ('index not checked before the store', '    if (idx >= L2_RING_N) idx = 0u;                 // the index checked BEFORE', '    // (removed)                 // the index checked BEFORE'),
     ('no wrap after the store',  '    idx++;\n    if (idx >= L2_RING_N) idx = 0u;\n', '    idx++;\n'),
     ('freeze one record early',  '#define L2_POST             190u', '#define L2_POST             189u'),

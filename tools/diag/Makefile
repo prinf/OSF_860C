@@ -787,7 +787,33 @@ fault_mark_test: fault_mark.py
 	@python3 fault_mark.py --test | tail -1 | grep -xF 'fault_mark --test: ALL OK' || (python3 fault_mark.py --test; exit 1)
 .PHONY: fault_mark_test
 
-test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
+# M42 image-review item 5 (2026-12-09): the record's glue in diag.c / systick.c has no host test of its own (diag.c needs
+# the XMC headers and the ROM's page routine). Until one exists, its lines are pinned by text, each exactly once, and
+# no other call of the record's functions may appear: a changed glue line stops make test and is reviewed by hand.
+# The functions they call are host-tested in l2_test (K06: the slot from l2_cap_begin).
+l2_wiring: $(REPO)/diag.c $(REPO)/systick.c
+	@[ $$(grep -cxF '    *slot = l2_ram.cap_slot;' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '    if (!l2_cap_begin(&l2_ram)) return 0u;  // from here no freeze (a trigger is counted as missed)' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        uint8_t do_cap = (l2_save_pick(&l2_ram) != 0u);' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        if (do_cap && !diag_l2_cap_begin(&diag_sv.slot)) diag_sv.want_capture = 0u;' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        if (l2_ram.pending || l2_ram.frz_done) return;' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        l2_ram.cap_ring = l2_ram.best;' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        if (l2_ram.save_busy && (r & DIAG_SAVE_R_CAP_OK)) l2_save_done(&l2_ram);' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        if (!diag_sv.slot_valid[1]) l2_ram.slot1_ok = 0u;  // a slot 1 write cut short: it holds no score any more' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        uint8_t l2_cap = diag_l2_cap_begin(&l2_slot);   // M42: the automatic save also writes the record'\''s slot' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        diag_save_start(&diag_sv, 1u, l2_cap, l2_slot, 0u, ui32_ms_counter);' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        l2_boot(&l2_ram, &cleared);' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '        l2_pass(&l2_ram, &li);' $(REPO)/systick.c) = 1 ] \
+	  && [ $$(grep -cxF '    const l2_evt_t *e = l2_cap_evt(&l2_ram);' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF '                              l2_cap_ring(&l2_ram));' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cxF 'static uint8_t diag_l2_cap_begin(uint8_t *slot)' $(REPO)/diag.c) = 1 ] \
+	  && [ $$(grep -cE 'l2_(cap_begin|save_pick|save_done|boot|cap_ring|cap_evt)\(' $(REPO)/diag.c) = 9 ] \
+	  && [ $$(grep -cE 'l2_pass\(' $(REPO)/systick.c) = 1 ] \
+	  || (echo "ERROR: M42 - the L2 record's glue lines in diag.c / systick.c changed: review them, then this list"; exit 1)
+	@echo "l2_wiring (M42 review item 5): the record's 15 glue lines in diag.c / systick.c as reviewed"
+.PHONY: l2_wiring
+
+test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
 	./capret_test
 	./math_test
 	./ped_test

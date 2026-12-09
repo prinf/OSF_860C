@@ -464,6 +464,17 @@ int main(void)
     L->slot1_ok = 0;                                    // slot 1 invalid (a write cut short): its old score does not count
     CHECK(l2_save_pick(L) == 2u, "6: an invalid slot 1 kept its old score");
     L->slot1_ok = 1;
+    // K06 (code review M42, section 7): the slot the capture phase writes comes from l2_cap_begin, pick - 1
+    L->slot1_ok = 0; L->best_saved = 0;
+    { uint32_t p6 = l2_cap_begin(L);
+      CHECK(p6 == 1u && L->cap_slot == 0u && L->save_busy, "6: K06: pick 1 does not write slot 0 (pick %u, cap_slot %u)",
+            p6, L->cap_slot); }
+    L->save_busy = 0u; L->best_saved = 1;
+    { uint32_t p6 = l2_cap_begin(L);
+      CHECK(p6 == 2u && L->cap_slot == 1u, "6: K06: pick 2 does not write slot 1 (pick %u, cap_slot %u)", p6, L->cap_slot); }
+    L->save_busy = 0u; L->slot1_ok = 1; L->slot1_score = 300;
+    { uint8_t was = L->cap_slot; uint32_t p6 = l2_cap_begin(L);
+      CHECK(p6 == 0u && L->cap_slot == was && !L->save_busy, "6: K06: no pick, yet the capture phase started"); }
     // no histogram count while a Save's capture phase runs
     memset(L->hist, 0, sizeof L->hist); L->save_busy = 1;
     g_in.iq = 800; run_passes(1); g_in.iq = 800 + 8 * 30; run_passes(1);
