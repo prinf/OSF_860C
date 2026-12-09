@@ -72,7 +72,8 @@ static const char *inj_label = "";
 static uint32_t horizon = UINT32_MAX;
 static const char *scen = "";
 static int clause_no;
-static const char *cut_label; static int cut_nth, cut_armed, cut_count, cut_done, cut_hit;
+static const char *cut_label; static int cut_nth, cut_armed, cut_count, cut_done, cut_hit, cut_kind;
+static int on_flag0_ms, max_on_flag0;            // the bridge on with ui8_motor_enabled 0 (the enable clause's window)
 
 // ghosts: the independent gate, the arm's legitimacy, the timers of P2 / P3
 static int ghost_token_ok, arm_legit, drive_was;
@@ -124,7 +125,7 @@ void *fvr_at(volatile void *p, const char *what)
     if (ctx == CTX_MAIN && cut_armed && strcmp(what, cut_label) == 0 && ++cut_count == cut_nth) {
         extern void fvr_inject(void);
         cut_armed = 0; cut_hit = 1; inj_label = what; inj_pass = 1;
-        fvr_inject();
+        if (cut_kind) isr1_trip(what); else fvr_inject();
     }
     if (ctx == CTX_MAIN) {
         pts++;
@@ -224,6 +225,8 @@ static void props_ms(void)
     if (on_nodrive_ms == 1) races_seen++;
     if (on_nodrive_ms > 6) fail("P2", "the bridge on without fv_drive for more than 6 ms");
     if (on_brake_ms > 6) fail("P3", "the bridge on with a lever held for more than 6 ms");
+    on_flag0_ms = (bridge_on() && !h_motor_enabled) ? on_flag0_ms + 1 : 0;
+    if (on_flag0_ms > max_on_flag0) max_on_flag0 = on_flag0_ms;
     on_hold_ms = (bridge_on() && h_phase_trip_hold) ? on_hold_ms + 1 : 0;
     if (on_hold_ms > max_on_hold) max_on_hold = on_hold_ms;
     if (on_hold_ms > 6) fail("P7", "the bridge on with the phase trip's hold set for more than 6 ms");
@@ -253,6 +256,8 @@ typedef struct scenario {
     const char *cut; int cut_nth;                 // a named cut: the pass injected at the cut_nth access named cut, in the
                                                   // first clause pass that enables the drive; the race must then be seen
     int abort_within_ms;                          // > 0: the abort must come within this time of the token
+    int cut_isr1;                                 // M46: the named cut is ISR1's trip (motor.c phase_trip_cut), not the tick
+    int flag0_max_ms;                             // > 0: the bridge on with ui8_motor_enabled 0 must be seen, and end within it
 } scenario_t;
 
 static int drive_seen;
@@ -370,6 +375,14 @@ static const scenario_t SCEN[] = {
      "h_motor_enabled", 3},
     {"cut (b): the pass inside motor_enable_pwm, before the timers", ev_stop_at_enable, 3000, 0, 7, 0, 0, -1,
      "XMC_SCU_SetCcuTriggerHigh", 1},
+    // M46, the enable clause's window (research/foc/enable-clause-trip-window-2026-12-09.md): ISR1 cuts after 'enabled = 1'
+    // and before the timers run; motor_enable_pwm then starts them with the flag 0 and the hold set. In 457 the next pass
+    // ends it (abort 9 on the hold): the bridge on with the flag 0 for at most 5 ms. Abort 9 is the only cover: abort 10
+    // needs seen_on, not yet set when the cut lands before the bridge first runs (the ab9 mutant fails both, P7)
+    {"the window (a): ISR1 cuts at motor_enable_pwm's first access", ev_A, 3000, 0, 9, 0, 1, -1,
+     "h_motor_just_starting", 1, 0, 1, 5},
+    {"the window (b): ISR1 cuts between the trigger and the running check", ev_A, 3000, 0, 9, 0, 1, -1,
+     "XMC_CCU8_SLICE_IsTimerRunning", 1, 0, 1, 5},
     {"abort 2: throttle in an arm", ev_throttle_arm,  36000, 0, 2, 0, 0, 1},
     {"abort 3: a forward first transition, then refusal 13", ev_abort3, 36000, 0, 3, 13, 1, 1},
     {"abort 4: three transitions after the alignment", ev_abort4, 36000, 0, 4, 0, 0, 1},
@@ -441,7 +454,7 @@ static char first_fail[600];
 static void clause_pass(const scenario_t *sc, int sweep)
 {
     clause_no++;
-    if (sc->cut && !cut_done && fv_drive && !h_motor_enabled) { cut_label = sc->cut; cut_nth = sc->cut_nth; cut_armed = 1; cut_count = 0; cut_done = 1; }
+    if (sc->cut && !cut_done && fv_drive && !h_motor_enabled) { cut_label = sc->cut; cut_nth = sc->cut_nth; cut_kind = sc->cut_isr1; cut_armed = 1; cut_count = 0; cut_done = 1; }
     if (sweep) {
         int pfd[2];
         if (pipe(pfd)) { perror("pipe"); exit(2); }
@@ -542,14 +555,17 @@ static int run_scenario(const scenario_t *sc, int sweep)
         else if (fv.refused != sc->want_refused) { bad = 1; snprintf(why, sizeof why, "refused %u, want %d", fv.refused, sc->want_refused); }
         else if (fv.ended != sc->want_ended) { bad = 1; snprintf(why, sizeof why, "ended %u, want %d", fv.ended, sc->want_ended); }
         else if (sc->want_drive_seen >= 0 && drive_seen != sc->want_drive_seen) { bad = 1; snprintf(why, sizeof why, "the drive %s", drive_seen ? "was on" : "never came on"); }
-        else if (sc->cut && !(cut_hit && races_seen > 0)) { bad = 1; snprintf(why, sizeof why, "the cut %s (race %s)", cut_hit ? "taken" : "never reached", races_seen ? "seen" : "not seen"); }
+        else if (sc->flag0_max_ms > 0 && !(cut_hit && max_on_flag0 > 0)) { bad = 1; snprintf(why, sizeof why, "the window %s (the bridge on with the flag 0: %d ms)", cut_hit ? "taken but not opened" : "never reached", max_on_flag0); }
+        else if (sc->flag0_max_ms > 0 && max_on_flag0 > sc->flag0_max_ms) { bad = 1; snprintf(why, sizeof why, "the bridge on with ui8_motor_enabled 0 for %d ms (> %d)", max_on_flag0, sc->flag0_max_ms); }
+        else if (sc->cut && !sc->cut_isr1 && !(cut_hit && races_seen > 0)) { bad = 1; snprintf(why, sizeof why, "the cut %s (race %s)", cut_hit ? "taken" : "never reached", races_seen ? "seen" : "not seen"); }
         else if (sc->abort_within_ms > 0 && (int) (abort_t - ARM_AT) > sc->abort_within_ms) { bad = 1; snprintf(why, sizeof why, "abort %u at %u ms after the token (> %d)", abort_seen, abort_t - ARM_AT, sc->abort_within_ms); }
         else if (sc->want_abort == 13 && real_at_exit > 750.0) { bad = 1; snprintf(why, sizeof why, "abort 13 at %.0f counts (> 750)", real_at_exit); }
         if (bad) { fprintf(stderr, "FAIL scenario %s: %s\n", sc->name, why); _exit(1); }
         printf("ok    %-58s abort %2u refused %2u ended %u", sc->name, abort_seen, fv.refused, fv.ended);
         if (sc->want_abort == 13) printf("  (the true current's peak up to the abort: %.0f counts)", real_at_exit);
         if (sc->abort_within_ms > 0) printf("  (at %u ms after the token)", abort_t - ARM_AT);
-        if (sc->cut) printf("  (the race taken: the bridge on without fv_drive %d ms, at duty 0)", max_on_nodrive);
+        if (sc->cut && !sc->cut_isr1) printf("  (the race taken: the bridge on without fv_drive %d ms, at duty 0)", max_on_nodrive);
+        if (sc->flag0_max_ms > 0) printf("  (the window taken: the bridge on with ui8_motor_enabled 0 for %d ms, bound %d)", max_on_flag0, sc->flag0_max_ms);
         if (sweep) printf("\n      sweep: %ld interleavings, %ld failed; %ld took a race (the bridge on without fv_drive), at most %d ms",
                           sweep_children, sweep_fail, sweep_races, sweep_max);
         if (sweep) printf("\n      ISR1's trip in the pass: %ld children, %ld failed, the bridge on without fv_drive or with the hold at most %d ms",
