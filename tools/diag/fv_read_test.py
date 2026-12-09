@@ -594,6 +594,9 @@ class Arm:
         return ram
 
 
+WANT_RC = dict(m1=0, m1a=0, m2=1, m3=1, m4=0, m5=1, m6=1, m7=0, m8=0, m9=1)
+
+
 def fits_run(tmp, name, arms, nm, dw, mapf):
     paths = []
     for n, arm in enumerate(arms):
@@ -602,8 +605,10 @@ def fits_run(tmp, name, arms, nm, dw, mapf):
         paths.append(p)
     out = os.path.join(tmp, 'csv_' + name)
     rc, txt = run(paths + ['--map', mapf, '--csv', out])
-    eq(rc, 0, '%s exit' % name)
-    if rc:
+    # the hub's ruling (2026-12-09): a NO-GO line exits 1, 'not judged' alone exits 0 (written per case, not read back)
+    eq(rc, WANT_RC[name], '%s exit (1 = a NO-GO line)' % name)
+    check(('NO-GO between arms: stop' in txt) == (WANT_RC[name] == 1), '%s: the stop line iff NO-GO' % name)
+    if rc != WANT_RC[name]:
         print(txt)
     fits = []
     for n in range(len(arms)):

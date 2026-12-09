@@ -676,6 +676,7 @@ def verdict(results):
         print('  %-44s %-12s %s' % (name, '-' if val is None else '%.3f%s' % (val, (' ' + unit) if unit else ''), v))
     nogo = [l for l in lines if l[3].startswith('NO-GO')]
     print('  %s' % ('NO-GO: %d line(s)' % len(nogo) if nogo else 'no NO-GO line (lines not judged say so above)'))
+    return len(nogo)
 
 
 def main(argv):
@@ -701,7 +702,11 @@ def main(argv):
         if n:
             print('\n' + '=' * 100)
         results.append(read_one(argparse.Namespace(dump=dump, map=a.map, csv=csvdir, k=a.k), syms))
-    verdict(results)
+    # the hub's ruling (2026-12-09): a NO-GO exits 1, so neither a person scrolling nor a wrapper can miss it;
+    # 'not judged' exits 0 with its reason printed; a refusal exits 2
+    if verdict(results):
+        print('fv_read: NO-GO between arms: stop, read everything over the probe, tell the hub')
+        return 1
     return 0
 
 
