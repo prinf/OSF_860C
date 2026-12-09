@@ -57,7 +57,7 @@ typedef struct {
     volatile uint8_t  stop;         // the hub's fv stop (one byte, 1)
     volatile uint8_t  trip_low;     // the 1 ms service holds the trip at 400 (X4)
     volatile uint8_t  run;          // the arm: FV_RUN_*
-    uint8_t  pad0;
+    uint8_t  vbat_40;      // M46 (hub, 2026-12-09): the pack at the arm's token, (mV - 46000) / 40 clamped 0 ... 255
     volatile uint16_t token;        // the hub's one aligned 16-bit write: FV_KEY << 8 | run
     // read by ISR0 under fv_drive only (X5)
     volatile uint16_t hold_duty;    // the duty between pulses and in the levels (0 while waiting: R3)

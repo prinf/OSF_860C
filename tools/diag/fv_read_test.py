@@ -251,7 +251,7 @@ def case_a(tmp, nm, dw, mapf):
     sess = dict(state=8, abort=5, refused=0, ended=1, stop=0, trip_low=1, run=1, token=0, hold_duty=0, pulse_duty=27,
                 ceiling=33, pulse_n=0, angle=0x2B00, axis=43, axis_kept=1, axis_sector=2, db=22, halls_align=1,
                 first_dir=-1, halls_after=2, arms=3, rest_ms=29875, arm_ms=1840, rows=9, copies=3, frz_ring=1,
-                frz_asked=24, frz_idx=300, frz_ms=1205, hall_count=517, hall_pat=5, frz_set=0)
+                frz_asked=24, frz_idx=300, frz_ms=1205, hall_count=517, hall_pat=5, frz_set=0, vbat_40=163)
     fmts = dict(token='H', hold_duty='H', pulse_duty='H', ceiling='H', angle='H', rest_ms='H', arm_ms='H', frz_idx='H',
                 frz_ms='H', hall_count='H', first_dir='b')
     for k, v in sess.items():
@@ -315,7 +315,7 @@ def case_a(tmp, nm, dw, mapf):
     for k, v in sess.items():
         if k in ('token', 'angle'):
             eq(sv[k], '0x%04X' % v, 'case A session %s' % k)
-        elif k != 'pad0':
+        else:
             eq(int(sv[k]), v, 'case A session %s' % k)
     eq(int(sv['m_trip_level2']), 160000, 'case A m_trip_level2')
     eq(int(sv['fv_drive']), 0, 'case A fv_drive')
@@ -485,13 +485,17 @@ class Arm:
     FRZ_IDX = 250
 
     def __init__(self, sim, run, Ld=180e-6, Lq=265e-6, off=33.0, vdt=1.84, i0=0.39, vdc=54.6, R=0.068, axis=43,
-                 hall=(), offq=0.0, bump=None, ring=True):
+                 hall=(), offq=0.0, bump=None, ring=True, v40=None, rest_mv=None):
         F, M, lut = sim
         self.F = F
         F.VDT, F.I0 = vdt, i0
         mv = int(round(vdc * 1000))
         self.ceiling = min(37, 1728000 // mv)
-        self.run, self.axis, self.vdc, self.mv = run, axis, vdc, mv
+        self.run, self.axis, self.vdc = run, axis, vdc
+        # fv.vbat_40 at the token (default: the plant's pack, 54.6 V -> 215 = 54.600 V exactly); the reading at rest
+        # written to the battery symbol (default: the same pack)
+        self.v40 = max(0, min(255, (mv - 46000) // 40)) if v40 is None else v40
+        self.mv = mv if rest_mv is None else rest_mv
         self.rows, self.ramp, self.copies, self.raws = [], {}, [], []
         self.hall, self.bump = set(hall), dict(bump or {})
         self.ring = None
@@ -593,7 +597,8 @@ class Arm:
         ram = bytearray(RAM_SIZE)
         f = Fv(ram, nm['fv'][0], dw)
         for k, v in dict(state=7, run=self.run, axis=self.axis, db=self.db, rows=len(self.rows), copies=len(self.copies),
-                         frz_ring=0xFF if self.ring is None else 1, frz_asked=self.frz_asked, arms=1).items():
+                         frz_ring=0xFF if self.ring is None else 1, frz_asked=self.frz_asked, arms=1,
+                         vbat_40=self.v40).items():
             f.put(k, 'B', v)
         f.put('ceiling', 'H', self.ceiling)
         f.put('frz_idx', 'H', self.FRZ_IDX)
@@ -621,7 +626,8 @@ class Arm:
 
 # the exit code each case must give (the hub's ruling: a NO-GO line exits 1; FLAG and 'not judged' alone exit 0)
 WANT_RC = dict(m1=0, m1a=0, m2=1, m3=1, m4=0, m5=1, m6=1, m7=0, m8=0, m9=0, rk=1, resid=0, i0lo=0, i0d=0, sal=0,
-               twoA=0, ring0=0, ringflat=0, kbad=0, m350=0, ang3=0, ang63=0, resid2=0, resid0=0, q350=0, ringhole=0, k22=0, k2=0, q2d=0)
+               twoA=0, ring0=0, ringflat=0, kbad=0, m350=0, ang3=0, ang63=0, resid2=0, resid0=0, q350=0, ringhole=0, k22=0, k2=0, q2d=0, v0=0,
+               v1=0, v2=0)
 
 
 def fits_run(tmp, name, arms, nm, dw, mapf, extra=(), images=None):
@@ -691,11 +697,16 @@ def np_along(raw, ang, co, bias):
     return (iab * cmath.exp(-1j * 2 * math.pi * (((ang + (co << 8)) & 0xFFFF) >> 8) / 256.0)).imag
 
 
+def used_mv(arm):
+    """the pack fv_read must use: fv.vbat_40's when it is not 0, else the reading at rest"""
+    return 46000 + 40 * arm.v40 if arm.v40 else arm.mv
+
+
 def np_fits(arm, thr):
     """every number fv_read gives for this arm, recomputed with numpy from the arm's raw readings, ramp and rows"""
     import numpy as np
     out = {}
-    vs = arm.mv / 1000.0 * 0.55 / 256.0
+    vs = used_mv(arm) / 1000.0 * 0.55 / 256.0
     incs = []
     prow = [r for r in arm.rows if r['kind'] in (4, 5)]
     for k, recs in enumerate(arm.raws):
@@ -777,6 +788,15 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
     if dump_ref:
         print('REF m1 = %r' % [{q: round(float(r['value']), 6) for q, r in f.items() if r['value']} for f in fits])
     check_ref('m1', fits)
+    # the per-arm voltage: vbat_40 215 = 54.600 V, the pack the arms ran at; each result names it
+    for n, arm in enumerate([a1, d1]):
+        check(arm.v40 == 215, 'm1 dump %d: vbat_40 215' % (n + 1))
+    check('vbat_40        215      54.600 V (the pack at the arm\'s token)' in txt, 'm1: vbat_40 in the session block')
+    check('the pack 54.600 V (the pack at the arm\'s token, fv.vbat_40 215)' in txt, 'm1: the step volts\' pack named')
+    for n, q in ((0, Q_VA), (0, Q_RK), (1, Q_VD)):
+        r = fits[n][q]['rests_on']
+        check('pack 54.600 V, the pack at the arm\'s token, fv.vbat_40 215' in r and 'sag' not in r,
+              'm1 %s rests on the per-arm pack: %r' % (q, r))
     for n, k in enumerate(ks):
         close(val(fits, 3 + n, Q_K), k.rows[-1]['iq'] / 8.0 / float(clamp[2 * n + 1].split(':')[1]), 'm1 k %d' % n)
     says(verdict_of(gng, 1, Q_ANG), 'GO', 'M1 angle')
@@ -801,6 +821,32 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
     method('M1', Q_VD, d1.exp['vdt'], val(fits, 1, Q_VD))
     method('M1', 'I0 in amps (counts / 25)', d1.exp['i0'], (val(fits, 1, Q_I0) or 0) / 25.0)
     method('M1', Q_RK, a1.exp['rk'], val(fits, 0, Q_RK))
+    # vbat_40 0 (an image before it): the reading at rest, said so with its sag caveat; the same numbers at 54.6 V
+    a0v, d0v = Arm(sim, 1, v40=0), Arm(sim, 2, v40=0)
+    fits, gng, txt = fits_run(tmp, 'v0', [a0v, d0v], nm, dw, mapf)
+    check('vbat_40        0        0: none (an image before it, or 46.0 V or below): the step volts use the reading '
+          'at rest' in txt, 'v0: vbat_40 0 in the session block')
+    for n, q in ((0, Q_VA), (0, Q_RK), (1, Q_VD)):
+        r = fits[n][q]['rests_on']
+        check('pack 54.600 V, at rest at the dump (fv.vbat_40 0): the arm\'s sag is not in it' in r,
+              'v0 %s rests on the reading at rest: %r' % (q, r))
+    close(val(fits, 1, Q_VD), REF['m1'][1][Q_VD], 'v0 Vdt D at rest 54.6 V = m1\'s')
+    exact_checks(fits, 0, a0v, 2.5 * i0, 'v0 A')
+    exact_checks(fits, 1, d0v, 0, 'v0 D')
+    # the per-arm pack 54.6 V, the reading at rest 53.6 V: Vdt and R / k follow the per-arm one (m1's numbers)
+    a1v, d1v = Arm(sim, 1, rest_mv=53600), Arm(sim, 2, rest_mv=53600)
+    fits, gng, txt = fits_run(tmp, 'v1', [a1v, d1v], nm, dw, mapf)
+    close(val(fits, 1, Q_VD), REF['m1'][1][Q_VD], 'v1 Vdt D follows the per-arm 54.6 V, not the 53.6 V at rest')
+    close(val(fits, 0, Q_VA), REF['m1'][0][Q_VA], 'v1 Vdt A follows the per-arm pack')
+    close(val(fits, 0, Q_RK), REF['m1'][0][Q_RK], 'v1 R / k follows the per-arm pack')
+    check('the reading at rest at the dump 53.600 V' in txt, 'v1: the reading at rest printed beside it')
+    exact_checks(fits, 0, a1v, 2.5 * i0, 'v1 A')
+    exact_checks(fits, 1, d1v, 0, 'v1 D')
+    # and the other way: the per-arm 53.6 V (byte 190), at rest 54.6: Vdt D scales by 53.6 / 54.6
+    d2v = Arm(sim, 2, v40=190)
+    fits, gng, txt = fits_run(tmp, 'v2', [d2v], nm, dw, mapf)
+    close(val(fits, 0, Q_VD), REF['m1'][1][Q_VD] * 53.6 / 54.6, 'v2 Vdt D at the per-arm 53.6 V')
+    exact_checks(fits, 0, d2v, 0, 'v2 D')
     # the angle alone: arm D not in; the levels then above the page's 60 counts
     fits, gng, txt = fits_run(tmp, 'm1a', [a1], nm, dw, mapf)
     says(verdict_of(gng, 1, Q_ANG), 'NJ', 'M1 angle without arm D')

@@ -45,7 +45,8 @@ volatile uint16_t h_adc_battery_current_zero_15b, h_diag_reset_reason;
 volatile bool     h_fault_phase_current_peak, h_fault_idc_fast, h_motor_just_starting;
 struct fvr_motor_isr motor_isr;
 volatile uint16_t fvr_in_mean, fvr_in_hall_count, fvr_in_hall_bad;
-volatile uint8_t fvr_in_hall_valid;
+volatile uint8_t fvr_in_hall_valid, fvr_in_hall_pat;
+extern const int fvr_seq_fw __attribute__((weak));    // defined by fvrace/fv_fw.c: the firmware's sequencer
 volatile int8_t   fvr_in_hall_dir;
 
 static uint8_t h_save, h_locked, slice[3];
@@ -234,6 +235,16 @@ static void props_ms(void)
     on_hold_ms = (bridge_on() && h_phase_trip_hold) ? on_hold_ms + 1 : 0;
     if (on_hold_ms > max_on_hold) max_on_hold = on_hold_ms;
     if (on_hold_ms > 6) fail("P7", "the bridge on with the phase trip's hold set for more than 6 ms");
+    // M46 (hub, 2026-12-09), the firmware's sequencer: an arm starts (ARMING) with no earlier arm's ramp entries and
+    // with the pack's voltage of its token in vbat_40 ((mV - 46000) / 40)
+    static uint8_t prev_state;
+    if (&fvr_seq_fw && fv.state == FV_ARMING && prev_state != FV_ARMING) {
+        for (unsigned i = 0; i < sizeof fv.ramp_iq / sizeof fv.ramp_iq[0]; i++)
+            if (fv.ramp_iq[i]) fail("P8", "an arm starts with an earlier arm's ramp entry");
+        uint32_t mv = h_battery_voltage_filtered_x1000, want = (mv <= 46000u) ? 0u : ((mv - 46000u) / 40u > 255u ? 255u : (mv - 46000u) / 40u);
+        if (fv.vbat_40 != want) fail("P9", "the arm's voltage byte is not its token's pack voltage");
+    }
+    prev_state = fv.state;
     quiet_ms = h_adc_battery_current_target ? 0u : quiet_ms + 1u;
 }
 
@@ -263,6 +274,8 @@ typedef struct scenario {
     int cut_isr1;                                 // M46: the named cut is ISR1's trip (motor.c phase_trip_cut), not the tick
     int flag0_max_ms;                             // > 0: the bridge on with ui8_motor_enabled 0 must be seen, and end within it
     int no_assist;                                // M46 (X1): the bridge never runs, ui8_motor_enabled never 1, the duty 0
+    int want_kept;                                // M46 ruling (i): 1 the last arm kept its axis, 2 re-chose it; 0 not checked
+    int fw_only;                                  // the firmware's sequencer only (the stand-in has no kept axis)
 } scenario_t;
 
 static int drive_seen;
@@ -331,6 +344,28 @@ static void ev_abort3(uint32_t t)
     if (t == 34000u) hub_arm(FV_RUN_A, FV_KEY);    // after it: refusal 13
 }
 static void ev_back_ok(uint32_t t) { ev_A(t); if (fv.state == FV_ALIGN && !hall_ev) { hall(-1); hall_ev = 1; } }
+// M46 ruling (i): the rotor turned during the rest, slowly (a sector every 200 ms from 20 s), between two arms A
+static void rest_turn(uint32_t t, int sectors)
+{
+    ev_two(t);
+    int n = (sectors < 0) ? -sectors : sectors;
+    if (t >= 20000u && t < 20000u + 200u * (uint32_t) n && (t - 20000u) % 200u == 0u) {
+        int d = (sectors < 0) ? -1 : 1;
+        fvr_in_hall_pat = (uint8_t) ((fvr_in_hall_pat - 1 + 6 + d) % 6 + 1);
+        hall(d);
+    }
+}
+static void ev_rest_back1(uint32_t t) { rest_turn(t, -1); }
+static void ev_rest_fwd1(uint32_t t) { rest_turn(t, 1); }
+static void ev_rest_two(uint32_t t) { rest_turn(t, 2); }
+static void ev_rest_turn(uint32_t t) { rest_turn(t, 6); }
+static void ev_rest_bad(uint32_t t)               // a pattern 7 for 100 ms in the rest: the next token refused (16)
+{
+    ev_two(t);
+    if (t == 20000u) fvr_in_hall_pat = 7;
+    if (t == 20100u) fvr_in_hall_pat = 1;
+}
+static void ev_rest_bad_then(uint32_t t) { ev_rest_bad(t); if (t == 36000u) hub_arm(FV_RUN_A, FV_KEY); }   // the one after: accepted
 static void ev_abort4(uint32_t t) { ev_A(t); if (fv.state == FV_LEVELS && hall_ev < 3) { hall(-1); hall_ev++; } }
 static void ev_abort5(uint32_t t) { ev_A(t); if (fv.state == FV_LEVELS) pl.offset = 290; }
 static void ev_abort5k(uint32_t t) { ev_K(t); if (fv.state == FV_ALIGN) pl.offset = 290; }      // no prediction in K: the 300 alone
@@ -383,6 +418,13 @@ static const scenario_t SCEN[] = {
     {"arm K-a",                   ev_K,               36000, 0, 0, 0, 0, 1},
     {"arm A, a backward first transition", ev_back_ok, 36000, 0, 0, 0, 0, 1},
     {"two arms A, the second after the rest", ev_two,  72000, 0, 0, 0, 0, 1},
+    // M46 ruling (i): between arms the pass counts pattern changes (no ring scan); the page's kept axis reads that count
+    {"rest: the rotor a sector back: the axis kept", ev_rest_back1, 72000, 0, 0, 0, 0, 1, NULL, 0, 0, 0, 0, 0, 1, 1},
+    {"rest: the rotor a sector forward: the axis re-chosen", ev_rest_fwd1, 72000, 0, 0, 0, 0, 1, NULL, 0, 0, 0, 0, 0, 2, 1},
+    {"rest: the rotor two sectors: the axis re-chosen", ev_rest_two, 72000, 0, 0, 0, 0, 1, NULL, 0, 0, 0, 0, 0, 2, 1},
+    {"rest: a full electrical turn: the axis re-chosen", ev_rest_turn, 72000, 0, 0, 0, 0, 1, NULL, 0, 0, 0, 0, 0, 2, 1},
+    {"rest: a pattern 7 for 100 ms: the next token refused (16)", ev_rest_bad, 40000, 0, 0, 16, 0, 1, NULL, 0, 0, 0, 0, 0, 0, 1},
+    {"rest: a pattern 7, the refused token, then one accepted", ev_rest_bad_then, 72000, 0, 0, 0, 0, 1, NULL, 0, 0, 0, 0, 0, 0, 1},
     {"refusal 7: an arm in the rest", ev_early,       36000, 0, 0, 7, 0, 1},
     {"a lever from the arm through the whole rest", ev_lever_rest, 45000, 1, 1, 0, 0, 1},
     {"throttle through the rest and idle", ev_throttle_rest, 40000, 1, 0, 0, 0, 1},
@@ -451,7 +493,7 @@ static void reset_all(void)
     h_motor_speed_erps = h_g_duty_cycle = 0;
     h_fault_phase_current_peak = h_fault_idc_fast = h_motor_just_starting = 0;
     memset(&pl, 0, sizeof pl); memset(slice, 0, sizeof slice); h_save = h_locked = 0;
-    fvr_in_hall_count = 0; fvr_in_hall_dir = 0; fvr_in_hall_bad = 0; fvr_in_hall_valid = 1; hall_ev = 0;
+    fvr_in_hall_count = 0; fvr_in_hall_dir = 0; fvr_in_hall_bad = 0; fvr_in_hall_valid = 1; fvr_in_hall_pat = 1; hall_ev = 0;
     power_on();
 }
 
@@ -559,6 +601,7 @@ static void pass_sweep(const scenario_t *sc, uint32_t t)
 
 static int run_scenario(const scenario_t *sc, int sweep)
 {
+    if (sc->fw_only && !&fvr_seq_fw) { printf("skip  %-58s (the firmware's sequencer only)\n", sc->name); fflush(stdout); return 1; }
     pid_t c = fork();
     if (c == 0) {
         reset_all();
@@ -580,6 +623,7 @@ static int run_scenario(const scenario_t *sc, int sweep)
         else if (sc->flag0_max_ms > 0 && max_on_flag0 > sc->flag0_max_ms) { bad = 1; snprintf(why, sizeof why, "the bridge on with ui8_motor_enabled 0 for %d ms (> %d)", max_on_flag0, sc->flag0_max_ms); }
         else if (sc->cut && !sc->cut_isr1 && !(cut_hit && races_seen > 0)) { bad = 1; snprintf(why, sizeof why, "the cut %s (race %s)", cut_hit ? "taken" : "never reached", races_seen ? "seen" : "not seen"); }
         else if (sc->abort_within_ms > 0 && (int) (abort_t - ARM_AT) > sc->abort_within_ms) { bad = 1; snprintf(why, sizeof why, "abort %u at %u ms after the token (> %d)", abort_seen, abort_t - ARM_AT, sc->abort_within_ms); }
+        else if (sc->want_kept && fv.axis_kept != (sc->want_kept == 1)) { bad = 1; snprintf(why, sizeof why, "the axis %s, want %s", fv.axis_kept ? "kept" : "re-chosen", sc->want_kept == 1 ? "kept" : "re-chosen"); }
         else if (sc->want_abort == 13 && real_at_exit > 750.0) { bad = 1; snprintf(why, sizeof why, "abort 13 at %.0f counts (> 750)", real_at_exit); }
         if (bad) { fprintf(stderr, "FAIL scenario %s: %s\n", sc->name, why); _exit(1); }
         printf("ok    %-58s abort %2u refused %2u ended %u", sc->name, abort_seen, fv.refused, fv.ended);

@@ -77,6 +77,17 @@ static void fva_hall_poll(void)
     fva_scan.idx = (uint16_t) cur; fva_scan.run = (uint8_t) run;
 }
 
+// ruling (i) (hub, 2026-12-09): the scan runs only in ARMING and while an arm runs; at the token it starts here, from the
+// pattern now (between arms the pass compares the pattern itself: fv_hall_idle)
+static void fva_scan_start(void)
+{
+    uint32_t cur = l2_ram.r_idx;
+    fva_scan.ok = 0u;
+    if (cur >= L2_RING_N) return;                     // (the next poll starts it)
+    fva_scan.idx = (uint16_t) cur; fva_scan.run = (uint8_t) (l2_ram.r_run & 1u); fva_scan.ok = 1u;
+    fv.hall_pat = (uint8_t) (ui8_curr_hall_pattern & 7u);
+}
+static inline uint8_t fva_hall_now(void) { return (uint8_t) (ui8_curr_hall_pattern & 7u); }
 static inline uint8_t fva_sector(void) { return (uint8_t) hall_to_sector[ui8_curr_hall_pattern & 7u]; }
 static inline uint8_t fva_hall_valid(void) { uint32_t p = ui8_curr_hall_pattern & 7u; return (uint8_t) ((p != 0u) && (p != 7u)); }
 
@@ -171,12 +182,12 @@ static struct {
 } s;
 
 // ---- the cap, the plan, the session ----
-static uint16_t cap_steps(void)               // 3.75 V of fundamental in steps: 31 at 54.6 V, 36 at 48.0 V; never above 37
+static uint16_t cap_for(uint32_t mv)          // 3.75 V of fundamental in steps: 31 at 54.6 V, 36 at 48.0 V; never above 37
 {
-    uint32_t mv = ui16_battery_voltage_filtered_x1000;
     uint32_t c = (mv >= 46000u) ? (FV_CAP_K / mv) : FV_CAP_COMPILED;
     return (uint16_t) ((c > FV_CAP_COMPILED) ? FV_CAP_COMPILED : c);
 }
+static uint16_t cap_steps(void) { return cap_for(ui16_battery_voltage_filtered_x1000); }
 
 static uint32_t planned_ms(uint8_t run)       // X7: the ramp at its maximum, from 8 to the cap
 {
@@ -249,6 +260,8 @@ static void row(uint8_t kind, uint8_t k, uint16_t asked)
     s.row_halls = (uint8_t) fv.hall_count;
 }
 
+static uint8_t fv_idle_pat, fv_idle_bad;      // ruling (i): the last pattern seen between arms; a 0 / 7 seen since (fv_hall_idle)
+
 static uint8_t refuse(uint8_t code)
 {
     fv.refused = code;
@@ -262,7 +275,7 @@ static uint8_t gate(uint16_t t)
     if (fv.ended) return refuse(13u);
     if ((diag_reset_reason & 0x3FFu) != 0x001u) return refuse(14u);
     if (ui16_adc_battery_current_zero_15b == 0u) return refuse(15u);
-    if (!fva_hall_valid()) return refuse(16u);          // the hall pattern 0 or 7: the sensors say they are wrong (hub)
+    if (!fva_hall_valid() || fv_idle_bad) { fv_idle_bad = 0u; return refuse(16u); }   // the pattern 0 / 7 now or since the last arm (hub)
     if (fv.state == FV_REST) return refuse(7u);
     if (fv.state != FV_IDLE) return refuse(7u);
     if (ui16_motor_speed_erps != 0u) return refuse(1u);
@@ -299,6 +312,19 @@ static void fv_on_hall(int8_t dir)
     fv.hall_count++;
     if (fv_drive && fv.state == FV_ALIGN && s.in_first_align && (uint16_t) (fv.hall_count - s.hall0) == 1u)
         fv.first_dir = dir ? dir : 2;         // 2: not a neighbour (no direction): treated as forward (abort 3)
+}
+
+// ruling (i) (hub, 2026-12-09): between arms no ring scan - each pass compares the pattern now with the last one it saw
+// and counts a change as one transition (the page's "at most one transition since the arm ended" reads this count).
+// It misses transitions only when the rotor passes more than one sector inside one 5 ms pass: at least about 33 erps,
+// where the gate refuses anyway (erps not 0). A pattern 0 / 7 is never a transition; once a valid pattern has been
+// seen it makes the next token that reaches the hall check a refusal 16, as at the gate
+static void fv_hall_idle(void)
+{
+    uint8_t p = fva_hall_now();
+    if ((p == 0u) || (p == 7u)) { if (fv_idle_pat != 0u) fv_idle_bad = 1u; return; }
+    if ((fv_idle_pat != 0u) && (p != fv_idle_pat)) fv_on_hall(0);
+    fv_idle_pat = p;
 }
 
 // the axis for this arm (page: kept from the last completed arm if at most 1 transition since and the rotor's sector is
@@ -462,7 +488,13 @@ static void arm_step(void)                    // the arm's steps, every pass whi
 
 void fv_pass(void)
 {
-    fva_hall_poll();
+    if (fv_drive || fv.state == FV_ARMING) {  // ruling (i): the ring's scan only in ARMING and while an arm runs
+        fva_hall_poll();
+        uint8_t p = fva_hall_now();
+        if ((p != 0u) && (p != 7u)) fv_idle_pat = p;
+    } else {
+        fv_hall_idle();
+    }
     {   // the test's own freeze ended: its place for the read-out (and taken from the L2 pass)
         uint16_t idx; uint8_t ring;
         if (fv.frz_set && fva_frozen(&idx, &ring)) { fv.frz_idx = idx; fv.frz_ring = ring; fv.frz_set = 0u; }
@@ -483,7 +515,11 @@ void fv_pass(void)
         uint8_t run = gate(t);
         if (run) {
             fv.run = run; fv.abort = 0u; fv.stop = 0u;
-            fv.ceiling = cap_steps();
+            uint32_t mv = ui16_battery_voltage_filtered_x1000;     // one reading: the cap and the arm's voltage (hub, 2026-12-09)
+            fv.ceiling = cap_for(mv);
+            fv.vbat_40 = (uint8_t) ((mv <= 46000u) ? 0u : (((mv - 46000u) / 40u > 255u) ? 255u : (mv - 46000u) / 40u));
+            for (uint8_t i = 0u; i < sizeof fv.ramp_iq / sizeof fv.ramp_iq[0]; i++) fv.ramp_iq[i] = 0;   // no earlier arm's entries (hub)
+            fva_scan_start();                 // ruling (i): the ring scan from here, the pattern now
             fv.hold_duty = 0u; fv.pulse_n = 0u;
             choose_axis();
             set_angle((run == FV_RUN_D || run == FV_RUN_Q) ? (uint8_t) s.d_axis : fv.axis);

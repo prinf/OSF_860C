@@ -28,6 +28,8 @@ STATES = ['IDLE', 'ARMING', 'RAMP', 'ALIGN', 'LEVELS', 'PULSES', 'REST', 'DONE',
 RUNS = {'A': 1, 'D': 2, 'Q': 3, 'Ka': 4, 'Kb': 5, 'Kc': 6}
 OFF = {'state': 0, 'abort': 1, 'refused': 2, 'ended': 3, 'stop': 4, 'trip_low': 5, 'token': 8, 'hold_duty': 10,
        'pulse_duty': 12, 'ceiling': 14, 'pulse_n': 16}
+IDLE_MAX = 400                          # cycles: the idle pass without a ring scan (ruling (i)); a scan of even 20 records
+                                        # costs more
 BOUND_US = 500.0                        # a pass inside SysTick's 1 ms with room for the rest of the tick
 PASS_RECORDS = 96                       # what one pass scans: the records ISR0 wrote in 5 ms (95 / 96 cycles; the pass
                                         # runs in SysTick every 5 ms, so a whole ring only after 20 ms without a pass)
@@ -100,15 +102,20 @@ class World:
             if (self.fvr('state') in (7, 8) and k > 2) or (self.fvr('state') == 0 and self.fvr('refused')):
                 break
         res = (STATES[self.fvr('state')], self.fvr('abort'), self.fvr('refused'))
-        for _ in range(2000):                                  # the rest after an arm (rest_ms) runs out
+        for _ in range(6200):                                  # the rest after an arm (rest_ms, 30 s) runs out
             self.one_pass('rest')
             if self.fvr('state') == 0:
                 break
         return res
 
     def scan_bound(self, transitions=True, n=L2_RING_N):
-        """the hall scan over a whole ring, a transition in every record (forward, backward in turn)"""
+        """the hall scan over n records, a transition in every one (forward, backward in turn), in the arm's first pass
+        (ARMING): since ruling (i) (hub, 2026-12-09) the ring is scanned only in ARMING and while an arm runs"""
         I = self.I
+        I.w('fv', OFF['token'], 2, (FV_KEY << 8) | RUNS['A'])
+        self.one_pass('token')                         # the gate: IDLE -> ARMING, the scan started at the index now
+        assert STATES[self.fvr('state')] == 'ARMING', (self.fvr('state'), self.fvr('refused'))
+        I.w('motor_isr', 56, 4, 160000)                # the 1 ms service: the lowered trip read back
         idx, run = I.r('l2_ram', 6, 2), I.r('l2_ram', 12, 1) & 1
         n = min(n, L2_RING_N - 1)              # (a start equal to the index now scans nothing)
         I.w('fva_scan', 0, 2, (idx - n) % L2_RING_N); I.w('fva_scan', 2, 1, run); I.w('fva_scan', 3, 1, 1)
@@ -125,9 +132,18 @@ def one_arm(elf, name):
     return res, w.cost, w.max_pass
 
 
+def two_arms(elf):
+    """arm A, its 30 s rest (the ring written over many times), then arm D in the same world: the second arm's first pass
+    must scan only what ISR0 wrote since its token (ruling (i): the scan restarted there), not the ring since arm A"""
+    w = World(elf)
+    res = [w.arm('A'), w.arm('D')]
+    first = max(v[1] for (lab, st), v in w.cost.items() if lab == 'D' and st == 'ARMING')
+    return res, first
+
+
 def scans(elf, transitions, n=L2_RING_N):
     w = World(elf)
-    for _ in range(3):
+    for _ in range(250):                               # the target quiet for 1 s (refusal 6)
         w.one_pass('rest')
     return w.scan_bound(transitions, n)
 
@@ -149,8 +165,9 @@ def main(argv):
     import runbudget
     with ProcessPoolExecutor(runbudget.jobs(len(names) + 3)) as ex:
         futs = [ex.submit(one_arm, elf, n) for n in names] + [ex.submit(scans, elf, True), ex.submit(scans, elf, False),
-                                                           ex.submit(scans, elf, True, PASS_RECORDS)]
+                                                           ex.submit(scans, elf, True, PASS_RECORDS), ex.submit(two_arms, elf)]
         got = [f.result() for f in futs]
+    two_res, two_first = got[9]
     w = World.__new__(World)
     w.cost, w.max_pass, ends = {}, (0, ''), {}
     for name, (res, cost, mp) in zip(names, got[:6]):
@@ -178,6 +195,21 @@ def main(argv):
     if '--repo' in argv:
         bad += ['arm %s ended %s abort %d refused %d' % (k, v[0], v[1], v[2]) for k, v in ends.items()
                 if v[0] != 'DONE' or v[1] or v[2]]
+    idle = [v for (lab, st), v in w.cost.items() if lab == 'rest' and st == 'IDLE']
+    idle_max = max(v[1] for v in idle)
+    idle_mean = sum(v[2] for v in idle) / sum(v[0] for v in idle)
+    print('  the idle pass (no arm, between arms; ruling (i): the pattern compared, no ring scan): mean %.0f, max %d cycles '
+          '= %.1f us' % (idle_mean, idle_max, idle_max / 32.0))
+    print('  two arms in one world (A, its rest, D): %s; D\'s first pass (ARMING) %d cycles = %.1f us (the scan from its '
+          'token: at most one pass of records)' % (', '.join('%s abort %d refused %d' % r for r in two_res), two_first,
+                                                   two_first / 32.0))
+    if idle_max > IDLE_MAX:
+        bad.append('the idle pass %d cycles (> %d: a ring scan between arms?)' % (idle_max, IDLE_MAX))
+    if two_first > scan_pass:
+        bad.append('the second arm\'s first pass %d cycles (> the %d-record scan %d: the scan not restarted at the token?)'
+                   % (two_first, PASS_RECORDS, scan_pass))
+    if '--repo' in argv:
+        bad += ['two arms: %s abort %d refused %d' % r for r in two_res if r[0] != 'DONE' or r[1] or r[2]]
     for x in bad:
         print('  FAIL ' + x)
     print('fv_cost: %s' % ('FAIL' if bad else 'OK - every pass of every arm and the scan bound under %.0f us' % BOUND_US))

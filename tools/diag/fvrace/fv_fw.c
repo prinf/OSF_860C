@@ -4,7 +4,8 @@
 //   the pass's means      <- fvr_in_mean (along the vector; 15-bit = counts << 3; across: 0)
 //   the hall transitions  <- fvr_in_hall_count / fvr_in_hall_dir (each increment one transition, in its direction)
 //   the patterns 0 / 7    <- fvr_in_hall_bad (records seen with them, abort 14); the pattern now valid <- fvr_in_hall_valid
-//   the sector, the axis  <- sector 0, the page's table for it (A axis 43)
+//   the pattern now       <- fvr_in_hall_pat (ruling (i): between arms the pass compares it; sector = pattern - 1)
+//   the sector, the axis  <- the pattern's sector, A axis 43 for every sector
 //   the ring              <- no freeze, no copy (the read-out has its own test: fv_read.py)
 #define FV_RACE_HOST 1
 #include "fvr_env.h"
@@ -15,14 +16,17 @@ static void fv_on_hall(int8_t dir);
 static inline int32_t fva_iq(void) { return (int32_t) fvr_in_mean << 3; }
 static inline int32_t fva_id(void) { return 0; }
 
+const int fvr_seq_fw = 1;                     // the harness's scenarios for the firmware alone (the kept axis)
 static uint16_t fva_hall_seen;
+static void fva_scan_start(void) { fva_hall_seen = fvr_in_hall_count; }     // ruling (i): from the token on
+static inline uint8_t fva_hall_now(void) { return (uint8_t) (fvr_in_hall_pat & 7u); }
 static void fva_hall_poll(void)
 {
     uint16_t c = fvr_in_hall_count;
     while (fva_hall_seen != c) { fva_hall_seen++; fv_on_hall(fvr_in_hall_dir); }
 }
 
-static inline uint8_t fva_sector(void) { return 0u; }
+static inline uint8_t fva_sector(void) { uint8_t p = fva_hall_now(); return (uint8_t) ((p >= 1u && p <= 6u) ? p - 1u : 0u); }
 static inline uint8_t fva_hall_valid(void) { return fvr_in_hall_valid; }
 static inline uint16_t fva_hall_bad(void) { return fvr_in_hall_bad; }
 static inline uint8_t fva_axis_for(uint8_t sector) { (void) sector; return 43u; }

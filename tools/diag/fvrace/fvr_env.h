@@ -66,6 +66,7 @@ void motor_disable_pwm(void);
 extern volatile uint16_t fvr_in_mean;
 extern volatile uint16_t fvr_in_hall_count;
 extern volatile int8_t   fvr_in_hall_dir;
+extern volatile uint8_t  fvr_in_hall_pat;      // M46 ruling (i): the hall pattern now (1-6 valid; sector = pattern - 1)
 extern volatile uint8_t  fvr_in_hall_valid;    // M46: the pattern now is not 0 / 7 (refusal 16)
 extern volatile uint16_t fvr_in_hall_bad;     // M46 (safety review C3): records seen with the hall pattern 0 / 7
 #endif

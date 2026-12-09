@@ -39,7 +39,8 @@ points are too few:
   the A axis, in (-90, +90]; arm A's ratio reported only (phase axes read 8-15 % low). Arm D: the ratio, which gates
   the angle (judged only when every arm D ratio is above 1.15: GO inside -12 ... +70 deg, else NO-GO); arm D ratios on
   both sides of 1.15: FLAG "saliency not repeatable", the angle not judged;
-- a duty step's volts: 0.55 x the pack / 256 (ui16_battery_voltage_filtered_x1000 at the dump, at rest);
+- a duty step's volts: 0.55 x the pack / 256; the pack is fv.vbat_40 (46.000 + 0.040 x the byte V: the pack at the
+  arm's token) when it is not 0, else ui16_battery_voltage_filtered_x1000 at the dump, at rest (each result says which);
 - arm D: Vdt a leg = the zero-current intercept of the line through the ramp's means at db_D ... db_D + 4, x sqrt(3)/2:
   GO inside 1.2 ... 2.5 V. The flat line's (8 ... db_D - 1) meeting with it is printed only as the knee's place; I0 =
   the current there x sqrt(3)/2, in counts, then amps at k, +-30 % at best (near 0: a sharp knee, a result);
@@ -111,7 +112,7 @@ FV_ROWS = 16
 FV_COPY_N = 32
 FV_T = Struct('fv_t', [
     ('state', 'u8', None), ('abort', 'u8', None), ('refused', 'u8', None), ('ended', 'u8', None), ('stop', 'u8', None),
-    ('trip_low', 'u8', None), ('run', 'u8', None), ('pad0', 'u8', None), ('token', 'u16', None),
+    ('trip_low', 'u8', None), ('run', 'u8', None), ('vbat_40', 'u8', None), ('token', 'u16', None),
     ('hold_duty', 'u16', None), ('pulse_duty', 'u16', None), ('ceiling', 'u16', None), ('pulse_n', 'u8', None),
     ('pad1', 'u8', None), ('angle', 'u16', None),
     ('axis', 'u8', None), ('axis_kept', 'u8', None), ('axis_sector', 'u8', None), ('db', 'u8', None),
@@ -468,8 +469,23 @@ def pulse_inc(ctx, k, kind):
     return p
 
 
+VBAT40_BASE_MV, VBAT40_STEP_MV = 46000, 40   # foc_fv.h fv_t.vbat_40: (mV - 46000) / 40 at the arm's token, 0 ... 255
+
+
+def pack(ctx):
+    """the pack voltage a dump's step volts rest on: fv.vbat_40 (the pack at the arm's token, the cap's reading) when
+    it is not 0; else the reading at rest at the dump (an image before vbat_40, or a pack at or below 46.0 V)"""
+    if ctx['vbat_40']:
+        return (VBAT40_BASE_MV + VBAT40_STEP_MV * ctx['vbat_40']) / 1000.0, \
+            'the pack at the arm\'s token, fv.vbat_40 %d' % ctx['vbat_40']
+    if ctx['vbat_mv']:
+        return ctx['vbat_mv'] / 1000.0, 'at rest at the dump (fv.vbat_40 0): the arm\'s sag is not in it'
+    return None, None
+
+
 def vstep(ctx):
-    return None if not ctx['vbat_mv'] else ctx['vbat_mv'] / 1000.0 * V_PER_STEP_PER_V
+    v, _ = pack(ctx)
+    return None if v is None else v * V_PER_STEP_PER_V
 
 
 def vdt_verdict(v):
@@ -550,8 +566,8 @@ def fit_line_a(ctx, out, sess):
     a, b, res = fit
     x0 = -a / b
     flag = res > b / 3.0
-    rests += '; slope %.2f counts a step, intercept %.2f steps x %.4f V (pack %.2f V), largest residual %.1f counts ' \
-             '(a third of a step: %.1f)' % (b, x0, vs, ctx['vbat_mv'] / 1000.0, res, b / 3.0)
+    rests += '; slope %.2f counts a step, intercept %.2f steps x %.4f V (pack %.3f V, %s), largest residual %.1f ' \
+             'counts (a third of a step: %.1f)' % ((b, x0, vs) + pack(ctx) + (res, b / 3.0))
     ftxt = 'FLAG: the line\'s largest residual %.1f counts is above a third of a step (%.1f counts)' % (res, b / 3.0)
     v = x0 * vs * 0.75
     out['items'].append(item(names[0], v, 'V', rests, ftxt if flag else 'reported (Vdt is judged on arm D)', 'vdt_A'))
@@ -628,8 +644,8 @@ def fit_ramp_d(ctx, out):
         out['items'].append(item(vname, None, 'V', rests, 'not judged: no pack voltage in the dump (%s)' % VBAT_SYM, 'vdt'))
     else:
         v = x0 * vs * SQ3 / 2.0
-        out['items'].append(item(vname, v, 'V', rests + '; intercept %.2f steps x %.4f V (pack %.2f V), slope %.2f '
-                                 'counts a step' % (x0, vs, ctx['vbat_mv'] / 1000.0, ls[1]), vdt_verdict(v), 'vdt'))
+        out['items'].append(item(vname, v, 'V', rests + '; intercept %.2f steps x %.4f V (pack %.3f V, %s), slope '
+                                 '%.2f counts a step' % ((x0, vs) + pack(ctx) + (ls[1],)), vdt_verdict(v), 'vdt'))
     lf = lsq(flat) if len(flat) >= 2 else None
     irests = 'ramp steps %d ... %d flat, %d ... %d steep' % (RAMP_START, db - 1, db, db + D_RAMP_ON)
     if lf is None or ls[1] <= lf[1]:
@@ -760,9 +776,12 @@ def item_line(q):
 
 def print_fits(n, fits, ctx):
     print('\nFITS, dump %d (arm %s): %s' % (n + 1, fits['arm'], ctx['path']))
-    print('  the currents along the vector: the firmware\'s Iq of each record (cordic_offset %d, biases %d / %d / %d);'
-          ' pack %s (at the dump, at rest)' % (ctx['cordic'], ctx['bias'][0], ctx['bias'][1], ctx['bias'][2],
-                                              '%.3f V' % (ctx['vbat_mv'] / 1000.0) if ctx['vbat_mv'] else 'unknown'))
+    print('  the currents along the vector: the firmware\'s Iq of each record (cordic_offset %d, biases %d / %d / %d)'
+          % (ctx['cordic'], ctx['bias'][0], ctx['bias'][1], ctx['bias'][2]))
+    pv, psrc = pack(ctx)
+    print('  a duty step\'s volts from the pack %s; the reading at rest at the dump %s' % (
+        'unknown' if pv is None else '%.3f V (%s)' % (pv, psrc),
+        '%.3f V' % (ctx['vbat_mv'] / 1000.0) if ctx['vbat_mv'] else 'unknown'))
     if not fits['items']:
         print('  none for this arm (the fits are arms A, D, Q and K\'s)')
         return
@@ -1041,6 +1060,9 @@ def read_one(a, syms):
         print('  %-14s %-8s %s' % ('', '', 'LOOK: ended, but the last abort (%d) does not end a session: an earlier one did' % ab))
     s('run', fv['run'], 'arm ' + RUNS[fv['run']] if fv['run'] in RUNS else ('none yet' if fv['run'] == 0 else 'UNKNOWN code %d' % fv['run']))
     s('arms', fv['arms'], 'arms started this power-on')
+    s('vbat_40', fv['vbat_40'], '%.3f V (the pack at the arm\'s token)' % (
+        (VBAT40_BASE_MV + VBAT40_STEP_MV * fv['vbat_40']) / 1000.0) if fv['vbat_40'] else
+        '0: none (an image before it, or 46.0 V or below): the step volts use the reading at rest')
     s('fv_drive', fv_drive, {0: 'off', 1: 'ON: the test drives the bridge'}.get(fv_drive, 'UNKNOWN value %d' % fv_drive))
     s('trip_low', fv['trip_low'], {0: 'no', 1: 'the 1 ms service holds the trip at 400'}.get(fv['trip_low'], 'UNKNOWN value %d' % fv['trip_low']))
     s('m_trip_level2', trip2, '= 160000 (400 squared)' if trip2 == FV_TRIP_LOW_LEVEL2 else 'the base\'s level (not 400)')
@@ -1205,7 +1227,7 @@ def read_one(a, syms):
 
     # ---- for the fits (main, after every dump is read) ----
     return dict(path=ram_path, csv=a.csv, run=fv['run'], axis=fv['axis'], db=fv['db'], ceiling=fv['ceiling'],
-                copies=fv['copies'], rows=res_rows, ramp=ramp, cordic=cordic, bias=bias, vbat_mv=vbat_mv,
+                copies=fv['copies'], rows=res_rows, ramp=ramp, cordic=cordic, bias=bias, vbat_mv=vbat_mv, vbat_40=fv['vbat_40'],
                 frz_ring=fr, frz_idx=fv['frz_idx'], frz_asked=fv['frz_asked'], frz_set=fv['frz_set'], frozen=frozen,
                 copy=[dict(k=k, idx=ci, angle=fv['copy_angle', k], applied=fv['copy_applied', k], recs=recs)
                       for k, ci, recs in copies])

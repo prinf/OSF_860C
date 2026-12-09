@@ -275,7 +275,8 @@ MUTATIONS = [
      'abort 13 at 5 steps (the true current must stay at or under 750 counts)'),
     # M46: the firmware's additions (the stand-in has them too since M46)
     ('ref15', 'seq', '    if (ui16_adc_battery_current_zero_15b == 0u) return refuse(15u);\n', '', 'refusal 15 (G)'),
-    ('ref16', 'seq', '    if (!fva_hall_valid()) return refuse(16u);', '', 'refusal 16: the hall pattern 0 / 7 (the hub)'),
+    ('ref16', 'seq', ('    if (!fva_hall_valid()) return refuse(16u);', '    if (!fva_hall_valid() || fv_idle_bad) { fv_idle_bad = 0u; return refuse(16u); }'),
+     ('', ''), 'refusal 16: the hall pattern 0 / 7 (the hub)'),
     ('ab14', 'seq', '    if (fva_hall_bad() != s.bad0) { fv_exit(14u); return; }', '', 'abort 14: a pattern 0 / 7 in an arm (C3)'),
     ('ref11-low', 'seq', 'ui16_battery_voltage_filtered_x1000 < 48000u', 'ui16_battery_voltage_filtered_x1000 < 47990u',
      'refusal 11 at 47.99 V'),
@@ -290,10 +291,28 @@ MUTATIONS = [
     ('stop', 'seq', '    if (fv.stop) { fv.stop = 0u; fv_exit(7u); return; }\n', '', 'the hub\'s stop'),
     ('gate-trip', 'seq', '            fv.trip_low = 1u;                 // X4: lowered before the drive is asked for\n', '',
      'the trip never lowered'),
+    # M46 (hub, 2026-12-09), the firmware's sequencer only ('fw': not in the stand-in's text): ruling (i), the arm's
+    # ramp and its voltage
+    ('idle-count', 'fw', '    if ((fv_idle_pat != 0u) && (p != fv_idle_pat)) fv_on_hall(0);\n', '',
+     'between arms no count of the pattern changes (ruling (i): the kept axis)'),
+    ('scan-always', 'fw', '    if (fv_drive || fv.state == FV_ARMING) {  // ruling (i)', '    if (1) {  // ruling (i)',
+     'the ring scan between arms instead of the pattern count'),
+    ('scan-start', 'fw', '            fva_scan_start();                 // ruling (i): the ring scan from here, the pattern now\n', '',
+     'the scan not started at the token (the rest counted twice)'),
+    ('latch-set', 'fw', '{ if (fv_idle_pat != 0u) fv_idle_bad = 1u; return; }', '{ return; }',
+     'a pattern 0 / 7 between arms not remembered (refusal 16)'),
+    ('latch-clear', 'fw', '{ fv_idle_bad = 0u; return refuse(16u); }', '{ return refuse(16u); }',
+     'the refusal 16 between arms never cleared (every later token refused)'),
+    ('ramp-clear', 'fw', '            for (uint8_t i = 0u; i < sizeof fv.ramp_iq / sizeof fv.ramp_iq[0]; i++) fv.ramp_iq[i] = 0;', '',
+     'an earlier arm\'s ramp entries kept (P8)'),
+    ('vbat', 'fw', '            fv.vbat_40 = ', '            (void) ', 'the arm\'s voltage not stored (P9)'),
     ('enable-pwm', 'app', 'motor_just_starting = true;', 'motor_just_starting = false;',
      'motor_enable_pwm without the first cycle at duty 0 (a check on the harness\'s ISR0)'),
 ]
-SURVIVE_OK = {'exit-order': 'the order inside fv_exit is not a safety property: fv_drive and the timers both end within '
+SURVIVE_OK = {'scan-start': 'not a race property: the stale scan only adds to hall_count after the axis is chosen; its '
+                            'effect is the pass\'s cost (the ring since the last arm in one pass) - caught by fv_cost\'s two '
+                            'arms (508 us against the 96-record bound, 2026-12-09)',
+              'exit-order': 'the order inside fv_exit is not a safety property: fv_drive and the timers both end within '
                             'the same pass, and ISR0 applies the app\'s duty (0) in between',
               'fv_tick-belt': 'a belt: update_duty_cycle itself holds the app\'s duty at 0 (X1-duty is the mutation that matters)',
               'enable-pwm': 'harmless while the app\'s duty is held at 0 (X1-duty is the mutation that matters)',
@@ -303,6 +322,10 @@ SURVIVE_OK = {'exit-order': 'the order inside fv_exit is not a safety property: 
 
 def mut_one(m, seq):
     name, where, old, new, what = m
+    if where == 'fw':
+        if os.path.basename(seq) != 'fv_fw.c':
+            return 'na', 'n/a       %-11s %s (the firmware\'s sequencer only)' % (name, what)
+        where = 'seq'
     try:
         if where == 'skip':
             exe, _ = build('mut-' + name, seq, skip=(old,))
@@ -338,14 +361,15 @@ def cmd_mut(argv):
     print('fv_race mutations on %s' % os.path.relpath(seq, HERE))
     todo = [m for m in MUTATIONS if not names or m[0] in names]
     from concurrent.futures import ProcessPoolExecutor
-    n = {'killed': 0, 'survived': 0, 'equiv': 0, 'error': 0}
+    n = {'killed': 0, 'survived': 0, 'equiv': 0, 'error': 0, 'na': 0}
     import sys as _s; _s.path.insert(0, os.path.join(HERE, '..')); import runbudget
     with ProcessPoolExecutor(runbudget.jobs(len(todo))) as ex:
         for kind, line in ex.map(mut_one, todo, [seq] * len(todo)):
             print(line, flush=True)
             n[kind] += 1
     print('fv_race mutations: %d killed, %d survived, %d survive as named, %d errors' % (n['killed'], n['survived'],
-                                                                                         n['equiv'], n['error']))
+                                                                                         n['equiv'], n['error'])
+          + (', %d for the firmware\'s sequencer only (not here)' % n['na'] if n['na'] else ''))
     return 1 if n['survived'] or n['error'] else 0
 
 
