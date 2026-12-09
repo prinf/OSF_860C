@@ -23,7 +23,53 @@ import sys
 
 OBJDUMP = 'arm-none-eabi-objdump'
 NM = 'arm-none-eabi-nm'
-DEFAULT_ALLOW = {'main', 'Fault_Off_Handler', 'diag_ident', 'fault_mark'}
+DEFAULT_ALLOW = {'Fault_Off_Handler', 'diag_ident', 'fault_mark'}
+# T1 (review of M43, 2026-12-09): main may differ ONLY by M43b's store, inserted once, as built in 433 / 437
+# (SCU_RESET->RSTSET = LCKEN: 0x400 to 0x40010404), its literal, and the branch offsets that move behind them.
+# Without the insertion, or with anything else changed in main, the diff FAILS.
+MAIN_INSERT = ['movs r2, #128', 'ldr r3, =0x40010400', 'lsls r2, r2, #3', 'str r2, [r3, #4]']
+MAIN_LITERAL = ['.word 0x40010400']
+BRANCH_TARGET = re.compile(r'\bmain\+\d+\b')
+
+
+def check_main(xa, xb):
+    """(ok, text): main in BASE (xa) and IMAGE (xb), as normalised instruction lists"""
+    ops = [op for op in difflib.SequenceMatcher(None, xa, xb, autojunk=False).get_opcodes() if op[0] != 'equal']
+    ins_code = ins_lit = 0
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == 'insert' and xb[j1:j2] == MAIN_INSERT:
+            ins_code += 1
+        elif tag == 'insert' and xb[j1:j2] == MAIN_LITERAL:
+            ins_lit += 1
+        elif tag == 'replace' and (i2 - i1) == (j2 - j1) and all(
+                BRANCH_TARGET.search(x) and BRANCH_TARGET.sub('main+N', x) == BRANCH_TARGET.sub('main+N', y)
+                for x, y in zip(xa[i1:i2], xb[j1:j2])):
+            pass                                    # a branch whose target moved behind the insertion
+        else:
+            return False, 'main: a difference other than the LCKEN store: %s BASE[%d:%d] %s -> IMAGE[%d:%d] %s' % (
+                tag, i1, i2, xa[i1:i2], j1, j2, xb[j1:j2])
+    if ins_code != 1 or ins_lit != 1:
+        return False, 'main: the LCKEN store inserted %d time(s), its literal %d time(s) (want 1 and 1)' % (ins_code, ins_lit)
+    moved = sum(1 for op in ops if op[0] == 'replace')
+    return True, 'main: exactly the LCKEN store (4 instructions + its literal), %d branch offset(s) moved' % moved
+
+
+def selftest_main():
+    base = ['push {r4, lr}', 'bl foo', 'cmp r0, #0', 'bne.n main+20', 'movs r0, #1', 'b.n main+8', 'pop {r4, pc}',
+            '.word 0x12345678']
+    img = base[:2] + MAIN_INSERT + ['cmp r0, #0', 'bne.n main+28', 'movs r0, #1', 'b.n main+8', 'pop {r4, pc}',
+                                    '.word 0x12345678'] + MAIN_LITERAL
+    cases = [('as built', img, True), ('no insertion', base, False),
+             ('the store value changed', [x.replace('#128', '#64') for x in img], False),
+             ('the store missing its str', [x for x in img if x != 'str r2, [r3, #4]'], False),
+             ('inserted twice', img[:2] + MAIN_INSERT + img[2:], False),
+             ('the literal missing', img[:-1], False),
+             ('another instruction changed', [x.replace('movs r0, #1', 'movs r0, #2') for x in img], False),
+             ('a branch condition changed', [x.replace('bne.n', 'beq.n') for x in img], False),
+             ('an extra instruction', img[:8] + ['nop'] + img[8:], False)]
+    bad = [n for n, x, want in cases if check_main(base, x)[0] != want]
+    print('m43_diff --selftest: %d cases, %s' % (len(cases), 'ALL OK' if not bad else 'FAIL: ' + ', '.join(bad)))
+    return 1 if bad else 0
 # functions that hold the build id (diag.c: DIAG_BUILD_ID at :235, :661, :716, :743): allowed to differ ONLY in numbers,
 # with the same instructions otherwise; every differing pair is printed
 BUILD_ID_FUNCS = {'diag_boot', 'diag_ride_seal', 'diag_capture_header', 'diag_regp_init', 'diag_store_header'}
@@ -140,6 +186,8 @@ class Image:
 
 
 def main(argv):
+    if '--selftest' in argv:
+        return selftest_main()
     if len(argv) < 3:
         sys.exit(__doc__)
     allow = set(DEFAULT_ALLOW)
@@ -166,6 +214,10 @@ def main(argv):
                 allowed.append('function %s: differs only in %d number(s), the build id: %s' % (
                     name, len(d), '; '.join('[%s] / [%s]' % xy for xy in d)))
                 continue
+        if name == 'main' and name in fa and name in fb:
+            ok, msg = check_main(fa[name], fb[name])
+            (allowed if ok else bad).append(msg)
+            continue
         if name not in fb:
             (allowed if name in allow else bad).append('function only in BASE: %s' % name)
         elif name not in fa:
