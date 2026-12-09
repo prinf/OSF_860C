@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// tqrec_reply_gen.c - M48 (the road-read catch): STROKES blocks written by the REAL recorder (tq_rec.c, DIAG_HOST) from a
+// scripted ride whose motor reply is known, for tqrec_decode.py --reply's test (tqrec_reply_test.py).
+//   tqrec_reply_gen OUT.img SPEC ...       one block per SPEC, into an empty area; OUT.img = the region (as tqrec_test's)
+//   SPEC  start:LAG:RISE:PHASE[:HOLD]             stand 3 s (+ PHASE ms), a start from rest, ride HOLD ms (3000), stop
+//         repush:LAG:RISE:COAST:LAG2:RISE2:PHASE  as start, then coast COAST ms (cranks still, no target) and re-push
+//         none:HOLD                               stand 3 s, pedal HOLD ms with the target never leaving 0, stop
+// The scripted reply of each push: the battery target 0 -> 80 at t0 (150 ms after the push and the first PAS edge);
+// q (counts / 4) 0 until t0 + LAG, then linear to its plateau 200 over RISE ms; erps / 2 the same shape to 120. So the
+// true catch (q at 95 % of its plateau, from t0) is LAG + 0.95 RISE ms. Each push is held 3 s after t0 (start: HOLD).
+// Every ms goes through tqrec_tick and tqrec_main, as SysTick and the main loop; the status values come from
+// tqrec_status_vals (here: the script).
+#define DIAG_HOST 1
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include "diag_store.h"
+#include "tq_rec.h"
+#include "crc16_extract.inc"
+#include "diag_crc_extract.inc"
+
+uint8_t diag_host_flash[DIAG_FLASH_END - DIAG_FLASH_START] __attribute__((aligned(256)));
+uint8_t diag_host_low[DIAG_FLASH_START - DIAG_LOW_BASE] __attribute__((aligned(256)));
+bool diag_flash_page(uint32_t addr, const uint32_t *src)
+{
+    if ((addr < TQREC_AREA_BASE) || (addr >= TQREC_AREA_END) || (addr & 255u)) return false;
+    uint8_t *p = &diag_host_flash[addr - DIAG_FLASH_START];
+    if (src) memcpy(p, src, 256); else memset(p, 0xFF, 256);
+    return true;
+}
+void diag_flash_read_begin(void) { }
+bool diag_flash_read_ok(void) { return true; }
+
+static uint32_t q4, erps2, target;
+uint32_t tqrec_status_vals(void) { return q4 | (erps2 << 8) | (target << 16); }
+uint32_t tqrec_app_values(tqrec_hdr_t *h)
+{
+    h->off_raw = 241; h->off_clamp = 241; h->off_set = 230; h->range = 160; h->assist = 7; h->mode = 1;
+    return 1;
+}
+#define REST10 241u         // the torque at rest (raw 10 bits: the boot zero)
+#define PUSH10 301u         // an ordinary push
+
+static uint32_t now = 1000;
+static void ms(uint32_t raw10, uint32_t ev, uint32_t still)
+{
+    tqrec_tick((uint16_t) (raw10 << 2), (uint8_t) ev);
+    tqrec_main((uint8_t) still);
+    now++;
+}
+static void stand(uint32_t n, uint32_t still)
+{
+    q4 = erps2 = target = 0;
+    for (uint32_t i = 0; i < n; i++) ms(REST10, 0, still);
+}
+// a push: 150 ms of pedalling before t0, then the reply, held 3 s after t0
+static uint32_t no_target;
+static void push(uint32_t lag, uint32_t rise, uint32_t hold)
+{
+    for (uint32_t i = 0; i < 150u + hold; i++) {
+        uint32_t ev = TQREC_EV_CAD | (((i % 50u) == 0u) ? TQREC_EV_EDGE : 0u);
+        if (i < 150u) { target = 0; q4 = erps2 = 0; }
+        else {
+            uint32_t t = i - 150u;
+            target = no_target ? 0u : 80u;
+            uint32_t f = (t <= lag) ? 0u : ((t - lag >= rise) ? 1000u : ((t - lag) * 1000u) / rise);
+            q4 = no_target ? 0u : (200u * f) / 1000u;
+            erps2 = no_target ? 0u : (120u * f) / 1000u;
+        }
+        ms(PUSH10, ev, 0);
+    }
+}
+static int save(void)
+{
+    if (!tqrec_unsaved() || !tqrec_fits()) return 0;
+    tqrec_save_start(now, 0x1234u);
+    for (uint32_t i = 0; i < 100000u; i++) {
+        now++;
+        uint8_t r = tqrec_save_step(now, 1);
+        if (r != TQREC_RUNNING) return r == TQREC_DONE_OK;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 3) { printf("usage: tqrec_reply_gen OUT.img SPEC ...\n"); return 2; }
+    memset(diag_host_flash, 0xFF, sizeof diag_host_flash);
+    memset(&tqrec, 0, sizeof tqrec);
+    memset(&tqrec_a, 0, sizeof tqrec_a);
+    tqrec_boot();
+    tqrec_main(1);
+    for (int a = 2; a < argc; a++) {
+        unsigned lag, rise, coast = 0, lag2 = 0, rise2 = 0, phase, hold = 3000u;
+        int rp = 0, n;
+        no_target = 0;
+        if (((n = sscanf(argv[a], "start:%u:%u:%u:%u", &lag, &rise, &phase, &hold)) == 3) || (n == 4)) rp = 0;
+        else if (sscanf(argv[a], "none:%u", &hold) == 1) { lag = rise = phase = 0; no_target = 1; }
+        else if (sscanf(argv[a], "repush:%u:%u:%u:%u:%u:%u", &lag, &rise, &coast, &lag2, &rise2, &phase) == 6) rp = 1;
+        else { printf("tqrec_reply_gen: bad spec %s\n", argv[a]); return 2; }
+        stand(3000u + phase, 1);                // at rest: the ring pauses after 2 s and keeps the last second
+        push(lag, rise, hold);
+        if (rp) {
+            stand(coast, 0);                    // the coast: rolling (not still), cranks still, no target
+            push(lag2, rise2, 3000u);
+        }
+        stand(500u, 0);                         // stop pedalling, roll to a stop
+        stand(300u, 1);
+        if (!save()) { printf("tqrec_reply_gen: the Save of %s failed\n", argv[a]); return 1; }
+    }
+    FILE *f = fopen(argv[1], "wb");
+    if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", argv[1]); return 2; }
+    fclose(f);
+    printf("tqrec_reply_gen: %d blocks into %s\n", argc - 2, argv[1]);
+    return 0;
+}

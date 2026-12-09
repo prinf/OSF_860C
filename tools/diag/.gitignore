@@ -145,3 +145,11 @@ tqrec_test.img
 tqrec_frame.inc
 tqrec_frame_ref.o
 tqrec_frame_new.o
+notinit.inc
+notinit_config.inc
+notinit_switch.inc
+notinit_test
+autosave_test
+tqrec_reply_gen
+tqbench_gen
+tqbench_replay

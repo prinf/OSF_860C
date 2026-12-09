@@ -6,6 +6,7 @@ sections 1, 3 and 7; the motor's tq_rec.h has the formats).
 
     python3 -I tqrec_decode.py DUMP [--out DIR]          the summary line of each block, and with --out one CSV a block
     python3 -I tqrec_decode.py --verify DUMP            the read-out's check (the probe tool's erase step needs it)
+    python3 -I tqrec_decode.py --reply DUMP             the motor's reply per start / re-push in each STROKES block
 
 DUMP: the area alone (the flash from AREA_BASE to 0x100101FF: 62 pages from 0x1000C400, 0x3E00 B; what hubmon2's
 `tqrec dump` writes), or the pitstop's whole region (exactly 0x5000 B from 0x1000C000 to 0x10010FFF: its first 4 pages
@@ -36,6 +37,24 @@ The CSVs (one a block, DIR/block<seq>_<kind>.csv):
   EDGES    turn, edge, t_ms, rec, dt, sample, mean, min, mean_kg, min_kg, rpm, reason, q4, erps2, target
            (rec: edge / status / reset / brake; t_ms: the edge's time from the block's first edge)
   RAW      t_ms, half, raw12, raw10, delta, kg, edge, reset, brake (t_ms from each half's first ms; A then B)
+
+--reply (M47's catch read from the road; STROKES blocks only: RAW carries no q / erps / target, EDGES them once a turn):
+  the statuses at 10 Hz (q4 = q in counts / 4, erps2, the battery target; one snapshot each, at the period's end) and
+  the 10 ms words (the rider's torque, the PAS edges to 1 ms). Times in ms from the block's first period; a status at
+  its period's end (period i: 100 i + 100).
+  An EVENT: the target leaves 0 after at least REPLY_ZERO statuses (0.5 s) at 0 (or at the block's start). The block
+  holds no wheel speed and the motor stands in a coast as at rest, so a start from rest and a re-push after a coast look
+  alike; their order in the block (the session's script) names them. The zero run before each event is printed.
+  Per event: t0 (the first status with target > 0); the first current (the first status at or after t0 with q > 0);
+  the plateau (q's mean over the push's last second: the last 10 statuses while the target stays above 0; a push under
+  2.0 s from t0 has "no plateau"; halves of that second more than 5 % apart are flagged STILL RISING); t50 / t95 (the first statuses at or after t0 with q >= 50 % / 95 % of the plateau); THE CATCH = t95 - t0;
+  the same for erps; the rider's side: the first 10 ms word with delta >= REPLY_PUSH (raw10 - off_clamp) and the first
+  PAS edge, both within the second before t0.
+  RESOLUTION: both ends on the 100 ms grid - a catch T reads as floor or ceil(T / 100) x 100 ms: a reading R says
+  R - 100 < T < R + 100; unbiased over phases, sigma at most 50 ms an event. The mean over the dump's N events (the
+  rising ones left out) is printed with its bound 50 / sqrt(N) [calc]; average events, never take their median. A
+  linear interpolation between the two statuses around 95 % is printed as [est] only. q4's step is 4 counts: a plateau
+  under 20 steps makes the 95 % point coarse (flagged). The demand (tq_ped_dem) is NOT in the block.
 """
 import argparse, csv, os, struct, sys
 
@@ -224,6 +243,104 @@ COLUMNS = {
 ROWS = {1: strokes_rows, 3: edges_rows, 2: raw_rows}
 
 
+REPLY_ZERO = 5        # statuses (0.5 s) with the target at 0 before an event
+REPLY_PUSH = 16       # the rider's push: delta = raw10 - off_clamp at or above this (about 3 kg)
+REPLY_WIN = 10        # the plateau: q's mean over the push's last 10 statuses (1.0 s)
+REPLY_MIN_RUN = 20    # a push shorter than 2.0 s (from t0) has no plateau
+
+
+def reply_events(h):
+    """the motor's reply per event in a STROKES block (see --reply above): a list of dicts"""
+    d, base, oc = h["data"], max(h["off_clamp"] - 16, 0), h["off_clamp"]
+    n = len(d) // PERIOD
+    st, words = [], []
+    for pi in range(n):
+        p = d[pi * PERIOD: (pi + 1) * PERIOD]
+        st.append((pi * 100 + 100, p[21], p[22], p[23]))          # (t, q4, erps2, target)
+        for w in range(10):
+            b = p[2 * w + 1]
+            words.append((pi * 100 + w * 10, p[2 * w] + base - oc, None if (b & 15) == 15 else pi * 100 + w * 10 + (b & 15)))
+    ev, zero = [], REPLY_ZERO          # the block's start counts as a zero run
+    for i, (t, q, e, tg) in enumerate(st):
+        if tg == 0:
+            zero += 1
+            continue
+        if zero >= REPLY_ZERO:
+            x = {"t0": t, "zero_ms": min(zero, i) * 100}
+            run = []                    # the push: the statuses from t0 while the target stays above 0
+            for s in st[i:]:
+                if s[3] == 0:
+                    break
+                run.append(s)
+            x["held_ms"] = run[-1][0] - t
+            win = run[-REPLY_WIN:]      # the plateau: the push's last second
+            held = len(run) >= REPLY_MIN_RUN
+            x["first_q"] = next((s[0] - t for s in st[i:] if s[1] > 0), None)
+            for key, col in (("q", 1), ("erps", 2)):
+                pl = sum(s[col] for s in win) / float(len(win)) if held else None
+                x[key + "_plateau"] = pl
+                if pl:                  # still rising in the window: its halves differ by more than 5 % of the plateau
+                    h1, h2 = win[:len(win) // 2], win[len(win) // 2:]
+                    x[key + "_rising"] = abs(sum(s[col] for s in h2) / float(len(h2)) - sum(s[col] for s in h1) / float(len(h1))) > 0.05 * pl
+                for f in (50, 95):
+                    x["%s_t%d" % (key, f)] = None if not pl else next((s[0] - t for s in st[i:] if s[col] >= pl * f / 100.0), None)
+            x["catch"] = x["q_t95"]
+            # [est] only: q linearly interpolated between the two statuses around 95 % (not a result)
+            x["catch_est"] = None
+            if x["q_plateau"] and x["q_t95"] is not None:
+                thr, j = x["q_plateau"] * 0.95, i + x["q_t95"] // 100
+                if j > i and st[j][1] > st[j - 1][1]:
+                    x["catch_est"] = st[j - 1][0] - t + 100.0 * (thr - st[j - 1][1]) / (st[j][1] - st[j - 1][1])
+            x["push"] = next((w[0] - t for w in words if t - 1000 <= w[0] <= t and w[1] >= REPLY_PUSH), None)
+            x["edge"] = next((w[2] - t for w in words if w[2] is not None and t - 1000 <= w[2] <= t), None)
+            ev.append(x)
+        zero = 0
+    return ev
+
+
+def reply_lines(h):
+    out = []
+    evs = reply_events(h)
+    out.append("block %d STROKES: %d events (the target leaving 0 after >= %.1f s at 0); times in ms, the statuses' 100 ms grid"
+               % (h["seq"], len(evs), REPLY_ZERO / 10.0))
+    for k, x in enumerate(evs, 1):
+        f = lambda v: "-" if v is None else "%d" % v
+        if x["q_plateau"] is None:
+            out.append("  event %d: t0 %d (after %d ms at 0): first current %s; no plateau (the push held %d ms < 2 s)"
+                       % (k, x["t0"], x["zero_ms"], f(x["first_q"]), x["held_ms"]))
+            continue
+        out.append("  event %d: t0 %d (after %d ms at 0): rider push %s, first PAS edge %s; first current +%s; q plateau %.0f"
+                   " (x4 counts): t50 +%s, t95 +%s; erps plateau %.0f (x2): t95 +%s; held %d ms"
+                   % (k, x["t0"], x["zero_ms"], f(x["push"]), f(x["edge"]), f(x["first_q"]), x["q_plateau"], f(x["q_t50"]),
+                      f(x["q_t95"]), x["erps_plateau"], f(x["erps_t95"]), x["held_ms"]))
+        if x["catch"] is not None:
+            out.append("    CATCH reads %d ms: on the 100 ms grid the true catch lies between %d and %d ms%s"
+                       % (x["catch"], x["catch"] - 100, x["catch"] + 100,
+                          "" if x["catch_est"] is None else "; [est] interpolated %.0f ms (not a result)" % x["catch_est"]))
+        if x["q_rising"]:
+            out.append("    STILL RISING in the plateau's second: the catch is a lower bound (left out of the mean)")
+        if x["q_plateau"] < 20:
+            out.append("    q's plateau is %.0f steps of 4 counts: one step is %.0f %% of it, the 95 %% point is coarse [calc]"
+                       % (x["q_plateau"], 100.0 / x["q_plateau"]))
+    return out
+
+
+def reply_mean(evs):
+    """the mean catch over events with a plateau that is not still rising: (N, mean, the sigma bound 50 / sqrt(N))"""
+    c = [x["catch"] for x in evs if x["catch"] is not None and x["q_plateau"] and not x["q_rising"]]
+    if not c:
+        return 0, None, None
+    return len(c), sum(c) / float(len(c)), 50.0 / len(c) ** 0.5
+
+
+def reply_mean_line(evs, what):
+    n, m, sg = reply_mean(evs)
+    if not n:
+        return "%s: no event with a plateau" % what
+    return ("%s: the mean catch over N = %d events %.0f ms, sigma at most %.0f ms (50 / sqrt(N): the grid; the events'"
+            " own spread comes on top) [calc]" % (what, n, m, sg))
+
+
 def summary(h):
     k = h["kind"]
     s = ("block %d page %d %s epoch %d session %d: %.1f s, end %d ms, start %d ms, %d B, %s%s"
@@ -254,6 +371,7 @@ def main(argv=None):
     ap.add_argument("dump")
     ap.add_argument("--verify", action="store_true", help="the read-out's check: exit 0 only if every check holds")
     ap.add_argument("--out", help="one CSV a block into this directory")
+    ap.add_argument("--reply", action="store_true", help="the motor's reply per start / re-push in each STROKES block")
     a = ap.parse_args(argv)
     img = open(a.dump, "rb").read()
     if len(img) == REGION_LEN:
@@ -286,8 +404,13 @@ def main(argv=None):
           % (ar["epoch"], ar["build"], ar["form"], len(blocks), end - 1, AREA_PAGES - end))
     for p in probs:
         print("WARNING: " + p)
+    all_ev = []
     for h in blocks:
         print(summary(h))
+        if a.reply and h["kind"] == 1:
+            for line in reply_lines(h):
+                print(line)
+            all_ev += reply_events(h)
         if a.out:
             os.makedirs(a.out, exist_ok=True)
             fn = os.path.join(a.out, "block%d_%s.csv" % (h["seq"], KINDS[h["kind"]].lower()))
@@ -295,6 +418,8 @@ def main(argv=None):
                 w = csv.writer(f)
                 w.writerow(COLUMNS[h["kind"]])
                 w.writerows(ROWS[h["kind"]](h))
+    if a.reply:
+        print(reply_mean_line(all_ev, "every STROKES block"))
     return 1 if probs else 0
 
 

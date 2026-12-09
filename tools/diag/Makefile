@@ -731,10 +731,51 @@ tqrec_test: tqrec_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16
 tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py
 	./tqrec_test tqrec_test.img
 	python3 -I tqrec_decode_test.py tqrec_test.img
+# M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted
+# reply; with its mutants of the decoder's reply code (a few seconds)
+tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c
+tqrec_reply: tqrec_reply_gen tqrec_reply_test.py tqrec_decode.py safe_rm.py
+	python3 -I tqrec_reply_test.py ./tqrec_reply_gen --mutants
+.PHONY: tqrec_reply
+# the pedal-torque replay bench (hub, 2026-12-09; README-tqbench.md): today's torque code extracted verbatim (Part A's
+# m47w_*_extract rules) replayed from a recorder block, the candidates beside it. tqbench_gen: modelled rides recorded
+# by the real tq_rec.c; tqbench_replay: the engine; `make tqbench`: the bench's own checks and mutants
+tqbench_gen: tqbench_gen.c tqbench_ref.h $(M47W_INC) crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I$(REPO) -I. -o $@ tqbench_gen.c $(REPO)/tq_rec.c -lm
+tqbench_replay: tqbench_replay.c tqbench_ref.h tqbench_cand.h $(M47W_INC) $(REPO)/tq_rec.h Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I$(REPO) -I. -o $@ tqbench_replay.c -lm
+tqbench: tqbench_gen tqbench_replay tqbench.py tqbench_test.py tqrec_decode.py safe_rm.py
+	python3 -I tqbench_test.py ./tqbench_gen ./tqbench_replay --mutants
+.PHONY: tqbench
 # the recorder's mutants (tq_rec.c, diag.c's command code), each on a copy; not in `test` (about 75 s), as m47_mut
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
 .PHONY: tqrec_run tqrec_mut
+
+# M48, the display contract's D1 / D2 / boot: the not-ready window (ebike_app.c's own lines, main.c's cadence), the
+# automatic save's busy span (the real diag_store.c in 465's flags), the boot walk over a full area (465's elf on
+# m0emu). Their mutants: m48_measure_mut.py (not in `test`)
+notinit.inc notinit_config.inc notinit_switch.inc: $(REPO)/ebike_app.c $(REPO)/ebike_app.h $(REPO)/main.c Makefile
+	grep -hE '^#define[[:space:]]+(MOTOR_INIT_[A-Z_]+|ERROR_NOT_INIT|COMM_FRAME_TYPE_CONFIGURATIONS)[[:space:]]' $(REPO)/ebike_app.h $(REPO)/ebike_app.c > notinit.inc
+	sed -n 's/.*(temp_ticks - ui32_last_controller_ms) *> *\([0-9][0-9]*\)).*/#define CTRL_GT \1u/p' $(REPO)/main.c >> notinit.inc
+	awk '/^\t  case COMM_FRAME_TYPE_CONFIGURATIONS:/ {f=1} f {print} f && /ui8_m_motor_init_status = MOTOR_INIT_STATUS_GOT_CONFIG;/ {exit}' $(REPO)/ebike_app.c > notinit_config.inc
+	awk '/^\tswitch \(ui8_m_motor_init_state\)\t\{/ {f=1} f {print} f && /^\t\}$$/ {exit}' $(REPO)/ebike_app.c > notinit_switch.inc
+	@test "$$(grep -c '^#define CTRL_GT' notinit.inc)" = 1 && test "$$(grep -c '^#define' notinit.inc)" = 11 \
+	  && grep -q 'ui8_m_system_state |= ERROR_NOT_INIT;' notinit_config.inc && grep -q 'MOTOR_INIT_STATUS_GOT_CONFIG;' notinit_config.inc \
+	  && grep -q 'm_ui8_got_configurations_timer = ' notinit_switch.inc && grep -q 'ui8_m_system_state &= ~ERROR_NOT_INIT;' notinit_switch.inc \
+	  || (echo "ERROR: notinit: ebike_app.c / main.c's lines not found as expected"; rm -f notinit.inc notinit_config.inc notinit_switch.inc; exit 1)
+notinit_test: notinit_test.c notinit.inc notinit_config.inc notinit_switch.inc
+	$(CC) -O1 -g -Wall -Werror -o $@ notinit_test.c
+autosave_test: autosave_test.c crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/foc_page.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -o $@ autosave_test.c $(REPO)/diag_store.c -lm
+m48_measure: notinit_test autosave_test boot_walk.py isr_cycles.py m0emu.py tqrec_decode.py
+	./notinit_test
+	./autosave_test
+	python3 -I boot_walk.py $(REPO)
+m48_measure_mut: m48_measure_mut.py m48_measure
+	python3 -I m48_measure_mut.py
+.PHONY: m48_measure m48_measure_mut
 
 # the derived-wheel-speed factor the firmware is built with (diag.h is not host-includable)
 speed_k_extract.inc: $(REPO)/diag.h Makefile
@@ -1049,7 +1090,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run
+test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench
 	./capret_test
 	./math_test
 	./ped_test
