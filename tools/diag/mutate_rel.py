@@ -965,6 +965,18 @@ def run(cmd, cwd, limit=TEST_LIMIT_S):
 COPY_IGNORE = shutil.ignore_patterns('.git', 'build', 'libs', 'rel', '*.o', 'glue_test', 'rel_test', 'glue_rel_test', 'tq_test',
                                      'glue_rel_off', 'glue_rel_305', 'ref305', '*.trace', '__pycache__',
                                      'capret_test', 'store_test_rel_m33', 'rel_m33_a', 'rel_m33_b', 'ped_test', 'math_test', 'math_sin.c')
+
+def links_in(top, ignore=None):
+    # every symbolic link under top, not following any (AGENTS.md 'Links and deletions': a link is a stop-and-report
+    # event, never copied or followed; the hub's ruling of 2026-12-09); ignore: copytree's callable, the same skips
+    found = []
+    for d, dirs, files in os.walk(top, followlinks=False):
+        skip = ignore(d, dirs + files) if ignore else set()
+        for n in dirs + files:
+            if n not in skip and os.path.islink(os.path.join(d, n)): found.append(os.path.join(d, n))
+        dirs[:] = [n for n in dirs if n not in skip and not os.path.islink(os.path.join(d, n))]
+    return found
+
 # the unmutated copy: the reference traces (M27 systick.c without the law, M32 build 305's sources), then every suite once
 BASELINE = ('make -s GITREPO=' + REPO + ' ped_ref.inc glue_rel_305 glue_rel_off rel_test tq_test glue_rel_test store_test_reg store_test_rel glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 >/dev/null 2>&1'
             ' && ./glue_rel_off glue_rel_off.trace >/dev/null && ./glue_rel_305 glue_rel_305.trace >/dev/null && ./rel_test && ./tq_test'
@@ -1099,6 +1111,9 @@ def main():
     try:
         # worker 0's copy is built and checked unmutated; the others are copies of it (traces and objects included)
         first = os.path.join(run_dir, 'w0')
+        ln = links_in(REPO, COPY_IGNORE)
+        if ln:
+            print('ERROR: a symbolic link in the repository - NOTHING RUN; report it to the hub:\n  ' + '\n  '.join(ln)); return 2
         shutil.copytree(REPO, first, ignore=COPY_IGNORE)
         r = run(BASELINE, os.path.join(first, 'tools', 'diag'), BASELINE_LIMIT_S)
         if r.returncode != 0:
@@ -1107,7 +1122,10 @@ def main():
         copies.put(first)
         for w in range(1, jobs):
             c = os.path.join(run_dir, 'w%d' % w)
-            shutil.copytree(first, c, symlinks=True)
+            ln = links_in(first)
+            if ln:
+                print('ERROR: a symbolic link in the worker copy - NOTHING RUN; report it to the hub:\n  ' + '\n  '.join(ln)); return 2
+            shutil.copytree(first, c)
             copies.put(c)
         def task(m):
             src = copies.get()
