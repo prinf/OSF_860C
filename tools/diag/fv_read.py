@@ -3,7 +3,7 @@
 """fv_read.py - M46: build 457's fixed-vector test, read out of a pitstop RAM dump (ebike-docs research/foc/fixed-vector-
 step-design-2026-12-09.md: "The ring and the copied records", "What the hub's tool must set and read").
 
-    python3 -I fv_read.py DUMP [DUMP ...] --map MAP [--csv OUTDIR] [--k COUNTS_PER_A]
+    python3 -I fv_read.py DUMP [DUMP ...] --map MAP [--csv OUTDIR] [--k COUNTS_PER_A] [--clamp N:AMPS ...]
 
 One DUMP per arm (the hub dumps after each); several are read in turn and judged together at the end (arm A's
 leftover angle needs arm D's ratio).
@@ -26,26 +26,37 @@ foc_fv.c fva_rec_duty), angle q8.8. A record pairs the PREVIOUS ISR0's angle / d
 An unknown code is printed as unknown, never guessed. --csv writes fv_session.csv, fv_results.csv, fv_ramp.csv,
 fv_copies.csv, fv_frozen.csv and fv_fits.csv into OUTDIR (OUTDIR/dumpN with several dumps).
 
-The fits (the page's "What it measures" and "What decides it"); each printed with its value, what it rests on and its
-verdict, "not judged" when a CAPPED or HALL row / pulse would be needed or the points are too few:
+The fits (the page's "The read-out's definitions", the critic's round 14 adopted by the hub 2026-12-09); each printed
+with its value, what it rests on and its verdict, "not judged" when a CAPPED or HALL row / pulse would be needed or the
+points are too few:
 - the currents: each record's firmware Iq (motor.c ISR1: Iu = I1, Iv = I2, Iw = I3 less motor_isr's biases, its Clarke,
   its Park at the record's angle + cordic_offset), in floating point: the current along the test vector, in counts;
-- a pulse's (or Q's step's) increment: the along current at record 19 (1.0 ms) less record 5 (0.25 ms), record 0 being
-  the copy's first, the first cycle with the pulse's duty (fv_free.py's ms() indices);
+- a pulse's (or Q's step's) increment: the least-squares line through records 5 ... 19 (0.25 ... 1.0 ms; record 0 the
+  copy's first, the first cycle with the pulse's duty), its slope x 14 records. Every ratio by increments reads about
+  5-8 % low (the rise's curvature; corrected at the desk, not here);
 - arms A and D: inc = C + P cos 2 (theta - theta_d) through the three pulses (axis, +60, -60 deg): Lq / Ld =
   (C + P) / (C - P), theta_d the axis of the largest increment, mod 180 deg. Arm A: the leftover angle = theta_d less
   the A axis, in (-90, +90]; arm A's ratio reported only (phase axes read 8-15 % low). Arm D: the ratio, which gates
-  the angle (judged only above 1.15: GO inside -12 ... +70 deg, else NO-GO);
-- Vdt a leg, arm A: the intercept of the level rows' means against their applied duty steps (least squares), in volts
-  at 0.55 x the pack / 256 a step (ui16_battery_voltage_filtered_x1000 at the dump), x 3/4; arm D: the knee - where
-  the ramp's flat zone (steps 8 ... db_D - 1) and its steep part (db_D ... db_D + 4) meet - x sqrt(3)/2. GO inside
-  1.2 ... 2.5 V; the spread over the arms reported;
-- I0, arm D: the knee's current x sqrt(3)/2 / k (k 25 counts / A assumed unless --k): one phase's band. Reported;
-- arm Q: Lq / Ld = the d step's increment / the q step's; GO within 15 % of arm D's.
+  the angle (judged only when every arm D ratio is above 1.15: GO inside -12 ... +70 deg, else NO-GO); arm D ratios on
+  both sides of 1.15: FLAG "saliency not repeatable", the angle not judged;
+- a duty step's volts: 0.55 x the pack / 256 (ui16_battery_voltage_filtered_x1000 at the dump, at rest);
+- arm D: Vdt a leg = the zero-current intercept of the line through the ramp's means at db_D ... db_D + 4, x sqrt(3)/2:
+  GO inside 1.2 ... 2.5 V. The flat line's (8 ... db_D - 1) meeting with it is printed only as the knee's place; I0 =
+  the current there x sqrt(3)/2, in counts, then amps at k, +-30 % at best (near 0: a sharp knee, a result);
+- arm A: the line through the level rows' means against their applied duty, only levels above 2.5 x arm D's I0 (60
+  counts with no arm D dump); FLAG when its largest residual is above slope / 3. Vdt a leg = its intercept x 3/4,
+  reported (judged on arm D); R / k = a step's volts / its slope, mV a count: GO within +-30 % of 68 mOhm / 25, not
+  judged on a flagged line; the frozen ring must hold the step to the top level (FLAG otherwise); two or more arm A
+  dumps are printed side by side;
+- arms K: k = the level row's counts / the clamp's amps (--clamp N:AMPS, N the dump's number), FLAG outside 17 ... 30;
+  with readings, k = their line through zero (each one's deviation printed), R = R / k x k: GO within +-30 % of 68 mOhm;
+  without, k is --k, else 25 assumed (printed with every amp figure);
+- arm Q: Lq / Ld = the d step's increment / the q step's; FLAG beyond 25 % of arm D's (not a NO-GO).
 A CAPPED row or pulse (applied below asked) is never used: a level is left out of its line, a pulse leaves the block
-not judged. Not here: Ld itself (arm A's rise), R / k, the delay.
+not judged. Not here (the desk): Ld from arm A's rise, the delay, the curvature correction, Lq.
 
-Exit 0: decoded (whatever the verdicts); 2: refused (the dump or the map cannot be read, or a size differs).
+Exit 1: a NO-GO line (the hub's ruling); 0: decoded, flags and lines not judged alone; 2: refused (the dump or the map
+cannot be read, a size differs, or --clamp names a dump that is not an arm K).
 """
 import argparse
 import csv
@@ -330,8 +341,10 @@ def rec_csv(r):
                            '%.4f' % (r['angle'] * 360.0 / 65536.0)]
 
 
+
 # ---------------------------------------------------------------------------------------------------------------------
-# the fits (the design page: "What it measures", "The sequence" (the pulse block P), "What decides it")
+# the fits (the design page: "What it measures", "The sequence" (the pulse block P), "What decides it", "The read-out's
+# definitions"; the critic's round 14 on fv_read's eight choices, adopted by the hub 2026-12-09)
 PWM_HZ = 19048
 INC_N0 = int(round(0.25e-3 * PWM_HZ))    # 5: the record 0.25 ms after the pulse's start (record 0 = its first cycle)
 INC_N1 = int(round(1.00e-3 * PWM_HZ))    # 19: 1.0 ms (fv_free.py's ms(): the same records the model's traces use)
@@ -340,11 +353,16 @@ RAMP_START = 8                           # foc_fv.c FV_RAMP_START
 D_OFFSET = 21                            # foc_fv.c FV_D_OFFSET: the D axis = A + 21 index steps
 D_RAMP_ON = 4                            # arm D's ramp goes on to db_D + 4
 V_PER_STEP_PER_V = 0.55 / 256.0          # a duty step's fundamental volts per pack volt (the page: 0.117 V at 54.6 V)
-VDT_LO, VDT_HI = 1.2, 2.5                # V a leg (What decides it)
+VDT_LO, VDT_HI = 1.2, 2.5                # V a leg (What decides it), judged on arm D (round 14, 3)
 ANGLE_LO, ANGLE_HI = -12.0, 70.0         # deg, arm A's leftover angle (round 12)
 SALIENCY_MIN = 1.15                      # arm D's Lq / Ld above this, or the angle is not judged
-Q_AGREE = 0.15                           # arm Q's ratio agrees with arm D's within 15 %
+Q_AGREE = 0.25                           # arm Q's ratio against arm D's: a flag beyond 25 % (round 14, 6)
 K_ASSUMED = 25.0                         # counts per amp (the page: assumed 25, 17 ... 30)
+K_LO, K_HI = 17.0, 30.0                  # the page's range for k: a clamp reading giving k outside it is flagged
+R_NOM, R_TOL = 0.068, 0.30               # R within +-30 % of 68 mOhm; R / k within +-30 % of 68 mOhm / 25
+I0_A_TIMES = 2.5                         # arm A's line: levels above 2.5 x I0 (round 14, 3)
+A_LEVEL_MIN_NO_D = 60.0                  # ... above 60 counts before arm D is in
+CURV_NOTE = 'reads about 5-8 % low from the rise\'s curvature (round 14, 4; corrected at the desk)'
 SQ3 = math.sqrt(3.0)
 
 
@@ -417,7 +435,8 @@ def item(name, value, unit, rests, verdict, key=None):
 
 
 def pulse_inc(ctx, k, kind):
-    """the increment 0.25 -> 1.0 ms along the vector of copy k (a pulse, or one of Q's steps)"""
+    """the increment along the vector of copy k (a pulse, or one of Q's steps): the least-squares line through records
+    5 ... 19 (0.25 ... 1.0 ms), its slope x 14 records (round 14, 4: the line, not two single records)"""
     c = ctx['copy'][k]
     asked = ctx['db'] + PULSE_STEPS
     p = dict(k=k, angle=c['angle'], applied=c['applied'], asked=asked, inc=None, why=None)
@@ -432,15 +451,15 @@ def pulse_inc(ctx, k, kind):
     elif row['flags'] & FLAG_HALL:
         p['why'] = 'HALL (a hall transition counted): left out'
     else:
-        r0, r1 = c['recs'][INC_N0], c['recs'][INC_N1]
-        bad = [n for n, r in ((INC_N0, r0), (INC_N1, r1)) if r['duty'] != c['applied'] or r['angle'] != (c['angle'] << 8)]
+        win = range(INC_N0, INC_N1 + 1)
+        bad = [n for n in win if c['recs'][n]['duty'] != c['applied'] or c['recs'][n]['angle'] != (c['angle'] << 8)]
         if bad:
             p['why'] = 'record %s does not carry the pulse\'s duty %d / angle %d' % (
                 ' / '.join(map(str, bad)), c['applied'], c['angle'])
         else:
-            p['a0'] = rec_along(r0, ctx['bias'], ctx['cordic'])
-            p['a1'] = rec_along(r1, ctx['bias'], ctx['cordic'])
-            p['inc'] = p['a1'] - p['a0']
+            a, b, res = lsq([(n, rec_along(c['recs'][n], ctx['bias'], ctx['cordic'])) for n in win])
+            p['a0'], p['a1'], p['res'] = a + b * INC_N0, a + b * INC_N1, res
+            p['inc'] = b * (INC_N1 - INC_N0)
             if p['inc'] <= 0:
                 p['why'] = 'the increment %.1f is not positive' % p['inc']
                 p['inc'] = None
@@ -462,7 +481,7 @@ def fit_block(ctx, out, arm):
     out['block_kind'] = 'pulse'
     left = ['pulse %d: %s' % (p['k'], p['why']) for p in ps if p['inc'] is None]
     base = ctx['axis'] if arm == 'A' else (ctx['axis'] + D_OFFSET) & 0xFF
-    rests = 'pulses 0 / 1 / 2 at LUT %s, db + 5 = %d, records %d and %d of each copy' % (
+    rests = 'pulses 0 / 1 / 2 at LUT %s, db + 5 = %d, the line through records %d ... %d of each copy' % (
         ' / '.join(str(p['angle']) for p in ps), ctx['db'] + PULSE_STEPS, INC_N0, INC_N1)
     f = None if left else cos2_fit([lut_deg(p['angle']) for p in ps], [p['inc'] for p in ps])
     if left:
@@ -476,8 +495,8 @@ def fit_block(ctx, out, arm):
             out['items'].append(item('leftover angle (arm A)', None, 'deg', rests, why, 'angle_A'))
         else:
             out['items'].append(item('Lq / Ld (arm A, phase axes)', f['ratio'], '', rests,
-                                     'reported, not judged (phase axes read 8-15 % low: arm D\'s ratio is judged)',
-                                     'ratio_A'))
+                                     'reported, not judged (phase axes read 8-15 % low: arm D\'s ratio is judged); '
+                                     + CURV_NOTE, 'ratio_A'))
             ang = wrap90(f['theta'] - lut_deg(base))
             out['items'].append(item('leftover angle (arm A)', ang, 'deg', rests + '; theta_d %.1f deg, axis LUT %d'
                                      % (f['theta'] % 180.0, base),
@@ -488,51 +507,101 @@ def fit_block(ctx, out, arm):
         else:
             out['items'].append(item('Lq / Ld (arm D)', f['ratio'], '', rests + '; theta_d %.1f deg from the D axis'
                                      % wrap90(f['theta'] - lut_deg(base)),
-                                     'reported; it gates arm A\'s angle (above %.2f: judged)' % SALIENCY_MIN, 'ratio_D'))
+                                     'reported; it gates arm A\'s angle (above %.2f: judged); %s' % (SALIENCY_MIN, CURV_NOTE),
+                                     'ratio_D'))
     out['fit'] = f
 
 
-def fit_vdt_a(ctx, out):
-    """arm A: the intercept of the levels' means against their applied duty steps, x 3/4 on the phase axis"""
+def fit_line_a(ctx, out, sess):
+    """arm A: the line through the level rows' means against their applied duty steps, only levels above 2.5 x I0
+    (I0 from arm D, else 60 counts); reported Vdt (the intercept x 3/4: judged on arm D), R / k (the slope: judged),
+    a flag when the largest residual is above a third of a step's worth of current (round 14, 3 and 8)"""
+    thr, thr_src = sess['a_min']
     lv = [r for r in ctx['rows'] if r['kind'] == 3]
-    used = [r for r in lv if not (r['flags'] & (FLAG_CAPPED | FLAG_HALL)) and r['applied'] >= r['asked']]
-    left = ['row %d (%s)' % (r['n'], r['flags_text'] if r['flags'] & 3 else 'applied %d of %d' % (r['applied'], r['asked']))
-            for r in lv if r not in used]
-    rests = 'level rows %s (applied +%s)%s' % (', '.join(str(r['n']) for r in used) or 'none',
-                                              ' / '.join(str(r['applied'] - ctx['db']) for r in used) or '-',
-                                              ('; left out: ' + ', '.join(left)) if left else '')
+    left, used = [], []
+    for r in lv:
+        if r['flags'] & (FLAG_CAPPED | FLAG_HALL) or r['applied'] < r['asked']:
+            left.append('row %d (%s)' % (r['n'], r['flags_text'] if r['flags'] & 3
+                                         else 'applied %d of %d' % (r['applied'], r['asked'])))
+        elif r['iq'] / 8.0 <= thr:
+            left.append('row %d (%.1f counts, not above %.1f)' % (r['n'], r['iq'] / 8.0, thr))
+        else:
+            used.append(r)
+    rests = 'level rows %s (applied +%s) above %.1f counts (%s)%s' % (
+        ', '.join(str(r['n']) for r in used) or 'none', ' / '.join(str(r['applied'] - ctx['db']) for r in used) or '-',
+        thr, thr_src, ('; left out: ' + ', '.join(left)) if left else '')
     vs = vstep(ctx)
+    names = ('Vdt a leg (arm A, intercept x 3/4)', 'R / k (arm A\'s slope)')
     fit = lsq([(r['applied'], r['iq'] / 8.0) for r in used]) if len(used) >= 2 else None
+    why = None
     if len(used) < 2:
-        out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', None, 'V', rests,
-                                 'not judged: %d level(s) usable, 2 needed' % len(used), 'vdt'))
-        return
-    if vs is None:
-        out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', None, 'V', rests,
-                                 'not judged: no pack voltage in the dump (%s)' % VBAT_SYM, 'vdt'))
+        why = 'not judged: %d level(s) usable, 2 needed' % len(used)
+    elif vs is None:
+        why = 'not judged: no pack voltage in the dump (%s)' % VBAT_SYM
+    elif fit[1] <= 0:
+        why = 'not judged: the slope %.2f counts a step is not positive' % fit[1]
+    if why:
+        out['items'].append(item(names[0], None, 'V', rests, why, 'vdt_A'))
+        out['items'].append(item(names[1], None, 'mV/count', rests, why, 'rk'))
+        out['line_a'] = None
         return
     a, b, res = fit
-    if b <= 0:
-        out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', None, 'V', rests,
-                                 'not judged: the slope %.2f counts a step is not positive' % b, 'vdt'))
-        return
     x0 = -a / b
+    flag = res > b / 3.0
+    rests += '; slope %.2f counts a step, intercept %.2f steps x %.4f V (pack %.2f V), largest residual %.1f counts ' \
+             '(a third of a step: %.1f)' % (b, x0, vs, ctx['vbat_mv'] / 1000.0, res, b / 3.0)
+    ftxt = 'FLAG: the line\'s largest residual %.1f counts is above a third of a step (%.1f counts)' % (res, b / 3.0)
     v = x0 * vs * 0.75
-    out['items'].append(item('Vdt a leg (arm A, intercept x 3/4)', v, 'V',
-                             rests + '; intercept %.2f steps x %.4f V (pack %.2f V), slope %.2f counts a step, largest '
-                             'residual %.1f counts' % (x0, vs, ctx['vbat_mv'] / 1000.0, b, res), vdt_verdict(v), 'vdt'))
+    out['items'].append(item(names[0], v, 'V', rests, ftxt if flag else 'reported (Vdt is judged on arm D)', 'vdt_A'))
+    rk = vs / b * 1000.0
+    nom = R_NOM / K_ASSUMED * 1000.0
+    if flag:
+        rv = 'not judged: arm A\'s line is flagged (%s)' % ftxt[6:]
+    elif abs(rk / nom - 1.0) <= R_TOL:
+        rv = 'GO (%+.1f %% of 68 mOhm / 25 = %.3f; the line +-30 %%)' % ((rk / nom - 1.0) * 100.0, nom)
+    else:
+        rv = 'NO-GO (%+.1f %% of 68 mOhm / 25 = %.3f, outside +-30 %%: the currents are not what the arms assume; ' \
+             'no clamp arms)' % ((rk / nom - 1.0) * 100.0, nom)
+    out['items'].append(item(names[1], rk, 'mV/count', rests + '; R / k = the volts of a step / the slope', rv, 'rk'))
+    out['line_a'] = dict(slope=b, flag=flag, rk=rk)
 
 
-def fit_knee_d(ctx, out):
-    """arm D: the ramp's means (fv.ramp_iq, steps 8 ... db_D + 4, this arm's own) as two lines - the flat zone below
-    db_D and the steep part from db_D - meeting at the knee. Vdt = the knee's volts x sqrt(3)/2 (line to line); I0 =
-    the knee's current x sqrt(3)/2 / k: on a line-to-line axis one phase carries 0 and two carry +-sqrt(3)/2 of the
-    vector, so the flat zone ends where those two leave their band (one phase's band, not the vector's)"""
+def ring_step_a(ctx, out):
+    """arm A: does the frozen ring hold the step to the top level (the rise Ld is read from at the desk)?"""
+    fz = ctx['frozen']
+    if ctx['frz_ring'] not in (0, 1) or not fz:
+        v = 'FLAG: no frozen ring (frz_ring 0x%02X%s): the rise cannot be read at the desk' % (
+            ctx['frz_ring'], ', a freeze pending' if ctx['frz_set'] else '')
+        out['items'].append(item('arm A\'s ring holds the step', None, '', 'fv.frz_ring / frz_idx', v, 'ring'))
+        return
+    want = min(ctx['frz_asked'], ctx['ceiling'], FV_CAP_COMPILED)
+    duties = [r['duty'] for _, _, r in fz]
+    t = next((i for i, d in enumerate(duties) if d == want), None)
+    rests = 'ring %d from frz_idx %d; the step to %d (asked %d)' % (ctx['frz_ring'], ctx['frz_idx'], want, ctx['frz_asked'])
+    if t is None:
+        v = 'FLAG: no record carries the step\'s duty %d' % want
+    elif t == 0:
+        v = 'FLAG: the step\'s duty is there from the ring\'s first record: no step inside it'
+    elif t + INC_N1 + 1 > len(duties) or any(d != want for d in duties[t:t + INC_N1 + 1]):
+        v = 'FLAG: the step at t %d is not held for %d records after it' % (t, INC_N1 + 1)
+    else:
+        v = 'holds the step: at t %d of %d (from duty %d), held %d records or more' % (t, len(duties), duties[t - 1],
+                                                                                    INC_N1 + 1)
+    out['items'].append(item('arm A\'s ring holds the step', None if t is None else float(t), '', rests, v, 'ring'))
+
+
+def fit_ramp_d(ctx, out):
+    """arm D: the ramp's means (fv.ramp_iq, steps 8 ... db_D + 4, this arm's own) as two lines, the flat zone below
+    db_D and the steep part from db_D. Vdt = the steep line's zero-current intercept x sqrt(3)/2 (round 14, 2: the
+    same definition as arm A's); the two lines' meeting is printed only as the knee's place. I0 = the knee's current
+    x sqrt(3)/2: on a line-to-line axis two phases carry +-sqrt(3)/2 of the vector (one phase's band), in counts
+    first, amps beside it (round 14, 1)"""
     db, top = ctx['db'], min(ctx['ceiling'], FV_CAP_COMPILED)
     rows = [r for r in ctx['rows'] if r['kind'] == 1]
+    vname, iname = 'Vdt a leg (arm D, intercept x sqrt(3)/2)', 'I0 (arm D, one phase\'s band)'
     if not db:
-        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', None, 'V', 'no db_D', 'not judged: no knee found', 'vdt'))
-        out['items'].append(item('I0 (arm D)', None, 'A', 'no db_D', 'not judged: no knee found', 'i0'))
+        out['items'].append(item(vname, None, 'V', 'no db_D', 'not judged: no knee found', 'vdt'))
+        out['items'].append(item(iname, None, 'counts', 'no db_D', 'not judged: no knee found', 'i0'))
         return
     capped = [d for d in range(RAMP_START, db + D_RAMP_ON + 1) if d > top]
     flat = [(d, ctx['ramp'][d] / 8.0) for d in range(RAMP_START, db) if d <= top]
@@ -540,110 +609,220 @@ def fit_knee_d(ctx, out):
     why = None
     if rows and rows[-1]['flags'] & FLAG_HALL:
         why = 'not judged: the db row (the ramp) is HALL-flagged'
-    elif len(flat) < 2 or len(steep) < 2:
-        why = 'not judged: %d flat and %d steep step(s), 2 of each needed' % (len(flat), len(steep))
-    rests = 'ramp steps %d ... %d flat, %d ... %d steep%s' % (
-        RAMP_START, db - 1, db, db + D_RAMP_ON, ('; CAPPED, left out: %s' % ', '.join(map(str, capped))) if capped else '')
-    lf, ls = (lsq(flat), lsq(steep)) if why is None else (None, None)
-    if why is None and (lf is None or ls is None or ls[1] <= lf[1]):
-        why = 'not judged: the steep part is not steeper than the flat zone'
+    elif len(steep) < 2:
+        why = 'not judged: %d steep step(s), 2 needed' % len(steep)
+    rests = 'ramp steps %d ... %d steep%s' % (
+        db, db + D_RAMP_ON, ('; CAPPED, left out: %s' % ', '.join(map(str, capped))) if capped else '')
+    ls = lsq(steep) if why is None else None
+    if why is None and (ls is None or ls[1] <= 0):
+        why = 'not judged: the steep part\'s slope is not positive'
     if why is not None:
-        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', None, 'V', rests, why, 'vdt'))
-        out['items'].append(item('I0 (arm D)', None, 'A', rests, why, 'i0'))
+        out['items'].append(item(vname, None, 'V', rests, why, 'vdt'))
+        out['items'].append(item(iname, None, 'counts', rests, why, 'i0'))
+        return
+    x0 = -ls[0] / ls[1]
+    vs = vstep(ctx)
+    if vs is None:
+        out['items'].append(item(vname, None, 'V', rests, 'not judged: no pack voltage in the dump (%s)' % VBAT_SYM, 'vdt'))
+    else:
+        v = x0 * vs * SQ3 / 2.0
+        out['items'].append(item(vname, v, 'V', rests + '; intercept %.2f steps x %.4f V (pack %.2f V), slope %.2f '
+                                 'counts a step' % (x0, vs, ctx['vbat_mv'] / 1000.0, ls[1]), vdt_verdict(v), 'vdt'))
+    lf = lsq(flat) if len(flat) >= 2 else None
+    irests = 'ramp steps %d ... %d flat, %d ... %d steep' % (RAMP_START, db - 1, db, db + D_RAMP_ON)
+    if lf is None or ls[1] <= lf[1]:
+        out['items'].append(item(iname, None, 'counts', irests, 'not judged: %s' % (
+            '%d flat step(s), 2 needed' % len(flat) if lf is None else 'the steep part is not steeper than the flat'),
+            'i0'))
         return
     dk = (lf[0] - ls[0]) / (ls[1] - lf[1])
     yk = lf[0] + lf[1] * dk
-    rests += '; the knee at %.2f steps, %.2f counts (flat %.3f, steep %.2f counts a step)' % (dk, yk, lf[1], ls[1])
-    vs = vstep(ctx)
-    if vs is None:
-        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', None, 'V', rests,
-                                 'not judged: no pack voltage in the dump (%s)' % VBAT_SYM, 'vdt'))
-    else:
-        v = dk * vs * SQ3 / 2.0
-        out['items'].append(item('Vdt a leg (arm D, knee x sqrt(3)/2)', v, 'V',
-                                 rests + '; %.4f V a step (pack %.2f V)' % (vs, ctx['vbat_mv'] / 1000.0),
-                                 vdt_verdict(v), 'vdt'))
-    i0 = yk * SQ3 / 2.0 / ctx['k']
-    out['items'].append(item('I0 (arm D)', i0, 'A', rests + '; k %g counts / A%s' % (
-        ctx['k'], ' (assumed)' if ctx['k'] == K_ASSUMED else ''), 'reported', 'i0'))
+    i0c = yk * SQ3 / 2.0
+    k, ksrc = sess_k(ctx)
+    irests += '; the knee (the lines\' meeting) at %.2f steps, %.2f counts along D (flat %.3f, steep %.2f counts a ' \
+              'step)' % (dk, yk, lf[1], ls[1])
+    note = '; near 0: a sharp knee - a result, not a fault' if i0c < 2.0 else ''
+    out['items'].append(item(iname, i0c, 'counts', irests,
+                             'reported: %.3f A at k %.2f counts / A (%s), +-30 %% at best%s' % (i0c / k, k, ksrc, note),
+                             'i0'))
+
+
+def sess_k(ctx):
+    return ctx['sess']['k']
 
 
 def fit_q(ctx, out):
-    """arm Q: Lq / Ld = the d step's increment / the q step's (the same duty, 0.25 -> 1.0 ms)"""
+    """arm Q: Lq / Ld = the d step's increment / the q step's (the same duty, the line through records 5 ... 19)"""
     ps = [pulse_inc(ctx, k, 5) for k in range(2)]
     out['pulses'] = ps
     out['block_kind'] = 'step'
     left = ['step %d: %s' % (p['k'], p['why']) for p in ps if p['inc'] is None]
-    rests = 'd step (copy 0, LUT %d) / q step (copy 1, LUT %d), records %d and %d' % (
+    rests = 'd step (copy 0, LUT %d) / q step (copy 1, LUT %d), the line through records %d ... %d' % (
         ps[0]['angle'], ps[1]['angle'], INC_N0, INC_N1)
     if left:
         out['items'].append(item('Lq / Ld (arm Q)', None, '', rests, 'not judged: ' + '; '.join(left), 'ratio_Q'))
     else:
         out['items'].append(item('Lq / Ld (arm Q)', ps[0]['inc'] / ps[1]['inc'], '', rests,
-                                 'reported; compared with arm D\'s in GO / NO-GO', 'ratio_Q'))
+                                 'reported; against arm D\'s in GO / NO-GO (a flag beyond 25 %); ' + CURV_NOTE,
+                                 'ratio_Q'))
+
+
+def fit_k(ctx, out):
+    """arms K: k = the firmware's mean along the axis (the level row, counts) / the clamp's amps on the axis's phase
+    wire (on a phase axis that phase carries the whole vector)"""
+    lv = [r for r in ctx['rows'] if r['kind'] == 3]
+    amps = ctx['clamp']
+    if amps is None:
+        out['items'].append(item('k (clamp)', None, 'counts/A', 'no clamp reading given for this dump (--clamp N:AMPS)',
+                                 'not judged: no reading', 'k_point'))
+        return
+    if not lv:
+        out['items'].append(item('k (clamp)', None, 'counts/A', 'no level row', 'not judged: no level row', 'k_point'))
+        return
+    r = lv[-1]
+    rests = 'level row %d (+%d, %.1f counts at the hold\'s end) against the clamp\'s %.3f A' % (
+        r['n'], r['asked'] - ctx['db'], r['iq'] / 8.0, amps)
+    if r['flags'] & (FLAG_CAPPED | FLAG_HALL) or r['applied'] < r['asked']:
+        out['items'].append(item('k (clamp)', None, 'counts/A', rests, 'not judged: the row is %s' % r['flags_text'],
+                                 'k_point'))
+        return
+    if amps <= 0:
+        out['items'].append(item('k (clamp)', None, 'counts/A', rests, 'not judged: the reading is not above 0', 'k_point'))
+        return
+    k = r['iq'] / 8.0 / amps
+    v = 'reported' if K_LO <= k <= K_HI else \
+        'FLAG: outside the page\'s %g ... %g: read the clamp again while it is still on' % (K_LO, K_HI)
+    it = item('k (clamp)', k, 'counts/A', rests, v, 'k_point')
+    it['pt'] = (amps, r['iq'] / 8.0)
+    out['items'].append(it)
 
 
 def fit_dump(ctx):
     out = dict(arm=RUNS.get(ctx['run'], 'UNKNOWN %d' % ctx['run']), path=ctx['path'], items=[], pulses=[],
-               block_kind='pulse', fit=None)
+               block_kind='pulse', fit=None, line_a=None, run=ctx['run'], db=ctx['db'])
     if ctx['run'] == 1:
         fit_block(ctx, out, 'A')
-        fit_vdt_a(ctx, out)
+        fit_line_a(ctx, out, ctx['sess'])
+        ring_step_a(ctx, out)
     elif ctx['run'] == 2:
         fit_block(ctx, out, 'D')
-        fit_knee_d(ctx, out)
+        fit_ramp_d(ctx, out)
     elif ctx['run'] == 3:
         fit_q(ctx, out)
+    elif ctx['run'] in (4, 5, 6):
+        fit_k(ctx, out)
     return out
+
+
+def session(ctxs, k_opt, clamp):
+    """what one arm's fit takes from another: I0 (arm D) for arm A's level threshold, k (the clamp readings)"""
+    pts = []
+    for n, c in enumerate(ctxs):
+        c['clamp'] = clamp.get(n + 1)
+    # k: the clamp readings through zero when there are any, else --k, else the page's 25
+    for n, c in enumerate(ctxs):
+        if c['run'] in (4, 5, 6) and c['clamp'] is not None:
+            c['sess'] = dict(k=(K_ASSUMED, 'assumed'), a_min=None)
+            it = [q for q in fit_dump(c)['items'] if q['key'] == 'k_point' and q['value'] is not None]
+            if it:
+                pts.append((n, it[0]['pt']))
+    if pts:
+        sxx = sum(a * a for _, (a, _c) in pts)
+        k = (sum(a * cnt for _, (a, cnt) in pts) / sxx, 'the clamp, %d reading%s through zero' % (
+            len(pts), '' if len(pts) == 1 else 's'))
+    elif k_opt is not None:
+        k = (k_opt, '--k')
+    else:
+        k = (K_ASSUMED, 'assumed: the page\'s 25')
+    sess = dict(k=k, a_min=(A_LEVEL_MIN_NO_D, 'arm D not in: the page\'s 60 counts'), k_pts=pts)
+    i0s = []
+    for n, c in enumerate(ctxs):
+        if c['run'] == 2:
+            c['sess'] = sess
+            q = [q for q in fit_dump(c)['items'] if q['key'] == 'i0' and q['value'] is not None]
+            if q:
+                i0s.append((n, q[0]['value']))
+    if i0s:
+        n, i0 = max(i0s, key=lambda x: x[1])
+        sess['a_min'] = (I0_A_TIMES * i0, '2.5 x I0 %.2f counts from dump %d%s' % (
+            i0, n + 1, ', the largest of %d arm D dumps' % len(i0s) if len(i0s) > 1 else ''))
+    for c in ctxs:
+        c['sess'] = sess
+    return sess
 
 
 def item_line(q):
     v = '-' if q['value'] is None else ('%.3f%s' % (q['value'], (' ' + q['unit']) if q['unit'] else ''))
-    return '  %-36s %-12s -> %s\n      rests on: %s' % (q['name'], v, q['verdict'], q['rests'])
+    return '  %-44s %-16s -> %s\n      rests on: %s' % (q['name'], v, q['verdict'], q['rests'])
 
 
-def print_fits(fits, ctx):
-    print('\nFITS (arm %s; the page\'s go / no-go lines: Vdt %.1f ... %.1f V a leg; arm A\'s leftover angle %.0f ... '
-          '%+.0f deg, judged only with arm D\'s Lq / Ld above %.2f; no CAPPED step used)'
-          % (fits['arm'], VDT_LO, VDT_HI, ANGLE_LO, ANGLE_HI, SALIENCY_MIN))
+def print_fits(n, fits, ctx):
+    print('\nFITS, dump %d (arm %s): %s' % (n + 1, fits['arm'], ctx['path']))
     print('  the currents along the vector: the firmware\'s Iq of each record (cordic_offset %d, biases %d / %d / %d);'
-          ' pack %s' % (ctx['cordic'], ctx['bias'][0], ctx['bias'][1], ctx['bias'][2],
-                        '%.3f V' % (ctx['vbat_mv'] / 1000.0) if ctx['vbat_mv'] else 'unknown'))
+          ' pack %s (at the dump, at rest)' % (ctx['cordic'], ctx['bias'][0], ctx['bias'][1], ctx['bias'][2],
+                                              '%.3f V' % (ctx['vbat_mv'] / 1000.0) if ctx['vbat_mv'] else 'unknown'))
     if not fits['items']:
-        print('  none for this arm (the fits are arms A, D and Q\'s)')
+        print('  none for this arm (the fits are arms A, D, Q and K\'s)')
         return
     for p in fits['pulses']:
         if p['inc'] is not None:
-            print('  %s %d: LUT %3d, applied %d: along %.1f at record %d, %.1f at %d: increment %.2f counts'
-                  % (fits['block_kind'], p['k'], p['angle'], p['applied'], p['a0'], INC_N0, p['a1'], INC_N1, p['inc']))
+            print('  %s %d: LUT %3d, applied %d: the line through records %d ... %d: %.1f to %.1f counts, increment '
+                  '%.2f counts (largest residual %.2f)' % (fits['block_kind'], p['k'], p['angle'], p['applied'], INC_N0,
+                                                           INC_N1, p['a0'], p['a1'], p['inc'], p['res']))
         else:
             print('  %s %d: LUT %3d: %s' % (fits['block_kind'], p['k'], p['angle'], p['why']))
     for q in fits['items']:
         print(item_line(q))
 
 
-def verdict(results):
-    """the session's lines across the dumps given: arm A's angle needs arm D's ratio"""
+def fmt(val, unit):
+    return '-' if val is None else '%.3f%s' % (val, (' ' + unit) if unit else '')
+
+
+def verdict(results, sess):
+    """the session's lines across the dumps given: arm A's angle needs arm D's ratio; NO-GO lines are counted (the
+    exit code), FLAG lines are printed and do not stop"""
     print('\n' + '=' * 100)
     print('GO / NO-GO (%d dump%s: arms %s)' % (len(results), '' if len(results) == 1 else 's',
                                                ', '.join(r['arm'] for r in results)))
     get = lambda key: [(n, q) for n, r in enumerate(results) for q in r['items'] if q['key'] == key]
     lines = []
+    add = lambda n, q, v=None: lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], q['unit'],
+                                             q['verdict'] if v is None else v))
     d_ratios = get('ratio_D')
     d_judged = [q['value'] for _, q in d_ratios if q['value'] is not None]
     for n, q in get('vdt'):
-        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], 'V', q['verdict']))
-    vs = [q['value'] for _, q in get('vdt') if q['value'] is not None]
+        add(n, q)
+    for n, q in get('vdt_A'):
+        add(n, q)
+    vs = [q['value'] for _, q in get('vdt') + get('vdt_A') if q['value'] is not None]
     if len(vs) > 1:
-        lines.append(('Vdt spread over the arms', max(vs) - min(vs), 'V', 'reported'))
+        lines.append(('Vdt spread over the arms (A and D)', max(vs) - min(vs), 'V', 'reported'))
+    for n, q in get('rk'):
+        add(n, q)
+    k, ksrc = sess['k']
+    for n, q in get('k_point'):
+        add(n, q)
+    if sess['k_pts']:
+        lines.append(('k (counts / A, %s)' % ksrc, k, 'counts/A',
+                      'reported; each reading against the line: %s' % ', '.join(
+                          'dump %d %+.1f %%' % (n + 1, (c / (a * k) - 1.0) * 100.0) for n, (a, c) in sess['k_pts'])))
+        for n, q in get('rk'):
+            if q['value'] is not None:
+                r = q['value'] / 1000.0 * k
+                v = ('GO' if abs(r / R_NOM - 1.0) <= R_TOL else 'NO-GO') + ' (%+.1f %% of 68 mOhm; the line +-30 %%)' % (
+                    (r / R_NOM - 1.0) * 100.0)
+                lines.append(('dump %d: R (R / k x the clamp\'s k)' % (n + 1), r * 1000.0, 'mOhm', v))
+    straddle = bool(d_judged) and min(d_judged) <= SALIENCY_MIN < max(d_judged)
     for n, q in d_ratios:
-        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], '',
-                      q['verdict'] if q['value'] is None else
-                      ('saliency: the angle is judged' if q['value'] > SALIENCY_MIN else
-                       'no saliency (%.2f or below): the angle is not judged' % SALIENCY_MIN)))
+        add(n, q, q['verdict'] if q['value'] is None else
+            ('saliency: the angle is judged' if q['value'] > SALIENCY_MIN else
+             'no saliency (%.2f or below): the angle is not judged' % SALIENCY_MIN))
+    if straddle:
+        lines.append(('arm D\'s ratios', None, '', 'FLAG: saliency not repeatable (%s: some above %.2f, some not)'
+                      % (' / '.join('%.3f' % x for x in d_judged), SALIENCY_MIN)))
     for n, q in get('ratio_A'):
-        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], '', q['verdict'] if q['value'] is None
-                      else 'reported, not judged'))
+        add(n, q, q['verdict'] if q['value'] is None else 'reported, not judged')
     for n, q in get('angle_A'):
         if q['value'] is None:
             v = q['verdict']
@@ -651,13 +830,15 @@ def verdict(results):
             v = 'not judged: no arm D dump given (arm D\'s ratio gates the angle)'
         elif len(d_judged) < len(d_ratios):
             v = 'not judged: arm D\'s ratio not judged'
+        elif straddle:
+            v = 'not judged: saliency not repeatable over the arm D dumps'
         elif min(d_judged) <= SALIENCY_MIN:
             v = 'not judged: no saliency (arm D\'s Lq / Ld %.3f, %.2f or below)' % (min(d_judged), SALIENCY_MIN)
         elif ANGLE_LO <= q['value'] <= ANGLE_HI:
             v = 'GO'
         else:
             v = 'NO-GO (outside %.0f ... %+.0f deg: a flag that ends the session)' % (ANGLE_LO, ANGLE_HI)
-        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], 'deg', v))
+        add(n, q, v)
     for n, q in get('ratio_Q'):
         if q['value'] is None:
             v = q['verdict']
@@ -665,18 +846,60 @@ def verdict(results):
             v = 'not judged: %d judged arm D ratio(s), one needed' % len(d_judged)
         else:
             dev = q['value'] / d_judged[0] - 1.0
-            v = ('GO' if abs(dev) <= Q_AGREE else 'NO-GO') + ' (%+.1f %% against arm D\'s %.3f; the line %.0f %%)' % (
-                dev * 100.0, d_judged[0], Q_AGREE * 100.0)
-        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], '', v))
+            v = ('agrees' if abs(dev) <= Q_AGREE else 'FLAG: disagrees') + \
+                ' (%+.1f %% against arm D\'s %.3f; the flag beyond %.0f %%; D\'s pulses carry the number)' % (
+                    dev * 100.0, d_judged[0], Q_AGREE * 100.0)
+        add(n, q, v)
     for n, q in get('i0'):
-        lines.append(('dump %d: %s' % (n + 1, q['name']), q['value'], 'A', q['verdict']))
+        add(n, q)
+    for n, q in get('ring'):
+        add(n, q)
+    if any(get(k) for k in ('ratio_A', 'ratio_D', 'ratio_Q')):
+        lines.append(('every Lq / Ld above', None, '', CURV_NOTE))
     if not lines:
-        print('  nothing to judge (no arm A, D or Q fits)')
+        print('  nothing to judge (no arm A, D, Q or K fits)')
     for name, val, unit, v in lines:
-        print('  %-44s %-12s %s' % (name, '-' if val is None else '%.3f%s' % (val, (' ' + unit) if unit else ''), v))
+        print('  %-50s %-16s %s' % (name, fmt(val, unit), v))
+    side_by_side(results)
     nogo = [l for l in lines if l[3].startswith('NO-GO')]
-    print('  %s' % ('NO-GO: %d line(s)' % len(nogo) if nogo else 'no NO-GO line (lines not judged say so above)'))
+    flags = [l for l in lines if l[3].startswith('FLAG')]
+    print('  %s%s' % ('NO-GO: %d line(s)' % len(nogo) if nogo else 'no NO-GO line (lines not judged say so above)',
+                      '; %d FLAG line(s): look, they do not stop the session' % len(flags) if flags else ''))
+    print('  the session\'s accuracy is not known until its numbers repeat between arm A\'s two runs; fv_read_test.py\'s '
+          'model figures are the method\'s bias, not the bike\'s accuracy')
     return len(nogo)
+
+
+def side_by_side(results):
+    """arm A's runs side by side: the only repeatability check the session has (round 14)"""
+    runs = [(n, r) for n, r in enumerate(results) if r['run'] == 1]
+    if len(runs) < 2:
+        return
+    keys = [('db', None), ('Vdt a leg (arm A, intercept x 3/4)', 'V'), ('R / k (arm A\'s slope)', 'mV/count'),
+            ('Lq / Ld (arm A, phase axes)', ''), ('leftover angle (arm A)', 'deg')]
+    print('\n  ARM A, RUN BY RUN (the session\'s only repeatability check)')
+    print('  %-36s %s' % ('', ''.join('%-16s' % ('dump %d' % (n + 1)) for n, _ in runs)) + 'spread')
+    for name, unit in keys:
+        vals = []
+        for _, r in runs:
+            if unit is None:
+                vals.append(float(r['db']))
+            else:
+                q = [q for q in r['items'] if q['name'] == name]
+                vals.append(q[0]['value'] if q else None)
+        got = [v for v in vals if v is not None]
+        print('  %-36s %s%s' % (name, ''.join('%-16s' % fmt(v, unit or '') for v in vals),
+                               fmt(max(got) - min(got), unit or '') if len(got) > 1 else '-'))
+
+
+def parse_clamp(specs, n_dumps):
+    out = {}
+    for s in specs or []:
+        m = re.match(r'^(\d+):([-+]?\d+(?:\.\d*)?)$', s)
+        if not m or not 1 <= int(m.group(1)) <= n_dumps:
+            refuse('--clamp %r: N:AMPS with N a dump number 1 ... %d' % (s, n_dumps))
+        out[int(m.group(1))] = float(m.group(2))
+    return out
 
 
 def main(argv):
@@ -685,13 +908,16 @@ def main(argv):
                     help='a pitstop folder (its %s) or a RAM file read from 0x%08X; one per arm' % (RAM_FILE, RAM_BASE))
     ap.add_argument('--map', required=True, help="457's map")
     ap.add_argument('--csv', metavar='OUTDIR', help='write the CSV files here (one sub-folder per dump when several)')
-    ap.add_argument('--k', type=float, default=K_ASSUMED,
-                    help='counts per amp for I0 (default %g: the page\'s assumption; arms K measure it)' % K_ASSUMED)
+    ap.add_argument('--k', type=float, default=None,
+                    help='counts per amp when no clamp reading is given (default %g: the page\'s assumption)' % K_ASSUMED)
+    ap.add_argument('--clamp', action='append', metavar='N:AMPS',
+                    help='the clamp\'s reading in amps for dump N (an arm K), as spoken; repeat for each')
     a = ap.parse_args(argv)
     if not os.path.isfile(a.map):
         refuse('no map: %s' % a.map)
+    clamp = parse_clamp(a.clamp, len(a.dump))
     syms = map_symbols(a.map)
-    results = []
+    ctxs = []
     for n, dump in enumerate(a.dump):
         if a.csv is None:
             csvdir = None
@@ -701,13 +927,40 @@ def main(argv):
             csvdir = os.path.join(a.csv, 'dump%d' % (n + 1))
         if n:
             print('\n' + '=' * 100)
-        results.append(read_one(argparse.Namespace(dump=dump, map=a.map, csv=csvdir, k=a.k), syms))
+        ctxs.append(read_one(argparse.Namespace(dump=dump, map=a.map, csv=csvdir), syms))
+    for n, c in enumerate(ctxs):
+        if n + 1 in clamp and c['run'] not in (4, 5, 6):
+            refuse('--clamp %d: dump %d is arm %s, not an arm K' % (n + 1, n + 1, RUNS.get(c['run'], c['run'])))
+    sess = session(ctxs, a.k, clamp)
+    print('\n' + '=' * 100)
+    results = []
+    for n, c in enumerate(ctxs):
+        fits = fit_dump(c)
+        print_fits(n, fits, c)
+        if c['csv']:
+            write_fits_csv(c['csv'], fits)
+        results.append(fits)
     # the hub's ruling (2026-12-09): a NO-GO exits 1, so neither a person scrolling nor a wrapper can miss it;
-    # 'not judged' exits 0 with its reason printed; a refusal exits 2
-    if verdict(results):
+    # 'not judged' and FLAG lines exit 0 with their reasons printed; a refusal exits 2
+    if verdict(results, sess):
         print('fv_read: NO-GO between arms: stop, read everything over the probe, tell the hub')
         return 1
     return 0
+
+
+def write_fits_csv(d, fits):
+    with open(os.path.join(d, 'fv_fits.csv'), 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['quantity', 'value', 'unit', 'rests_on', 'verdict'])
+        for q in fits['items']:
+            w.writerow([q['name'], '' if q['value'] is None else ('%.6f' % q['value']), q['unit'], q['rests'],
+                        q['verdict']])
+        for p in fits['pulses']:
+            w.writerow(['increment %s %d' % (fits['block_kind'], p['k']),
+                        '' if p.get('inc') is None else '%.6f' % p['inc'], 'counts',
+                        'the line through records %d ... %d of copy %d, LUT %d' % (INC_N0, INC_N1, p['k'], p['angle']),
+                        p.get('why') or 'used'])
+    print('CSV: %s/fv_fits.csv' % d)
 
 
 def read_one(a, syms):
@@ -942,27 +1195,12 @@ def read_one(a, syms):
                 w.writerow([t, fr, ridx] + rec_csv(r))
         print('\nCSV: %s (fv_session, fv_results, fv_ramp, fv_copies, fv_frozen)' % a.csv)
 
-    # ---- the fits ----
-    ctx = dict(path=ram_path, run=fv['run'], axis=fv['axis'], db=fv['db'], ceiling=fv['ceiling'], copies=fv['copies'],
-               rows=res_rows, ramp=ramp, cordic=cordic, bias=bias, vbat_mv=vbat_mv, k=a.k,
-               copy=[dict(k=k, idx=ci, angle=fv['copy_angle', k], applied=fv['copy_applied', k], recs=recs)
-                     for k, ci, recs in copies])
-    fits = fit_dump(ctx)
-    print_fits(fits, ctx)
-    if a.csv:
-        with open(os.path.join(a.csv, 'fv_fits.csv'), 'w', newline='') as f:
-            w = csv.writer(f)
-            w.writerow(['quantity', 'value', 'unit', 'rests_on', 'verdict'])
-            for q in fits['items']:
-                w.writerow([q['name'], '' if q['value'] is None else ('%.4f' % q['value']), q['unit'], q['rests'],
-                            q['verdict']])
-            for p in fits['pulses']:
-                w.writerow(['increment %s %d' % (fits['block_kind'], p['k']),
-                            '' if p.get('inc') is None else '%.4f' % p['inc'], 'counts',
-                            'records %d / %d of copy %d, LUT %d' % (INC_N0, INC_N1, p['k'], p['angle']),
-                            p.get('why') or 'used'])
-        print('CSV: %s/fv_fits.csv' % a.csv)
-    return fits
+    # ---- for the fits (main, after every dump is read) ----
+    return dict(path=ram_path, csv=a.csv, run=fv['run'], axis=fv['axis'], db=fv['db'], ceiling=fv['ceiling'],
+                copies=fv['copies'], rows=res_rows, ramp=ramp, cordic=cordic, bias=bias, vbat_mv=vbat_mv,
+                frz_ring=fr, frz_idx=fv['frz_idx'], frz_asked=fv['frz_asked'], frz_set=fv['frz_set'], frozen=frozen,
+                copy=[dict(k=k, idx=ci, angle=fv['copy_angle', k], applied=fv['copy_applied', k], recs=recs)
+                      for k, ci, recs in copies])
 
 
 if __name__ == '__main__':
