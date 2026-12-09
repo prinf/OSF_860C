@@ -132,7 +132,6 @@ static uint8_t ui8_adc_pedal_torque_angle_adj = 0;
 //static uint16_t ui16_adc_pedal_torque_range_target_max = 0; // mstrens not used anymore 
 uint16_t ui16_adc_coaster_brake_threshold = 0;
 uint8_t ui8_coaster_brake_enabled = 0;
-static uint8_t ui8_coaster_brake_torque_threshold = 0;
 static uint16_t ui16_adc_pedal_torque = 0;
 static uint16_t ui16_adc_pedal_torque_delta = 0;
 static uint16_t ui16_adc_pedal_torque_delta_temp = 0;
@@ -3299,8 +3298,6 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		}
 		ui8_smooth_start_counter_set_temp = ui8_smooth_start_counter_set;
 		
-		// coast brake threshold
-		//ui8_coaster_brake_torque_threshold = ui8_rx_buffer[81];
 		// modified by mstrens to allow to change foc calculation
 		//ui8_foc_angle_multiplicator = ui8_rx_buffer[81]; // not used anymore with optimised lead angle in systick.c
 		// modified by mstrens to select the lead angle to display
