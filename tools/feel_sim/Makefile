@@ -23,7 +23,7 @@ CC   := gcc
 CFLAGS := -O1 -g -Wall -Wno-unused-variable -Wno-unused-but-set-variable \
           -Wno-unused-function -I stubs -I $(REPO)
 OUT := out
-INCS := torque_extract.inc modes_extract.inc speed_extract.inc
+INCS := torque_extract.inc modes_extract.inc speed_extract.inc boost_extract.inc
 
 all: feel_sim pll_sim limit_sim slip_sim thr_guard
 
@@ -32,6 +32,12 @@ torque_extract.inc: $(REPO)/ebike_app.c Makefile
 	@echo '#endif // closes the "#if (USE_SPIDER_LOGIC_FOR_TORQUE > (0))" opened inside the extracted block' >> $@
 	@grep -q "^static void get_pedal_torque(void)" $@ && grep -q "^void new_torque_sample()" $@ || \
 	  (echo "ERROR: torque-chain extraction from ebike_app.c failed"; rm -f $@; exit 1)
+
+# M23 item 1 (the factor table computed on demand): STARTUP_BOOST_FACTORS and startup_boost_factor(), as tools/diag takes them
+boost_extract.inc: $(REPO)/ebike_app.c Makefile
+	grep -E '^#define STARTUP_BOOST_FACTORS ' $< > $@ || (echo "ERROR: STARTUP_BOOST_FACTORS not found in ebike_app.c"; rm -f $@; exit 1)
+	awk '/^static uint16_t startup_boost_factor\(uint8_t ui8_index\)$$/{f=1} f{print} f && /^\}/{exit}' $< >> $@
+	@grep -q "ui8_startup_boost_cadence_step" $@ || (echo "ERROR: startup_boost_factor() extraction from ebike_app.c failed"; rm -f $@; exit 1)
 
 modes_extract.inc: $(REPO)/ebike_app.c Makefile
 	awk '/^\/\/ calculate motor ramp depending on speed and cadence/{f=1} /^static void apply_walk_assist\(void\)/{f=0} f{print}' $< > $@

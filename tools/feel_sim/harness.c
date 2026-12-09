@@ -123,7 +123,11 @@ uint8_t ui8_duty_cycle_ramp_down_inverse_step_default = PWM_DUTY_CYCLE_RAMP_DOWN
 static uint8_t ui8_startup_boost_enabled = 0;
 static uint8_t ui8_startup_boost_at_zero = 0;
 static uint8_t ui8_startup_boost_flag = 0;
-static uint16_t ui16_startup_boost_factor_array[120];
+// M23 item 1: the factor table is computed on demand from its start value and step (0 / 0: no boost, as the zeroed
+// table was here)
+static uint16_t ui16_startup_boost_factor_0 = 0;
+static uint8_t ui8_startup_boost_cadence_step = 0;
+#include "boost_extract.inc"    // STARTUP_BOOST_FACTORS, startup_boost_factor()
 static uint8_t ui8_smooth_start_enabled = 1;
 static uint8_t ui8_smooth_start_flag = 0;
 static uint8_t ui8_smooth_start_counter = 0;

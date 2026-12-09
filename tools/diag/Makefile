@@ -768,6 +768,27 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
+# M45 follow-up (2026-12-09): tools/feel_sim built from today's sources and run once, so its extractions cannot rot
+# unseen (they broke at M23's boost table and nothing noticed). A smoke run: each program exits 0 and prints its
+# closing line; slip_sim's and thr_guard's own verdicts must be clean. Not a check of the physics.
+FEEL := ../feel_sim
+feel_smoke: $(REPO)/ebike_app.c $(REPO)/motor.c $(REPO)/systick.c
+	$(MAKE) -s -C $(FEEL) all
+	mkdir -p $(FEEL)/out
+	cd $(FEEL) && ./feel_sim out > out/smoke_feel.txt 2>&1 || (tail -20 out/smoke_feel.txt; echo "ERROR: feel_sim failed"; exit 1)
+	grep -q 'E) cadence 140 rpm' $(FEEL)/out/smoke_feel.txt || (echo "ERROR: feel_sim did not reach its last case"; exit 1)
+	cd $(FEEL) && ./pll_sim > out/smoke_pll.txt 2>&1 || (tail -20 out/smoke_pll.txt; echo "ERROR: pll_sim failed"; exit 1)
+	grep -q 'reseeded at start (fix)' $(FEEL)/out/smoke_pll.txt || (echo "ERROR: pll_sim did not reach its fixed-start cases"; exit 1)
+	cd $(FEEL) && ./limit_sim > out/smoke_limit.txt 2>&1 || (tail -20 out/smoke_limit.txt; echo "ERROR: limit_sim failed"; exit 1)
+	grep -q 'E07 thr <=' $(FEEL)/out/smoke_limit.txt || (echo "ERROR: limit_sim did not print its table"; exit 1)
+	cd $(FEEL) && ./slip_sim out > out/smoke_slip.txt 2>&1 || (tail -20 out/smoke_slip.txt; echo "ERROR: slip_sim failed"; exit 1)
+	grep -q '^ride summary: 0 ordinary ride case(s) with a cutback action or an E07' $(FEEL)/out/smoke_slip.txt || \
+	 (grep 'ride summary' $(FEEL)/out/smoke_slip.txt; echo "ERROR: slip_sim - an ordinary ride case cuts back or latches E07"; exit 1)
+	cd $(FEEL) && ./thr_guard > out/smoke_thr.txt 2>&1 || (tail -20 out/smoke_thr.txt; echo "ERROR: thr_guard failed"; exit 1)
+	grep -q '^thr_guard: 0 case(s) failed' $(FEEL)/out/smoke_thr.txt || (echo "ERROR: thr_guard did not pass"; exit 1)
+	@echo "feel_smoke: ALL OK (tools/feel_sim builds from today's sources; feel_sim, pll_sim, limit_sim run to their end; slip_sim's ride cases clean; thr_guard 0 failed)"
+.PHONY: feel_smoke
+
 # M42 (hub, 2026-12-09), the standing check: each recording image (417 / 421 / 425 / 429) drives as its base in the
 # emulator (isr_cycles.py --check via isr_equal.py: every peripheral write of every handler run, every shared RAM
 # variable but irq0_max), and the check fails on a changed duty. Needs the images built (newer than the sources)
@@ -848,7 +869,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring l2_glue fv_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
+test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring l2_glue fv_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke
 	./capret_test
 	./math_test
 	./ped_test
