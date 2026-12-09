@@ -90,6 +90,16 @@ def check_clamp(xa, xb):
     return True, '%s: exactly the cap_slot clamp (%s, the mask 1), %d nop dropped' % (CLAMP_FUNC, xb[k], nops)
 
 
+def clamp_verdict(fa, fb):
+    """--l2-clamp (the delta review of 441-453): the clamp is REQUIRED, not only allowed - diag_l2_cap_begin must be
+    in both images and differ exactly by it; equal (no clamp) or missing FAILS"""
+    if CLAMP_FUNC not in fa or CLAMP_FUNC not in fb:
+        return False, '%s: missing in %s, but --l2-clamp REQUIRES the clamp' % (CLAMP_FUNC, 'BASE' if CLAMP_FUNC not in fa else 'IMAGE')
+    if fa[CLAMP_FUNC] == fb[CLAMP_FUNC]:
+        return False, '%s: the same in both images - the cap_slot clamp is MISSING (--l2-clamp requires it)' % CLAMP_FUNC
+    return check_clamp(fa[CLAMP_FUNC], fb[CLAMP_FUNC])
+
+
 def build_id(img):
     m = re.search(rb'OSF860C-DIAG build=(\d+) ', img.raw)
     return int(m.group(1)) if m else None
@@ -139,6 +149,13 @@ def selftest_main():
     bad = [n for n, x, want in cases if check_main(base, x)[0] != want]
     clamp = selftest_clamp()
     bad += [n for n, xa, xb, want in clamp if check_clamp(xa, xb)[0] != want]
+    # the flag REQUIRES the clamp (delta review): an image without it, or without the function, fails
+    base_f = clamp[0][1]
+    req = [('flag: image without the clamp', {CLAMP_FUNC: base_f}, {CLAMP_FUNC: list(base_f)}, False),
+           ('flag: the function missing in the image', {CLAMP_FUNC: base_f}, {}, False),
+           ('flag: image with the clamp', {CLAMP_FUNC: base_f}, {CLAMP_FUNC: clamp[0][2]}, True)]
+    bad += [n for n, xa, xb, want in req if clamp_verdict(xa, xb)[0] != want]
+    clamp = clamp + req
     w = ['ldr r2, =0x1a10002', 'movs r0, #1', '.word 0x1a10002']
     words = [('build word as built', w, [x.replace('0x1a10002', '0x1b90002') for x in w], True),
              ('build word, low half changed', w, [x.replace('0x1a10002', '0x1b90003') for x in w], False),
@@ -282,6 +299,8 @@ def main(argv):
     fault_path |= {n for n, (ad, sz, t) in b.by_name.items() if ad in dflt and ad is not None}
     fault_path |= set(aliases) | {'Default_handler'}
     num = re.compile(r'#?-?(0x[0-9a-f]+|\d+)')
+    if '--l2-clamp' in argv and CLAMP_FUNC not in fa and CLAMP_FUNC not in fb:
+        bad.append('%s: in neither image, but --l2-clamp REQUIRES the clamp' % CLAMP_FUNC)
     for name in sorted(set(fa) | set(fb)):
         if name in fault_path:
             allowed.append('fault-path name %s (Default_handler in BASE, Fault_Off_Handler in IMAGE)' % name)
@@ -292,8 +311,8 @@ def main(argv):
                 allowed.append('function %s: differs only in %d number(s), the build id: %s' % (
                     name, len(d), '; '.join('[%s] / [%s]' % xy for xy in d)))
                 continue
-        if name == CLAMP_FUNC and '--l2-clamp' in argv and name in fa and name in fb and fa[name] != fb[name]:
-            ok, msg = check_clamp(fa[name], fb[name])
+        if name == CLAMP_FUNC and '--l2-clamp' in argv:
+            ok, msg = clamp_verdict(fa, fb)
             (allowed if ok else bad).append(msg)
             continue
         if name in BUILD_WORD_FUNCS and name in fa and name in fb and fa[name] != fb[name]:

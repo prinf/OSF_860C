@@ -774,7 +774,7 @@ isr_equal: isr_equal.py isr_cycles.py m0emu.py
 # the mark and the 27 names differ) and the handler and the veneers in the built image
 m43_check: fault_off_test.py m43_diff.py m0emu.py $(REPO)/fault_off.S
 	@python3 fault_off_test.py $(REPO) | tail -1 | grep -xF 'fault_off_test: ALL OK' || (python3 fault_off_test.py $(REPO); exit 1)
-	@python3 m43_diff.py --selftest | tail -1 | grep -xF 'm43_diff --selftest: 18 cases, ALL OK' || (python3 m43_diff.py --selftest; exit 1)
+	@python3 m43_diff.py --selftest | tail -1 | grep -xF 'm43_diff --selftest: 21 cases, ALL OK' || (python3 m43_diff.py --selftest; exit 1)
 	@set -e; R=$(REPO)/build/tsdz8_for_GPIO_TEST/Release; for v in reg-rel-limit-ped reg-rel-limit-on reg-rel-l2-409 reg-rel-l2-373 reg-rel-l2h-409 reg-rel-l2h-373; do \
 	  b=$$(ls $$R/tsdz8-fw-*_*-$$v.elf | sort | tail -1); i=$$(ls $$R/tsdz8-fw-*_*-$$v-m43.elf | sort | tail -1); \
 	  case $$v in reg-rel-l2-*) c=--l2-clamp;; *) c=;; esac; \

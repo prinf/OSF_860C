@@ -298,6 +298,7 @@ def run(argv):
     print("\n== arm A: true d ahead of the axis by OFF (3 ... 63 deg, round 9); J, Ts the rotor's inertia and stiction")
     print("  %-5s %-14s %-11s %3s %-24s %6s %8s %-26s %s" % ("OFF", "J / Ts", "batt / R", "db", "travel ramp+align (deg el)",
                                                         "left", "peak 5ms", "levels +1..+4 (counts)", "abort"))
+    print("  (then: the whole arm's travel, deg el, and the largest torque at the motor shaft, N m)")
     for off in (3, 18, 33, 48, 63):
         for J, Ts in ((0.5e-4, 0.02), (1e-4, 0.06), (2e-4, 0.15)):
             for vdc, R in ((54.6, R20 * (1 - 0.00393 * 15)), (42.0, R20 * (1 + 0.00393 * 40))):
@@ -306,9 +307,10 @@ def run(argv):
                     print("  %+4d  %-14s %-11s  --  %s" % (off, "%.1e/%.2f" % (J, Ts), "%.0f/%.0f" % (vdc, R * 1e3), r["abort"]))
                     continue
                 lv = " ".join("-" if m is None else "%.0f" % m for n, m in r["levels"])
-                print("  %+4d  %-14s %-11s %3d  %+7.1f ... %+6.1f        %+6.1f %8.0f  %-26s %s" % (
+                print("  %+4d  %-14s %-11s %3d  %+7.1f ... %+6.1f        %+6.1f %8.0f  %-26s %-6s arm %+6.1f ... %+5.1f  T %.2f" % (
                     off, "%.1e/%.2f" % (J, Ts), "%.0f/%.0f" % (vdc, R * 1e3), r["db"], r["travel_ramp_align"][0],
-                    r["travel_ramp_align"][1], r["off_after_align"], r["peak5"], lv, r["abort"] or ""))
+                    r["travel_ramp_align"][1], r["off_after_align"], r["peak5"], lv, r["abort"] or "",
+                    r["travel"][0], r["travel"][1], r["tq_max"]))
     print("\n  the torque in the alignment: at most 1.5 pp psi I sin(OFF); in 'counts worth' (q current) at most")
     print("  the alignment's mean x sin(63 deg) = 0.89 x mean")
     # a wrong frame: the vector 180 deg from the rotor's d (+ OFF)
@@ -332,9 +334,9 @@ def run(argv):
                     if "db" not in q:
                         print("  %+4d  -- %s" % (off, q["abort"]))
                         continue
-                    print("  %+4d  %-14s %-11s %-6.0f %3d %8.0f %8.0f %8.0f   %+6.1f / %+6.1f        %s" % (
+                    print("  %+4d  %-14s %-11s %-6.0f %3d %8.0f %8.0f %8.0f   %+6.1f / %+6.1f        %s  T %.2f" % (
                         off, "%.1e/%.2f" % (J, Ts), "%.0f/%.0f" % (vdc, R * 1e3), Lq * 1e6, q["db"], q["d_end"],
-                        q["q_end"], q["lq_ests"][0] * 1e6, q["travel_q"], q["travel_q_after"], q["abort"] or ""))
+                        q["q_end"], q["lq_ests"][0] * 1e6, q["travel_q"], q["travel_q_after"], q["abort"] or "", q["tq_max"]))
     print("\n  the dead band's error cancels: the same arm with the step's db taken one step high / low (Lq 265):")
     for e in (-1, 0, 1):
         q = arm_q(lut, R20, 1e-4, 0.06, 54.6, 3, db_err=e)
