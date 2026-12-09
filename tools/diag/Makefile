@@ -789,6 +789,26 @@ feel_smoke: $(REPO)/ebike_app.c $(REPO)/motor.c $(REPO)/systick.c
 	@echo "feel_smoke: ALL OK (tools/feel_sim builds from today's sources; feel_sim, pll_sim, limit_sim run to their end; slip_sim's ride cases clean; thr_guard 0 failed)"
 .PHONY: feel_smoke
 
+# The rest of tools/ that is quick (2026-12-09): hall_cure_sim and trim_proof run with their own verdict, lead_sim runs
+# to its end into a folder in the build tree (cleared first), mode_trace and foc_host's l1w are built only (a trace and
+# a model study, nothing to assert). After feel_smoke: l1w's build makes feel_sim's extracts, and two makes writing the
+# same .inc files at once would race.
+LEAD := ../lead_sim
+LEAD_OUT := $(REPO)/build/tools_test/lead_sim
+tools_smoke: feel_smoke
+	$(MAKE) -s -C $(FEEL) hall_cure_sim
+	cd $(FEEL) && ./hall_cure_sim > out/smoke_hall_cure.txt 2>&1 || (tail -30 out/smoke_hall_cure.txt; echo "ERROR: hall_cure_sim failed"; exit 1)
+	grep -q '^PASS: 0 failure(s)' $(FEEL)/out/smoke_hall_cure.txt || (echo "ERROR: hall_cure_sim did not pass"; exit 1)
+	$(MAKE) -s -C $(LEAD) all mode_trace
+	rm -rf -- $(LEAD_OUT) && mkdir -p $(LEAD_OUT)
+	cd $(LEAD) && ./trim_proof > $(abspath $(LEAD_OUT))/trim_proof.txt 2>&1 || (tail -30 $(abspath $(LEAD_OUT))/trim_proof.txt; echo "ERROR: trim_proof failed"; exit 1)
+	grep -q '^ALL OK (0 failures' $(LEAD_OUT)/trim_proof.txt || (echo "ERROR: trim_proof did not pass"; exit 1)
+	cd $(LEAD) && ./lead_sim $(abspath $(LEAD_OUT)) > $(abspath $(LEAD_OUT))/lead_sim.txt 2>&1 || (tail -30 $(abspath $(LEAD_OUT))/lead_sim.txt; echo "ERROR: lead_sim failed"; exit 1)
+	[ -s $(LEAD_OUT)/grid_calA.csv ] || (echo "ERROR: lead_sim wrote no grid"; exit 1)
+	$(MAKE) -s -C ../foc_host
+	@echo "tools_smoke: ALL OK (hall_cure_sim PASS, trim_proof ALL OK, lead_sim ran to its end; mode_trace and l1w built)"
+.PHONY: tools_smoke
+
 # M42 (hub, 2026-12-09), the standing check: each recording image (417 / 421 / 425 / 429) drives as its base in the
 # emulator (isr_cycles.py --check via isr_equal.py: every peripheral write of every handler run, every shared RAM
 # variable but irq0_max), and the check fails on a changed duty. Needs the images built (newer than the sources)
@@ -869,7 +889,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring l2_glue fv_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke
+test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring l2_glue fv_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
 	./capret_test
 	./math_test
 	./ped_test
