@@ -338,8 +338,18 @@
 #if DIAG_FV && !(DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4))
 #error "DIAG_FV is reg-rel-fv only: 441 (the L2 record on 433) plus the fixed-vector step - build 457"
 #endif
+// M47: 461 = 433 (409 + M43) with the torque law limiting only the excess over the pedal demand + the margin
+//   (TQ_LIM_EXCESS, tq_lim.h; ebike-docs research/foc/pedal-start-delay-433-2026-12-09.md, cure 3). Nothing else differs.
+#ifndef DIAG_EXCESS
+#define DIAG_EXCESS             0
+#endif
+#if DIAG_EXCESS && !(DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 4) && !DIAG_L2_REC && !DIAG_L2H && !DIAG_FV)
+#error "DIAG_EXCESS is reg-rel-limit-excess only: 433 plus the law limiting only the excess - build 461"
+#endif
 #if DIAG_FV
 #define DIAG_BUILD_ID           457
+#elif DIAG_EXCESS
+#define DIAG_BUILD_ID           461
 #elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)
 #define DIAG_BUILD_ID           441
 #elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 2)

@@ -868,7 +868,7 @@ M = [
      [('#elif DIAG_TQ_BOOT == 4\n    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch)',
        '#elif DIAG_TQ_BOOT == 4\n    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 650; latch)')]),   # anchored on its #elif: the text is in 7 identities since M42
     ('M41: the Makefile maps ped to boot 2', 'Makefile',
-     [('DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 4\n', 'DIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),
+     [('reg-rel-limit-ped)\nDIAG_VARIANT_SWITCH := 0\nDIAG_VARIANT_TRIM := 2\nDIAG_VARIANT_REG := 1\nDIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 4\n', 'reg-rel-limit-ped)\nDIAG_VARIANT_SWITCH := 0\nDIAG_VARIANT_TRIM := 2\nDIAG_VARIANT_REG := 1\nDIAG_VARIANT_REG_REL := 1\nDIAG_VARIANT_TQ_BOOT := 2\n')]),   # (M47: anchored on ped's own block; 461's repeats its lines)
     # ---- M41 fallback: reg-rel-limit-ped0 (DIAG_TQ_BOOT 5, build 413: 409 with start3 0); glue_rel_boot5, variant_chain
     ('M41f: ped0 with start3 18', 'systick.c',
      [('#if DIAG_TQ_BOOT == 4\n    z_tq_start3 = TQ_LIM_START3_BOOT_PED;', '#if DIAG_TQ_BOOT >= 4\n    z_tq_start3 = TQ_LIM_START3_BOOT_PED;')]),

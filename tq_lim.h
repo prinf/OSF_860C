@@ -134,17 +134,24 @@
 // (iii) the start value today's 30, but none after the law has ramped down in the same assist run (systick.c: from
 // the ramp-down until the battery target is 0 or the motor off), so a start against a held wheel does not cycle
 // between 30 and the ramp-down. The ceiling = the demand + TQ_LIM_EXCESS_MARGIN (below). Below the ceiling the duty is
-// then mode 0's (369), ms by ms (glue_rel_m47). The original lines are untouched: each point is a line added before. 0 = every
-// image so far; no image sets it yet (host tests: -DTQ_LIM_EXCESS=1)
+// then mode 0's (369), ms by ms (glue_rel_m47). The original lines are untouched: each point is a line added before.
+// 1 in build 461 alone (VARIANT=reg-rel-limit-excess: DIAG_EXCESS, diag.h; every file using the law includes diag.h
+// first), 0 in every other image (host tests: -DTQ_LIM_EXCESS=0 / 1)
 #ifndef TQ_LIM_EXCESS
+#if defined(DIAG_EXCESS) && DIAG_EXCESS
+#define TQ_LIM_EXCESS           1
+#else
 #define TQ_LIM_EXCESS           0
+#endif
 #endif
 // M47 (critique Round 15, adopted by the hub 2026-12-09): the ceiling is the demand + this margin (counts; bounded by the
 // level setting, then the cap 500 + 7 x erps), and the feed-forward is armed only at or over that ceiling - at the first
 // level 373's steady current sits 2-10 counts under the demand while the pass mean moves 8-56 counts from pass to pass;
-// a ceiling at the demand would trim at every pedal stroke. Used only with TQ_LIM_EXCESS (a host test may set it)
+// a ceiling at the demand would trim at every pedal stroke. 60 by the hub's ruling of 2026-12-09 (40 / 60 from the host
+// runs: at 60 no down or feed-forward pass at a firm first-level push at 12 km/h; the reply first). Used only with
+// TQ_LIM_EXCESS (a host test may set it); diag.c's identity for 461 names it (variant_chain checks)
 #ifndef TQ_LIM_EXCESS_MARGIN
-#define TQ_LIM_EXCESS_MARGIN    40u
+#define TQ_LIM_EXCESS_MARGIN    60u
 #endif
 
 // ---- flags (tq_lim_t.flags, this pass)

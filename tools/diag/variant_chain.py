@@ -82,6 +82,11 @@ TABLE = {
     'reg-rel-fv-m43':      (457, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
                                                      ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
                                                      ' ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT + FV_TEXT),
+    # M47 (the hub's ruling 2026-12-09): 461 = 433 with the pedals' law limiting only the excess (TQ_LIM_EXCESS)
+    'reg-rel-limit-excess-m43': (461, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
+                                                          ' excess over demand+60 limited, start 30, cap 500+7erps, raise'
+                                                          ' off; lever: plain ceiling, level 900; latch)'
+                                                          ' ped_record=RECORDING(form 0x36)' + M43_TEXT),
 }
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
 # (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
@@ -93,7 +98,8 @@ MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': 
            'reg-rel-l2-373-m43': ('reg-rel-l2', ['L2_BASE=373', 'FAULT_OFF=1']),
            'reg-rel-l2h-409-m43': ('reg-rel-l2h', ['L2_BASE=409', 'FAULT_OFF=1']),
            'reg-rel-l2h-373-m43': ('reg-rel-l2h', ['L2_BASE=373', 'FAULT_OFF=1']),
-           'reg-rel-fv-m43': ('reg-rel-fv', ['FAULT_OFF=1'])}
+           'reg-rel-fv-m43': ('reg-rel-fv', ['FAULT_OFF=1']),
+           'reg-rel-limit-excess-m43': ('reg-rel-limit-excess', ['FAULT_OFF=1'])}
 L2_ON = ('reg-rel-l2-', 'reg-rel-fv-')     # the images with DIAG_L2_REC 1 (457 is 441 plus the fixed-vector step)
 
 CHAIN_C = r'''
@@ -102,8 +108,9 @@ CHAIN_C = r'''
 #include "ident.inc"
 int main(void)
 {
-    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\nfault_off=%d\nfv=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT,
-           (int) TQ_PED_REC, (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H, (int) DIAG_FAULT_OFF, (int) DIAG_FV);
+    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\nfault_off=%d\nfv=%d\nexcess=%d\n", (int) DIAG_BUILD_ID,
+           (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H, (int) DIAG_FAULT_OFF,
+           (int) DIAG_FV, (int) DIAG_EXCESS);
     printf("ident=%s\n", diag_ident);
     return 0;
 }
@@ -162,6 +169,10 @@ def main():
     # the boot levels the identity texts name, from the code that sets them
     m650 = re.search(r'^#define TQ_LIM_LEVEL_BOOT_650\s+(\d+)u', systick, re.M)
     mmax = re.search(r'^#define TQ_LIM_LEVEL_MAX\s+(\d+)u', tq_lim_h, re.M)
+    mmar = re.search(r'^#define TQ_LIM_EXCESS_MARGIN\s+(\d+)u', tq_lim_h, re.M)
+    if not mmar:
+        fail('tq_lim.h TQ_LIM_EXCESS_MARGIN was not found')
+    margin = int(mmar.group(1))
     if not (m650 and mmax):
         fail('the boot levels were not found (systick.c TQ_LIM_LEVEL_BOOT_650, tq_lim.h TQ_LIM_LEVEL_MAX)')
     boot_level = {2: int(mmax.group(1)), 3: int(m650.group(1)), 4: int(mmax.group(1)), 5: int(mmax.group(1))}
@@ -200,7 +211,8 @@ def main():
             want = {'build': str(build), 'boot': str(boot), 'ped': str(ped), 'ksum': str(ksum),
                     's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec),
                     'l2': '1' if v.startswith(L2_ON) else '0', 'l2h': '1' if v.startswith('reg-rel-l2h-') else '0',
-                    'fault_off': '1' if v.endswith('-m43') else '0', 'fv': '1' if v.startswith('reg-rel-fv-') else '0'}
+                    'fault_off': '1' if v.endswith('-m43') else '0', 'fv': '1' if v.startswith('reg-rel-fv-') else '0',
+                    'excess': '1' if v.startswith('reg-rel-limit-excess-') else '0'}
             for key, val in want.items():
                 if got.get(key) != val:
                     errors.append('%s: %s is %s, pinned %s' % (v, key, got.get(key), val))
@@ -225,6 +237,12 @@ def main():
                 errors.append('%s: fault_off in the identity does not follow DIAG_FAULT_OFF' % v)
             if ('RECORDING' in re.sub(r' l2h?_record=RECORDING\(.*?\)(?=$| )', '', ident.replace(L2_TEXT, ''))) != bool(ped):
                 errors.append('%s: RECORDING in the identity does not follow TQ_PED_REC' % v)
+            # M47: the margin the identity names is tq_lim.h's (TQ_LIM_EXCESS_MARGIN), in 461 alone
+            dm = re.search(r'demand\+(\d+)', ident)
+            if bool(dm) != v.startswith('reg-rel-limit-excess-'):
+                errors.append('%s: "demand+N" in the identity does not follow DIAG_EXCESS' % v)
+            elif dm and int(dm.group(1)) != margin:
+                errors.append('%s: the identity names demand+%s, tq_lim.h sets %d' % (v, dm.group(1), margin))
             lv = re.search(r'(?i)level (\d+)', ident)
             if boot in boot_level:
                 if not lv or int(lv.group(1)) != boot_level[boot]:
@@ -247,8 +265,10 @@ def main():
         # M43: FAULT_OFF=1 has ids for 409's and 373's variants and their L2 / L2H images only (441 ... 453); any other
         # variant, or a value but 0 / 1, stops make
         for v, arg in [(x, 'FAULT_OFF=1') for x in sorted(set(MAKE_AS.get(t, (t,))[0] for t in TABLE))
-                       if x not in ('reg-rel-limit-ped', 'reg-rel-limit-on', 'reg-rel-l2', 'reg-rel-l2h', 'reg-rel-fv')] + [('reg-rel-limit-ped', 'FAULT_OFF=2'),
-                      ('reg-rel-fv', 'FAULT_OFF=0')]:     # M46: 457 is built on 441 only
+                       if x not in ('reg-rel-limit-ped', 'reg-rel-limit-on', 'reg-rel-l2', 'reg-rel-l2h', 'reg-rel-fv',
+                                    'reg-rel-limit-excess')] + [('reg-rel-limit-ped', 'FAULT_OFF=2'),
+                      ('reg-rel-fv', 'FAULT_OFF=0'),       # M46: 457 is built on 441 only
+                      ('reg-rel-limit-excess', 'FAULT_OFF=0')]:     # M47: 461 is built on 433 only
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v, arg], cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'FAULT_OFF' not in r.stderr:
                 errors.append('%s %s: make accepts it (or stops for another reason)' % (v, arg))

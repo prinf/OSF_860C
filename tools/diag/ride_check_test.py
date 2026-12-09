@@ -207,6 +207,24 @@ def t_m43(base):
     expect('437 form 0x36', mk('m437f', 437, form=0x36), ['--ride', '437'], 1, ['FAIL  trip page form, session 11: 0x36'])
 
 
+def t_m47(base):
+    """M47: 461 = 433 with the law limiting only the excess - 409's rows, M43's reset reason, its own rider's word"""
+    good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
+
+    def mk(name, idt=None, form=0x36):
+        d = os.path.join(base, name)
+        dump(d, idt or ident(461, 'reg-rel-limit-excess-m43'), [record(11, 40, 461, reset=1)],
+             [trip_page(11, 40, form, tq=dict(good), ped=dict() if form == 0x36 else None)])
+        return d
+    expect('461 good, a power-on', mk('m461'), ['--ride', '461'], 0, [
+        'ride 461 (reg-rel-limit-excess-m43)', 'READ  reset reason, session 11: 0x0001: power-on',
+        'PASS  path, level in force: path 2, level 700', 'no 1-2 s catch', 'ride_check 461: the record items PASS'],
+        ['LOOK  reset reason', 'up to about 15 %'])
+    expect("461 with 433's identity", mk('m461i', idt=ident(433, 'reg-rel-limit-ped-m43')), ['--ride', '461'], 1,
+           ['FAIL  identity on the controller'])
+    expect('461 form 0x32', mk('m461f', form=0x32), ['--ride', '461'], 1, ['FAIL  trip page form, session 11: 0x32'])
+
+
 def t409(base):
     good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
     def mk(name, ped=None, tq=None, form=0x36, rec=None, latch=0, idt=None, build=409):
@@ -472,6 +490,7 @@ def main():
         t373(base)
         t_l2(base)
         t_m43(base)
+        t_m47(base)
         t_l2_m43(base)
         expect('missing file', os.path.join(base, 'nothing'), ['--ride', '385'], 1, ['ERROR - not in the dump'])
     print('ride_check_test: %s' % ('ALL OK' if not FAILS else '%d FAILED: %s' % (len(FAILS), '; '.join(FAILS))))
