@@ -17,8 +17,12 @@
 #include "systick.h"
 #include "diag_isr.h"
 #if DIAG_BUILD && DIAG_L2_REC
-#include "foc_l2.h"                 // M42: the L2 record (recording only)
+#include "foc_l2.h"                 // M42 image 1: the L2 record, R and A (recording only)
 extern l2_t l2_ram;                 // diag.c, in the NOLOAD section .l2_ram
+#endif
+#if DIAG_BUILD && DIAG_L2H
+#include "foc_l2h.h"                // M42 image 2: the hall cure's would-fire counters, H (recording only)
+extern l2h_t l2h_ram;               // diag.c, in the NOLOAD section .l2_ram
 // the PLL's state is defined further down; ISR0's shadow reads it through these (inlined, as pll_on_pwm_tick is)
 static __RAM_FUNC __attribute__((always_inline)) inline bool l2_sh_tracking(void);
 static __RAM_FUNC __attribute__((always_inline)) inline uint32_t l2_sh_velocity(void);
@@ -804,12 +808,6 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         
     // get now timestamp
     uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
-    #if DIAG_BUILD && DIAG_L2_REC
-    // M42 R: the previous cycle's currents (ISR1's latch) with what that cycle used: the angle ISR1 used (not yet
-    // overwritten below at the publish), the duty step (not yet overwritten at the diag_isr0_duty store), the hall
-    // pattern (not yet updated), the enable. Observe only
-    l2_isr0_record(&l2_ram, ui16_angle_for_id_prev_q8_8, diag_isr0_duty, ui8_curr_hall_pattern, ui8_motor_enabled);
-    #endif
     
     #if MOTOR_DEBUG_STORES
     debug_isr0_timer_start = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
@@ -831,22 +829,22 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
         ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
         pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
-        #if DIAG_BUILD && DIAG_L2_REC
-        hall_shadow_resync(&l2_ram.sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks);   // M42 H: the shadow's re-sync at a start
+        #if DIAG_BUILD && DIAG_L2H
+        hall_shadow_resync(&l2h_ram.sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks);   // M42 H: the shadow's re-sync at a start
         #endif
     }
 
-    #if DIAG_BUILD && DIAG_L2_REC
+    #if DIAG_BUILD && DIAG_L2H
     {   // M42 H (hall_shadow.h): the hall cure's would-fire counters on a shadow of the block's state, before the block
         // runs; the block below is unchanged and reads nothing of it
         // the PLL is read only when it is needed: at an event, and while an event is held (rule 4); a cycle with
         // neither tests one byte (hall_shadow_tick's own first test, made here)
         if (hall_event_pending_local)
-            hall_shadow_event(&l2_ram.sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, l2_sh_tracking(),
+            hall_shadow_event(&l2h_ram.sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, l2_sh_tracking(),
                               ui8_prev_hall_pattern, ui16_prev_hall_ticks, valid_prev_hall_ticks, l2_sh_velocity(),
                               expected_pattern_table);
-        else if (l2_ram.sh.hold)
-            hall_shadow_tick(&l2_ram.sh, l2_sh_tracking(), ui16_curr_ISR0_ticks, l2_sh_velocity());
+        else if (l2h_ram.sh.hold)
+            hall_shadow_tick(&l2h_ram.sh, l2_sh_tracking(), ui16_curr_ISR0_ticks, l2_sh_velocity());
     }
     #endif
 
@@ -969,6 +967,12 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     uint8_t ui8_lut_index_C = (ui8_lut_index + 85) & 0xFF; // + 120°
     int16_t svm_C = i16_LUT_SINUS[ui8_lut_index_C];
     PHASE_W_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256  
+    #if DIAG_BUILD && DIAG_L2_REC
+    // M42 R (after the three compare writes, so nothing before them waits for it): ISR1's readings of the previous
+    // period with what the previous ISR0 left, into the ring; then what this ISR0 left (the angle just published, the
+    // duty step just written, the hall pattern just updated, the enable) for the next record. Observe only
+    l2_isr0_record(&l2_ram, ui16_angle_for_id_prev_q8_8, (uint8_t) temp_duty_cycle, ui8_curr_hall_pattern, ui8_motor_enabled);
+    #endif
 
     // updload of the shadow registers of PWM timers is done in ISR1 after the mid point
     
@@ -1413,7 +1417,7 @@ typedef struct {
 
 // used variable (only in the 3 pll functions)
 pll_state_t pll;
-#if DIAG_BUILD && DIAG_L2_REC
+#if DIAG_BUILD && DIAG_L2H
 static __RAM_FUNC __attribute__((always_inline)) inline bool l2_sh_tracking(void) { return HALL_SHADOW_TRACKING(pll); }
 static __RAM_FUNC __attribute__((always_inline)) inline uint32_t l2_sh_velocity(void) { return HALL_SHADOW_VELOCITY(pll.ui32_hall_step_q8_24); }
 #endif

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // l2_test - M42 (L2, the recording image), parts R and A on the host: foc_l2.h COMPILED AS THE IMAGE COMPILES IT, driven
-// cycle by cycle (ISR1's latch, ISR0's record, the 5 ms pass every 95 / 96 cycles) with synthetic samples whose
+// cycle by cycle (ISR0's record after its compare writes, ISR1's latch, the 5 ms pass every 95 / 96 cycles) with synthetic samples whose
 // currents and angle carry the cycle number, so that every frozen record can be traced to the cycle that wrote it.
 // Checks: the ring and the freeze (194 records before the trigger pass, 190 after, chronological from frz_idx, the
 // pairing of currents and angle within a record), the trigger's every condition and the floor, the duty clause and
@@ -25,27 +25,32 @@ static uint32_t g_c;            // the cycle number
 static uint32_t g_ms;           // the ms counter
 static unsigned g_sub;          // cycles since the last pass
 static l2_in_t g_in;            // the pass's inputs (the test sets them)
-static uint8_t g_hall = 5, g_en = 1, g_duty_isr = 0x9C;
 
 static uint16_t cur1(uint32_t c) { return (uint16_t) (c & 0x0FFFu); }
 static uint16_t cur2(uint32_t c) { return (uint16_t) ((c >> 12) & 0x0FFFu); }
 static uint16_t cur3(uint32_t c) { return (uint16_t) ((c * 7u + 3u) & 0x0FFFu); }
 static uint16_t ang(uint32_t c)  { return (uint16_t) (c * 2654435761u >> 16); }
+// what ISR0 of cycle c leaves beside the angle (written before ISR1 of cycle c reads): every bit varies between cycles
+static uint8_t hall_of(uint32_t c) { return (uint8_t) (1u + (c * 5u) % 7u); }     // 1 ... 7 (bit 2 and bit 0 vary)
+static uint8_t en_of(uint32_t c)   { return (uint8_t) ((c >> 1) & 1u); }
+static uint8_t duty_of(uint32_t c) { return (uint8_t) (c * 157u + 11u); }
 
 static uint32_t g_trig_cycle;   // the last cycle whose record was written before the pass that set a freeze
 static unsigned g_freezes;
 
-// one PWM cycle: ISR1 of cycle c latches its currents; ISR0 of cycle c + 1 records them with the angle ISR1 used
+// one PWM cycle c: ISR0 (after its compare writes) records cycle c - 1 - ISR1's latch of c - 1 with what ISR0 of c - 1
+// left - and leaves cycle c's angle, duty, hall, enable; ISR1 of cycle c latches its currents. So the record of cycle c
+// is written by ISR0 of cycle c + 1, as before the split (then from ISR0's start)
 static void cycle(void)
 {
+    l2_isr0_record(L, ang(g_c), duty_of(g_c), hall_of(g_c), en_of(g_c));
     l2_isr1_latch(L, cur1(g_c), cur2(g_c), cur3(g_c));
-    l2_isr0_record(L, ang(g_c), g_duty_isr, g_hall, g_en);
     g_c++;
     if (++g_sub >= ((g_c / 95u) & 1u ? 96u : 95u)) {    // 5 ms = 95.24 cycles
         g_sub = 0;
         g_ms += 5;
         g_in.ms = g_ms;
-        if (l2_pass(L, &g_in)) { g_trig_cycle = g_c - 1u; g_freezes++; }
+        if (l2_pass(L, &g_in)) { g_trig_cycle = g_c - 2u; g_freezes++; }     // the last record written: cycle g_c - 2
     }
 }
 static void run_passes(unsigned n) { unsigned p = L->pass + n; while (L->pass < p) cycle(); }
@@ -80,7 +85,7 @@ static void check_frozen(const char *what, uint32_t trig)
         uint32_t c = first + k;
         diag_rec_t d; memcpy(&d, r, sizeof d);
         if ((DIAG_RAW(d.i1_hall) != cur1(c)) || (DIAG_RAW(d.i2_en) != cur2(c)) || (DIAG_RAW(d.i3) != cur3(c)) || (d.angle != ang(c))
-            || (DIAG_REC_HALL(&d) != g_hall) || (DIAG_REC_ENABLED(&d) != g_en) || (DIAG_REC_DUTY(&d) != g_duty_isr)) {
+            || (DIAG_REC_HALL(&d) != hall_of(c)) || (DIAG_REC_ENABLED(&d) != en_of(c)) || (DIAG_REC_DUTY(&d) != duty_of(c))) {
             if (!bad) printf("    %s: record %u holds cycle %u's? I1 %03x (want %03x) angle %04x (want %04x) duty %02x hall %u en %u\n",
                              what, k, c, DIAG_RAW(d.i1_hall), cur1(c), d.angle, ang(c), DIAG_REC_DUTY(&d), DIAG_REC_HALL(&d),
                              DIAG_REC_ENABLED(&d));
@@ -259,8 +264,8 @@ int main(void)
     CHECK(L->best == best && L->r_run == (best ^ 1u) && !L->pending && L->r_post == 0, "5: a reset inside the flip: "
           "best %u run %u", L->best, L->r_run);
     // a corrupted index: the store goes to 0
-    fresh_start(); L->r_idx = 5000; cycle();
-    CHECK(L->r_idx == 1 && L->ring[L->r_run][0].angle == ang(g_c - 1), "5: an index out of range was not reset first");
+    fresh_start(); cycle(); L->r_idx = 5000; cycle();      // (one cycle first: the record carries the previous ISR0's angle)
+    CHECK(L->r_idx == 1 && L->ring[L->r_run][0].angle == ang(g_c - 2), "5: an index out of range was not reset first");
     L->r_idx = 383; cycle();
     CHECK(L->r_idx == 0, "5: the index does not wrap at 384");
     canaries("5");

@@ -21,8 +21,8 @@ import subprocess
 import sys
 import tempfile
 
-L2_TEXT = (' l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; hall cure'
-           ' rules 1/2/4 would-fire; capture slots 0/1)')
+L2_TEXT = ' l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)'
+L2H_TEXT = ' l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x%02x)'
 
 # variant: (build id, DIAG_TQ_BOOT, TQ_PED_REC, TQ_KSUM, trip page form (0: no torque-law page), its checksummed
 #           record bytes, the torque-law / sums text the identity must end with, or None)
@@ -51,9 +51,18 @@ TABLE = {
                                                    ' ped_record=RECORDING(form 0x36)' + L2_TEXT),
     'reg-rel-l2-373':    (421, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'
                                                   + L2_TEXT),
+    # M42 image 2 (the hub's split, 2026-12-09): the base's text, then the hall cure's counters; the trip page form
+    # 0x37 / 0x38 = the base's form plus the 14 counter bytes
+    'reg-rel-l2h-409':   (425, 4, 1, 0, 0x37, 117, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+                                                   ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
+                                                   ' ped_record=RECORDING(form 0x36)' + L2H_TEXT % 0x37),
+    'reg-rel-l2h-373':   (429, 2, 0, 0, 0x38, 85, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)'
+                                                  + L2H_TEXT % 0x38),
 }
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
-MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373'])}
+# (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
+MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373']),
+           'reg-rel-l2h-409': ('reg-rel-l2h', ['L2_BASE=409']), 'reg-rel-l2h-373': ('reg-rel-l2h', ['L2_BASE=373'])}
 
 CHAIN_C = r'''
 #include <stdio.h>
@@ -61,8 +70,8 @@ CHAIN_C = r'''
 #include "ident.inc"
 int main(void)
 {
-    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM,
-           (int) DIAG_L2_REC);
+    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\n", (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC,
+           (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H);
     printf("ident=%s\n", diag_ident);
     return 0;
 }
@@ -158,7 +167,7 @@ def main():
             build, boot, ped, ksum, form, rec, law = TABLE[v]
             want = {'build': str(build), 'boot': str(boot), 'ped': str(ped), 'ksum': str(ksum),
                     's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec),
-                    'l2': '1' if v in MAKE_AS else '0'}
+                    'l2': '1' if v.startswith('reg-rel-l2-') else '0', 'l2h': '1' if v.startswith('reg-rel-l2h-') else '0'}
             for key, val in want.items():
                 if got.get(key) != val:
                     errors.append('%s: %s is %s, pinned %s' % (v, key, got.get(key), val))
@@ -173,9 +182,11 @@ def main():
                 errors.append('%s: the identity ends %r, not %r' % (v, ident[-len(law) - 10:], law))
             if ('k_sums=' in ident) != bool(ksum):
                 errors.append('%s: k_sums in the identity does not follow TQ_KSUM' % v)
-            if (' l2_record=' in ident) != (v in MAKE_AS):
+            if (' l2_record=' in ident) != v.startswith('reg-rel-l2-'):
                 errors.append('%s: l2_record in the identity does not follow DIAG_L2_REC' % v)
-            if ('RECORDING' in ident.replace(L2_TEXT, '')) != bool(ped):
+            if (' l2h_record=' in ident) != v.startswith('reg-rel-l2h-'):
+                errors.append('%s: l2h_record in the identity does not follow DIAG_L2H' % v)
+            if ('RECORDING' in re.sub(r' l2h?_record=RECORDING\(.*?\)(?=$| )', '', ident.replace(L2_TEXT, ''))) != bool(ped):
                 errors.append('%s: RECORDING in the identity does not follow TQ_PED_REC' % v)
             lv = re.search(r'(?i)level (\d+)', ident)
             if boot in boot_level:

@@ -33,6 +33,9 @@ extern ksum_t z_zz_ksum;
 #if DIAG_L2_REC
 #include "foc_l2.h"               // M42: the L2 record (l2_ram below)
 #endif
+#if DIAG_L2H
+#include "foc_l2h.h"              // M42 image 2: the hall cure's would-fire counters (l2h_ram below)
+#endif
 
 // ---- motor.c / ebike_app.c state read here (not all of it is in a header) ----
 // (ADC_Bias_Iu / Iv / Iw, cordic_offset, irq1_max, ui16_angle_for_id_prev_q8_8, the battery readings and the
@@ -92,10 +95,16 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
 #if DIAG_L2_REC && (DIAG_TQ_BOOT == 4)       // M42: 417 = 409's text plus the record
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
-    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; hall cure rules 1/2/4 would-fire; capture slots 0/1)";
+    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)";
 #elif DIAG_L2_REC && (DIAG_TQ_BOOT == 2)     // M42: 421 = 373's text plus the record
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)"
-    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; hall cure rules 1/2/4 would-fire; capture slots 0/1)";
+    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)";
+#elif DIAG_L2H && (DIAG_TQ_BOOT == 4)        // M42 image 2: 425 = 409's text plus the hall cure's counters
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+    " l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x37)";
+#elif DIAG_L2H && (DIAG_TQ_BOOT == 2)        // M42 image 2: 429 = 373's text plus the hall cure's counters
+    " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch)"
+    " l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x38)";
 #elif DIAG_TQ_BOOT == 1
     " torque_law=mode-1-RECORDING-at-power-on(never acts)";
 #elif DIAG_TQ_BOOT == 3
@@ -198,6 +207,11 @@ static diag_an_t diag_an;
 static int16_t diag_res[DIAG_PAGES][DIAG_PAGE_VALUES];
 #endif
 
+#if DIAG_L2H
+// M42 image 2: the hall cure's would-fire counters (foc_l2h.h), in the NOLOAD section .l2_ram (.bss keeps its size);
+// cleared at every start (diag_boot)
+l2h_t l2h_ram __attribute__((section(".l2_ram"), aligned(8)));
+#endif
 #if DIAG_L2_REC
 // M42: the L2 record (foc_l2.h), in the NOLOAD section .l2_ram (linker.ld): neither copied nor cleared at start-up
 l2_t l2_ram __attribute__((section(".l2_ram"), aligned(8)));
@@ -236,8 +250,7 @@ static void diag_l2_header(void)
     t->cnt_duty = l2_ram.cnt_duty;
     t->cnt_target = l2_ram.cnt_target;
     t->missed = l2_ram.missed;
-    for (uint32_t r = 0; r < 3u; r++) for (uint32_t a = 0; a < 2u; a++) t->sh_cnt[r][a] = l2_ram.sh.cnt[r][a];   // 16-bit each
-    t->sh_resync = l2_ram.sh.resync_diff;
+    for (uint32_t k = 0; k < 7u; k++) t->reserved[k] = 0u;     // the hall cure's counters before the split
     t->form = L2_SLOT_FORM;
 }
 typedef char diag_l2_tail_check[((sizeof(l2_slot_tail_t) == 54u) && (200u + 54u == DIAG_HEADER_CRC_OFFSET)) ? 1 : -1];
@@ -650,6 +663,9 @@ void diag_boot(void)
 #endif
 #if TQ_LIM_ON
     tq_lim_boot();                      // M26: the torque law's start values (systick.c; off, level 900, gain 21)
+#endif
+#if DIAG_L2H
+    l2h_boot(&l2h_ram);                 // M42 image 2: the hall cure's counters count from this start
 #endif
 #if DIAG_L2_REC
     {   // M42: the L2 record - cleared at a power-on (no marker), kept at a watchdog reset; slot 1's score from flash

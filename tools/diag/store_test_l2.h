@@ -136,8 +136,8 @@ static void test_l2(void)
         t->evt.iq_prev = -88; t->evt.level = 900; t->evt.frz_idx = (uint16_t) fz; t->evt.over_floor = 7; t->evt.duty = 99;
         t->evt.target = 20; t->evt.floor_lo = 150; t->evt.ring = 0; t->evt.poweron = 3;
         t->cnt_duty = 11; t->cnt_target = 12; t->missed = 13;
-        for (unsigned r = 0; r < 3u; r++) for (unsigned a = 0; a < 2u; a++) t->sh_cnt[r][a] = (uint16_t) (100u + 10u * r + a);
-        t->sh_resync = 5; t->form = L2_SLOT_FORM;
+        for (unsigned k = 0; k < 7u; k++) t->reserved[k] = 0u;
+        t->form = L2_SLOT_FORM;
         diag_save_scan(&sv);
         arm(-1, -1);
         diag_save_start(&sv, 0, 1, 0, 1, now_ms);

@@ -22,10 +22,25 @@ tq_grade_t z_tq_grade __attribute__((aligned(4)));  // M29 item 6: the graded ra
 // M37 commit 2: the trip page's form and the end of its checksummed span (re-typed: 0x32 to 202; with the pedal leg's
 // record, store_test_ped, 0x33 to 232 - M37 review M2: 0x36 to 234; M37 commit 3: with the k sums, store_test_ksum, 0x34
 // to 250)
+#if DIAG_L2H
+// M42 image 2 (store_test_l2h / _l2h373): the hall cure's counters (foc_l2h.h) behind the base's records
+#include "foc_l2h.h"
+l2h_t l2h_ram __attribute__((aligned(8)));          // (diag.c in the image)
+#define L2H_OFF DIAG_TRIP_L2H_OFFSET
+static void l2h_want(uint8_t *b) { l2h_record(&l2h_ram, b); }
+#endif
 #if TQ_PED_REC
 tq_ped_t z_zz_ped __attribute__((aligned(4)));      // M37 commit 2: the pedal leg's record (systick.c in the image)
+#if DIAG_L2H
+#define T_FORM 0x37u                                    // M42 image 2 (425): 0x36's plus the counters at 235 ... 248
+#define T_END 249u
+#else
 #define T_FORM 0x36u                                    // M37 review M2: free_still at 233 (0x33 / 232: build 389)
 #define T_END 235u
+#endif
+#elif DIAG_L2H
+#define T_FORM 0x38u                                    // M42 image 2 (429): 0x32's plus the counters at 203 ... 216
+#define T_END 217u
 #elif TQ_KSUM
 #include "ksum.h"
 ksum_t z_zz_ksum __attribute__((aligned(8)));       // M37 commit 3: the k sums (systick.c in the image)
@@ -38,7 +53,11 @@ ksum_t z_zz_ksum __attribute__((aligned(8)));       // M37 commit 3: the k sums 
 #if TQ_KSUM
 typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES + 1u) ? 1 : -1];
 #else
-typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + (TQ_PED_REC ? TQ_PED_RECORD_BYTES : 0u)) ? 1 : -1];
+typedef char t_end_check[(T_END == 140u + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + (TQ_PED_REC ? TQ_PED_RECORD_BYTES : 0u)
+#if DIAG_L2H
+                           + L2H_RECORD_BYTES
+#endif
+                           ) ? 1 : -1];
 #endif
 #endif
 static void wipe(void)
@@ -451,6 +470,10 @@ static void test_low(void)
 #if TQ_PED_REC
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 203u, &z_zz_ped, TQ_PED_RECORD_BYTES), "M37: the record at byte 203 is not the pedal leg's");
 #endif
+#if DIAG_L2H
+            { uint8_t hb[L2H_RECORD_BYTES]; l2h_want(hb);
+              CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + L2H_OFF, hb, L2H_RECORD_BYTES), "M42: the hall cure's counters at byte %u", L2H_OFF); }
+#endif
 #if TQ_KSUM
             CHECK(!memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) p)) + 203u, &z_zz_ksum, KSUM_RECORD_BYTES), "M37: the record at byte 203 is not the k sums");
 #endif
@@ -683,8 +706,29 @@ static void test_low(void)
                   "5g (M37): %s alone: the page with the record at 203 (%ld operations)", k ? "dem_cad0" : "dem_still", ops);
         }
         memset(&z_zz_ped, 0, sizeof(z_zz_ped));
-        printf("  M37 commit 2: the pedal leg's record at page byte 203 (M37 review M2: 32 bytes, form 0x36), in the checksum to 234, bytes 235 ...\n"
+        printf("  M37 commit 2: the pedal leg's record at page byte 203 (M37 review M2: 32 bytes, form 0x36 - M42 image 2: 0x37), in the checksum to 234, bytes 235 ...\n"
                "  255 erased; the page written for a demand after the cranks alone (dem_still, dem_cad0), not for passes alone\n");
+#endif
+#if DIAG_L2H
+        // M42 image 2: one would-fire count (any rule, either assist state) or one differing re-sync alone writes the page
+        CHECK(regp_save(&a, 5720, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR,
+              "5g (M42 H): nothing counted: no trip page (%ld operations)", ops);
+        memset(&l2h_ram, 0, sizeof(l2h_ram)); l2h_ram.sh.hold = 1u; l2h_ram.sh.assist = 1u; l2h_ram.sh.prev_ticks = 77u;
+        CHECK(regp_save(&a, 5721, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPR,
+              "5g (M42 H): the shadow's working bytes only: no trip page (%ld operations)", ops);
+        for (unsigned k = 0; k < 7u; k++) {
+            memset(&l2h_ram, 0, sizeof(l2h_ram));
+            if (k < 6u) l2h_ram.sh.cnt[k / 2u][k % 2u] = (uint16_t) (1u + 0x100u * k); else l2h_ram.sh.resync_diff = 1u;
+            uint8_t hb[L2H_RECORD_BYTES]; l2h_want(hb);
+            CHECK(regp_save(&a, 5722 + k, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && trip_of(a.cur_session, 0) >= 0
+                  && !memcmp(DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0))) + L2H_OFF, hb, L2H_RECORD_BYTES)
+                  && DIAG_FLASH_PTR(DIAG_TRIP_ADDR((unsigned) trip_of(a.cur_session, 0)))[190] == T_FORM,
+                  "5g (M42 H): count %u alone: the page with the counters at %u (%ld operations)", k, L2H_OFF, ops);
+        }
+        memset(&l2h_ram, 0, sizeof(l2h_ram));
+        printf("  M42 image 2: the hall cure's counters at page byte %u (14 bytes, form 0x%02X), in the checksum to %u, bytes %u ...\n"
+               "  255 erased; the page written for any one count alone, not for the shadow's working bytes\n",
+               L2H_OFF, T_FORM, T_END - 1u, T_END);
 #endif
 #if TQ_KSUM
         // M37 commit 3: a summed pass (n) or a settling pass alone writes the page too, with the sums at 203
@@ -887,6 +931,9 @@ static void test_low(void)
             for (unsigned i = 0; i < sizeof(z_zz_ped); i++) ((uint8_t *) &z_zz_ped)[i] = (uint8_t) (0x5Bu + 11u * i + k);
             z_zz_ped.dem_still = 0; z_zz_ped.dem_cad0 = 0;
 #endif
+#if DIAG_L2H
+            for (unsigned i = 0; i < sizeof(l2h_ram); i++) ((uint8_t *) &l2h_ram)[i] = (uint8_t) (0x17u + 5u * i + k);
+#endif
 #if TQ_KSUM
             for (unsigned i = 0; i < sizeof(z_zz_ksum); i++) ((uint8_t *) &z_zz_ksum)[i] = (uint8_t) (0x6Du + 13u * i + k);
             z_zz_ksum.n = 0; z_zz_ksum.settle = 0;
@@ -913,6 +960,9 @@ static void test_low(void)
 #if TQ_PED_REC
             memcpy(want + 203u, &z_zz_ped, TQ_PED_RECORD_BYTES);             // M37 commit 2: the pedal leg's record
 #endif
+#if DIAG_L2H
+            l2h_want(want + L2H_OFF);                                          // M42 image 2: the hall cure's counters
+#endif
 #if TQ_KSUM
             memcpy(want + 203u, &z_zz_ksum, KSUM_RECORD_BYTES);              // M37 commit 3: the k sums (not the working bytes)
             want[251] = z_zz_ksum.frozen;                                    // M37 commit 4: the freeze byte
@@ -932,6 +982,9 @@ static void test_low(void)
 #endif
 #if TQ_PED_REC
         memset(&z_zz_ped, 0, sizeof(z_zz_ped));
+#endif
+#if DIAG_L2H
+        memset(&l2h_ram, 0, sizeof(l2h_ram));
 #endif
 #if TQ_KSUM
         memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));
@@ -1064,6 +1117,12 @@ static void test_low(void)
     z_zz_ped.free_still = 5000u;                     // M37 review M2: the chances (25 s)
     z_zz_ped.from_rest = 0xEEu;                      // (working byte: not saved)
 #endif
+#if DIAG_L2H
+    memset(&l2h_ram, 0, sizeof(l2h_ram));           // M42 image 2: known counts for decode.py's check (Makefile)
+    for (unsigned r = 0; r < 3u; r++) for (unsigned a2 = 0; a2 < 2u; a2++) l2h_ram.sh.cnt[r][a2] = (uint16_t) (100u + 10u * r + a2);
+    l2h_ram.sh.cnt[2][1] = 65535u;                   // (a count at its stop)
+    l2h_ram.sh.resync_diff = 5u; l2h_ram.sh.hold = 1u; l2h_ram.sh.prev_ticks = 0xEEEEu;     // (working bytes: not saved)
+#endif
 #if TQ_KSUM
     memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));       // M37 commit 3: the k sums for decode.py's check (Makefile)
     z_zz_ksum.s_in = 1234567890123ull; z_zz_ksum.s_em = 98765432101ll; z_zz_ksum.s_cu = 5555555555555ull; z_zz_ksum.s_rel = -4321ll;
@@ -1079,6 +1138,9 @@ static void test_low(void)
     memset(&z_tq_grade, 0, sizeof(z_tq_grade));
 #if TQ_PED_REC
     memset(&z_zz_ped, 0, sizeof(z_zz_ped));
+#endif
+#if DIAG_L2H
+    memset(&l2h_ram, 0, sizeof(l2h_ram));
 #endif
 #if TQ_KSUM
     memset(&z_zz_ksum, 0, sizeof(z_zz_ksum));

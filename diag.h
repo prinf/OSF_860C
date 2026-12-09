@@ -304,18 +304,30 @@
 //   start value cannot throw a held motor's duty back up after the law's ramp-down - review m1 of 409)
 //   417 / 421 (M42, the RECORDING image for the fast-loop plan, L2): reg-rel-l2 = 409 (L2_BASE=409) / 373 (L2_BASE=373)
 //   plus the L2 record (foc_l2.h: the raw ring around the worst current jump of a power-on, in a NOLOAD section, saved to
-//   capture slot 0 / 1 at a Save; the rate histogram; hall_shadow.h: the hall cure's would-fire counters, rules 1, 2, 4).
-//   Recording only: nothing in it is read by the drive. ISR0 / ISR1 grow (they run from RAM), so .bss moves
+//   capture slot 0 / 1 at a Save; the rate histogram) - image 1 of the hub's split of 2026-12-09.
+//   425 / 429 (M42 image 2): reg-rel-l2h = 409 / 373 plus the hall cure's would-fire counters alone (foc_l2h.h,
+//   hall_shadow.h: rules 1, 2, 4), saved in the trip page (form 0x37 on 409, 0x38 on 373).
+//   Recording only: nothing in either is read by the drive. ISR0 / ISR1 grow (they run from RAM), so .bss moves
 #ifndef DIAG_L2_REC
 #define DIAG_L2_REC             0
 #endif
+#ifndef DIAG_L2H
+#define DIAG_L2H                0
+#endif
 #if DIAG_L2_REC && !(DIAG_REG_VARIANT && DIAG_REG_REL && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 2)) && !DIAG_MATH_VARIANT && !DIAG_KSUM_VARIANT)
 #error "DIAG_L2_REC is reg-rel-l2 only: 409 (boot 4) or 373 (boot 2) plus the L2 record"
+#endif
+#if DIAG_L2H && (DIAG_L2_REC || !(DIAG_REG_VARIANT && DIAG_REG_REL && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 2)) && !DIAG_MATH_VARIANT && !DIAG_KSUM_VARIANT))
+#error "DIAG_L2H is reg-rel-l2h only: 409 (boot 4) or 373 (boot 2) plus the hall cure's counters, never with the L2 record"
 #endif
 #if DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)
 #define DIAG_BUILD_ID           417
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_L2_REC && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           421
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_L2H && (DIAG_TQ_BOOT == 4)
+#define DIAG_BUILD_ID           425
+#elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_L2H && (DIAG_TQ_BOOT == 2)
+#define DIAG_BUILD_ID           429
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_MATH_VARIANT
 #define DIAG_BUILD_ID           381
 #elif DIAG_REG_VARIANT && DIAG_REG_REL && DIAG_KSUM_VARIANT

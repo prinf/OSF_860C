@@ -20,6 +20,10 @@
 #include "foc_l2.h"       // M42: the L2 record's capture pages (diag.c l2_ram; the host test has its own)
 extern l2_t l2_ram;
 #endif
+#if DIAG_L2H
+#include "foc_l2h.h"      // M42 image 2: the hall cure's counters into the trip page (diag.c l2h_ram; the host test has its own)
+extern l2h_t l2h_ram;
+#endif
 #include "foc_rel.h"      // M22: foc_rel (systick.c; the host test has its own) - no pointer in diag_sv: RAM is full
 #define DIAG_REL_BYTES ((const uint8_t *) &foc_rel)
 #endif
@@ -34,7 +38,13 @@ extern tq_grade_t z_tq_grade;                 // M29 item 6 (systick.c)
 #define DIAG_TQ_BYTES ((const uint8_t *) &tq_lim + TQ_LIM_RECORD_OFFSET)
 typedef char diag_tq_check[((DIAG_TRIP_TQ_OFFSET == DIAG_TRIP_REC_OFFSET + FOC_REL_RECORD_BYTES)
     && (DIAG_TRIP_GRADE_OFFSET == DIAG_TRIP_TQ_OFFSET + TQ_LIM_RECORD_BYTES + 1u)
-#if TQ_PED_REC
+#if TQ_PED_REC && DIAG_L2H
+    && (DIAG_TRIP_PED_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
+    && (DIAG_TRIP_L2H_OFFSET == DIAG_TRIP_PED_OFFSET + TQ_PED_RECORD_BYTES)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + TQ_PED_RECORD_BYTES + L2H_RECORD_BYTES)
+    && (DIAG_TRIP_L2H_OFFSET + L2H_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
+extern tq_ped_t z_zz_ped;                     // M37 commit 2 (systick.c)
+#elif TQ_PED_REC
     && (DIAG_TRIP_PED_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + TQ_PED_RECORD_BYTES)
     && (DIAG_TRIP_PED_OFFSET + TQ_PED_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
@@ -45,6 +55,10 @@ extern tq_ped_t z_zz_ped;                     // M37 commit 2 (systick.c)
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + KSUM_RECORD_BYTES + 1u)
     && (DIAG_TRIP_KFROZEN_OFFSET < DIAG_PAGE_BYTES)) ? 1 : -1];
 extern ksum_t z_zz_ksum;                      // M37 commit 3 (systick.c)
+#elif DIAG_L2H
+    && (DIAG_TRIP_L2H_OFFSET == DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES)
+    && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES + L2H_RECORD_BYTES)
+    && (DIAG_TRIP_L2H_OFFSET + L2H_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
 #else
     && (DIAG_TRIP_REC_BYTES == FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1u + TQ_GRADE_RECORD_BYTES)
     && (DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES <= DIAG_PAGE_BYTES)) ? 1 : -1];
@@ -415,6 +429,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
 #if TQ_PED_REC
             rel_passes |= z_zz_ped.dem_still | z_zz_ped.dem_cad0;  // M37 commit 2: and when a demand outlived the cranks
 #endif
+#if DIAG_L2H
+            // M42 image 2: and when the hall cure's shadow counted (one of its rules would have fired, or a re-sync differed)
+            for (uint32_t r = 0; r < 3u; r++) rel_passes |= (uint32_t) l2h_ram.sh.cnt[r][0] | l2h_ram.sh.cnt[r][1];
+            rel_passes |= l2h_ram.sh.resync_diff;
+#endif
 #if TQ_KSUM
             rel_passes |= z_zz_ksum.n | z_zz_ksum.settle;  // M37 commit 3: and when a pass was summed (or settling)
             rel_passes |= z_zz_ksum.frozen;     // M37 delta review D2: and after a display Save, so that a Save always
@@ -455,6 +474,9 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             diag_copy_stable(t + DIAG_TRIP_GRADE_OFFSET, (const uint8_t *) &z_tq_grade, TQ_GRADE_RECORD_BYTES);    // M29 item 6
 #if TQ_PED_REC
             diag_copy_stable(t + DIAG_TRIP_PED_OFFSET, (const uint8_t *) &z_zz_ped, TQ_PED_RECORD_BYTES);    // M37 commit 2
+#endif
+#if DIAG_L2H
+            l2h_record(&l2h_ram, t + DIAG_TRIP_L2H_OFFSET);  // M42 image 2: the hall cure's counters (the drive is off)
 #endif
 #if TQ_KSUM
             diag_copy_stable(t + DIAG_TRIP_KSUM_OFFSET, (const uint8_t *) &z_zz_ksum, KSUM_RECORD_BYTES);    // M37 commit 3

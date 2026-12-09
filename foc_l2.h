@@ -4,21 +4,22 @@
  * 2026-12-09.md as revised after critique round 4 and the hub's rulings of 2026-12-09). RECORDING ONLY: nothing here
  * is read by the drive.
  *
- * R, the raw event: every PWM cycle ISR0 writes one 8-byte record (the 2026-12-04 capture format, diag_rec_t) into the
- *    running one of two 384-record rings; the 5 ms pass scores each pass (the pass mean Iq minus the last pass's, in the
+ * R, the raw event: every PWM cycle ISR0, after its three compare writes, writes one 8-byte record (the 2026-12-04
+ *    capture format, diag_rec_t) into the running one of two 384-record rings: ISR1's three readings of the previous
+ *    period with the angle, duty step, hall pattern and enable the previous ISR0 left (kept packed in meta_w); the 5 ms pass scores each pass (the pass mean Iq minus the last pass's, in the
  *    law's counts) and, when a qualifying pass beats the best so far, sets the freeze: 190 more records, then ISR0 flips
  *    the rings. The frozen ring is the best event of this power-on; it is saved to capture slot 0 at the next Save
  *    (and to slot 1 when it beats the score slot 1 holds).
  * A, the rate histogram: |the pass mean Iq minus the last pass's| by speed band, current band and bin, same conditions
  *    as the trigger without the floor.
- * H, the hall cure's would-fire counters: hall_shadow.h (ISR0's hall branch).
+ * (H, the hall cure's would-fire counters, is image 2 since the hub's split of 2026-12-09: foc_l2h.h, builds 425 / 429.)
  *
  * Everything lives in one struct in a NOLOAD section of its own (l2_ram, the heap bank; not cleared by start-up), with
  * a marker: a watchdog reset keeps it, a power-on (no marker) clears it.
  *
  * Who writes what (single writer per field):
  *   ISR1:      lat[3]                                  (three stores, every cycle)
- *   ISR0:      ring records, r_idx, r_run, frz_idx     (r_post: counts it down; the pass writes it only while it is 0)
+ *   ISR0:      ring records, meta_w, r_idx, r_run, frz_idx  (r_post: counts it down; the pass writes it only while 0)
  *   5 ms pass: everything else; r_post when 0 -> 190, written LAST as one 16-bit store, so ISR0 sees no freeze or a
  *              complete one
  *   main loop: the Save reads a frozen ring and the header; it sets save_busy while its capture phase runs
@@ -29,7 +30,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
-#include "hall_shadow.h"
 
 #define L2_RING_N           384u        // records per ring (20.2 ms at 19,048 Hz)
 #define L2_POST             190u        // records kept after the trigger pass (about 10 ms)
@@ -77,8 +77,7 @@ typedef struct {
     uint16_t cnt_duty;      // 232: passes that met every condition and the floor except the duty clause
     uint16_t cnt_target;    // 234: passes kept as candidates although the battery target rose (the old clause)
     uint16_t missed;        // 236: triggers that would have frozen during a Save's capture phase or within 25 ms
-    uint16_t sh_cnt[3][2];  // 238: hall_shadow_t's counters: rules 1, 2, 4 x assist not asked / asked
-    uint16_t sh_resync;     // 250: hall_shadow_t's re-sync differences
+    uint16_t reserved[7];   // 238: 0 (the hall cure's counters before the split; image 2 saves them in its trip page)
     uint16_t form;          // 252: L2_SLOT_FORM
 } __attribute__((packed)) l2_slot_tail_t;   // 54 bytes; the header's checksum follows at 254
 #define L2_SLOT_FORM        0x4C32u
@@ -96,10 +95,11 @@ typedef struct {
     volatile uint16_t frz_idx;          // 10: ISR0: r_idx at the freeze
     volatile uint8_t  r_run;            // 12: ISR0: the running ring (0 / 1)
     volatile uint8_t  frz_done;         // 13: ISR0: 1 at the freeze (the pass clears it)
-    hall_shadow_t sh;                   // 14: H (hall_shadow.h); the 5 ms pass writes sh.assist
-    uint32_t marker;                    // L2_MARKER while valid
-    uint32_t poweron;                   // power-ons seen (incremented at each start without a marker... and with one)
-    uint32_t spare;                     // 0 (the ring at offset 48)
+    uint16_t pad0;                      // 14
+    volatile uint32_t meta_w[2];        // 16: ISR0: what this ISR0 left for the next record, packed as diag_rec_t
+                                        //     without the currents (hall, enable, duty step; angle << 16)
+    uint32_t marker;                    // 24: L2_MARKER while valid
+    uint32_t poweron;                   // 28: power-ons seen (incremented at each start without a marker... and with one)
     l2_rec_t ring[2][L2_RING_N];        // 6,144 B (8-aligned: a flash page's source)
     l2_evt_t evt[2];                    // the event header of each ring
     uint16_t hist[L2_SPEED_BANDS][L2_CURR_BANDS][L2_BINS];   // 384 B; saved as two pages with the pad
@@ -130,7 +130,7 @@ typedef struct {
     uint8_t  cap_ring;                  // the ring it writes (the best when it started)
     uint8_t  cap_prep;                  // the header page is made (the capture phase may start)
 } l2_t;
-typedef char l2_layout_check[((offsetof(l2_t, sh) + offsetof(hall_shadow_t, hold) <= 31u) && (offsetof(l2_t, frz_idx) <= 62u)
+typedef char l2_layout_check[((offsetof(l2_t, frz_done) <= 31u) && (offsetof(l2_t, meta_w) <= 60u) && (offsetof(l2_t, ring) == 32u)
                               && ((offsetof(l2_t, ring) & 7u) == 0u) && ((offsetof(l2_t, hist) & 3u) == 0u)
                               && (offsetof(l2_t, hist_pad) == offsetof(l2_t, hist) + 384u)) ? 1 : -1];
 
@@ -142,19 +142,22 @@ __attribute__((always_inline)) static inline void l2_isr1_latch(volatile l2_t *L
     L->lat[2] = I3;
 }
 
-// ---- ISR0: the record (motor.c, right after :799). angle = ui16_angle_for_id_prev_q8_8 (the angle the previous ISR0
-// published and ISR1 used for these currents, not yet overwritten at :887); duty = diag_isr0_duty (the previous ISR0's,
-// not yet overwritten at :929); hall = ui8_curr_hall_pattern (not yet updated at :879); en = ui8_motor_enabled ----
-__attribute__((always_inline)) static inline void l2_isr0_record(volatile l2_t *L, uint16_t angle, uint32_t duty,
+// ---- ISR0: the record (motor.c, after the three compare writes, before the irq0_max reading). The record pairs ISR1's
+// readings of the previous period (lat) with what the previous ISR0 left (meta_w): the angle ISR1 used for them, the
+// duty step, the hall pattern, the enable - the same values the record read at ISR0's start before the hub's ruling
+// of 2026-12-09 (the enable: read at the previous ISR0's end, about 35 us earlier). Then this ISR0's values go into
+// meta_w for the next record: angle = ui16_angle_for_id_prev_q8_8 as just published (:911), duty = the step just
+// written (diag_isr0_duty), hall = ui8_curr_hall_pattern as just updated, en = ui8_motor_enabled ----
+__attribute__((always_inline)) static inline void l2_isr0_record(volatile l2_t *L, uint32_t angle, uint32_t duty,
                                                                 uint32_t hall, uint32_t en)
 {
     uint32_t idx = L->r_idx;
     if (idx >= L2_RING_N) idx = 0u;                 // the index checked BEFORE the store (critic, round 4)
-    volatile l2_rec_t *r = &L->ring[L->r_run & 1u][idx];
-    r->i1_hall = (uint16_t) (L->lat[0] | (hall << 12) | ((duty & 0x80u) << 8));
-    r->i2_en = (uint16_t) (L->lat[1] | ((en & 1u) << 12) | ((duty & 0x70u) << 9));
-    r->i3 = (uint16_t) (L->lat[2] | ((duty & 0x0Fu) << 12));
-    r->angle = angle;
+    volatile uint32_t *r = (volatile uint32_t *) (volatile void *) &L->ring[L->r_run & 1u][idx];
+    r[0] = L->meta_w[0] | L->lat[0] | ((uint32_t) L->lat[1] << 16);
+    r[1] = L->meta_w[1] | L->lat[2];
+    L->meta_w[0] = (hall << 12) | ((duty & 0x80u) << 8) | ((en & 1u) << 28) | ((duty & 0x70u) << 25);
+    L->meta_w[1] = ((duty & 0x0Fu) << 12) | (angle << 16);
     idx++;
     if (idx >= L2_RING_N) idx = 0u;
     L->r_idx = (uint16_t) idx;
@@ -225,7 +228,6 @@ static inline uint32_t l2_bin(uint32_t d)
 static inline uint32_t l2_pass(l2_t *L, const l2_in_t *in)
 {
     L->pass++;
-    L->sh.assist = (uint8_t) (in->target > 0u);
     if (L->frz_done) {                          // ISR0 froze the pending ring
         uint8_t ring = (uint8_t) (L->r_run ^ 1u);
         L->evt[ring].frz_idx = L->frz_idx;

@@ -126,6 +126,9 @@
 #ifndef DIAG_L2_REC
 #define DIAG_L2_REC             0
 #endif
+#ifndef DIAG_L2H
+#define DIAG_L2H                0             // M42 image 2 (reg-rel-l2h; the same definition in diag.h)
+#endif
 #define FOC_REL_ON              (DIAG_REG_VARIANT && DIAG_REG_REL)
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), in reg-rel only (the same definition in diag.h)
 // M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t) - reg-rel-limit-rec only (DIAG_TQ_BOOT 1); every other image
@@ -202,8 +205,16 @@
 // 203 ... 232, in the checksum (132 ... 232); 233-255 stay 0xFF. M37 review M2 (build 405, form 0x36): bytes 0 ... 31 at
 // 203 ... 234 (free_still at 233), in the checksum (132 ... 234); 235-255 stay 0xFF
 #define DIAG_TRIP_PED_OFFSET 203u              // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
+#if DIAG_L2H
+// M42 image 2 (build 425, form 0x37): 0x36's plus the hall cure's counters (foc_l2h.h, 14 bytes) at 235 ... 248, in the
+// checksum (132 ... 248); 249-255 stay 0xFF
+#define DIAG_TRIP_L2H_OFFSET 235u              // = DIAG_TRIP_PED_OFFSET + TQ_PED_RECORD_BYTES
+#define DIAG_TRIP_REC_BYTES  117u              // = 0x36's 103 + L2H_RECORD_BYTES
+#define DIAG_TRIP_TQ_FORM    0x37u
+#else
 #define DIAG_TRIP_REC_BYTES  103u              // = 0x32's 71 + TQ_PED_RECORD_BYTES (M37 review M2: 101 in 0x33)
 #define DIAG_TRIP_TQ_FORM    0x36u             // M37 review M2 (build 405): 0x33 plus free_still at +233 ... +234
+#endif
 #elif TQ_KSUM
 // M37 commit 3 (reg-rel-limit-k only): 0x32's plus the k sums (ksum.h ksum_t bytes 0 ... 47) at 203 ... 250. M37
 // commit 4 (form 0x35; 0x34 was build 393's, never flashed): plus the freeze byte at 251 (1 = a display Save ended
@@ -212,6 +223,12 @@
 #define DIAG_TRIP_KFROZEN_OFFSET 251u          // = DIAG_TRIP_KSUM_OFFSET + KSUM_RECORD_BYTES
 #define DIAG_TRIP_REC_BYTES  120u              // = 0x32's 71 + KSUM_RECORD_BYTES + 1 (the freeze byte)
 #define DIAG_TRIP_TQ_FORM    0x35u
+#elif DIAG_L2H
+// M42 image 2 (build 429, form 0x38): 0x32's plus the hall cure's counters (foc_l2h.h, 14 bytes) at 203 ... 216, in the
+// checksum (132 ... 216); 217-255 stay 0xFF
+#define DIAG_TRIP_L2H_OFFSET 203u              // = DIAG_TRIP_GRADE_OFFSET + TQ_GRADE_RECORD_BYTES
+#define DIAG_TRIP_REC_BYTES  85u               // = 0x32's 71 + L2H_RECORD_BYTES
+#define DIAG_TRIP_TQ_FORM    0x38u
 #else
 #define DIAG_TRIP_REC_BYTES  71u               // = FOC_REL_RECORD_BYTES + TQ_LIM_RECORD_BYTES + 1 (the form byte) + TQ_GRADE_RECORD_BYTES
 #define DIAG_TRIP_TQ_FORM    0x32u             // M31b: 0x31's plus ms_above at 201 ... 202 (the checksum to 202);

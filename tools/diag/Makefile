@@ -411,6 +411,22 @@ ped_wiring: $(REPO)/systick.c
 # M42: the store as the L2 images (417 / 421) have it: the record's slot write (16 page operations: a page failing, power
 # lost or the bike moving at each - the slot never valid unless complete, nothing written after the move), the Save's
 # length with and without it, one capture phase per Save, the slot check over 14 / 32 pages (store_test_l2.h)
+# M42 image 2 (builds 425 / 429): the hall cure's counters in the trip page - form 0x37 (on 409: behind the pedal leg's
+# record, 235 ... 248) and 0x38 (on 373: 203 ... 216), in the checksum; the page written for one count alone; decoded
+store_test_l2h: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/foc_l2h.h $(REPO)/hall_shadow.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -DDIAG_L2H=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_test_l2h373: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/foc_l2h.h $(REPO)/hall_shadow.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=0 -DDIAG_L2H=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_test_l2h_run: store_test_l2h store_test_l2h373 decode.py
+	@for t in l2h l2h373; do mkdir -p $$t && (cd $$t && ../store_test_$$t > store_test.log 2>&1) || { cat $$t/store_test.log; exit 1; }; \
+	  grep -q 'ALL OK' $$t/store_test.log && grep -q 'M42 image 2: the hall cure' $$t/store_test.log || { echo "ERROR: store_test_$$t"; tail -20 $$t/store_test.log; exit 1; }; \
+	  python3 decode.py $$t/region_trip.bin --low $$t/low_trip.bin > $$t/decoded_trip.txt 2>&1 || { cat $$t/decoded_trip.txt; exit 1; }; \
+	  grep -qF 'hall cure, would have fired (assist not asked / asked): rule 1 (out of sequence) 100 / 101  rule 2 (early front) 110 / 111  rule 4 (hold expired) 120 / 65535  re-syncs that differed 5' $$t/decoded_trip.txt \
+	  || { echo "ERROR: decode.py, the $$t trip page's hall cure counters"; grep -n 'hall cure\|trip_valid' $$t/decoded_trip.txt; exit 1; }; done
+	@grep -q 'trip_valid: YES' l2h/decoded_trip.txt && grep -q 'trip_valid: YES' l2h373/decoded_trip.txt && grep -qF 'PEDAL LEG' l2h/decoded_trip.txt \
+	  && ! grep -qF 'PEDAL LEG' l2h373/decoded_trip.txt || { echo "ERROR: decode.py, the 0x37 / 0x38 pages' validity or the pedal leg"; exit 1; }
+	@echo "store_test_l2h: ALL OK (the 0x37 / 0x38 trip pages: the hall cure's counters at 235 / 203 in the checksum, the page for one count alone, decoded)"
+.PHONY: store_test_l2h_run
 store_test_l2: store_test.c store_test_regp.h store_test_l2.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/foc_l2.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -DDIAG_L2_REC=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
 store_test_l2_run: store_test_l2 decode.py l2_decode_check.py
@@ -721,7 +737,14 @@ lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
 	@echo "lube_rx8 (M30): rx[8] 0 ... 255 - 1 ... 5 kept, 9 the lube request, all else OFF_MODE; the status bits wired into tx[4] / tx[7]"
 .PHONY: lube_rx8
 
-test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
+# M42 (hub, 2026-12-09), the standing check: each recording image (417 / 421 / 425 / 429) drives as its base in the
+# emulator (isr_cycles.py --check via isr_equal.py: every peripheral write of every handler run, every shared RAM
+# variable but irq0_max), and the check fails on a changed duty. Needs the images built (newer than the sources)
+isr_equal: isr_equal.py isr_cycles.py m0emu.py
+	python3 isr_equal.py $(REPO)
+.PHONY: isr_equal
+
+test: $(REPO)/diag_variant.h isr_equal math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test
 	./capret_test
 	./math_test
 	./ped_test
@@ -730,6 +753,7 @@ test: $(REPO)/diag_variant.h math_test ped_test capret_test store_m33_diff capre
 	./ksum_test
 	./l2_test
 	$(MAKE) store_test_l2_run
+	$(MAKE) store_test_l2h_run
 	./glue_rel_off glue_rel_off.trace
 	./glue_rel_305 glue_rel_305.trace
 	./glue_rel_test glue_rel_off.trace glue_rel_305.trace

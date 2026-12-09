@@ -572,6 +572,10 @@ foc_poll_t foc_poll;                    // RAM, address from the map: one row pe
 #include "foc_l2.h"                         // M42: the L2 record (recording only)
 extern l2_t l2_ram;                         // diag.c, in the NOLOAD section .l2_ram
 #endif
+#if DIAG_L2H
+#include "foc_l2h.h"                        // M42 image 2: the hall cure's counters (recording only)
+extern l2h_t l2h_ram;                       // diag.c, in the NOLOAD section .l2_ram
+#endif
 #include "phase_trip.h"
 // the record's cause tables cover the cause numbers exactly (M19f, review B3: a cause beyond is lost or counted as 13)
 typedef char foc_rec_causes_check[((FOC_REC_EXITS == FOC_ACT_WHY_COUNT) && (FOC_REC_HOLDS == FOC_ACT_HOLD_COUNT)
@@ -807,6 +811,9 @@ static void __attribute__((noinline)) tq_lim_pass(void)
         li.ms = ui32_ms_counter;
         l2_pass(&l2_ram, &li);
     }
+#endif
+#if DIAG_L2H
+    l2h_pass(&l2h_ram, ui8_controller_adc_battery_current_target);    // M42 image 2: "assist asked", for the counters
 #endif
     uint32_t latch = tq_lim_latch(z_tq_grade.tq_latch, mode, tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);
     if (latch) {

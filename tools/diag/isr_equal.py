@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""isr_equal.py - M42, the standing check (hub, 2026-12-09): every recording image drives as its base. For each
+recording image - 417 / 421 (reg-rel-l2, image 1) and 425 / 429 (reg-rel-l2h, image 2) - the newest elf of it and of
+its base (409 reg-rel-limit-ped, 373 reg-rel-limit-on) in the build folder run through isr_cycles.py --check: both PWM
+handlers, cycle after cycle at 150 erps with a hall glitch every 7th front (and a freeze every 211th cycle in image 1),
+every peripheral write of every handler run the same in value and order, every shared RAM variable the same but
+irq0_max. Then the check's own control (--selftest: B's duty one step up at one cycle) must FAIL.
+
+The elfs are not built here: build them first (make build CONFIG=Release VARIANT=... in the top folder). A missing elf
+fails the check, and so does a base or image elf older than motor.c / foc_l2.h / foc_l2h.h / hall_shadow.h.
+
+usage: isr_equal.py <repo> [--cycles N]       exit 1 on any failure
+"""
+import glob
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+PAIRS = [('reg-rel-limit-ped', 'reg-rel-l2-409'), ('reg-rel-limit-on', 'reg-rel-l2-373'),
+         ('reg-rel-limit-ped', 'reg-rel-l2h-409'), ('reg-rel-limit-on', 'reg-rel-l2h-373')]
+SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h']
+
+
+def newest(rel, name):
+    f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % name)))
+    return f[-1] if f else None
+
+
+def main():
+    repo = os.path.abspath(sys.argv[1])
+    cycles = sys.argv[sys.argv.index('--cycles') + 1] if '--cycles' in sys.argv else '3000'
+    here = os.path.dirname(os.path.abspath(__file__))
+    rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
+    src_t = max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES)
+    bad = []
+    jobs = []
+    for base, img in PAIRS:
+        a, b = newest(rel, base), newest(rel, img)
+        for n, f in ((base, a), (img, b)):
+            if f is None:
+                bad.append('%s: no elf (build it first)' % n)
+            elif os.path.getmtime(f) < src_t:
+                bad.append('%s: %s is older than the sources (build it again)' % (n, os.path.basename(f)))
+        if a and b:
+            extra = ['--freeze-every', '211'] if '-l2-' in img else []
+            jobs.append((img, [sys.executable, os.path.join(here, 'isr_cycles.py'), a, b, '--erps', '150', '--cycles', cycles,
+                               '--warm', '200', '--glitch', '7', '--check'] + extra))
+    if jobs:
+        img0, cmd0 = jobs[0]
+        jobs.append(('selftest', cmd0[:cmd0.index('--erps')] + ['--cycles', '400', '--warm', '100', '--check', '--selftest']))
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        res = list(ex.map(lambda j: (j[0], subprocess.run(j[1], capture_output=True, text=True)), jobs))
+    for name, r in res:
+        last = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip()[-200:]
+        if name == 'selftest':
+            ok = r.returncode == 1 and 'FAIL' in last
+            print('  %-16s %s' % (name, 'the check fails on a changed duty, as it must' if ok else 'DID NOT FAIL: ' + last))
+        else:
+            ok = r.returncode == 0
+            print('  %-16s %s' % (name, last))
+        if not ok:
+            bad.append(name)
+    if bad:
+        print('isr_equal: FAIL: ' + '; '.join(bad))
+        return 1
+    print('isr_equal (M42 standing check): ALL OK - 417 / 421 / 425 / 429 drive as 409 / 373 in the emulator')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

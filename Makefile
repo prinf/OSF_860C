@@ -72,9 +72,12 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #                                              start3 0 - no start value for a pedalled start - build 413)
 #   make build CONFIG=Release VARIANT=reg-rel-l2 [L2_BASE=409|373]   (M42: the RECORDING image for the fast-loop plan -
 #                                              the base image (409 = reg-rel-limit-ped, the default; 373 = reg-rel-limit-on)
-#                                              plus the L2 record: the raw ring around the worst current jump, the rate
-#                                              histogram, the hall cure's would-fire counters (foc_l2.h, hall_shadow.h);
-#                                              recording only; builds 417 (409) / 421 (373))
+#                                              plus the L2 record, image 1 of the hub's split (2026-12-09): the raw ring
+#                                              around the worst current jump, the rate histogram (foc_l2.h); recording
+#                                              only; builds 417 (409) / 421 (373)
+#   make build CONFIG=Release VARIANT=reg-rel-l2h [L2_BASE=409|373]   (M42 image 2: the base plus the hall cure's
+#                                              would-fire counters alone (foc_l2h.h, hall_shadow.h), saved in the trip
+#                                              page (forms 0x37 / 0x38); recording only; builds 425 (409) / 429 (373))
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -91,6 +94,7 @@ DIAG_VARIANT_TQ_BOOT := 0
 DIAG_VARIANT_MATH := 0
 DIAG_VARIANT_KSUM := 0
 DIAG_VARIANT_L2 := 0
+DIAG_VARIANT_L2H := 0
 ifeq ($(VARIANT),ride)
 DIAG_VARIANT_SWITCH := 0
 else ifeq ($(VARIANT),stand)
@@ -162,6 +166,20 @@ DIAG_VARIANT_TQ_BOOT := 2
 else
 $(error L2_BASE must be 409 or 373, not "$(L2_BASE)")
 endif
+else ifeq ($(VARIANT),reg-rel-l2h)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_L2H := 1
+L2_BASE ?= 409
+ifeq ($(L2_BASE),409)
+DIAG_VARIANT_TQ_BOOT := 4
+else ifeq ($(L2_BASE),373)
+DIAG_VARIANT_TQ_BOOT := 2
+else
+$(error L2_BASE must be 409 or 373, not "$(L2_BASE)")
+endif
 else ifeq ($(VARIANT),reg-rel-limit-ped0)
 DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
@@ -169,15 +187,17 @@ DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
 DIAG_VARIANT_TQ_BOOT := 5
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id
 ifneq ($(DIAG_VARIANT_MATH),1)
 CY_IGNORE += diag_math.c
 endif
-# M42: the L2 image's name carries its base (reg-rel-l2-409 / reg-rel-l2-373); every other image: the variant
-ifeq ($(DIAG_VARIANT_L2),1)
+# M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
+ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),10)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
+else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),01)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
 else
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)
@@ -202,6 +222,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_MATH_VARIANT $(DIAG_VARIANT_MATH)' \
     '\043define DIAG_KSUM_VARIANT $(DIAG_VARIANT_KSUM)' \
     '\043define DIAG_L2_REC $(DIAG_VARIANT_L2)' \
+    '\043define DIAG_L2H $(DIAG_VARIANT_L2H)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \
@@ -210,7 +231,7 @@ ifeq ($(DIAG_VARIANT_STAMP),)
 $(error could not write diag_variant.h)
 endif
 
-ifeq ($(DIAG_VARIANT_L2),1)
+ifneq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),00)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)
 else
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)

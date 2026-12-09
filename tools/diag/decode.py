@@ -81,7 +81,7 @@ L2_DATA_PAGES = 14
 L2_EVT_FMT = "<hHIIhhhHHHBBBBI"        # l2_evt_t, 32 bytes
 L2_EVT_FIELDS = ["score", "erps", "pass", "ms", "id_mean", "iq_mean", "iq_prev", "level", "frz_idx", "over_floor",
                  "duty", "target", "floor_lo", "ring", "poweron"]
-L2_TAIL_FMT = "<HHH6HHH"               # cnt_duty, cnt_target, missed, sh_cnt[3][2], sh_resync, form
+L2_TAIL_FMT = "<HHH7HH"                # cnt_duty, cnt_target, missed, reserved[7] (0: the split moved H out), form
 assert struct.calcsize(L2_EVT_FMT) == 32 and 32 + struct.calcsize(L2_TAIL_FMT) == 54
 L2_SPEED = ["60-99 erps", "100-139 erps", "140-179 erps", "180-219 erps"]
 L2_CURR = ["mean Iq under 200", "200-499", "500 and over"]
@@ -436,7 +436,18 @@ def decode_trip(tb, title, ram=False, build=None):
     tq9 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and not tq7
            and not tq8 and len(tb) >= 235 and magic == TRIP_MAGIC and tb[190] == 0x36
            and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:235])) == crc)
-    tq6 = tq6 or tq7 or tq8 or tq9
+    # M42 image 2 (build 425, reg-rel-l2h on 409): form 0x37 - 0x36's plus the hall cure's counters (foc_l2h.h, 14 bytes) at
+    # +235 ... +248; the checksum over +132 ... +248
+    tq10 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and not tq7
+            and not tq8 and not tq9 and len(tb) >= 249 and magic == TRIP_MAGIC and tb[190] == 0x37
+            and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:249])) == crc)
+    # M42 image 2 (build 429, reg-rel-l2h on 373): form 0x38 - 0x32's plus the hall cure's counters at +203 ... +216; the
+    # checksum over +132 ... +216
+    tq11 = (not ram and not valid and not rel and not tq and not tq2 and not tq3 and not tq4 and not tq5 and not tq6 and not tq7
+            and not tq8 and not tq9 and not tq10 and len(tb) >= 217 and magic == TRIP_MAGIC and tb[190] == 0x38
+            and crc16(bytes(tb[:14]) + bytes(tb[16:TRIP_BYTES]) + bytes(tb[132:217])) == crc)
+    tq9 = tq9 or tq10
+    tq6 = tq6 or tq7 or tq8 or tq9 or tq11
     tq5 = tq5 or tq6
     tq4 = tq4 or tq5
     tq3 = tq3 or tq4
@@ -484,28 +495,40 @@ def decode_trip(tb, title, ram=False, build=None):
         # the form: by the page's form byte when it checks; a RAM read (no checksum) by --build or the record's build
         b = build if build is not None else BUILD
         m28 = True if tq3 else (False if not ram else (None if (b is None or not tq2) else (b >= TQ_M28_BUILD)))
-        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32, 0x33, 0x35, 0x36):
+        if ram and b is None and len(tb) >= 191 and tb[190] in (0x28, 0x29, 0x30, 0x31, 0x32, 0x33, 0x35, 0x36, 0x37, 0x38):
             m28 = True
-        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32, 0x33, 0x35, 0x36))
-        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32, 0x33, 0x35, 0x36))
-        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] in (0x32, 0x33, 0x35, 0x36))
+        m29 = tq4 or (ram and len(tb) >= 200 and tb[190] in (0x29, 0x30, 0x31, 0x32, 0x33, 0x35, 0x36, 0x37, 0x38))
+        m30 = tq5 or (ram and len(tb) >= 201 and tb[190] in (0x30, 0x31, 0x32, 0x33, 0x35, 0x36, 0x37, 0x38))
+        m31b = tq6 or (ram and len(tb) >= 203 and tb[190] in (0x32, 0x33, 0x35, 0x36, 0x37, 0x38))
         m37 = tq7 or (ram and len(tb) >= 233 and tb[190] == 0x33)
-        m37p = tq9 or (ram and len(tb) >= 235 and tb[190] == 0x36)
+        m37p = tq9 or (ram and len(tb) >= 235 and tb[190] in (0x36, 0x37))
+        m42h = (tq10 or tq11 or (ram and len(tb) >= 217 and tb[190] in (0x37, 0x38))) and tb[190] in (0x37, 0x38)
         m37k = tq8 or (ram and len(tb) >= 252 and tb[190] == 0x35)
         decode_tq(tb, 140, tq2, m28, m29)
-        if len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x35, 0x36):
+        if len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x35, 0x36, 0x37, 0x38):
             print("       (build 297 on, M31: OUT OF COMMAND the demand follows the present current - q as a share of the level,"
                   " 256 = the level - so that the lever takes over from where the current is; tq_thr_dem at the save is that"
                   " share when the lever did not command then; until build 285 it read 0 out of command)")
         if m29:
-            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x35, 0x36), m31b)
+            decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x35, 0x36, 0x37, 0x38), m31b)
         if m30:
             decode_tq_latch(tb[200])
         if m37 or m37p:
             decode_ped(tb, 203, m37p)
         if m37k:
             decode_ksum(tb, 203)
+        if m42h:
+            decode_l2h(tb, 235 if tb[190] == 0x37 else 203)
     return valid or ram
+
+
+def decode_l2h(b, off):
+    """M42 image 2 (builds 425 / 429, forms 0x37 / 0x38): the hall cure's would-fire counters (foc_l2h.h l2h_record):
+    rules 1, 2, 4 x assist not asked / asked, then the re-syncs that differed; 16-bit counts of this start (a watchdog
+    reset starts them again)."""
+    v = struct.unpack_from("<7H", b, off)
+    print("  hall cure, would have fired (assist not asked / asked): " + "  ".join(
+        "%s %d / %d" % (L2_RULES[r], v[2 * r], v[2 * r + 1]) for r in range(3)) + "  re-syncs that differed %d" % v[6])
 
 
 def decode_ped(b, off, chances=False):
@@ -1240,8 +1263,7 @@ def decode_l2_slot(sb, h, s, valid, out, sin_table):
     e = dict(zip(L2_EVT_FIELDS, struct.unpack_from(L2_EVT_FMT, sb, 200)))
     t = struct.unpack_from(L2_TAIL_FMT, sb, 232)
     cnt_duty, cnt_target, missed = t[0:3]
-    sh = [[t[3 + 2 * r], t[4 + 2 * r]] for r in range(3)]
-    sh_resync = t[9]
+    reserved = t[3:10]
     print("  L2 EVENT (form 0x%04X): build %d  trigger %d (%s)  records %d (%d up to the trigger pass, %d after)"
           % (t[10], h["build_id"], h["trigger"], TRIGGERS.get(h["trigger"], "?"), h["samples"], L2_PRE, L2_RING_N - L2_PRE))
     if h["trigger"] != L2_TRIG or h["samples"] != L2_RING_N or h["trig_aux"] != L2_PRE:
@@ -1256,8 +1278,8 @@ def decode_l2_slot(sb, h, s, valid, out, sin_table):
                           e["frz_idx"]))
     print("  counts: duty clause failed %d  target rose (kept) %d  missed (pending / Save / 25 ms) %d"
           % (cnt_duty, cnt_target, missed))
-    print("  hall cure, would have fired (assist not asked / asked): " + "  ".join(
-        "%s %d / %d" % (L2_RULES[r], sh[r][0], sh[r][1]) for r in range(3)) + "  re-syncs that differed %d" % sh_resync)
+    print("  hall cure counters: not in this image (the hub's split, 2026-12-09: builds 425 / 429 save them in the trip"
+          " page)" + ("" if not any(reserved) else "  WRONG: bytes 238-251 not 0: %s" % list(reserved)))
     print("  ADC bias Iu/Iv/Iw %d %d %d  cordic_offset %d  hall reference angle %d  pack %.2f V  hall errors %d"
           % (h["bias_u"], h["bias_v"], h["bias_w"], h["cordic_offset"], h["hall_reference_angle"],
              h["battery_voltage_x1000"] / 1000, h["hall_error_counter"]))
