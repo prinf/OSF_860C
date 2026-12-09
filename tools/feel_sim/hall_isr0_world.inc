@@ -75,6 +75,18 @@ static uint8_t oos_pattern;
 static bool fix_a_next;            // fix (a): the next good front only re-anchors the timestamp
 static hall_sample_t oos_sample;   // the withheld event (rule 4 replays it)
 static unsigned cnt_r1, cnt_r2, cnt_r3, cnt_r4;
+// M42 part H: the image's shadow (hall_shadow.h, the one source), run beside the gate. With the cure acting (and the
+// gate unmutated) its state and counters must equal the gate's and the block's in every cycle
+#include "hall_shadow.h"
+#if defined(MUT_NO_RULE1) || defined(MUT_NO_RULE2) || defined(MUT_NO_RULE4) || defined(MUT_NO_TRACK) || \
+    defined(MUT_K_HALF) || defined(MUT_K_DOUBLE) || defined(MUT_NO_CLEAR) || defined(MUT_NO_VALID_CLEAR) || defined(WITH_RULE3)
+#define SH_COMPARE 0                // a mutated gate is no longer the shadow's reference
+#else
+#define SH_COMPARE 1
+#endif
+static hall_shadow_t g_sh;
+static unsigned long g_sh_cycles, g_sh_mismatch, g_sh_valid_seen, g_sh_invalid_tracking;
+static char g_sh_first[200];
 static double g_min_ratio = 1e9;   // shortest valid front / the stored speed's sector time (case 7)
 static uint16_t now_us(void);
 
@@ -83,7 +95,7 @@ static bool tracking(void)
 #ifdef MUT_NO_TRACK
     return true;
 #else
-    return (pll.hall_transition_count >= 10) && (pll.ui32_hall_step_q8_24 > 0);
+    return HALL_SHADOW_TRACKING(pll);
 #endif
 }
 
@@ -202,7 +214,16 @@ static void isr0_hall(void)
     hall_isr_sample_local.raw = hall_irq_sample.raw;
     bool starting = motor_just_starting;
 #include "start_extract.inc"
-    if (starting) { oos_pending = false; fix_a_next = false; }
+    if (starting) { oos_pending = false; fix_a_next = false; hall_shadow_resync(&g_sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks); }
+    {   // the shadow, on the state as it stands before the gate and the block (as ISR0 in the image)
+        bool tr = HALL_SHADOW_TRACKING(pll);
+        if (tr) { g_sh_valid_seen++; if (!valid_prev_hall_ticks) g_sh_invalid_tracking++; }
+        if (hall_event_pending_local)
+            hall_shadow_event(&g_sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, tr, ui8_prev_hall_pattern,
+                              ui16_prev_hall_ticks, valid_prev_hall_ticks, pll_get_velocity(), expected_pattern_table);
+        else
+            hall_shadow_tick(&g_sh, tr, now_us(), pll_get_velocity());
+    }
     if (getenv("EV_TRACE") && g_cure == 1 && (hall_event_pending_local || oos_pending))
         printf("      t %8u us: event %d pattern %u (prev %u), oos %d held %u at %u, tracking %d, vel %lu\n", (unsigned) now_us(),
                hall_event_pending_local, hall_isr_sample_local.pattern, ui8_prev_hall_pattern, oos_pending,
@@ -220,5 +241,25 @@ static void isr0_hall(void)
 #include "hall_isr_extract.inc"
     ui8_curr_hall_pattern = ui8_curr_hall_pattern_local;
     pll_on_pwm_tick();
+    if (SH_COMPARE && (g_cure == 1)) {
+        g_sh_cycles++;
+        unsigned s1 = g_sh.cnt[HS_RULE1][0] + g_sh.cnt[HS_RULE1][1], s2 = g_sh.cnt[HS_RULE2][0] + g_sh.cnt[HS_RULE2][1];
+        unsigned s4 = g_sh.cnt[HS_RULE4][0] + g_sh.cnt[HS_RULE4][1];
+        if ((g_sh.prev_pattern != ui8_prev_hall_pattern) || (g_sh.prev_ticks != ui16_prev_hall_ticks)
+            || ((bool) g_sh.hold != oos_pending) || (s1 != cnt_r1) || (s2 != cnt_r2) || (s4 != cnt_r4)) {
+            if (!g_sh_mismatch)
+                snprintf(g_sh_first, sizeof g_sh_first, "t %u us: shadow prev %u/%u hold %u r %u/%u/%u; gate prev %u/%u hold %d r %u/%u/%u",
+                         (unsigned) now_us(), g_sh.prev_pattern, g_sh.prev_ticks, g_sh.hold, s1, s2, s4, ui8_prev_hall_pattern,
+                         ui16_prev_hall_ticks, oos_pending, cnt_r1, cnt_r2, cnt_r4);
+            g_sh_mismatch++;
+        }
+    }
+}
+
+// the shadow's start, with the world's (the includer calls it after setting the block's state)
+static void shadow_start(void)
+{
+    memset(&g_sh, 0, sizeof g_sh);
+    hall_shadow_resync(&g_sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks);
 }
 

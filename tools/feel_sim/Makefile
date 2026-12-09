@@ -74,7 +74,7 @@ pll_sim: pll_harness.c start_extract.inc pll_defines_extract.inc pll_extract.inc
 
 # hall_cure_sim (A1 / H4 of the fast-loop plan, 2026-12-09): the hall timestamp cure's gate in front of the same
 # REAL hall block and PLL as pll_sim. hall_cure_mut builds each mutation into out/ and requires that each fails a case.
-HALL_CURE_DEPS := hall_cure_harness.c hall_isr0_world.inc start_extract.inc pll_defines_extract.inc pll_extract.inc hall_isr_extract.inc \
+HALL_CURE_DEPS := hall_cure_harness.c hall_isr0_world.inc $(REPO)/hall_shadow.h start_extract.inc pll_defines_extract.inc pll_extract.inc hall_isr_extract.inc \
                   hall_tables_extract.inc $(REPO)/motor.h
 # Rule 3 is out of the baseline (2026-12-09: rule 4 subsumes it, no case tells them apart; -DWITH_RULE3 builds it).
 HALL_CURE_MUTS := MUT_NO_RULE1 MUT_NO_RULE2 MUT_NO_RULE4 MUT_NO_TRACK MUT_K_HALF MUT_K_DOUBLE \
@@ -89,6 +89,11 @@ hall_cure_mut: $(HALL_CURE_DEPS)
 	  n=$$($(OUT)/hall_cure_$$m | grep -c '^    FAIL:'); \
 	  if [ $$n -eq 0 ]; then echo "$$m: SURVIVED"; s=1; else echo "$$m: killed ($$n failing checks)"; fi; \
 	done; exit $$s
+
+# hall_shadow_mut (M42 part H): text mutations of the image's hall_shadow.h, each built into hall_cure_sim ahead of the
+# real header; each must fail a check (case 11 and the per-cycle comparison with the gate)
+hall_shadow_mut: $(HALL_CURE_DEPS) hall_shadow_mut.py
+	python3 hall_shadow_mut.py
 
 # limit_sim (pre-flash pass 2026-11-04): get_battery_voltage() and the M-10 power-limit block of
 # communications_process_packages(), from the configured test to the E07 threshold and its brace
@@ -173,4 +178,4 @@ clean:
 	rm -f feel_sim pll_sim limit_sim slip_sim thr_guard *_extract.inc
 	rm -rf $(OUT)
 
-.PHONY: all run clean
+.PHONY: all run clean hall_shadow_mut

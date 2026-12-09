@@ -60,6 +60,7 @@ static void world_start(double phase0, int cure)
     hall_calib_state = HALL_TO_CALIBRATE;
     memset(&pll, 0, sizeof(pll));
     pll_init();
+    shadow_start();
 }
 
 static void pwm_period(double v)
@@ -497,6 +498,86 @@ static void case_slow_glitch(void)
     }
 }
 
+// ---- 11. M42 part H: the image's shadow (hall_shadow.h). (a) with the cure acting, the shadow's decisions and state
+// equal the gate's and the block's in every cycle of cases 1-10 (the "one source" proof); (b) beside TODAY's block, as
+// in the image: 0 on every counter in clean rotation, and on each glitch the counts the cure's gate itself gives ----
+static void case_shadow(void)
+{
+    printf("\n== 11. the image's shadow (hall_shadow.h) ==\n");
+    printf("  (a) beside the cure: %lu cycles compared over cases 1-10, %lu mismatches%s%s\n", g_sh_cycles, g_sh_mismatch,
+           g_sh_mismatch ? "; first: " : "", g_sh_mismatch ? g_sh_first : "");
+    if (SH_COMPARE) CHECK(g_sh_cycles > 100000 && g_sh_mismatch == 0, "the shadow differs from the gate (%lu of %lu cycles)",
+                          g_sh_mismatch, g_sh_cycles);
+    double pts[][3] = { {10, 10, 1}, {33, 33, 1}, {60, 60, 1}, {100, 100, 1}, {200, 200, 1}, {400, 400, 1},
+                        {33, 400, 0.5}, {400, 33, 0.5}, {100, 0, 0.4}, {0.0, 200, 0.3} };
+    for (unsigned i = 0; i < sizeof(pts) / sizeof(pts[0]); i++) {
+        g_v0 = pts[i][0]; g_v1 = pts[i][1]; g_ramp_t = pts[i][2];
+        run_profile(0, 0, 0.123, sp_ramp, 0.3 + g_ramp_t + 0.3, 0);
+        unsigned tot = 0;
+        for (int r = 0; r < 3; r++) tot += g_sh.cnt[r][0] + g_sh.cnt[r][1];
+        printf("  (b) today's block, clean %5.0f -> %5.0f erps: shadow counters %u, re-sync differences %u\n", g_v0, g_v1,
+               tot, g_sh.resync_diff);
+        CHECK(tot == 0 && g_sh.resync_diff == 0, "clean rotation %.0f -> %.0f: the shadow counted %u (re-sync %u)", g_v0,
+              g_v1, tot, g_sh.resync_diff);
+    }
+    double speeds[] = { 60, 100, 200 };
+    struct { int kind; double frac; const char *what; } cs[] = {
+        { 1, 0.3, "backward glitch at 30 %" }, { 2, 0.8, "out of sequence, late (80 %)" },
+        { 3, 0.15, "next line inside a quarter (15 %)" }, { 3, 0.5, "next line, half a sector" },
+    };
+    for (unsigned c = 0; c < 4; c++) {
+        for (int i = 0; i < 3; i++) {
+            double e; unsigned m;
+            glitch_run(1, speeds[i], cs[c].kind, cs[c].frac, &e, &m);
+            unsigned g1 = cnt_r1, g2 = cnt_r2, g4 = cnt_r4;
+            glitch_run(0, speeds[i], cs[c].kind, cs[c].frac, &e, &m);
+            unsigned s1 = g_sh.cnt[0][0] + g_sh.cnt[0][1], s2 = g_sh.cnt[1][0] + g_sh.cnt[1][1], s4 = g_sh.cnt[2][0] + g_sh.cnt[2][1];
+            printf("  (b) today's block, %-36s %3.0f erps: shadow %u/%u/%u (re-sync %u); the cure's gate %u/%u/%u\n",
+                   cs[c].what, speeds[i], s1, s2, s4, g_sh.resync_diff, g1, g2, g4);
+            if (SH_COMPARE) CHECK(s1 == g1 && s2 == g2 && s4 == g4, "%s at %.0f erps: the shadow beside today counts %u/%u/%u, "
+                                  "the cure's gate %u/%u/%u", cs[c].what, speeds[i], s1, s2, s4, g1, g2, g4);
+            CHECK(s1 + s2 + s4 > 0, "%s at %.0f erps: the shadow counted nothing", cs[c].what, speeds[i]);
+            // the re-sync: after a held glitch the block took the glitch and the shadow did not, so the next good front
+            // finds them different (1); after a rule-4 re-anchor the shadow takes the held event the block also took (0)
+            unsigned want = s4 ? 0u : 1u;
+            CHECK(g_sh.resync_diff == want, "%s at %.0f erps: %u re-sync differences, expected %u", cs[c].what, speeds[i],
+                  g_sh.resync_diff, want);
+        }
+    }
+    CHECK(g_sh_valid_seen > 0 && g_sh_invalid_tracking == 0, "tracking with the block's valid flag false: %lu cycles "
+          "(rule 2's valid test would matter)", g_sh_invalid_tracking);
+    printf("  (c) tracking cycles seen %lu, of them with the block's valid flag false: %lu (so rule 2's valid test never "
+           "decides while tracking)\n", g_sh_valid_seen, g_sh_invalid_tracking);
+
+    // (c) the header on synthetic calls: what no rotor case reaches
+    hall_shadow_t t; static const uint8_t exp6[8] = { 0, 3, 6, 2, 5, 1, 4, 0 };
+    struct { uint16_t hall_transition_count; uint32_t ui32_hall_step_q8_24; } p9 = { 9, 1 }, p10 = { 10, 1 }, p10z = { 10, 0 };
+    CHECK(!HALL_SHADOW_TRACKING(p9) && HALL_SHADOW_TRACKING(p10) && !HALL_SHADOW_TRACKING(p10z), "the tracking test");
+    memset(&t, 0, sizeof t); hall_shadow_resync(&t, 1, 1000);
+    hall_shadow_event(&t, 6, 1100, true, 1, 1000, true, 10000, exp6);       // 1 -> 6: out of sequence (expected 3): held
+    CHECK(t.hold && t.cnt[HS_RULE1][0] == 1, "synthetic rule 1");
+    uint32_t d = hall_shadow_tick(&t, false, 1150, 10000);                  // tracking lost while holding: rule 4 at once
+    CHECK(d == HS_R4 && !t.hold && t.prev_pattern == 6 && t.prev_ticks == 1100 && t.cnt[HS_RULE4][0] == 1,
+          "synthetic rule 4 on a loss of tracking (decision %u)", d);
+    memset(&t, 0, sizeof t); hall_shadow_resync(&t, 1, 1000);
+    d = hall_shadow_event(&t, 3, 1200, false, 3, 900, true, 0, exp6);       // not tracking, the block's own prev: dropped
+    CHECK(d == HS_REPEAT && t.prev_pattern == 3 && t.prev_ticks == 900, "synthetic re-sync on a dropped duplicate "
+          "(prev %u / %u)", t.prev_pattern, t.prev_ticks);
+    memset(&t, 0, sizeof t); hall_shadow_resync(&t, 1, 1000); t.assist = 1;
+    hall_shadow_event(&t, 6, 1100, true, 1, 1000, true, 10000, exp6);
+    CHECK(t.cnt[HS_RULE1][1] == 1 && t.cnt[HS_RULE1][0] == 0, "synthetic rule 1 with assist asked");
+    t.cnt[HS_RULE1][1] = 0xFFFFu; t.hold = 0;
+    hall_shadow_event(&t, 6, 1100, true, 1, 1000, true, 10000, exp6);
+    CHECK(t.cnt[HS_RULE1][1] == 0xFFFFu, "the counter saturates (%u)", t.cnt[HS_RULE1][1]);
+    memset(&t, 0, sizeof t); hall_shadow_resync(&t, 1, 1000);
+    hall_shadow_event(&t, 3, 1500, true, 2, 1000, true, 10000, exp6);       // a valid front; the block's prev differs
+    CHECK(t.resync_diff == 1 && t.prev_pattern == 3 && t.prev_ticks == 1500, "synthetic re-sync difference");
+    memset(&t, 0, sizeof t); hall_shadow_resync(&t, 1, 1000);
+    d = hall_shadow_event(&t, 3, 1010, true, 1, 1000, false, 10000, exp6);  // a short front, the block's timestamp not valid
+    CHECK(d == HS_PASS && t.cnt[HS_RULE2][0] == 0, "synthetic rule 2 without a valid timestamp (the gate's test): "
+          "decision %u", d);
+}
+
 int main(void)
 {
     printf("hall_cure_sim: today's hall block (REAL) against the cure's gate in front of it; K = %u\n", K_USED);
@@ -510,6 +591,7 @@ int main(void)
     case_misc();
     case_rollback_window();
     case_slow_glitch();
+    case_shadow();
     printf("\n%s: %d failure(s)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
 }
