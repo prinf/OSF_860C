@@ -12,8 +12,10 @@
   3. the control: the same scan on a base image (441) must find them (in XMC_FLASH_* / diag_flash_page), or the scan
      proves nothing.
 usage: fv_noflash.py IMAGE.elf --control BASE.elf          exit 1 on any finding in IMAGE or a blind control
+       fv_noflash.py --repo REPO    (make test): the newest 457 and 441 elfs in the build folder, as isr_equal finds
+                                    them; a missing elf, or one older than the sources, fails
 """
-import re, subprocess, sys
+import glob, os, re, subprocess, sys
 
 OBJDUMP = 'arm-none-eabi-objdump'
 NM = 'arm-none-eabi-nm'
@@ -64,7 +66,7 @@ def scan(elf):
             fn, regs = r[1], {}
             continue
         at, _, op, args = r
-        args = args.split(';')[0].strip()
+        args = re.split(r'\s[;@]\s', ' ' + args + ' ')[0].strip()   # the comment: ';' or '@' by the objdump's version
         a = [x.strip() for x in re.split(r',(?![^\[]*\])', args)]
         if op in ('movs', 'mov') and len(a) == 2 and a[1].startswith('#'):
             regs[a[0]] = int(a[1][1:], 0)
@@ -96,7 +98,27 @@ def scan(elf):
     return linked, sorted(set(finds))
 
 
+SOURCES = ['diag.c', 'diag_store.c', 'systick.c', 'motor.c', 'foc_fv.c', 'ebike_app.c', 'Makefile']
+
+
+def from_repo(repo):
+    rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
+    src_t = max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES)
+    out = []
+    for name in ('reg-rel-fv-m43', 'reg-rel-l2-409-m43'):
+        f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % name)))
+        if not f:
+            raise SystemExit('fv_noflash: FAIL: no %s elf (build it first)' % name)
+        if os.path.getmtime(f[-1]) < src_t:
+            raise SystemExit('fv_noflash: FAIL: %s is older than the sources (build it again)' % os.path.basename(f[-1]))
+        out.append(f[-1])
+    return out
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == '--repo':
+        img, ctl = from_repo(os.path.abspath(sys.argv[2]))
+        sys.argv = [sys.argv[0], img, '--control', ctl]
     if len(sys.argv) != 4 or sys.argv[2] != '--control':
         print(__doc__)
         return 2
