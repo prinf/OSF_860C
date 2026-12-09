@@ -351,18 +351,18 @@
 #if DIAG_EXCESS > 2
 #error "DIAG_EXCESS is 0, 1 (461) or 2 (469)"
 #endif
-// M48: 465 = 469 plus the torque recorder (TQ_WAVE_REC, tq_rec.h; ebike-docs specs/display-motor-contract.md, "DIAG type 5:
+// M48: 473 = 469 plus the torque recorder (TQ_WAVE_REC, tq_rec.h; ebike-docs specs/display-motor-contract.md, "DIAG type 5:
 //   the torque recorder"). Recording only: nothing else differs from 469.
 #ifndef TQ_WAVE_REC
 #define TQ_WAVE_REC             0
 #endif
 #if TQ_WAVE_REC && (DIAG_EXCESS != 2)
-#error "TQ_WAVE_REC is reg-rel-tqrec only: 469 plus the torque recorder - build 465"
+#error "TQ_WAVE_REC is reg-rel-tqrec only: 469 plus the torque recorder - build 473"
 #endif
 #if DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif TQ_WAVE_REC
-#define DIAG_BUILD_ID           465
+#define DIAG_BUILD_ID           473     // 465 + the review's fixes (465 archived, never flashed)
 #elif DIAG_EXCESS >= 2
 #define DIAG_BUILD_ID           469
 #elif DIAG_EXCESS

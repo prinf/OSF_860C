@@ -728,7 +728,18 @@ tqrec_frame_new.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_s
 	$(CC) $(CFLAGS) -Werror -Wno-unused-function -DTAG=new -DTQ_WAVE_REC=1 -c -o $@ tqrec_frame_tu.c
 tqrec_test: tqrec_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_test.c $(REPO)/tq_rec.c tqrec_frame_ref.o tqrec_frame_new.o
-tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py
+# 473 (the review of 465, F6): diag.c's diag_flash_page verbatim, with the recorder (refuses the code pages) and without
+tqrec_fpage.inc: $(REPO)/diag.c Makefile
+	awk '$$0 == "bool diag_flash_page(uint32_t addr, const uint32_t *src)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c > $@
+	@grep -q '^bool diag_flash_page' $@ && grep -q 'XMC_FLASH_ProgramVerifyPage' $@ \
+	  || (echo "ERROR: extraction of diag_flash_page from diag.c failed"; rm -f $@; exit 1)
+tqrec_fpage_test1: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h $(REPO)/tq_rec.h Makefile
+	$(CC) $(CFLAGS) -Werror -Wno-int-to-pointer-cast -DTQ_WAVE_REC=1 -o $@ tqrec_fpage_test.c
+tqrec_fpage_test0: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h Makefile
+	$(CC) $(CFLAGS) -Werror -Wno-int-to-pointer-cast -DTQ_WAVE_REC=0 -o $@ tqrec_fpage_test.c
+tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py tqrec_fpage_test1 tqrec_fpage_test0
+	./tqrec_fpage_test1
+	./tqrec_fpage_test0
 	./tqrec_test tqrec_test.img
 	python3 -I tqrec_decode_test.py tqrec_test.img
 # M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted

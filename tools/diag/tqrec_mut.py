@@ -13,16 +13,25 @@ import safe_rm   # the one way a folder of ours is removed (AGENTS.md: resolved,
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 BASE = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
 OUT = os.path.join(BASE, 'tqrecmut-%s-%d' % (time.strftime('%Y%m%d-%H%M%S'), os.getpid()))
-DIAG_FILES = ('Makefile', 'tqrec_test.c', 'tqrec_frame_tu.c', 'tqrec_frame.h', 'tqrec_decode.py', 'tqrec_decode_test.py')
+DIAG_FILES = ('Makefile', 'tqrec_test.c', 'tqrec_frame_tu.c', 'tqrec_frame.h', 'tqrec_decode.py', 'tqrec_decode_test.py',
+              'tqrec_fpage_test.c')
 MUTANTS = [
     # diag.c: cmd 6
     ('kind-busy-after-unsaved', 'diag.c',
-     '    if (diag_busy(diag_state)) return ANS_BUSY;\n    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;',
-     '    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;\n    if (diag_busy(diag_state)) return ANS_BUSY;'),
-    ('kind-throws-segment', 'diag.c', 'if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;', '(void) 0;'),
+     '    if (diag_busy(diag_state)) return ANS_BUSY;\n    // a key never',
+     '    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;\n    if (diag_busy(diag_state)) return ANS_BUSY;\n    // a key never'),
+    ('kind-throws-segment', 'diag.c', 'if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', '(void) 0;'),
     ('kind-still-before-unsaved', 'diag.c',
-     '    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;    // a key never throws a segment away\n    if (!diag_standstill()) return ANS_NOT_STILL;',
-     '    if (!diag_standstill()) return ANS_NOT_STILL;\n    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;'),
+     '    if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;\n    if (!diag_standstill()) return ANS_NOT_STILL;',
+     '    if (!diag_standstill()) return ANS_NOT_STILL;\n    if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;'),
+    # 473, review F1: RAW's standing half alone does not hold the kind; a pedalling half and every other segment do
+    ('f1-no-exception', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ') return ANS_UNSAVED;'),
+    ('f1-raw-any-half', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !(tqrec.kind == TQREC_RAW)) return ANS_UNSAVED;'),
+    ('f1-any-kind-no-half-b', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !(tqrec.n[1] == 0u)) return ANS_UNSAVED;'),
+    ('f1-half-a-not-b', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[0] == 0u))) return ANS_UNSAVED;'),
+    ('f1-strokes-not-raw', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !((tqrec.kind == TQREC_STROKES) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;'),
+    ('f1-arm-keeps-ring', 'tq_rec.c', '    if (kind == tqrec.kind) return;         // the armed kind again: nothing\n',
+     '    if (kind == tqrec.kind) return;         // the armed kind again: nothing\n    if (tqrec_unsaved()) { tqrec.kind = (uint8_t) kind; return; }\n'),
     ('kind-arg-4', 'diag.c', '(arg > TQREC_EDGES)) return ANS_UNKNOWN;', '(arg > 4u)) return ANS_UNKNOWN;'),
     # diag.c: SAVE arg 2
     ('save2-before-busy', 'diag.c',
@@ -45,7 +54,20 @@ MUTANTS = [
     ('done-no-result', 'tq_rec.c', '        A->last_res = (uint8_t) (TQREC_RES_WRITTEN + A->sv_cut);', '        (void) 0;'),
     ('done-no-length', 'tq_rec.c', '        A->last_len = A->hdr.dur;\n        A->last_res', '        A->last_res'),
     ('cut-not-flagged', 'tq_rec.c', '{ tqrec_drop(); cut = 1u; }', '{ tqrec_drop(); }'),
-    ('epoch-not-above', 'tq_rec.c', '        e++;\n    } else {', '    } else {'),
+    ('epoch-not-above', 'tq_rec.c', '        e = (e + 1u) & 0xFFFFu;', '        e = e & 0xFFFFu;'),
+    # 473, review F9: above 0xFFFF the new epoch is 1, never 0
+    ('f9-epoch-wraps-to-0', 'tq_rec.c', '        e = (e + 1u) & 0xFFFFu;', '        e = e + 1u;'),
+    # 473, review F2: a FAILED STROKES Save gives the segment back as it was
+    ('f2-no-undo', 'tq_rec.c', '    if (!ok && u) {', '    if (0) {'),
+    ('f2-undo-no-n0', 'tq_rec.c', '        r->n[0] = A->sv_n0;', '        (void) 0;'),
+    ('f2-undo-no-window', 'tq_rec.c', '        if (u & 2u) r->pwin = TQREC_WINDOW - 1u;\n', ''),
+    ('f2-undo-not-full-window', 'tq_rec.c', '((r->paused & r->pfull) << 1)', '(r->paused << 1)'),
+    ('f2-window-reset-instead', 'tq_rec.c', '    if (!ok && u) {', '    if (!ok && u) {\n        r->pw = r->w[0]; r->pwin = 0; r->pfull = 0;\n    }\n    if (0) {'),
+    # 473, review F6: diag_flash_page refuses the recorder's code pages (tqrec_fpage_test, diag.c's text)
+    ('f6-no-guard', 'diag.c', '    if ((addr >= TQREC_CODE_BASE) && (addr < TQREC_AREA_BASE)) return false;', ''),
+    ('f6-one-page-short', 'diag.c', '(addr < TQREC_AREA_BASE)) return false;', '(addr < TQREC_AREA_BASE - 256u)) return false;'),
+    ('f6-reaches-the-area', 'diag.c', '(addr < TQREC_AREA_BASE)) return false;', '(addr <= TQREC_AREA_BASE)) return false;'),
+    ('f6-starts-late', 'diag.c', '((addr >= TQREC_CODE_BASE) && (addr < TQREC_AREA_BASE))', '((addr > TQREC_CODE_BASE) && (addr < TQREC_AREA_BASE))'),
     ('empty-area-page-skipped', 'tq_rec.c', 'A->sv_step = (A->area == TQREC_EMPTY) ? 0u : 1u;', 'A->sv_step = 1u;'),
     ('no-standstill-between-pages', 'tq_rec.c', '    if (!still) return tqrec_done(0);\n', '    (void) still;\n'),
     ('no-ecc-check', 'tq_rec.c', ', 256u) && diag_flash_read_ok();', ', 256u);'),
@@ -57,6 +79,9 @@ MUTANTS = [
     ('boot-erased-by-first-byte', 'tq_rec.c', '    while ((i < 256u) && (ap[i] == 0xFFu)) i++;', '    if (ap[0] == 0xFFu) i = 256u;'),
     ('boot-area-no-crc', 'tq_rec.c', '                || !tqrec_crc_ok(ap, TQREC_AREA_CRC, ap, 0, a16[TQREC_AREA_CRC / 2u])) return;', '                ) return;'),
     ('walk-any-epoch', 'tq_rec.c', '(h->epoch != A->epoch) || ', ''),
+    # the review of 465 (F11): its two surviving mutants
+    ('walk-ignores-the-kind', 'tq_rec.c', '                || ((uint32_t) (h->kind - 1u) > 2u) || (p + np', '                || (p + np'),
+    ('walk-ignores-the-sequence', 'tq_rec.c', ' || (h->seq != A->blocks + 1u)\n', '\n'),
     ('walk-no-crc', 'tq_rec.c', '                || !tqrec_crc_ok((const uint8_t *) h, TQREC_H_CRC, (const uint8_t *) h + TQREC_HDR, h->len, h->crc)) return;',
      '                ) return;'),
     ('page5-not-ready-0', 'tq_rec.c', '{ b = (uint32_t) -1; v[4] = 100; }', '{ v[4] = 100; }'),
@@ -182,6 +207,14 @@ def main():
         return 1
     TIMEOUT = max(10.0, 5.0 * t_base)
     print('tqrec_mut: the unmutated tqrec_test takes %.1f s; the timeout per test %.0f s' % (t_base, TIMEOUT))
+    try:
+        return run_mutants(keep, TIMEOUT, killed, alive)
+    finally:
+        if not keep and os.path.lexists(OUT):
+            remove(OUT, BASE)
+
+
+def run_mutants(keep, TIMEOUT, killed, alive):
     for name, fn, old, new in MUTANTS:
         d = os.path.join(OUT, name)
         remove(d, OUT)
@@ -195,13 +228,17 @@ def main():
         src = open(os.path.join(d, fn)).read()
         open(os.path.join(d, fn), 'w').write(src.replace(old, new))
         td = os.path.join(d, 'tools', 'diag')
-        rc, out, to = run_pg(['make', '-s', '-C', td, 'tqrec_test'], 600)
+        rc, out, to = run_pg(['make', '-s', '-C', td, 'tqrec_test', 'tqrec_fpage_test1'], 600)
         if rc:
             print('tqrec_mut: %s does not compile:\n%s' % (name, out[-2000:]))
             return 1
         img = os.path.join(td, 'tqrec_test.img')
-        rc, out, to = run_pg([os.path.join(td, 'tqrec_test'), img], TIMEOUT)
-        why = [l for l in out.splitlines() if l.startswith('FAIL')]
+        # 473: diag_flash_page's guard first (diag.c's text), then the recorder
+        rc, out, to = run_pg([os.path.join(td, 'tqrec_fpage_test1')], TIMEOUT)
+        why = ['tqrec_fpage_test: ' + l for l in out.splitlines() if l.startswith('FAIL')]
+        if rc == 0:
+            rc, out, to = run_pg([os.path.join(td, 'tqrec_test'), img], TIMEOUT)
+            why = [l for l in out.splitlines() if l.startswith('FAIL')]
         if to:
             why = ['killed by timeout (%.0f s): tqrec_test did not end' % TIMEOUT]
             if os.path.exists(img): os.remove(img)
@@ -217,8 +254,6 @@ def main():
             print('tqrec_mut: %-28s ALIVE' % name)
         if not keep:
             remove(d, OUT)
-    if not keep:
-        remove(OUT, BASE)
     print('tqrec_mut: %d mutants, %d killed%s' % (len(MUTANTS), len(killed), (', ALIVE: ' + ' '.join(alive)) if alive else ''))
     return 1 if alive else 0
 

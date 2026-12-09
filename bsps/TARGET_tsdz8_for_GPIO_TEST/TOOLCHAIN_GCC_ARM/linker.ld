@@ -90,7 +90,7 @@ MEMORY
        verified: the hub's J-Link log of 2026-12-03 shows erase units of 1 KB or less). Read them out before flashing. */
     FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0xAC00
     SRAM(!RX) : ORIGIN = 0x20000000, LENGTH = 0x4000
-    /* M48 (build 465 alone; nothing else puts anything in .tqrec_code, so no other image changes): the torque
+    /* M48 (build 473 alone; nothing else puts anything in .tqrec_code, so no other image changes): the torque
        recorder's cold code in the first 4 pages of the old capture region; its area follows at 0x1000C400 (tq_rec.h) */
     TQCODE(RX) : ORIGIN = 0x1000C000, LENGTH = 0x400
 }
@@ -135,7 +135,7 @@ SECTIONS
          that no function moves for it */
       KEEP(*(.fault_off_text))
 
-      /* M48 (465 only; nothing matches in any other image): tq_rec.c's TQREC_TAIL function (the erase mailbox) after
+      /* M48 (473 only; nothing matches in any other image): tq_rec.c's TQREC_TAIL function (the erase mailbox) after
          everything else in .text, so that neither the identity string (.rodata, inside pitstop's read) nor the fault
          handler moves for it */
       *(.tqrec_tail)
@@ -168,7 +168,7 @@ SECTIONS
     __exidx_end = .;
     . = ALIGN(4);
 
-    /* M48: tq_rec.c's TQREC_CODE functions (465 only; empty, and so not output, in every other image). After the
+    /* M48: tq_rec.c's TQREC_CODE functions (473 only; empty, and so not output, in every other image). After the
        exidx symbols, so that no symbol taken from the location counter moves */
     .tqrec_code :
     {

@@ -3,7 +3,7 @@
 """ride_check.py - a ride's read-out as pass / fail lines, straight from a pitstop dump (M37, after the E round: the hub's
 ruling of 2026-12-08). Each ride page's table "What the read-out must show for the ride to count" is one line per item.
 
-    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373|417|421|425|429|433|437|441|445|449|453|461|469|465 [--session N] [--stand-session N | --no-stand] [--base-irq B0,B1]
+    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373|417|421|425|429|433|437|441|445|449|453|461|469|473 [--session N] [--stand-session N | --no-stand] [--base-irq B0,B1]
 
 DUMPDIR: a folder pitstop.sh wrote (ident.bin, flash_region.bin, flash_low.bin). The flash is decoded by decode.py (run
 here, its text parsed), so every value is the one the hub would read in decoded_*.txt. Each line starts with
@@ -48,13 +48,13 @@ EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limi
           441: 'reg-rel-l2-409-m43', 445: 'reg-rel-l2-373-m43', 449: 'reg-rel-l2h-409-m43', 453: 'reg-rel-l2h-373-m43',
           461: 'reg-rel-limit-excess-m43',     # M47: 433 with the law limiting only the excess
           469: 'reg-rel-limit-excess373-m43',  # M47 F1: 461, never above 373's law
-          465: 'reg-rel-tqrec-m43'}            # M48: 469 plus the torque recorder
+          473: 'reg-rel-tqrec-m43'}            # M48: 469 plus the torque recorder (465 archived, never flashed)
 FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36, 413: 0x36, 417: 0x36, 421: 0x32, 425: 0x37, 429: 0x38,
-        433: 0x36, 437: 0x32, 441: 0x36, 445: 0x32, 449: 0x37, 453: 0x38, 461: 0x36, 469: 0x36, 465: 0x36}
+        433: 0x36, 437: 0x32, 441: 0x36, 445: 0x32, 449: 0x37, 453: 0x38, 461: 0x36, 469: 0x36, 473: 0x36}
 # M43 (433 = 409 + M43, 437 = 373 + M43): their power-on's reset reason is labelled. RSTSTAT bits 0 ... 7 (decode.py's
 # names); bit 10 = LCKEN, the reset on lockup armed by M43b - it reads 1 after any reset but a power-on, and names no
 # cause. A power-on that began with a watchdog or a lockup reset is a LOOK: a fault or a hang ended the one before.
-M43_BUILDS = (433, 437, 441, 445, 449, 453, 461, 469, 465)
+M43_BUILDS = (433, 437, 441, 445, 449, 453, 461, 469, 473)
 RESET_NAMES = ['power-on', 'master reset', 'software', 'LOCKUP', 'flash ECC', 'WATCHDOG', 'clock loss', 'RAM parity']
 
 
@@ -399,7 +399,7 @@ def ride409(rep, a, ident, summ, trips, build=409):
     if build == 461:    # M47: the law limits only the excess - the questions of the hub's ride page for 461
         rep.ask("rider's word", 'the push after a coast answered as on 373 (no 1-2 s catch)? level 10 helps? the start kick'
                 ' felt (known: as 373)? steady assist weaker than 373?')
-    elif build in (469, 465):  # M47 F1: 461's questions, and the protection 373 gave (465: 469 plus the recorder)
+    elif build in (469, 473):  # M47 F1: 461's questions, and the protection 373 gave (473: 469 plus the recorder)
         rep.ask("rider's word", 'the push after a coast answered as on 373 (no 1-2 s catch)? level 10 helps? the start kick'
                 ' felt (known: as 373)? steady assist weaker than 373? the kerb / a firm push felt as on 373?')
     else:
@@ -716,8 +716,8 @@ def main(argv):
         ride405(rep, a, ident, summ, trips)
     elif a.ride == 401:
         ride401(rep, a, ident, summ, trips, text)
-    elif a.ride in (409, 413, 433, 461, 469, 465):
-        ride409(rep, a, ident, summ, trips, a.ride)      # 413: 409 with start3 0, the same rows; 433: 409 + M43; 461: 433 + M47; 469: 461 + F1; 465: 469 + M48
+    elif a.ride in (409, 413, 433, 461, 469, 473):
+        ride409(rep, a, ident, summ, trips, a.ride)      # 413: 409 with start3 0, the same rows; 433: 409 + M43; 461: 433 + M47; 469: 461 + F1; 473: 469 + M48
     elif a.ride == 437:
         ride_base373(rep, a, ident, summ, trips, a.ride)  # 437: 373 + M43, 373's law as a ride with a table
     elif a.ride in (417, 421, 425, 429) + L2_M43:

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * M48: the torque recorder (TQ_WAVE_REC; build 465 alone). ebike-docs specs/display-motor-contract.md, "DIAG type 5:
+ * M48: the torque recorder (TQ_WAVE_REC; build 473 alone; 465 its first, archived). ebike-docs specs/display-motor-contract.md, "DIAG type 5:
  * the torque recorder" (the link: cmd 6, SAVE arg 2, page 5, answers 5 / 6) and research/foc/m48-torque-recorder-note-
  * 2026-12-09.md (the design). Recording only: nothing here changes what the motor does.
  *
@@ -18,8 +18,9 @@
  *            window of 10 periods (1 s) until a PAS edge or a start; the window is then put in time order by the main
  *            loop (tqrec_main), so the second before the first edge is kept. A segment starts paused (empty).
  *   EDGES    one 4 B record per reference PAS edge k, written at edge k+1: (0) the ms from k to k+1, 1-254 (254 = 254 or
- *            more), (1) the norm new_torque_sample stored for edge k (0xFF: none seen), (2) the mean t8 of the ms after
- *            k up to k+1, (3) their minimum. After every 20th edge a 5 B status: (0) 0, (1) the turns since the last
+ *            more), (1) the norm new_torque_sample stored at edge k+1, the interval's CLOSING edge (0xFF: none seen;
+ *            473: was "for edge k", which the records do not hold - tools/diag/tqbench.py), (2) the mean t8 of the ms
+ *            after k up to k+1, (3) their minimum. After every 20th edge a 5 B status: (0) 0, (1) the turns since the last
  *            reset | the brake << 5, (2) q / 4, (3) erps / 2, (4) the target. A reset (back-pedal 1, the stop timeout
  *            2) or a brake change (3 on, 4 off) while an interval is open: (0) 0xFF, (1) the reason, (2) t8 now, (3)
  *            the ms since the edge / 4. Nothing while the cranks stand. 8,160 B (96 turns); when the ring is full the
@@ -30,7 +31,7 @@
  *   t8 = clamp(raw10 - base, 0, 255), base = the boot zero (offset_init clamped to offset_set +- 60, as the report
  *   path) - 16. Nothing is recorded before the boot zero is known (the first 3 s).
  *
- * THE CODE PAGES (flash 0x1000C000 ... 0x1000C3FF, 4 pages; linker.ld's section .tqrec_code, 465 only): the cold part
+ * THE CODE PAGES (flash 0x1000C000 ... 0x1000C3FF, 4 pages; linker.ld's section .tqrec_code, 473 only): the cold part
  * of this file's code (the block Save, page 5; TQREC_CODE in tq_rec.c), so that the image fits (hub ruling (b),
  * 2026-12-09). Nothing writes them at run time: tqrec_flash refuses every address below the area.
  * THE AREA (flash TQREC_AREA_BASE ... 0x100101FF, the retired capture slots behind the code pages: 62 pages from
@@ -82,7 +83,7 @@
 #define TQREC_EV_CAD            0x08u   // the cadence reading is above 0
 #define TQREC_EV_BACK           0x10u   // the reset is a back-pedal
 
-#define TQREC_CODE_BASE         0x1000C000u                                     // linker.ld's TQCODE (465 only)
+#define TQREC_CODE_BASE         0x1000C000u                                     // linker.ld's TQCODE (473 only)
 #define TQREC_AREA_BASE         0x1000C400u                                     // THE one place of the area's start
 #define TQREC_AREA_END          0x10010200u                                     // exclusive: the ride summary's page
 #define TQREC_AREA_PAGES        ((TQREC_AREA_END - TQREC_AREA_BASE) / 256u)     // 62 (page 0 the area page)
@@ -174,11 +175,12 @@ typedef struct {
     uint8_t  next;              // the append page (1 ... 62)
     uint8_t  blocks;            // held since the area was made ready (P5.2, P5.7)
     uint8_t  last_res;          // P5.8
-    uint8_t  sv_step, sv_np, sv_cut, spare;
+    uint8_t  sv_step, sv_np, sv_cut;
+    uint8_t  sv_undo;           // STROKES: what a FAILED Save gives back (review F2): 1 n[0], 2 the window went round
     uint16_t last_len;          // P5.9
     uint16_t epoch;
     uint16_t sv_crc;
-    uint16_t spare2;
+    uint16_t sv_n0;             // STROKES: n[0] before the Save took the pause window in and cut
     uint32_t sv_last_ms;
     tqrec_hdr_t hdr;            // the block being saved
 } tqrec_area_t;

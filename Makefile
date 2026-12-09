@@ -91,7 +91,7 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1   (M47 F1: build 469 = 461 with the drive
 #                                              obeying the lower of 373's law at the level setting and the excess
 #                                              ceiling (TQ_LIM_EXCESS_373, tq_lim.h); FAULT_OFF=1 required)
-#   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1   (M48: build 465 = 469 plus the torque recorder
+#   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1   (M48: build 473 = 469 plus the torque recorder
 #                                              (TQ_WAVE_REC, tq_rec.c): cmd 6, SAVE arg 2 block-only, page 5; FAULT_OFF=1 required)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
@@ -240,7 +240,7 @@ DIAG_VARIANT_REG := 1
 DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_SWITCH := 0
 ifneq ($(FAULT_OFF),1)
-$(error VARIANT=reg-rel-tqrec (465) is built on 469: FAULT_OFF=1 is required)
+$(error VARIANT=reg-rel-tqrec (473) is built on 469: FAULT_OFF=1 is required)
 endif
 else ifeq ($(VARIANT),reg-rel-limit-ped0)
 DIAG_VARIANT_SWITCH := 0
@@ -257,7 +257,7 @@ endif
 FAULT_OFF ?= 0
 ifeq ($(FAULT_OFF),1)
 ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h reg-rel-fv reg-rel-limit-excess reg-rel-limit-excess373 reg-rel-tqrec),$(VARIANT))
-$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457), reg-rel-limit-excess (461), reg-rel-limit-excess373 (469) and reg-rel-tqrec (465) only, not "$(VARIANT)")
+$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457), reg-rel-limit-excess (461), reg-rel-limit-excess373 (469) and reg-rel-tqrec (473) only, not "$(VARIANT)")
 endif
 else ifeq ($(FAULT_OFF),0)
 CY_IGNORE += fault_off.S
@@ -273,7 +273,7 @@ endif
 ifneq ($(DIAG_VARIANT_FV),1)
 CY_IGNORE += foc_fv.c
 endif
-# M48: the torque recorder (tq_rec.c) is linked into 465 alone
+# M48: the torque recorder (tq_rec.c) is linked into 473 alone (465, its first build, archived: a3bf6a2)
 ifneq ($(DIAG_VARIANT_TQREC),1)
 CY_IGNORE += tq_rec.c
 endif

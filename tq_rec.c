@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * M48: the torque recorder (tq_rec.h has the formats and the rules). Linked into build 465 (VARIANT=reg-rel-tqrec)
+ * M48: the torque recorder (tq_rec.h has the formats and the rules). Linked into build 473 (VARIANT=reg-rel-tqrec)
  * alone (the Makefile leaves it out of every other image); tools/diag/tqrec_test.c runs this file on the host against a
  * simulated flash.
  */
@@ -13,7 +13,7 @@
 #include "diag_store.h"     // DIAG_FLASH_PTR, diag_flash_page, diag_crc, DIAG_SAVE_PAGE_GAP_MS
 #include "tq_rec.h"
 #ifndef DIAG_BUILD_ID
-#define DIAG_BUILD_ID 465
+#define DIAG_BUILD_ID 473
 #endif
 
 tqrec_t tqrec;
@@ -32,7 +32,7 @@ static uint8_t tqrec_buf[256] __attribute__((aligned(4)));     // the page being
 #define TQREC_CODE __attribute__((section(".tqrec_code")))
 #endif
 // the erase mailbox's poll: at the end of .text (linker.ld's .tqrec_tail), behind the identity string, because the
-// code pages are full (465 only)
+// code pages are full (473 only)
 #ifdef DIAG_HOST
 #define TQREC_TAIL
 #else
@@ -324,7 +324,7 @@ static void tqrec_boot_area(void)
             const tqrec_hdr_t *h = TQREC_HPTR(p);
             if ((h->magic == TQREC_BLOCK_MAGIC) && (h->epoch > e)) e = h->epoch;
         }
-        e++;
+        e = (e + 1u) & 0xFFFFu;        // above 0xFFFF: 1, not 0 (review F9; 0 is no epoch)
     } else {
         A->area = TQREC_NOT_READY;
         if ((*(const uint32_t *) (const void *) ap != TQREC_AREA_MAGIC)
@@ -436,6 +436,10 @@ TQREC_CODE void tqrec_save_start(uint32_t now_ms, uint16_t session)
     r->hold = 1u;
     if (k == TQREC_STROKES) {
         if (r->rot) tqrec_rotate();
+        // review F2: a FAILED Save gives the segment back as it was (tqrec_done): n[0] before the window and the cut;
+        // a window that went round stays one, now in time order (its newest period, the one being written, in slot 9)
+        A->sv_n0 = r->n[0];
+        A->sv_undo = (uint8_t) (1u | ((r->paused & r->pfull) << 1));
         if (r->paused) {
             // the window's complete periods (the one being written, and when the window went round its oldest, not)
             uint32_t c = r->pwin;
@@ -484,10 +488,16 @@ static uint32_t tqrec_fill(uint32_t k)
     return m;
 }
 
-static uint8_t tqrec_done(uint32_t ok)
+TQREC_CODE static uint8_t tqrec_done(uint32_t ok)      // (473: in the code pages; with F2 GCC no longer inlines it)
 {
     tqrec_t *r = &tqrec;
     A->last_res = TQREC_RES_FAILED;          // a failure: the segment stays in RAM for another Save
+    uint32_t u = A->sv_undo;
+    A->sv_undo = 0;
+    if (!ok && u) {                         // STROKES: as before the Save (tqrec_save_start)
+        r->n[0] = A->sv_n0;           // (wrapped stays: the retry grows the segment to at least this length again)
+        if (u & 2u) r->pwin = TQREC_WINDOW - 1u;
+    }
     if (ok) {
         A->next = (uint8_t) (A->next + A->sv_np);
         A->blocks++;

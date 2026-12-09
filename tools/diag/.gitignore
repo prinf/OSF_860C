@@ -143,6 +143,9 @@ fv_ring_adapter.inc
 tqrec_test
 tqrec_test.img
 tqrec_frame.inc
+tqrec_fpage.inc
+tqrec_fpage_test1
+tqrec_fpage_test0
 tqrec_frame_ref.o
 tqrec_frame_new.o
 notinit.inc

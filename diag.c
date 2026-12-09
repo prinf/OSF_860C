@@ -105,7 +105,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub's token; trip 400 while armed; cap 37)";
 #elif DIAG_EXCESS >= 2
-#if TQ_WAVE_REC     // M48: 465 = 469 plus the torque recorder; its law NAMED by its base, not repeated (the hub's ruling of
+#if TQ_WAVE_REC     // M48: 473 = 469 plus the torque recorder; its law NAMED by its base, not repeated (the hub's ruling of
                     // 2026-12-09: the main image's room; variant_chain checks the reference against the build)
     " torque_law=AS-469(excess over demand+60, never above 373's law) torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)"
 #else               // M47 F1: 469 = 461's text, never above 373's law
@@ -682,6 +682,9 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
     if ((addr < DIAG_WRITE_LOW) || (addr > (DIAG_FLASH_END - DIAG_PAGE_BYTES)) || (addr & (DIAG_PAGE_BYTES - 1u))) {
         return false;
     }
+#if TQ_WAVE_REC
+    if ((addr >= TQREC_CODE_BASE) && (addr < TQREC_AREA_BASE)) return false;  // the recorder's code pages (review F6)
+#endif
     XMC_FLASH_ClearStatus();
     // The watchdog's limit is about 15 ms (diag_store.h) and the page takes 7 to 10 with
     // nothing serving it: served here, so that the page starts with the full time.
@@ -939,7 +942,9 @@ static uint8_t diag_rec_kind(uint8_t arg)
 {
     if ((arg < TQREC_STROKES) || (arg > TQREC_EDGES)) return ANS_UNKNOWN;
     if (diag_busy(diag_state)) return ANS_BUSY;
-    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;    // a key never throws a segment away
+    // a key never throws a segment away - except RAW's standing half alone (review F1: a standstill refills it, so the
+    // kind could never leave RAW); a pedalling half (n[1]) is never thrown away
+    if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;
     if (!diag_standstill()) return ANS_NOT_STILL;
     tqrec_arm(arg);
     return ANS_ACCEPTED;

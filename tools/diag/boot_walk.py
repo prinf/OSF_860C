@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""boot_walk.py - M48: the recorder's walk at boot (tq_rec.c tqrec_boot) over a FULL area, in 465's built elf on m0emu.
+"""boot_walk.py - M48: the recorder's walk at boot (tq_rec.c tqrec_boot) over a FULL area, in 473's built elf on m0emu (465's before it).
 
     python3 -I boot_walk.py REPO [ELF]      ELF: default the newest Release reg-rel-tqrec-m43 elf (as isr_equal)
 
@@ -31,7 +31,7 @@ CLOCK = 32e6
 
 def area_page(epoch):
     p = bytearray(b'\xff' * T.PAGE)
-    struct.pack_into('<IHHB', p, 0, T.AREA_MAGIC, epoch, 465, T.FORM)
+    struct.pack_into('<IHHB', p, 0, T.AREA_MAGIC, epoch, 473, T.FORM)
     struct.pack_into('<H', p, T.AREA_CRC, T.crc16(bytes(p[:T.AREA_CRC])))
     return p
 
@@ -77,7 +77,7 @@ def main(argv):
     else:
         f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-reg-rel-tqrec-m43.elf')))
         if not f:
-            print('boot_walk: no 465 elf in Release (build it first)')
+            print('boot_walk: no 473 elf in Release (build it first)')
             return 1
         elf = f[-1]
     print('boot_walk: tqrec_boot in %s on m0emu' % os.path.basename(elf))
