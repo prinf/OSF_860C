@@ -346,8 +346,15 @@
 #if DIAG_EXCESS && !(DIAG_FAULT_OFF && (DIAG_TQ_BOOT == 4) && !DIAG_L2_REC && !DIAG_L2H && !DIAG_FV)
 #error "DIAG_EXCESS is reg-rel-limit-excess only: 433 plus the law limiting only the excess - build 461"
 #endif
+// M47 F1 (the review of 461, the hub's ruling of 2026-12-09): DIAG_EXCESS 2 = 469 = 461 with the drive obeying the lower
+//   of 373's law at the level setting and the excess ceiling (TQ_LIM_EXCESS_373, tq_lim.h). Nothing else differs.
+#if DIAG_EXCESS > 2
+#error "DIAG_EXCESS is 0, 1 (461) or 2 (469)"
+#endif
 #if DIAG_FV
 #define DIAG_BUILD_ID           457
+#elif DIAG_EXCESS >= 2
+#define DIAG_BUILD_ID           469
 #elif DIAG_EXCESS
 #define DIAG_BUILD_ID           461
 #elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)

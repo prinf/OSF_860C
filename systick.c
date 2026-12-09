@@ -1843,6 +1843,11 @@ void update_duty_cycle(void){
             uint32_t up = ui16_controller_duty_cycle_ramp_up_step;
 #if TQ_LIM_EXCESS
             if (tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem)) tq_step = TQ_LIM_NO_LIMIT;   // M47: (i) no law on a rise
+#if TQ_LIM_EXCESS_373
+            if (tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem) && (tq_lim.flags & TQ_LIM_F_ACT))
+                tq_step = (tq_lim_step373 > 0) ? tq_lim_step373 : 0;
+                                            // M47 F1: ... but never faster than 373's law at the level setting
+#endif
 #endif
             if (tq_step < (int32_t) up) {   // M27: the torque law's up-step (tq_step >= 0 here: < 0 ramped down above)
                 up = (uint32_t) tq_step;

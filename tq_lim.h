@@ -153,6 +153,18 @@
 #ifndef TQ_LIM_EXCESS_MARGIN
 #define TQ_LIM_EXCESS_MARGIN    60u
 #endif
+// M47 F1 (the review of 461, the hub's ruling of 2026-12-09): TQ_LIM_EXCESS_373 1 = the drive obeys the LOWER of 373's
+// law (mode 2: the plain ceiling at the level setting) and the excess ceiling: on a rise the up-step is at most 373's
+// step at the level setting (tq_lim_step373), and the feed-forward is armed where 373 arms it as well (q >= the level
+// setting - its band) - so the drive is never less protective than 373 and equals 373 below the ceiling. With
+// TQ_LIM_EXCESS only; 0 in 461 (bit-identical), set by its successor's variant
+#ifndef TQ_LIM_EXCESS_373
+#if defined(DIAG_EXCESS) && (DIAG_EXCESS >= 2)
+#define TQ_LIM_EXCESS_373       1
+#else
+#define TQ_LIM_EXCESS_373       0
+#endif
+#endif
 
 // ---- flags (tq_lim_t.flags, this pass)
 #define TQ_LIM_F_IN_FORCE       0x01u
@@ -453,6 +465,9 @@ static inline uint32_t tq_lim_excess(const tq_lim_t *s, uint32_t thr_cmd, uint32
 {
     return (tq_lim_mode(s) == TQ_LIM_MODE_ACT_SCALED) && !(thr_cmd & 1u) && ped;
 }
+#if TQ_LIM_EXCESS_373
+static int16_t tq_lim_step373 = 32767;  // M47 F1: 373's step at the level setting, from the last fresh pass in force (read only then)
+#endif
 #endif
 static inline uint32_t tq_lim_level(const tq_lim_t *s)
 {
@@ -666,7 +681,12 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
         }
         // the speed feed-forward (path 2, acting, near the level, a fall): bounded per pass
 #if TQ_LIM_EXCESS
-        if (tq_lim_excess(s, in->thr_cmd, in->ped_dem) && (s->q < (int32_t) (level * 8u))) fall = 0u;  // M47: band 0 (fall: no later use)
+        if (tq_lim_excess(s, in->thr_cmd, in->ped_dem) && (s->q < (int32_t) (level * 8u))
+#if TQ_LIM_EXCESS_373
+                && (s->q < (int32_t) (tq_lim_level(s) - (((tq_lim_level(s) >> 1) < TQ_LIM_FF_BAND) ? (tq_lim_level(s) >> 1) : TQ_LIM_FF_BAND)) * 8)
+                                                    // M47 F1: and under 373's band at the level setting
+#endif
+                ) fall = 0u;  // M47: band 0 (fall: no later use)
 #endif
         if ((f & TQ_LIM_F_ACT) && (tq_lim_path(s) == TQ_LIM_PATH_FF) && fall
                 && ((int32_t) s->q >= ((int32_t) level - (int32_t) (((level >> 1) < TQ_LIM_FF_BAND) ? (level >> 1) : TQ_LIM_FF_BAND)) * 8)) {
@@ -678,6 +698,17 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
                 if (s->ff_passes < 65535u) s->ff_passes++;
             }
         }
+#if TQ_LIM_EXCESS_373
+        {   // M47 F1: 373's step (mode 2, the level setting, uncapped) from the same q; kept when q is not fresh, as the step
+            int32_t l3 = (int32_t) tq_lim_level(s);
+            if (in->fresh) {
+                int32_t s3 = ((l3 * 8 - s->q) * (int32_t) tq_lim_gain(s)) / 512;
+                if (s3 > TQ_LIM_NO_LIMIT) s3 = TQ_LIM_NO_LIMIT;
+                if (s3 < -TQ_LIM_NO_LIMIT) s3 = -TQ_LIM_NO_LIMIT;
+                tq_lim_step373 = (int16_t) s3;
+            }
+        }
+#endif
         if (step < 0) { f |= TQ_LIM_F_DOWN; s->down++; }
         s->level_used = (uint16_t) level;
         if (trip && (s->trips_in < 255u)) s->trips_in++;

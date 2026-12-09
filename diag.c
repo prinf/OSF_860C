@@ -101,6 +101,9 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub's token; trip 400 while armed; cap 37)";
+#elif DIAG_EXCESS >= 2                                         // M47 F1: 469 = 461's text, never above 373's law
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_EXCESS                                              // M47: 461 = 433's text, the pedals' law limiting only the excess
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";

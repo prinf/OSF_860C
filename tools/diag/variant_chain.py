@@ -87,6 +87,12 @@ TABLE = {
                                                           ' excess over demand+60 limited, start 30, cap 500+7erps, raise'
                                                           ' off; lever: plain ceiling, level 900; latch)'
                                                           ' ped_record=RECORDING(form 0x36)' + M43_TEXT),
+    # M47 F1 (the review of 461, the hub's ruling 2026-12-09): 469 = 461, the drive never above 373's law (TQ_LIM_EXCESS_373)
+    'reg-rel-limit-excess373-m43': (469, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
+                                                             ' excess over demand+60 limited, never above 373\'s law at'
+                                                             ' the level setting, start 30, cap 500+7erps, raise off;'
+                                                             ' lever: plain ceiling, level 900; latch)'
+                                                             ' ped_record=RECORDING(form 0x36)' + M43_TEXT),
 }
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
 # (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
@@ -99,7 +105,8 @@ MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': 
            'reg-rel-l2h-409-m43': ('reg-rel-l2h', ['L2_BASE=409', 'FAULT_OFF=1']),
            'reg-rel-l2h-373-m43': ('reg-rel-l2h', ['L2_BASE=373', 'FAULT_OFF=1']),
            'reg-rel-fv-m43': ('reg-rel-fv', ['FAULT_OFF=1']),
-           'reg-rel-limit-excess-m43': ('reg-rel-limit-excess', ['FAULT_OFF=1'])}
+           'reg-rel-limit-excess-m43': ('reg-rel-limit-excess', ['FAULT_OFF=1']),
+           'reg-rel-limit-excess373-m43': ('reg-rel-limit-excess373', ['FAULT_OFF=1'])}
 L2_ON = ('reg-rel-l2-', 'reg-rel-fv-')     # the images with DIAG_L2_REC 1 (457 is 441 plus the fixed-vector step)
 
 CHAIN_C = r'''
@@ -212,7 +219,7 @@ def main():
                     's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec),
                     'l2': '1' if v.startswith(L2_ON) else '0', 'l2h': '1' if v.startswith('reg-rel-l2h-') else '0',
                     'fault_off': '1' if v.endswith('-m43') else '0', 'fv': '1' if v.startswith('reg-rel-fv-') else '0',
-                    'excess': '1' if v.startswith('reg-rel-limit-excess-') else '0'}
+                    'excess': '2' if v.startswith('reg-rel-limit-excess373-') else ('1' if v.startswith('reg-rel-limit-excess-') else '0')}
             for key, val in want.items():
                 if got.get(key) != val:
                     errors.append('%s: %s is %s, pinned %s' % (v, key, got.get(key), val))
@@ -239,7 +246,7 @@ def main():
                 errors.append('%s: RECORDING in the identity does not follow TQ_PED_REC' % v)
             # M47: the margin the identity names is tq_lim.h's (TQ_LIM_EXCESS_MARGIN), in 461 alone
             dm = re.search(r'demand\+(\d+)', ident)
-            if bool(dm) != v.startswith('reg-rel-limit-excess-'):
+            if bool(dm) != v.startswith('reg-rel-limit-excess'):
                 errors.append('%s: "demand+N" in the identity does not follow DIAG_EXCESS' % v)
             elif dm and int(dm.group(1)) != margin:
                 errors.append('%s: the identity names demand+%s, tq_lim.h sets %d' % (v, dm.group(1), margin))
@@ -266,9 +273,10 @@ def main():
         # variant, or a value but 0 / 1, stops make
         for v, arg in [(x, 'FAULT_OFF=1') for x in sorted(set(MAKE_AS.get(t, (t,))[0] for t in TABLE))
                        if x not in ('reg-rel-limit-ped', 'reg-rel-limit-on', 'reg-rel-l2', 'reg-rel-l2h', 'reg-rel-fv',
-                                    'reg-rel-limit-excess')] + [('reg-rel-limit-ped', 'FAULT_OFF=2'),
+                                    'reg-rel-limit-excess', 'reg-rel-limit-excess373')] + [('reg-rel-limit-ped', 'FAULT_OFF=2'),
                       ('reg-rel-fv', 'FAULT_OFF=0'),       # M46: 457 is built on 441 only
-                      ('reg-rel-limit-excess', 'FAULT_OFF=0')]:     # M47: 461 is built on 433 only
+                      ('reg-rel-limit-excess', 'FAULT_OFF=0'),      # M47: 461 is built on 433 only
+                      ('reg-rel-limit-excess373', 'FAULT_OFF=0')]:  # M47 F1: 469 is built on 461 only
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v, arg], cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'FAULT_OFF' not in r.stderr:
                 errors.append('%s %s: make accepts it (or stops for another reason)' % (v, arg))

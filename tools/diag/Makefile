@@ -280,6 +280,17 @@ glue_rel_boot5: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc1
 # in test, as the other *_mut suites)
 glue_rel_m47: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# M47 F4 (the review of 461): glue_rel_test with the switch on - the lever's rows unchanged, the pedals alone start at 30
+# (glue_rel_test.c, T7 M47); _ex373 with the composition too
+glue_rel_test_ex: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/foc_rel.h $(REPO)/foc_act.h $(REPO)/tq_lim.h $(wildcard ../lead_sim/stubs/*.h) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DTQ_LIM_EXCESS=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+glue_rel_test_ex373: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/foc_rel.h $(REPO)/foc_act.h $(REPO)/tq_lim.h $(wildcard ../lead_sim/stubs/*.h) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# M47 F1 (the review of 461, the hub's ruling of 2026-12-09; build 469): the composition TQ_LIM_EXCESS_373 - D1 = 373 under
+# the ceiling (the old D1 retired for this build), the 373-step per pass, 373's band arming the feed-forward, no rise in a ms
+# above the 373-step, the peaks never more than +10 above 373's up to the level setting, the kerb at demand 900 equal
+glue_rel_m47_373: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m47_433: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m47_mut: glue_rel_m47 m47_mut.py
@@ -992,7 +1003,7 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
+test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
 	./capret_test
 	./math_test
 	./ped_test
@@ -1005,6 +1016,8 @@ test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost 
 	./glue_rel_off glue_rel_off.trace
 	./glue_rel_305 glue_rel_305.trace
 	./glue_rel_test glue_rel_off.trace glue_rel_305.trace
+	./glue_rel_test_ex glue_rel_off.trace glue_rel_305.trace
+	./glue_rel_test_ex373 glue_rel_off.trace glue_rel_305.trace
 	./glue_rel_boot2
 	./glue_rel_boot1
 	./glue_rel_boot0
@@ -1013,6 +1026,7 @@ test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost 
 	./glue_rel_boot5
 	./glue_rel_m47_433 m47_433.txt
 	./glue_rel_m47 m47_cure3.txt
+	./glue_rel_m47_373 m47_373.txt
 	./tq_thr_fixed_test
 	@if ./tq_thr_fixed_test_m28 >/dev/null; then echo "tq_thr_fixed_test: FAIL: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence holds"; exit 1; fi
 	@echo "tq_thr_fixed_test: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence fails, as it must"

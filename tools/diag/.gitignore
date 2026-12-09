@@ -92,11 +92,16 @@ glue_rel_boot4
 glue_rel_boot5
 glue_rel_m47
 glue_rel_m47_433
+glue_rel_m47_373
+glue_rel_test_ex
+glue_rel_test_ex373
 glue_rel_m47w
 glue_rel_m47w_m40
 glue_rel_m47w_433
 m47_433.txt
 m47_cure3.txt
+m47_373.txt
+m47_373_near.txt
 m47mut/
 tq_thr_fixed_test
 tq_thr_fixed_test_m28

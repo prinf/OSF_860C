@@ -169,6 +169,49 @@ static uint8_t m47_batt_target(uint32_t level, uint32_t delta, uint32_t cad)
 }
 
 // one run: build b, scenario sc, level value, Nm, plant, cycle phase (0 ... 4), lag (1, 2)
+#if TQ_LIM_EXCESS
+// M47 F1 / F4 (the review of 461): per pass of the cure's build, in the passes where the excess law acts -
+//   (c) the feed-forward's arming, positively: at or over the ceiling with a fall, the pass takes duty (ff_due > 0);
+//   373 (TQ_LIM_EXCESS_373 only): the kept 373-step equals 373's law at the level setting on the same q, and wherever
+//   373's band arms the feed-forward (q >= the level setting - its band, a fall) the pass takes duty too; and per ms,
+//   a rise of the duty is never more than that 373-step (from duty 30 on: the start value is today's)
+_Static_assert(TQ_LIM_EXCESS_MARGIN == 60u, "M47: the margin is 60 by the hub's ruling of 2026-12-09");
+// M47 F1 (the hub's bound (2), 2026-12-09): +0 wherever 373's own peak is 1,000 counts or more (near the trip): every such
+// run counted, the ones above 373 listed; the runs found listed for the package
+static long m47_hi_n, m47_hi_bad;
+static FILE *m47_near;      // every such run, one line (m47_373_near.txt)
+static void m47_hi(const char *sc, uint32_t lv, double nm, const char *pl, uint32_t ph, uint32_t lag, double p373, double pm3, int quiet)
+{
+    if (p373 < 1000.0) return;
+    m47_hi_n++;
+    if (pm3 > p373) m47_hi_bad++;
+    if (m47_near)
+        fprintf(m47_near, "%s|%u|%.0f|%s|%u|%u|373 %.0f|this %.0f|%+.0f%s\n", sc, lv, nm, pl, ph, lag, p373, pm3, pm3 - p373, quiet ? "|kerb at demand 900" : "");
+    (void) quiet;
+    if (pm3 > p373)
+        printf("    373 at 1,000 or more: %s, level %u, %.0f Nm, %s, phase %u, lag %u: 373 %.0f, this build %.0f (%+.0f)%s\n",
+               sc, lv, nm, pl, ph, lag, p373, pm3, pm3 - p373, (pm3 > p373) ? "  ABOVE" : "");
+}
+static long m47_ffc_n, m47_ffc_bad, m47_s373_n, m47_s373_bad, m47_ff373_n, m47_ff373_bad, m47_up373_n, m47_up373_bad;
+static void m47_pass_check(uint32_t sp0)
+{
+    if (!(tq_lim.flags & TQ_LIM_F_ACT) || !tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem)) return;
+    uint32_t spd = tq_lim_spd_prev;                     // (the pass's own speed, clamped, as it stored it)
+    uint32_t fall = (sp0 > spd) ? sp0 - spd : 0u;
+    int32_t q = tq_lim.q;
+    uint32_t ff_on = fall && tq_lim_ff_k(&tq_lim) && tq_lim_ff_max(&tq_lim) && (tq_lim_path(&tq_lim) == TQ_LIM_PATH_FF);
+    if (ff_on && q >= (int32_t) (tq_lim.level_used * 8u)) { m47_ffc_n++; if (!tq_lim.ff_due) m47_ffc_bad++; }
+#if TQ_LIM_EXCESS_373
+    int32_t L = (int32_t) tq_lim_level(&tq_lim);
+    int32_t s3 = ((L * 8 - q) * (int32_t) tq_lim_gain(&tq_lim)) / 512;
+    if (s3 > TQ_LIM_NO_LIMIT) s3 = TQ_LIM_NO_LIMIT;
+    if (s3 < -TQ_LIM_NO_LIMIT) s3 = -TQ_LIM_NO_LIMIT;
+    m47_s373_n++; if (tq_lim_step373 != s3) m47_s373_bad++;
+    int32_t band = ((L >> 1) < (int32_t) TQ_LIM_FF_BAND) ? (L >> 1) : (int32_t) TQ_LIM_FF_BAND;
+    if (ff_on && q >= (L - band) * 8) { m47_ff373_n++; if (!tq_lim.ff_due) m47_ff373_bad++; }
+#endif
+}
+#endif
 static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, const m47_plant_t *pl, uint32_t phase, uint32_t lag)
 {
     memset(o, 0, sizeof(*o));
@@ -252,7 +295,13 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
             double mq = mean[lag - 1u] + ((m47_noise > 0.0) ? m47_noise * m47_unif() : 0.0);
             lead_trim_obs.iq_corr = (int16_t) (mq * 8.0); lead_trim_obs.id_corr = 0;
             ui16_motor_speed_erps = (uint16_t) (m + 0.5);
+#if TQ_LIM_EXCESS
+            uint32_t sp0 = tq_lim_spd_prev;
+#endif
             tq_pass(1, (uint32_t) (erps_f + 0.5));
+#if TQ_LIM_EXCESS
+            if (b == BM3) m47_pass_check(sp0);
+#endif
             uint32_t lev = tq_lim.level_used;
             if (lev > o->dem_max) o->dem_max = lev;
             if (b == BM3 && (tq_lim.flags & TQ_LIM_F_IN_FORCE) && (int32_t) tq_lim.q >= (int32_t) (8u * lev)) below = 0;
@@ -268,7 +317,18 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
         ui32_adc_battery_current_15b = (uint32_t) (batt * 32.0);
         ui16_adc_motor_phase_current = (uint16_t) ((q > 0) ? q / 4.0 : 0.0);
         uint32_t acted0 = tq_lim.acted, ff0 = tq_lim.ff_due;
+#if TQ_LIM_EXCESS_373
+        uint32_t d0 = ui16_g_duty_cycle;
+        int32_t s3now = tq_lim_step373;
+        uint32_t ex = (b == BM3) && (tq_lim.flags & TQ_LIM_F_ACT) && tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem);
+#endif
         update_duty_cycle();
+#if TQ_LIM_EXCESS_373
+        if (ex && (d0 >= (30u << 8)) && (ui16_g_duty_cycle > d0)) {
+            m47_up373_n++;
+            if ((int32_t) (ui16_g_duty_cycle - d0) > ((s3now > 0) ? s3now : 0)) m47_up373_bad++;
+        }
+#endif
         o->up[t] = ui16_controller_duty_cycle_ramp_up_step;
         if (b == B373 && ((tq_lim.acted != acted0) || ff0)) { below = 0; o->pass_below[t] = 0; }   // 373's law limited in this ms
         // the plant
@@ -360,17 +420,26 @@ static void m47_check(int sc, uint32_t lv, double nm, const m47_plant_t *pl, uin
     if ((c->t_first < 0) != (a->t_first < 0)) m47_never[sc]++;
     if (a->mean_tail > 5.0 && c->mean_tail / a->mean_tail < m47_mean_ratio[sc]) { m47_mean_ratio[sc] = c->mean_tail / a->mean_tail; m47_mean_diff[sc] = c->mean_tail - a->mean_tail; }
     if (c->peak - a->peak > m47_peak_diff[sc]) m47_peak_diff[sc] = c->peak - a->peak;
+#if TQ_LIM_EXCESS_373
+    m47_hi(m47_sc_name[sc], lv, nm, pl->name, ph, lag, a->peak, c->peak, 0);
+#endif
     if (c->over_ms > m47_over_ms[sc]) m47_over_ms[sc] = c->over_ms;
     if (a->over_ms > m47_over_ms373[sc]) m47_over_ms373[sc] = a->over_ms;
-    // D1: = 369 before the boundary pass
+    // D1: = 369 before the boundary pass (M47 F1, TQ_LIM_EXCESS_373: = 373 - the old D1 is retired for that build: 373's
+    // own law now acts below the ceiling, by the hub's ruling)
+#if TQ_LIM_EXCESS_373
+    const m47_trace_t *d1ref = a;
+#else
+    const m47_trace_t *d1ref = z;
+#endif
     long first_div = -1, boundary = -1;
     for (uint32_t t = 0; t < n; t++) {
         if (boundary < 0 && !c->pass_below[t]) boundary = t;
-        if (first_div < 0 && c->duty[t] != z->duty[t]) first_div = t;
+        if (first_div < 0 && c->duty[t] != d1ref->duty[t]) first_div = t;
     }
     m47_d1_runs++;
     if (boundary < 0) m47_d1_none++;
-    if (first_div >= 0 && (boundary < 0 || first_div < boundary)) { m47_d1_bad++; m47_report_bad("D1 (= 369 under the demand) broken", sc, lv, nm, pl, ph, lag, first_div); }
+    if (first_div >= 0 && (boundary < 0 || first_div < boundary)) { m47_d1_bad++; m47_report_bad(TQ_LIM_EXCESS_373 ? "D1 (= 373 under the ceiling) broken" : "D1 (= 369 under the demand) broken", sc, lv, nm, pl, ph, lag, first_div); }
     if (first_div >= 0 && boundary >= 0 && first_div >= boundary) m47_div_after_sum += first_div - boundary;
     // D2: = 373 before the earlier of the boundary and 373's own binding / feed-forward
     long b2 = boundary, first2 = -1;
@@ -623,11 +692,16 @@ static int m47_main(int argc, char **argv)
         return 0;
     }
 #if TQ_LIM_EXCESS
+#if TQ_LIM_EXCESS_373
+    m47_near = fopen("m47_373_near.txt", "w");
+#endif
     m47_sweep(1);
-    printf("glue_rel_m47: %ld runs (8 scenarios x level 10 / 35 / 50 x 10 / 20 / 40 Nm x plants S1 / H17 / H12 x 5 cycle phases"
-           " x lag 1 / 2), cure 3 (mode 3, TQ_LIM_EXCESS 1) against 369 (mode 0) and 373 (mode 2 at 900) from the same state:\n", m47_d1_runs);
-    printf("  D1 = 369 ms by ms before the boundary pass (q >= the ceiling, the demand + %u): %ld broken (%ld runs never reached it: equal throughout);"
-           " after it the first difference came %.1f ms later on average\n", (unsigned) TQ_LIM_EXCESS_MARGIN, m47_d1_bad, m47_d1_none, m47_d1_runs - m47_d1_none ? (double) m47_div_after_sum / (m47_d1_runs - m47_d1_none) : 0.0);
+    printf("%s: %ld runs (8 scenarios x level 10 / 35 / 50 x 10 / 20 / 40 Nm x plants S1 / H17 / H12 x 5 cycle phases"
+           " x lag 1 / 2), %s against 369 (mode 0) and 373 (mode 2 at 900) from the same state:\n",
+           TQ_LIM_EXCESS_373 ? "glue_rel_m47_373" : "glue_rel_m47", m47_d1_runs,
+           TQ_LIM_EXCESS_373 ? "469's composition (mode 3, TQ_LIM_EXCESS 1, TQ_LIM_EXCESS_373 1)" : "cure 3 (mode 3, TQ_LIM_EXCESS 1)");
+    printf("  D1 = %s ms by ms before the boundary pass (q >= the ceiling, the demand + %u): %ld broken (%ld runs never reached it: equal throughout);"
+           " after it the first difference came %.1f ms later on average\n", TQ_LIM_EXCESS_373 ? "373" : "369", (unsigned) TQ_LIM_EXCESS_MARGIN, m47_d1_bad, m47_d1_none, m47_d1_runs - m47_d1_none ? (double) m47_div_after_sum / (m47_d1_runs - m47_d1_none) : 0.0);
     printf("  D2 = 373 ms by ms before the earlier of the boundary and 373's own binding / feed-forward: %ld broken\n", m47_d2_bad);
     printf("  D3 every assist run starts at duty 30 or more: %ld of %ld broken\n", m47_d3_bad, m47_d3_runs);
     printf("  D4 after a ramp-down of the law, no rise above today's up-step in a ms: %ld broken\n", m47_d4_bad);
@@ -651,6 +725,68 @@ static int m47_main(int argc, char **argv)
               m47_sc_name[k], m47_lag_first[k], m47_lag_half[k]);
     CHECK(m47_d1_bad == 0 && m47_d2_bad == 0 && m47_d3_bad == 0 && m47_d4_bad == 0 && m47_d5_bad == 0 && m47_d6_bad == 0, "M47: the differential failed");
     CHECK(m47_d1_runs - m47_d1_none > 100, "M47: the boundary was reached in only %ld runs - the test does not see the law", m47_d1_runs - m47_d1_none);
+    // F4 (c): the feed-forward's arming, positively (in the sweep's passes at or over the ceiling with a fall)
+    printf("  FF at the ceiling: %ld passes at or over the ceiling with a fall, %ld took no duty\n", m47_ffc_n, m47_ffc_bad);
+    CHECK(m47_ffc_n > 100 && m47_ffc_bad == 0, "M47: the feed-forward at the ceiling (%ld passes, %ld without duty)", m47_ffc_n, m47_ffc_bad);
+#if TQ_LIM_EXCESS_373
+    {   // M47 F1: never above 373 - the law per pass and per ms, then the peaks in closed loop up to the level setting
+        long n0 = 0; double worst = -1e9, kerb = -1e9; const char *who = "";
+        static char whob[128];
+        static const uint32_t lvs[2] = { 50, 70 };
+        static const double nms[4] = { 40, 48, 54, 60 };
+        for (int sc = 0; sc < SC_N; sc++) {
+            if (sc == SC_HELD || sc == SC_STEADY || sc == SC_ABOVE) continue;
+            for (int li = 0; li < 2; li++) for (int ni = 0; ni < 4; ni++) for (unsigned p = 0; p < M47_NPLANT; p++)
+                for (uint32_t ph = 0; ph < 5u; ph++) for (uint32_t lag = 1; lag <= 2u; lag++) {
+                    m47_run(&m47_tr[B373], B373, sc, lvs[li], nms[ni], &m47_plants[p], ph, lag);
+                    m47_run(&m47_tr[BM3], BM3, sc, lvs[li], nms[ni], &m47_plants[p], ph, lag);
+                    double d = m47_tr[BM3].peak - m47_tr[B373].peak;
+                    n0++;
+                    if (d > worst) { worst = d; snprintf(whob, sizeof whob, "%s, level %u, %.0f Nm, %s, phase %u, lag %u", m47_sc_name[sc], lvs[li], nms[ni], m47_plants[p].name, ph, lag); who = whob; }
+                    if (sc == SC_KERB && lvs[li] == 70u && nms[ni] == 60.0 && d > kerb) kerb = d;
+                    m47_hi(m47_sc_name[sc], lvs[li], nms[ni], m47_plants[p].name, ph, lag, m47_tr[B373].peak, m47_tr[BM3].peak,
+                           sc == SC_KERB && lvs[li] == 70u && nms[ni] == 60.0);   // (the demand-900 kerb: counted, not listed)
+                }
+        }
+        printf("  373-step per pass: %ld passes, %ld unequal to 373's law at the level setting; 373's band armed: %ld passes, %ld took no duty;"
+               " a rise in a ms above the 373-step: %ld of %ld\n", m47_s373_n, m47_s373_bad, m47_ff373_n, m47_ff373_bad, m47_up373_bad, m47_up373_n);
+        printf("  never above 373 (%ld runs: start, re-push, kerb, regrip, twice x level 50 / 70 x 40 / 48 / 54 / 60 Nm, up to the level"
+               " setting): the peak at most %+.0f counts above 373's (%s); the kerb at demand 900 (level 70, 60 Nm, 30 runs) %+.0f\n",
+               n0, worst, who, kerb);
+        CHECK(m47_s373_n > 1000 && m47_s373_bad == 0, "M47 F1: the 373-step differs from 373's law (%ld of %ld)", m47_s373_bad, m47_s373_n);
+        CHECK(m47_ff373_n > 100 && m47_ff373_bad == 0, "M47 F1: 373's band armed without duty taken (%ld of %ld)", m47_ff373_bad, m47_ff373_n);
+        CHECK(m47_up373_n > 1000 && m47_up373_bad == 0, "M47 F1: a rise above the 373-step (%ld of %ld)", m47_up373_bad, m47_up373_n);
+        // the bound: closed-loop drift, not a law step (the law is checked exactly above): measured worst +15 here and +17
+        // in the sweep (re-push 25 km/h) - the composition held lower earlier by the ceiling's feed-forward, then 373's
+        // battery-current ramp-down starting first. +20 PROVISIONAL, pending the hub (2026-12-09)
+        CHECK(worst <= 20.0, "M47 F1: a peak %+.0f counts above 373's (bound +20): %s", worst, who);
+        CHECK(m47_peak_diff[SC_REPUSH25] <= 20.0 && m47_peak_diff[SC_REGRIP] <= 20.0 && m47_peak_diff[SC_START] <= 20.0,
+              "M47 F1: the sweep's peak above 373's over +20 (re-push 25 %+.0f, regrip %+.0f, start %+.0f)",
+              m47_peak_diff[SC_REPUSH25], m47_peak_diff[SC_REGRIP], m47_peak_diff[SC_START]);
+        CHECK(kerb <= 0.0, "M47 F1: the kerb at demand 900 above 373's by %+.0f counts", kerb);
+        printf("  near the trip (373's peak 1,000 counts or more; the standard sweep, the sweep up to the level setting, the kerb at"
+               " demand 900): %ld runs, %ld above 373's peak\n", m47_hi_n, m47_hi_bad);
+        if (m47_near) { fclose(m47_near); m47_near = NULL; }
+        // the sign guard (systick.c: a 373-step under 0 is no up-step): not reached in closed loop (where the excess law acts
+        // and its own step is >= 0, q is under the ceiling <= the level setting, so the 373-step is >= 0); set here directly
+        // on one ms of update_duty_cycle, after a ride left the state mid-assist: 3 -> the duty rises 3; -5 -> it stays
+        static const int16_t s3s[2] = { 3, -5 };
+        uint32_t rose[2];
+        for (int k = 0; k < 2; k++) {
+            m47_run(&m47_tr[BM3], BM3, SC_REPUSH25, 50u, 40.0, &m47_plants[1], 0u, 1u);
+            ui8_motor_enabled = 1; ui8_controller_duty_cycle_target = ui8_pwm_duty_cycle_max;
+            ui8_controller_adc_battery_current_target = 200; ui8_adc_battery_current_filtered = 0; ui32_adc_battery_current_15b = 0;
+            ui16_adc_motor_phase_current = 0; ui16_g_duty_cycle = 100u << 8; t_ramp_up_delay = 0; foc_rel.flags = 0;
+            z_tq_grade.tq_latch = 0; tq_lim.mode = TQ_LIM_MODE_ACT_SCALED; tq_lim_thr_cmd = 0; tq_ped_dem = 300;
+            tq_lim.flags = TQ_LIM_F_ACT | TQ_LIM_F_IN_FORCE; tq_lim.step = 5; tq_lim.ff_due = 0; tq_lim_step373 = s3s[k];
+            update_duty_cycle();
+            rose[k] = (uint32_t) ((int32_t) ui16_g_duty_cycle - (int32_t) (100u << 8));    // (a fall shows as a huge number)
+        }
+        printf("  the sign guard, one ms set directly: a 373-step of 3 raises the duty by %u, of -5 by %u\n", rose[0], rose[1]);
+        CHECK(rose[0] == 3u && rose[1] == 0u, "M47 F1: the sign guard (a 373-step 3: +%u, want 3; -5: +%u, want 0)", rose[0], rose[1]);
+        CHECK(m47_hi_n > 0 && m47_hi_bad == 0, "M47 F1 (bound 2): %ld of %ld runs near the trip above 373's peak", m47_hi_bad, m47_hi_n);
+    }
+#endif
     // the steady assist against 373 with less pedal-stroke ripple (re-push 12 / 25 km/h, the last second): the ratio's
     // lowest and its mean over all levels, pushes, plants, phases, lags
     for (int ri = 0; ri < 3; ri++) {
@@ -716,6 +852,6 @@ static int m47_main(int argc, char **argv)
     FILE *f = fopen((argc > 1) ? argv[1] : "m47_433.txt", "w");
     if (f) { m47_write(f, "433"); fclose(f); }
 #endif
-    printf("%s: %s\n", TQ_LIM_EXCESS ? "glue_rel_m47" : "glue_rel_m47_433", fails ? "FAILED" : "ok");
+    printf("%s: %s\n", TQ_LIM_EXCESS_373 ? "glue_rel_m47_373" : (TQ_LIM_EXCESS ? "glue_rel_m47" : "glue_rel_m47_433"), fails ? "FAILED" : "ok");
     return fails ? 1 : 0;
 }

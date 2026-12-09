@@ -22,8 +22,8 @@ for f in $CHANGED; do
     phase_trip.c|phase_trip.h)    add trip_test; FW=1;;
     ebike_app.c|ebike_app.h)      add fv_race fv_race_fw ped_test rel_test glue_rel_test tq_test l2_glue; FW=1;;
     motor.c|motor.h|main.h)       add fv_race fv_race_fw fv_ring l2_glue trip_test; FW=1;;
-    systick.c)                    add glue_rel_test rel_test l2_glue glue_rel_m47; FW=1;;
-    tq_lim.h)                     add tq_test glue_rel_test glue_rel_m47; FW=1;;
+    systick.c)                    add glue_rel_test rel_test l2_glue glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373; FW=1;;
+    tq_lim.h)                     add tq_test glue_rel_test glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373; FW=1;;
     diag.c|diag.h|diag_store.c|diag_store.h|diag_ride.h) add store_test l2_glue ride_test; FW=1;;
     fault_off.S)                  add m43_check; FW=1;;
     *.c|*.h|*.S|Makefile|bsps/*)  FW=1;;

@@ -931,8 +931,32 @@ static void l_tq_start(void)
         set_law(TQ_LIM_NO_LIMIT, 0); tq_lim.mode = c3[i].mode; tq_lim_thr_cmd = 0; tq_lim.start2 = 30;
         z_tq_start3 = c3[i].s3; g_riding_mode = c3[i].rm; ui8_test_mode_flag = c3[i].test; tq_ped_dem = c3[i].ped;
         uint16_t d = run(&w, 0, 0, 0, &n);
+#if defined(TQ_LIM_EXCESS) && TQ_LIM_EXCESS
+        // M47 (F4 of the review of 461): with the switch on the pedals alone start at today's 30 in every row (rows 0, 1, 2,
+        // 4 were start3's 12 / 12 / 4 / 18); the lever's rows (T7 above) are unchanged
+        CHECK(d == (30u << 8), "T7 (M47): pedals alone, row %u: duty %u (want %u)", i, d, 30u << 8);
+#else
         CHECK(d == c3[i].want, "T7 (M34): pedals alone, row %u: duty %u (want %u)", i, d, (unsigned) c3[i].want);
+#endif
     }
+#if defined(TQ_LIM_EXCESS) && TQ_LIM_EXCESS
+    // M47 (F4 of the review of 461): the lever AND the pedals commanding in mode 3 - the lever's law as 433's (its up-step
+    // limits the rise); the pedals alone - no law on the rise (cure 3), or 373's law at the level setting (F1, 469)
+    {
+        static const struct { uint8_t cmd; uint16_t ped; uint32_t want_add; } c4[] = { { 1, 300, 100u }, { 3, 900, 100u }, { 0, 300, 0u } };
+        for (unsigned i = 0; i < sizeof(c4) / sizeof(c4[0]); i++) {
+            set_law(100, 0); tq_lim.mode = TQ_LIM_MODE_ACT_SCALED; tq_lim_thr_cmd = c4[i].cmd; tq_ped_dem = c4[i].ped;
+            g_riding_mode = 1; ui8_test_mode_flag = 0; z_tq_start3 = 18;
+#if TQ_LIM_EXCESS_373
+            tq_lim_step373 = 40;                                    // (the pedals alone: min(today's up, 40))
+#endif
+            uint16_t d = run(&w, 10000u, 0, 0, &n);
+            uint32_t want = 10000u + (c4[i].want_add ? c4[i].want_add : (TQ_LIM_EXCESS_373 ? 40u : up));
+            CHECK(d == want, "T7 (M47): mode 3, lever bits %u, demand %u: duty %u (want %u)", c4[i].cmd, c4[i].ped, d, (unsigned) want);
+        }
+        tq_lim_thr_cmd = 0;
+    }
+#endif
     tq_ped_dem = 0;
 #endif
     // M30 (review m30a m9): latched, the start value is today's 30 through update_duty_cycle, whatever the mode byte says

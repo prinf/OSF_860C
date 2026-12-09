@@ -208,7 +208,7 @@ def t_m43(base):
 
 
 def t_m47(base):
-    """M47: 461 = 433 with the law limiting only the excess - 409's rows, M43's reset reason, its own rider's word"""
+    """M47: 461 = 433 with the law limiting only the excess - 409's rows, M43's reset reason, its own rider's word; 469 (F1) likewise"""
     good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
 
     def mk(name, idt=None, form=0x36):
@@ -223,6 +223,21 @@ def t_m47(base):
     expect("461 with 433's identity", mk('m461i', idt=ident(433, 'reg-rel-limit-ped-m43')), ['--ride', '461'], 1,
            ['FAIL  identity on the controller'])
     expect('461 form 0x32', mk('m461f', form=0x32), ['--ride', '461'], 1, ['FAIL  trip page form, session 11: 0x32'])
+
+    # M47 F1: 469 = 461, the drive never above 373's law - the same rows, its own rider's word
+    def mk9(name, idt=None, form=0x36):
+        d = os.path.join(base, name)
+        dump(d, idt or ident(469, 'reg-rel-limit-excess373-m43'), [record(11, 40, 469, reset=1)],
+             [trip_page(11, 40, form, tq=dict(good), ped=dict() if form == 0x36 else None)])
+        return d
+    expect('469 good, a power-on', mk9('m469'), ['--ride', '469'], 0, [
+        'ride 469 (reg-rel-limit-excess373-m43)', 'READ  reset reason, session 11: 0x0001: power-on',
+        'PASS  path, level in force: path 2, level 700', 'no 1-2 s catch', 'the kerb / a firm push felt as on 373',
+        'ride_check 469: the record items PASS'],
+        ['LOOK  reset reason', 'up to about 15 %'])
+    expect("469 with 461's identity", mk9('m469i', idt=ident(461, 'reg-rel-limit-excess-m43')), ['--ride', '469'], 1,
+           ['FAIL  identity on the controller'])
+    expect('469 form 0x32', mk9('m469f', form=0x32), ['--ride', '469'], 1, ['FAIL  trip page form, session 11: 0x32'])
 
 
 def t409(base):

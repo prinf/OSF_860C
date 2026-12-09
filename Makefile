@@ -88,6 +88,9 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess FAULT_OFF=1   (M47: build 461 = 433 with the torque law
 #                                              limiting only the excess over the pedal demand + 60 (TQ_LIM_EXCESS,
 #                                              tq_lim.h): the reply as 373's, the start value 30; FAULT_OFF=1 required)
+#   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1   (M47 F1: build 469 = 461 with the drive
+#                                              obeying the lower of 373's law at the level setting and the excess
+#                                              ceiling (TQ_LIM_EXCESS_373, tq_lim.h); FAULT_OFF=1 required)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -214,6 +217,16 @@ DIAG_VARIANT_EXCESS := 1
 ifneq ($(FAULT_OFF),1)
 $(error VARIANT=reg-rel-limit-excess (461) is built on 433: FAULT_OFF=1 is required)
 endif
+else ifeq ($(VARIANT),reg-rel-limit-excess373)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_TQ_BOOT := 4
+DIAG_VARIANT_EXCESS := 2
+ifneq ($(FAULT_OFF),1)
+$(error VARIANT=reg-rel-limit-excess373 (469) is built on 461: FAULT_OFF=1 is required)
+endif
 else ifeq ($(VARIANT),reg-rel-limit-ped0)
 DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
@@ -221,15 +234,15 @@ DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
 DIAG_VARIANT_TQ_BOOT := 5
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-fv", "reg-rel-limit-excess", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-fv", "reg-rel-limit-excess", "reg-rel-limit-excess373", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # M43: FAULT_OFF=1 (the hub's ruling 2026-12-09: every newly numbered image from M43 on; every earlier id rebuilds
 # without it). Its own ids, so only for the variants that have one so far; fault_off.S is left out of every other
 # image (as diag_math.c below: an empty object would still change the link)
 FAULT_OFF ?= 0
 ifeq ($(FAULT_OFF),1)
-ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h reg-rel-fv reg-rel-limit-excess),$(VARIANT))
-$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457) and reg-rel-limit-excess (461) only, not "$(VARIANT)")
+ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h reg-rel-fv reg-rel-limit-excess reg-rel-limit-excess373),$(VARIANT))
+$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457), reg-rel-limit-excess (461) and reg-rel-limit-excess373 (469) only, not "$(VARIANT)")
 endif
 else ifeq ($(FAULT_OFF),0)
 CY_IGNORE += fault_off.S
