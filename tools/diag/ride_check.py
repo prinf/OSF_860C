@@ -3,7 +3,7 @@
 """ride_check.py - a ride's read-out as pass / fail lines, straight from a pitstop dump (M37, after the E round: the hub's
 ruling of 2026-12-08). Each ride page's table "What the read-out must show for the ride to count" is one line per item.
 
-    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373|417|421|425|429 [--session N] [--stand-session N | --no-stand] [--base-irq B0,B1]
+    python3 ride_check.py DUMPDIR --ride 385|405|401|409|413|373|417|421|425|429|433|437 [--session N] [--stand-session N | --no-stand] [--base-irq B0,B1]
 
 DUMPDIR: a folder pitstop.sh wrote (ident.bin, flash_region.bin, flash_low.bin). The flash is decoded by decode.py (run
 here, its text parsed), so every value is the one the hub would read in decoded_*.txt. Each line starts with
@@ -43,8 +43,23 @@ PASS_S = 0.005
 TRIP_FORM_OFFSET = 190
 EXPECT = {385: 'reg-rel-limit-650', 405: 'reg-rel-limit-rec', 401: 'reg-rel-limit-k', 373: 'reg-rel-limit-on',
           409: 'reg-rel-limit-ped', 413: 'reg-rel-limit-ped0',
-          417: 'reg-rel-l2-409', 421: 'reg-rel-l2-373', 425: 'reg-rel-l2h-409', 429: 'reg-rel-l2h-373'}
-FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36, 413: 0x36, 417: 0x36, 421: 0x32, 425: 0x37, 429: 0x38}
+          417: 'reg-rel-l2-409', 421: 'reg-rel-l2-373', 425: 'reg-rel-l2h-409', 429: 'reg-rel-l2h-373',
+          433: 'reg-rel-limit-ped-m43', 437: 'reg-rel-limit-on-m43'}
+FORM = {385: 0x32, 405: 0x36, 401: 0x35, 373: 0x32, 409: 0x36, 413: 0x36, 417: 0x36, 421: 0x32, 425: 0x37, 429: 0x38,
+        433: 0x36, 437: 0x32}
+# M43 (433 = 409 + M43, 437 = 373 + M43): their power-on's reset reason is labelled. RSTSTAT bits 0 ... 7 (decode.py's
+# names); bit 10 = LCKEN, the reset on lockup armed by M43b - it reads 1 after any reset but a power-on, and names no
+# cause. A power-on that began with a watchdog or a lockup reset is a LOOK: a fault or a hang ended the one before.
+M43_BUILDS = (433, 437)
+RESET_NAMES = ['power-on', 'master reset', 'software', 'LOCKUP', 'flash ECC', 'WATCHDOG', 'clock loss', 'RAM parity']
+
+
+def reset_label(v):
+    names = [RESET_NAMES[i] for i in range(8) if v & (1 << i)]
+    txt = '0x%04X: %s' % (v, ', '.join(names) if names else 'no cause recorded')
+    if v & 0x400:
+        txt += '; bit 10 = reset on lockup armed (M43b; set after any reset but a power-on, not a cause)'
+    return txt, bool(v & 0x28)
 # M42: the recording images' pass rules (the hub's ruling after the critic's round 8, 2026-12-09; re-set from the
 # timing chain, research/foc/l2-isr-budget-2026-12-09.md): against the BASE's own maxima read on the stand the same day
 # (--base-irq), us; the two handlers' sum inside one period; the watchdog gap; the free stack
@@ -206,6 +221,11 @@ def common(rep, ride, ident, summ, sessions):
             rep.check(False, 'ride record of session %d' % k, 'none in the dump', 'present')
             continue
         rep.check(r.i('build_id') == ride, 'record build, session %d' % k, r.i('build_id'), ride)
+        if ride in M43_BUILDS:
+            txt, fault = reset_label(r.i('reset_reason'))
+            rep.line('LOOK' if fault else 'READ', 'reset reason, session %d' % k, txt + (
+                ' - this power-on began after a WATCHDOG or LOCKUP reset: read the fault mark (hubmon2.py mark) before'
+                ' the power is switched off; not a fail by itself' if fault else ''))
         e = errors_word(r.i('system_state_or'), r.i('faults_or'))
         rep.check(not e, 'errors, session %d' % k, ', '.join(e) or 'none (system_state_or %d, faults_or %d)'
                   % (r.i('system_state_or'), r.i('faults_or')), 'none')
@@ -673,8 +693,10 @@ def main(argv):
         ride405(rep, a, ident, summ, trips)
     elif a.ride == 401:
         ride401(rep, a, ident, summ, trips, text)
-    elif a.ride in (409, 413):
-        ride409(rep, a, ident, summ, trips, a.ride)      # 413: 409 with start3 0, the same rows
+    elif a.ride in (409, 413, 433):
+        ride409(rep, a, ident, summ, trips, a.ride)      # 413: 409 with start3 0, the same rows; 433: 409 + M43
+    elif a.ride == 437:
+        ride_base373(rep, a, ident, summ, trips, a.ride)  # 437: 373 + M43, 373's law as a ride with a table
     elif a.ride in (417, 421, 425, 429):
         ride_l2(rep, a, ident, summ, trips, secs, a.ride)
     else:

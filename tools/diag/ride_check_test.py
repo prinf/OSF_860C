@@ -18,7 +18,7 @@ FAILS = []
 
 
 def record(session, gen, build, powered_ms=1800000, passes=360000, passes_on=200000, hall=40, state_or=1, faults_or=0,
-           peaks=(900, 950, 1000), peak_count=(500, 20, 0, 0, 0, 0), trip_count=0, irq=(15, 17), stack_free=400, wdt=200):
+           peaks=(900, 950, 1000), peak_count=(500, 20, 0, 0, 0, 0), trip_count=0, irq=(15, 17), stack_free=400, wdt=200, reset=1):
     b = bytearray(768)
     struct.pack_into('<IHHIII', b, 0, SUM_MAGIC, 3, build, powered_ms, passes, passes_on)
     struct.pack_into('<HHH', b, 48, 530, 585, 330)
@@ -26,7 +26,7 @@ def record(session, gen, build, powered_ms=1800000, passes=360000, passes_on=200
     b[301], b[302] = state_or, faults_or
     struct.pack_into('<3H', b, 304, *peaks)
     struct.pack_into('<6I', b, 320, *peak_count)
-    struct.pack_into('<IIH', b, 680, session, gen, 1)
+    struct.pack_into('<IIH', b, 680, session, gen, reset)
     b[707] = trip_count
     struct.pack_into('<H', b, 740, wdt)           # wdt_gap_max, cycles of 30.5 us
     struct.pack_into('<H', b, 766, crc16(bytes(b[:766])))
@@ -178,6 +178,33 @@ def t405(base):
     expect('405 ped_passes short', mk('pp', ped=dict(passes=300000)), ['--ride', '405'], 1, ['FAIL  ped_passes: 300000'])
     expect('405 ped_passes 90 %', mk('p9', ped=dict(passes=324000)), ['--ride', '405'], 0, ['PASS  ped_passes: 324000'])
     expect('405 form 0x32', mk('f', form=0x32), ['--ride', '405'], 1, ['FAIL  trip page form, session 9: 0x32'])
+
+
+def t_m43(base):
+    """M43: 433 = 409 + M43 (409's rows), 437 = 373 + M43 (421's base rows); the reset reason labelled"""
+    good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
+
+    def mk(name, build, reset=1, idt=None, form=None):
+        v = {433: 'reg-rel-limit-ped-m43', 437: 'reg-rel-limit-on-m43'}[build]
+        f = form if form is not None else {433: 0x36, 437: 0x32}[build]
+        d = os.path.join(base, name)
+        dump(d, idt or ident(build, v), [record(11, 40, build, reset=reset)],
+             [trip_page(11, 40, f, tq=dict(good), ped=dict() if f == 0x36 else None)])
+        return d
+    expect('433 good, a power-on', mk('m433', 433), ['--ride', '433'], 0, [
+        'ride 433 (reg-rel-limit-ped-m43)', 'READ  reset reason, session 11: 0x0001: power-on',
+        'PASS  path, level in force: path 2, level 700', 'ride_check 433: the record items PASS'], ['LOOK  reset reason'])
+    expect('433 after a watchdog (bit 10 set)', mk('m433w', 433, reset=0x0420), ['--ride', '433'], 0, [
+        'LOOK  reset reason, session 11: 0x0420: WATCHDOG; bit 10 = reset on lockup armed', 'hubmon2.py mark'])
+    expect('433 after a lockup', mk('m433l', 433, reset=0x0408), ['--ride', '433'], 0, [
+        'LOOK  reset reason, session 11: 0x0408: LOCKUP; bit 10'])
+    expect('433 with 409\'s identity', mk('m433i', 433, idt=ident(409, 'reg-rel-limit-ped')), ['--ride', '433'], 1,
+           ['FAIL  identity on the controller'])
+    expect('433 record of 409', mk('m433r', 433), ['--ride', '409'], 1, ['FAIL  record build, session 11: 433'])
+    expect('437 good', mk('m437', 437), ['--ride', '437'], 0, [
+        'ride 437 (reg-rel-limit-on-m43)', 'READ  reset reason, session 11: 0x0001: power-on',
+        'PASS  path, level in force: path 2', 'ride_check 437: the record items PASS'], ['ped_in'])
+    expect('437 form 0x36', mk('m437f', 437, form=0x36), ['--ride', '437'], 1, ['FAIL  trip page form, session 11: 0x36'])
 
 
 def t409(base):
@@ -395,6 +422,7 @@ def main():
         t401(base)
         t373(base)
         t_l2(base)
+        t_m43(base)
         expect('missing file', os.path.join(base, 'nothing'), ['--ride', '385'], 1, ['ERROR - not in the dump'])
     print('ride_check_test: %s' % ('ALL OK' if not FAILS else '%d FAILED: %s' % (len(FAILS), '; '.join(FAILS))))
     return 1 if FAILS else 0

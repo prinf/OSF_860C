@@ -973,6 +973,8 @@ def decode_summary(sb, title="ride summary"):
         print("  reset_reason = %d" % reason)
         names = [RESET_BITS[i] for i in range(8) if reason & (1 << i)]
         print("    -> this power-on started by: %s" % (", ".join(names) if names else "nothing recorded"))
+        if reason & 0x400:
+            print("    (bit 10: the reset on lockup armed - M43b, builds 433 / 437 on; set after any reset but a power-on, not a cause)")
     (powered_ms, passes, passes_on, passes_still, batt_sum, batt_sum_on, batt_sum_still, batt_raw_sum, energy_sum,
      volt_min, volt_max, erps_max, batt_max, duty_max, erps_high, duty_a, duty_b,
      acting, stop_pos, stop_neg, fw_freeze) = struct.unpack_from("<IIIIIIIIQHHHBBIIIIIII", sb, 8)
@@ -1240,7 +1242,7 @@ def decode_summary(sb, title="ride summary"):
     return valid
 
 
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409, 413)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409, 413, 433, 437)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def l2_park(h, rec, sin_table, shift_angle=None):
