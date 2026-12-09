@@ -413,9 +413,12 @@ ped_wiring: $(REPO)/systick.c
 # length with and without it, one capture phase per Save, the slot check over 14 / 32 pages (store_test_l2.h)
 store_test_l2: store_test.c store_test_regp.h store_test_l2.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h $(REPO)/foc_l2.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -DDIAG_L2_REC=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
-store_test_l2_run: store_test_l2
+store_test_l2_run: store_test_l2 decode.py l2_decode_check.py
 	mkdir -p l2st && cd l2st && ../store_test_l2 > store_test_l2.log 2>&1 || (cat l2st/store_test_l2.log; exit 1)
-	@grep -q 'ALL OK' l2st/store_test_l2.log && grep 'L2 Save timing' -A2 l2st/store_test_l2.log && echo 'store_test_l2: ALL OK'
+	@grep -q 'ALL OK' l2st/store_test_l2.log && grep 'L2 Save timing' -A2 l2st/store_test_l2.log
+	python3 decode.py l2st/region_l2.bin --out l2st/dec > l2st/decoded_l2.txt 2>&1 || (cat l2st/decoded_l2.txt; exit 1)
+	@python3 l2_decode_check.py l2st || (cat l2st/decoded_l2.txt; exit 1)
+	@echo 'store_test_l2: ALL OK (and decode.py reads the L2 slot: the event, the counts, the ring in time order, the pairing at shift 0, the histogram)'
 .PHONY: store_test_l2_run
 # M42 (L2, the recording image), parts R and A: foc_l2.h against synthetic cycles (l2_test); l2_mut: 43 text mutations of
 # the header, each must fail l2_test

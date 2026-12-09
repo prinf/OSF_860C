@@ -1,3 +1,4 @@
+#include <math.h>
 // SPDX-License-Identifier: GPL-3.0-only
 // M42 (builds 417 / 421): the L2 image's store, included by store_test.c when it is compiled with -DDIAG_L2_REC=1 (on
 // the reg-rel store, as the image has it). captures() above already ran on it with the L2 slot write (16 page operations:
@@ -103,6 +104,47 @@ static void test_l2(void)
         diag_host_flash[DIAG_DATA_PAGES * DIAG_PAGE_BYTES + 100u] ^= 0x10u;      // its 32nd page
         diag_save_scan(&sc);
         CHECK(!sc.slot_valid[0], "a capture of another image is checked over fewer than its 32 pages");
+    }
+    // 4. a slot for decode.py (store_test_l2_run decodes l2st/region_l2.bin and checks what it prints): record k of
+    //    the ring in time order (k = 0 ... 383 from frz_idx 100) carries currents made from Id -320, Iq 1600 (15-bit)
+    //    at its own angle (k x 2000), hall 1 + k % 6 and duty k & 0xFF; the event and the counts known
+    {
+        memset(diag_host_flash, 0xFF, sizeof(diag_host_flash));
+        memset(&l2_ram, 0, sizeof(l2_ram));
+        const unsigned fz = 100u;
+        for (unsigned k = 0; k < L2_RING_N; k++) {
+            double th = (double) ((k * 2000u) & 0xFFFFu) * 2.0 * 3.14159265358979 / 65536.0;
+            double d = -320.0, q = 1600.0;
+            double al = d * cos(th) - q * sin(th), be = d * sin(th) + q * cos(th);
+            double iu = al, iv = -0.5 * al + 0.8660254 * be, iw = -0.5 * al - 0.8660254 * be;
+            uint32_t duty = k & 0xFFu, hall = 1u + (k % 6u), en = 1u;
+            l2_rec_t *r = &l2_ram.ring[0][(fz + k) % L2_RING_N];
+            r->i1_hall = (uint16_t) (((uint32_t) lround(2048.0 + iu / 8.0) & 0xFFFu) | (hall << 12) | ((duty & 0x80u) << 8));
+            r->i2_en = (uint16_t) (((uint32_t) lround(2050.0 + iv / 8.0) & 0xFFFu) | (en << 12) | ((duty & 0x70u) << 9));
+            r->i3 = (uint16_t) (((uint32_t) lround(2046.0 + iw / 8.0) & 0xFFFu) | ((duty & 0x0Fu) << 12));
+            r->angle = (uint16_t) (k * 2000u);
+        }
+        for (unsigned i = 0; i < 192u; i++) (&l2_ram.hist[0][0][0])[i] = (uint16_t) (i * 3u);
+        // the header page as diag.c diag_l2_header makes it (re-typed)
+        memset(&hdr, 0, sizeof(hdr));
+        hdr.f.magic = DIAG_HEADER_MAGIC; hdr.f.version = DIAG_HEADER_VERSION; hdr.f.build_id = 417; hdr.f.trigger = L2_TRIG;
+        hdr.f.decimation = 1; hdr.f.slot = 0xFF; hdr.f.samples = L2_RING_N; hdr.f.pwm_hz = 19048;
+        hdr.f.bias_u = 2048; hdr.f.bias_v = 2050; hdr.f.bias_w = 2046; hdr.f.cordic_offset = 0; hdr.f.trig_aux = L2_PRE;
+        hdr.f.battery_voltage_x1000 = 50123; hdr.f.erps_start = 150; hdr.f.start_ms = 98765;
+        l2_slot_tail_t *t = (l2_slot_tail_t *) (void *) &hdr.b[200];
+        t->evt.score = 211; t->evt.erps = 150; t->evt.pass = 4321; t->evt.ms = 98765; t->evt.id_mean = -320; t->evt.iq_mean = 1600;
+        t->evt.iq_prev = -88; t->evt.level = 900; t->evt.frz_idx = (uint16_t) fz; t->evt.over_floor = 7; t->evt.duty = 99;
+        t->evt.target = 20; t->evt.floor_lo = 150; t->evt.ring = 0; t->evt.poweron = 3;
+        t->cnt_duty = 11; t->cnt_target = 12; t->missed = 13;
+        for (unsigned r = 0; r < 3u; r++) for (unsigned a = 0; a < 2u; a++) t->sh_cnt[r][a] = (uint16_t) (100u + 10u * r + a);
+        t->sh_resync = 5; t->form = L2_SLOT_FORM;
+        diag_save_scan(&sv);
+        arm(-1, -1);
+        diag_save_start(&sv, 0, 1, 0, 1, now_ms);
+        uint8_t rr = run_save(&sv, -1);
+        CHECK(rr & DIAG_SAVE_R_CAP_OK, "the slot for decode.py was not saved (%02X)", rr);
+        FILE *f = fopen("region_l2.bin", "wb");
+        if (f) { fwrite(diag_host_flash, 1, sizeof(diag_host_flash), f); fclose(f); }
     }
     printf("L2 slots: one capture phase per Save; an L2 slot checked over its 14 pages (a histogram byte changed: invalid;\n"
            "  a byte past them: still valid), a capture of another image over its 32 (valid; its last page changed: invalid)\n");

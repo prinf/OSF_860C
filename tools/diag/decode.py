@@ -66,7 +66,27 @@ SAMPLES = 1024
 MAGIC = 0x47414944
 CRC_OFFSET = 254
 PWM_HZ = 19048
-TRIGGERS = {0: "none", 1: "now", 2: "start", 3: "rest", 4: "release"}
+TRIGGERS = {0: "none", 1: "now", 2: "start", 3: "rest", 4: "release", 5: "L2 event (builds 417 / 421)"}
+# M42: the L2 record's slot (foc_l2.h): the header page with the event and the counts at 200 ... 253 (l2_slot_tail_t),
+# 12 pages of one ring (384 records in the capture format, in ring order: chronological from evt.frz_idx), 2 pages of
+# the rate histogram (4 speed bands x 3 current bands x 16 bins, 16-bit counts, then 128 zero bytes). The checksum
+# covers the header and these 14 pages only
+L2_FORM = 0x4C32
+L2_FORM_OFFSET = 252
+L2_TRIG = 5
+L2_RING_N = 384
+L2_PRE = 194
+L2_RING_PAGES = 12
+L2_DATA_PAGES = 14
+L2_EVT_FMT = "<hHIIhhhHHHBBBBI"        # l2_evt_t, 32 bytes
+L2_EVT_FIELDS = ["score", "erps", "pass", "ms", "id_mean", "iq_mean", "iq_prev", "level", "frz_idx", "over_floor",
+                 "duty", "target", "floor_lo", "ring", "poweron"]
+L2_TAIL_FMT = "<HHH6HHH"               # cnt_duty, cnt_target, missed, sh_cnt[3][2], sh_resync, form
+assert struct.calcsize(L2_EVT_FMT) == 32 and 32 + struct.calcsize(L2_TAIL_FMT) == 54
+L2_SPEED = ["60-99 erps", "100-139 erps", "140-179 erps", "180-219 erps"]
+L2_CURR = ["mean Iq under 200", "200-499", "500 and over"]
+L2_BIN_LO = [0, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768]
+L2_RULES = ["rule 1 (out of sequence)", "rule 2 (early front)", "rule 4 (hold expired)"]
 
 HDR_FMT = "<IHHBBBBHHHHHBBHHHHHHHBB6HHHI50h"
 HDR_FIELDS = ["magic", "version", "build_id", "trigger", "decimation", "slot", "result_gen",
@@ -182,9 +202,15 @@ def slot_bytes(region, s):
     return region[base:base + SLOT_PAGES * PAGE]
 
 
+def is_l2_slot(sb):
+    return len(sb) >= PAGE and struct.unpack_from("<H", sb, L2_FORM_OFFSET)[0] == L2_FORM
+
+
 def slot_valid(sb, h, s):
     stored_crc = sb[CRC_OFFSET] | (sb[CRC_OFFSET + 1] << 8)
-    crc = crc16(sb[PAGE:], crc16(sb[:CRC_OFFSET]))
+    # M42: an L2 slot's checksum covers its 14 data pages (diag_store.c diag_slot_check), any other slot's its 32
+    end = PAGE * (1 + (L2_DATA_PAGES if is_l2_slot(sb) else DATA_PAGES))
+    crc = crc16(sb[PAGE:end], crc16(sb[:CRC_OFFSET]))
     return (h["magic"] == MAGIC and h["version"] in (1, 2) and h["slot"] == s and crc == stored_crc), stored_crc, crc
 
 
@@ -1194,6 +1220,115 @@ def decode_summary(sb, title="ride summary"):
 CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409, 413)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
+def l2_park(h, rec, sin_table, shift_angle=None):
+    """(d, q) of one record in the daily frame, 15-bit (raw x 8), as recompute() does; the angle may be taken from
+    another record (the pairing check)"""
+    r1, r2, r3, _hall, _en, angle = rec
+    if shift_angle is not None:
+        angle = shift_angle
+    iu, iv, iw = (r1 - h["bias_u"]) << 3, (r2 - h["bias_v"]) << 3, (r3 - h["bias_w"]) << 3
+    al = s16((((iu << 1) - (iv + iw)) * 5461) >> 14)
+    be = s16(((iv - iw) * 9459) >> 14)
+    theta = (angle + (h["cordic_offset"] << 8)) & 0xFFFF
+    idx = theta >> 8
+    sn, cs = sin_table[idx], sin_table[(idx + 64) & 255]
+    return s16(mult_q15(al, cs) + mult_q15(be, sn)), s16(mult_q15(be, cs) - mult_q15(al, sn))
+
+
+def decode_l2_slot(sb, h, s, valid, out, sin_table):
+    """M42: an L2 slot. Returns (valid, 0)."""
+    e = dict(zip(L2_EVT_FIELDS, struct.unpack_from(L2_EVT_FMT, sb, 200)))
+    t = struct.unpack_from(L2_TAIL_FMT, sb, 232)
+    cnt_duty, cnt_target, missed = t[0:3]
+    sh = [[t[3 + 2 * r], t[4 + 2 * r]] for r in range(3)]
+    sh_resync = t[9]
+    print("  L2 EVENT (form 0x%04X): build %d  trigger %d (%s)  records %d (%d up to the trigger pass, %d after)"
+          % (t[10], h["build_id"], h["trigger"], TRIGGERS.get(h["trigger"], "?"), h["samples"], L2_PRE, L2_RING_N - L2_PRE))
+    if h["trigger"] != L2_TRIG or h["samples"] != L2_RING_N or h["trig_aux"] != L2_PRE:
+        print("  WRONG: an L2 slot has trigger %d, %d records, %d before the trigger" % (L2_TRIG, L2_RING_N, L2_PRE))
+        valid = False
+    print("  score %d counts (the pass mean Iq minus the last pass's, /8)  erps %d  duty step %d  battery target %d"
+          % (e["score"], e["erps"], e["duty"], e["target"]))
+    print("  pass means (15-bit): Iq %d (%.1f counts)  last pass Iq %d (%.1f)  Id %d (%.1f)  the law's level %d"
+          % (e["iq_mean"], e["iq_mean"] / 8, e["iq_prev"], e["iq_prev"] / 8, e["id_mean"], e["id_mean"] / 8, e["level"]))
+    print("  pass %d (%.2f s after the power-on)  ms %d  power-on %d  floor %d (low byte)  over the floor before it %d  ring %d"
+          " frz_idx %d" % (e["pass"], e["pass"] * PASS_S, e["ms"], e["poweron"], e["floor_lo"], e["over_floor"], e["ring"],
+                          e["frz_idx"]))
+    print("  counts: duty clause failed %d  target rose (kept) %d  missed (pending / Save / 25 ms) %d"
+          % (cnt_duty, cnt_target, missed))
+    print("  hall cure, would have fired (assist not asked / asked): " + "  ".join(
+        "%s %d / %d" % (L2_RULES[r], sh[r][0], sh[r][1]) for r in range(3)) + "  re-syncs that differed %d" % sh_resync)
+    print("  ADC bias Iu/Iv/Iw %d %d %d  cordic_offset %d  hall reference angle %d  pack %.2f V  hall errors %d"
+          % (h["bias_u"], h["bias_v"], h["bias_w"], h["cordic_offset"], h["hall_reference_angle"],
+             h["battery_voltage_x1000"] / 1000, h["hall_error_counter"]))
+    if e["frz_idx"] >= L2_RING_N:
+        print("  WRONG: frz_idx %d out of the ring" % e["frz_idx"])
+        return False, 0
+    data = sb[PAGE:PAGE + L2_RING_PAGES * PAGE]
+    raw = [struct.unpack_from("<4H", data, 8 * k) for k in range(L2_RING_N)]
+    chron = [raw[(e["frz_idx"] + k) % L2_RING_N] for k in range(L2_RING_N)]
+    recs = [(w0 & 0xFFF, w1 & 0xFFF, w2 & 0xFFF, (w0 >> 12) & 7, (w1 >> 12) & 1, w3) for (w0, w1, w2, w3) in chron]
+    duties = [((w0 >> 8) & 0x80) | ((w1 >> 9) & 0x70) | (w2 >> 12) for (w0, w1, w2, w3) in chron]
+    print("  ring: chronological from frz_idx, numbered -%d ... +%d: record -1 is the last one before the trigger pass"
+          % (L2_PRE, L2_RING_N - L2_PRE - 1))
+    # the pairing: the ring's mean Iq / Id over the 64 records up to the trigger pass, with each record's own angle
+    # (shift 0) and with its neighbours' (-2 ... +2); the pass means are 64-cycle means (lead_trim_obs) taken before
+    # the pass, so shift 0 should be the nearest
+    if sin_table is not None:
+        lo = L2_PRE - 64
+        print("  pairing (the ring's mean over records %d ... -1 at the trigger, against the pass means):" % -64)
+        errs = {}
+        for sh_k in (-2, -1, 0, 1, 2):
+            sd = sq = 0
+            for k in range(lo, L2_PRE):
+                j = k + sh_k
+                if 0 <= j < L2_RING_N:
+                    d, q = l2_park(h, recs[k], sin_table, recs[j][5])
+                else:
+                    d, q = l2_park(h, recs[k], sin_table)
+                sd += d; sq += q
+            err = math.hypot(sq / 64 - e["iq_mean"], sd / 64 - e["id_mean"])
+            errs[sh_k] = err
+            print("    angle from record %+d: Iq %8.1f  Id %8.1f   (header: Iq %d  Id %d)  distance %7.1f%s"
+                  % (sh_k, sq / 64, sd / 64, e["iq_mean"], e["id_mean"], err, "   <- its own angle" if sh_k == 0 else ""))
+        best = min(errs, key=errs.get)
+        print("    nearest to the header's means: angle from record %+d%s" % (best, "" if best == 0 else
+              "  - NOT the record's own angle: the pairing is off by %d cycle(s), or the pass's window is not these 64" % best))
+    if out:
+        os.makedirs(out, exist_ok=True)
+        path = os.path.join(out, "slot%d_l2_ring.csv" % s)
+        with open(path, "w") as f:
+            f.write("k,t_ms,raw_u,raw_v,raw_w,hall,drive_enabled,angle_q8_8,duty_step,iu_counts,iv_counts,iw_counts\n")
+            for k, ((r1, r2, r3, hall, en, angle), du) in enumerate(zip(recs, duties)):
+                kk = k - L2_PRE
+                f.write("%d,%.4f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n" % (kk, kk * 1000 / PWM_HZ, r1, r2, r3, hall, en, angle, du,
+                                                                 r1 - h["bias_u"], r2 - h["bias_v"], r3 - h["bias_w"]))
+        print("  ring -> %s" % path)
+    hb = sb[PAGE * (1 + L2_RING_PAGES):PAGE * (1 + L2_DATA_PAGES)]
+    hist = struct.unpack_from("<192H", hb, 0)
+    pad = hb[384:512]
+    tot = sum(hist)
+    print("  rate histogram (|the pass-to-pass Iq change| in counts; %d passes):" % tot)
+    print("    %-26s " % "bin from" + " ".join("%5d" % b for b in L2_BIN_LO))
+    for a_ in range(4):
+        for c_ in range(3):
+            row = hist[(a_ * 3 + c_) * 16:(a_ * 3 + c_ + 1) * 16]
+            print("    %-12s %-13s " % (L2_SPEED[a_], L2_CURR[c_]) + " ".join("%5d" % v for v in row))
+    if any(pad):
+        print("  WRONG: the histogram page's last 128 bytes are not zero")
+        valid = False
+    if out:
+        path = os.path.join(out, "slot%d_l2_hist.csv" % s)
+        with open(path, "w") as f:
+            f.write("speed_band,current_band,bin_from,count\n")
+            for a_ in range(4):
+                for c_ in range(3):
+                    for b_ in range(16):
+                        f.write("%s,%s,%d,%d\n" % (L2_SPEED[a_], L2_CURR[c_], L2_BIN_LO[b_], hist[(a_ * 3 + c_) * 16 + b_]))
+        print("  histogram -> %s" % path)
+    return valid, 0
+
+
 def region_base(region):
     """(flash address of the region's first byte, the newest build that left something valid in the dump or None).
     Decided by that build's number; a dump with nothing valid in it is taken as the present layout."""
@@ -1230,6 +1365,8 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW, newest_bu
     if h["magic"] != MAGIC:
         print("  no capture header in this slot")
         return None
+    if is_l2_slot(sb):
+        return decode_l2_slot(sb, h, s, valid, out, sin_table)
     dur = h["samples"] * h["decimation"] / PWM_HZ
     print("  build %d  trigger %d (%s)  decimation %d  samples %d (%.1f ms)  result generation %d"
           % (h["build_id"], h["trigger"], TRIGGERS.get(h["trigger"], "?"), h["decimation"],
