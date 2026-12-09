@@ -23,7 +23,13 @@
 # The closing line: wall time, jobs, trees alive at the peak, the run's disk at the peak, free disk.
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-SHARED=$(cd "$REPO/.." && pwd)/mtb_shared
+# the build libraries (hub docs/build-libraries-mtb-shared.md): MTB_SHARED=/absolute/path gives the real folder; the
+# default is the repository's sibling mtb_shared. Never through a link (AGENTS.md "Links and deletions"): a link is
+# refused, so a scratch worktree is given the real folder's path instead
+SHARED=${MTB_SHARED:-$(cd "$REPO/.." && pwd)/mtb_shared}
+case $SHARED in /*) ;; *) echo "images.sh: MTB_SHARED must be an absolute path, not \"$SHARED\""; exit 2;; esac
+[ -L "$SHARED" ] && { echo "images.sh: $SHARED is a symbolic link - give the real library folder: MTB_SHARED=/absolute/path tools/images.sh ..."; exit 2; }
+[ -d "$SHARED" ] || { echo "images.sh: no library folder at $SHARED (MTB_SHARED=/absolute/path)"; exit 2; }
 GCC=/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/arm-none-eabi-gcc
 export CY_TOOLS_PATHS=/opt/Tools/ModusToolbox/tools_3.5
 L=${1:?usage: tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "..."]}; shift
