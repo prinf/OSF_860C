@@ -82,6 +82,9 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #                                              pins, the mark at 0x20003FDC, the lockup reset; builds 433 = 409 + M43 and,
 #                                              with VARIANT=reg-rel-limit-on, 437 = 373 + M43. FAULT_OFF=0, the default,
 #                                              builds every earlier image unchanged)
+#   make build CONFIG=Release VARIANT=reg-rel-fv FAULT_OFF=1   (M46: the fixed-vector step at standstill, half 1 -
+#                                              STAND ONLY, build 457 = 441 (the L2 record on 433) plus foc_fv.c: an
+#                                              acting image that gives NO assist (X1); FAULT_OFF=1 required)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -99,6 +102,7 @@ DIAG_VARIANT_MATH := 0
 DIAG_VARIANT_KSUM := 0
 DIAG_VARIANT_L2 := 0
 DIAG_VARIANT_L2H := 0
+DIAG_VARIANT_FV := 0
 ifeq ($(VARIANT),ride)
 DIAG_VARIANT_SWITCH := 0
 else ifeq ($(VARIANT),stand)
@@ -184,6 +188,18 @@ DIAG_VARIANT_TQ_BOOT := 2
 else
 $(error L2_BASE must be 409 or 373, not "$(L2_BASE)")
 endif
+else ifeq ($(VARIANT),reg-rel-fv)
+DIAG_VARIANT_SWITCH := 0
+DIAG_VARIANT_TRIM := 2
+DIAG_VARIANT_REG := 1
+DIAG_VARIANT_REG_REL := 1
+DIAG_VARIANT_L2 := 1
+DIAG_VARIANT_FV := 1
+L2_BASE := 409
+DIAG_VARIANT_TQ_BOOT := 4
+ifneq ($(FAULT_OFF),1)
+$(error VARIANT=reg-rel-fv (457) is built on 441: FAULT_OFF=1 is required)
+endif
 else ifeq ($(VARIANT),reg-rel-limit-ped0)
 DIAG_VARIANT_SWITCH := 0
 DIAG_VARIANT_TRIM := 2
@@ -191,15 +207,15 @@ DIAG_VARIANT_REG := 1
 DIAG_VARIANT_REG_REL := 1
 DIAG_VARIANT_TQ_BOOT := 5
 else
-$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
+$(error VARIANT must be "ride", "stand", "trim", "reg-hold", "reg-edge", "reg-rel-limit-off", "reg-rel-limit-rec", "reg-rel-limit-on", "reg-rel-limit-650", "reg-rel-limit-ped", "reg-rel-limit-ped0", "reg-rel-l2", "reg-rel-l2h", "reg-rel-fv", "reg-rel-limit-k" or "reg-rel-math" (M30: no plain "reg-rel"), not "$(VARIANT)")
 endif
 # M43: FAULT_OFF=1 (the hub's ruling 2026-12-09: every newly numbered image from M43 on; every earlier id rebuilds
 # without it). Its own ids, so only for the variants that have one so far; fault_off.S is left out of every other
 # image (as diag_math.c below: an empty object would still change the link)
 FAULT_OFF ?= 0
 ifeq ($(FAULT_OFF),1)
-ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h),$(VARIANT))
-$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE) and reg-rel-l2h (449 / 453) only, not "$(VARIANT)")
+ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h reg-rel-fv),$(VARIANT))
+$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453) and reg-rel-fv (457) only, not "$(VARIANT)")
 endif
 else ifeq ($(FAULT_OFF),0)
 CY_IGNORE += fault_off.S
@@ -211,9 +227,15 @@ endif
 ifneq ($(DIAG_VARIANT_MATH),1)
 CY_IGNORE += diag_math.c
 endif
+# M46: the fixed-vector sequencer (foc_fv.c) is linked into 457 alone (an empty object would change every other link)
+ifneq ($(DIAG_VARIANT_FV),1)
+CY_IGNORE += foc_fv.c
+endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
 # M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well
-ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H)$(FAULT_OFF),101)
+ifeq ($(DIAG_VARIANT_FV),1)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m43
+else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H)$(FAULT_OFF),101)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)-m43
 else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H)$(FAULT_OFF),011)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)-m43
@@ -248,6 +270,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_L2_REC $(DIAG_VARIANT_L2)' \
     '\043define DIAG_L2H $(DIAG_VARIANT_L2H)' \
     '\043define DIAG_FAULT_OFF $(FAULT_OFF)' \
+    '\043define DIAG_FV $(DIAG_VARIANT_FV)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \
@@ -256,7 +279,9 @@ ifeq ($(DIAG_VARIANT_STAMP),)
 $(error could not write diag_variant.h)
 endif
 
-ifneq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),00)
+ifeq ($(DIAG_VARIANT_FV),1)
+APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m43
+else ifneq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),00)
 ifeq ($(FAULT_OFF),1)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)-m43
 else

@@ -16,6 +16,9 @@
 #include "adc.h"
 #include "systick.h"
 #include "diag.h"
+#if DIAG_BUILD && DIAG_FV
+#include "foc_fv.h"     // M46 (457, STAND ONLY): fv_drive - the one switch the enable / disable clauses read (X1, N2)
+#endif
 #if DIAG_MATH_CHECK
 #include "diag_math.h"
 #endif
@@ -108,7 +111,11 @@ uint16_t ui16_motor_speed_erps = 0;
 // cadence sensor
 // CADENCE_SENSOR_CALC_COUNTER_MIN = 4270 is from TSDZ2; here divided by 19 to take care that timeout counter is at 1khz instead of 19khz 
 uint16_t ui16_cadence_ticks_count_min_speed_adj = (CADENCE_SENSOR_CALC_COUNTER_MIN/19);
+#if DIAG_BUILD && DIAG_FV
+uint8_t ui8_pedal_cadence_RPM = 0;      // M46: not static in 457 - the fixed-vector sequencer (foc_fv.c) reads it
+#else
 static uint8_t ui8_pedal_cadence_RPM = 0;
+#endif
 // added by mstrens to allow faster torque decrease 
 uint8_t ui8_pedal_cadence_RPM_previous = 0;
 //int16_t i16_pedal_cadence_RPM_decrease_ratio = 0 ;
@@ -166,7 +173,11 @@ static uint8_t ui8_adc_throttle_assist = 0;
 // when a throttle (ADC or virtual) is actually commanding, so those readers see
 // the previous cycle's state: one 25 ms of lag, never a permanent 0.
 static uint8_t ui8_throttle_assist_latched = 0;
+#if DIAG_BUILD && DIAG_FV
+uint8_t ui8_throttle_adc_in = 0;        // M46: not static in 457 - the fixed-vector sequencer (foc_fv.c) reads it
+#else
 static uint8_t ui8_throttle_adc_in = 0;
+#endif
 static uint8_t ui8_throttle_virtual = 0;
 static uint8_t ui8_throttle_legal = 0;
 static uint8_t ui8_throttle_feature_enabled = 0;
@@ -775,9 +786,13 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			|| (ui8_m_system_state & ERROR_BATTERY_OVERCURRENT)
 			|| (ui8_m_system_state & ERROR_THROTTLE)
 			|| (ui8_m_system_state & ERROR_FATAL)
+#if DIAG_BUILD && DIAG_FV
+			|| (!fv_drive))) {	// M46 (N2): 457's idle term - the drive stays on exactly while the test asks for it
+#else
 			|| ((ui16_motor_speed_erps == 0u)
 				&& (ui8_adc_battery_current_target == 0u)
 				&& (ui16_g_duty_cycle == 0u)))) {
+#endif
         ui8_motor_enabled = 0;
         motor_disable_pwm();
     }
@@ -791,7 +806,11 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			&& (!fault_phase_current_peak) && (!fault_idc_fast)
 			&& (!phase_trip_hold) // phase-current trip (phase_trip.h): 0.5 s without re-enabling
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
+#if DIAG_BUILD && DIAG_FV
+			&& (fv_drive)		// M46 (X1): in 457 only the test enables the drive - never the throttle or the pedals
+#else
 			&& (ui8_adc_battery_current_target > 0U)
+#endif
 #if DIAG_BUILD
 			&& (!diag_drive_locked()) // no drive while a diagnostics capture is written to flash
 #endif

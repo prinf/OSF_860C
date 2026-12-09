@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""fv_noflash.py - M46 (hub ruling (1)+S, safety review C1): build 457 writes NO flash. Proof from the image itself:
+  1. none of the flash writers is linked: XMC_FLASH_*, diag_flash_page, diag_save_run, diag_save_start and the
+     Save's page / slot pickers (the symbol table);
+  2. no instruction of the image reaches the ROM's flash routines or the flash controller. On the XMC1400 a page is
+     written or erased only through the ROM function table (0x100 _NvmErase, 0x104 _NvmProgVerify, 0x110
+     _NvmEraseSector, 0x114 _NvmProgVerifyBlock) or the NVM registers (0x40050000 ...). Every literal-pool word of
+     every function is checked: a load from one of the four ROM slots (the pointer a call goes through; the address
+     taken from a literal or built by movs / lsls / adds), or a store to NVMPROG (NVM base + 4: a literal base plus
+     the offset). Building 0x100 alone is not a finding (CCU init does it), nor NVM_CONFIG1 (the wait states);
+  3. the control: the same scan on a base image (441) must find them (in XMC_FLASH_* / diag_flash_page), or the scan
+     proves nothing.
+usage: fv_noflash.py IMAGE.elf --control BASE.elf          exit 1 on any finding in IMAGE or a blind control
+"""
+import re, subprocess, sys
+
+OBJDUMP = 'arm-none-eabi-objdump'
+NM = 'arm-none-eabi-nm'
+ROM_FLASH = {0x100: '_NvmErase', 0x104: '_NvmProgVerify', 0x110: '_NvmEraseSector', 0x114: '_NvmProgVerifyBlock'}
+NVM_LO, NVM_HI = 0x40050000, 0x40050100
+WRITERS = re.compile(r'^(XMC_FLASH_ErasePage|XMC_FLASH_ProgramVerifyPage|XMC_FLASH_\w*Program\w*|XMC_FLASH_\w*Erase\w*|'
+                     r'diag_flash_page|diag_save_run|diag_save_start|diag_save_poll|diag_save_next|diag_page_pick|'
+                     r'diag_sum_pick|diag_kpick)$')     # (the boot's read-only scan, diag_save_scan / diag_slot_check, may stay)
+NVMPROG = NVM_LO + 0x04                               # XMC1400 NVM->NVMPROG: the register a page operation is started by
+
+
+def tool(name, elf):
+    for pre in ('', '/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/'):
+        try:
+            return subprocess.check_output([pre + name] + (['-d', '-z', elf] if name == OBJDUMP else [elf]),
+                                            stderr=subprocess.DEVNULL).decode()
+        except (OSError, subprocess.CalledProcessError):
+            continue
+    raise SystemExit('fv_noflash: %s not found' % name)
+
+
+def scan(elf):
+    linked = sorted(set(l.split()[-1] for l in tool(NM, elf).splitlines()
+                        if len(l.split()) >= 3 and WRITERS.match(l.split()[-1])))
+    rows = []
+    for line in tool(OBJDUMP, elf).splitlines():
+        m = re.match(r'^([0-9a-f]+) <(.+)>:$', line)
+        if m:
+            rows.append(('fn', m.group(2)))
+            continue
+        m = re.match(r'^\s*([0-9a-f]+):\s+((?:[0-9a-f]{4} ?){1,2})\s+(\S+)\s*(.*)$', line)
+        if m:
+            rows.append((int(m.group(1), 16), m.group(2).split(), m.group(3), m.group(4)))
+    words = {}                                  # every halfword's value by address: the literal pools
+    for r in rows:
+        if r[0] != 'fn':
+            a = r[0]
+            for h in r[1]:
+                words[a] = int(h, 16)
+                a += 2
+    def lit(addr):
+        if addr in words and addr + 2 in words:
+            return words[addr] | (words[addr + 2] << 16)
+        return None
+    finds, fn, regs = [], '?', {}
+    for r in rows:
+        if r[0] == 'fn':
+            fn, regs = r[1], {}
+            continue
+        at, _, op, args = r
+        args = args.split(';')[0].strip()
+        a = [x.strip() for x in re.split(r',(?![^\[]*\])', args)]
+        if op in ('movs', 'mov') and len(a) == 2 and a[1].startswith('#'):
+            regs[a[0]] = int(a[1][1:], 0)
+        elif op == 'lsls' and len(a) == 3 and a[1] in regs and a[2].startswith('#'):
+            regs[a[0]] = (regs[a[1]] << int(a[2][1:], 0)) & 0xFFFFFFFF
+        elif op == 'adds' and len(a) == 2 and a[0] in regs and a[1].startswith('#'):
+            regs[a[0]] = (regs[a[0]] + int(a[1][1:], 0)) & 0xFFFFFFFF
+        elif op == 'ldr' and len(a) == 2 and a[1].startswith('[pc'):
+            mm = re.match(r'\[pc, #(\d+)\]', a[1])
+            v = lit(((at + 4) & ~3) + int(mm.group(1))) if mm else None
+            if v is None:
+                regs.pop(a[0], None)
+            else:
+                regs[a[0]] = v
+        elif op.startswith('ldr') or op.startswith('str'):
+            mm = re.match(r'\[(r\d+)(?:, #(\d+))?\]', a[1]) if len(a) == 2 else None
+            if mm and mm.group(1) in regs:
+                ea = (regs[mm.group(1)] + int(mm.group(2) or 0)) & 0xFFFFFFFF
+                if op.startswith('ldr') and ea in ROM_FLASH:
+                    finds.append((fn, '%08x' % at, 'load of the ROM slot 0x%x %s' % (ea, ROM_FLASH[ea])))
+                if op.startswith('str') and ea == NVMPROG:
+                    finds.append((fn, '%08x' % at, 'store to NVMPROG 0x%08x' % ea))
+            if op.startswith('ldr') and a:
+                regs.pop(a[0], None)
+        elif a and re.match(r'r\d+$', a[0]):
+            regs.pop(a[0], None)
+        if op in ('bl', 'blx'):
+            regs = {}
+    return linked, sorted(set(finds))
+
+
+def main():
+    if len(sys.argv) != 4 or sys.argv[2] != '--control':
+        print(__doc__)
+        return 2
+    img, ctl = sys.argv[1], sys.argv[3]
+    bad = 0
+    l_ctl, f_ctl = scan(ctl)
+    print('control %s: writers linked: %s' % (ctl.split('/')[-1], ', '.join(l_ctl) or 'none'))
+    for f in f_ctl:
+        print('  control finds %s @%s: %s' % f)
+    if not l_ctl or not f_ctl:
+        print('FAIL: the control finds nothing - the scan is blind')
+        bad = 1
+    l_img, f_img = scan(img)
+    print('image %s: writers linked: %s' % (img.split('/')[-1], ', '.join(l_img) or 'none'))
+    for f in f_img:
+        print('  FINDS %s @%s: %s' % f)
+    if l_img or f_img:
+        bad = 1
+    print('fv_noflash: %s' % ('FAIL' if bad else 'OK: no flash writer linked, no reach to the ROM flash routines or the NVM'))
+    return bad
+
+
+if __name__ == '__main__':
+    sys.exit(main())

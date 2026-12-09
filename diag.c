@@ -36,6 +36,9 @@ extern ksum_t z_zz_ksum;
 #if DIAG_L2H
 #include "foc_l2h.h"              // M42 image 2: the hall cure's would-fire counters (l2h_ram below)
 #endif
+#if DIAG_FV
+uint32_t diag_save_running(void);   // M46: foc_fv.c reads it (refusal 9, abort 11; 457 never starts a Save)
+#endif
 
 // ---- motor.c / ebike_app.c state read here (not all of it is in a header) ----
 // (ADC_Bias_Iu / Iv / Iw, cordic_offset, irq1_max, ui16_angle_for_id_prev_q8_8, the battery readings and the
@@ -93,7 +96,12 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #endif
 #if FOC_REL_ON
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
-#if DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)       // M43 generation: 441 = 417's text plus M43's
+#if DIAG_FV                                                    // M46: 457 = 441's text plus the fixed-vector step's
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
+    " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
+    " fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub's token; trip 400 while armed; cap 37)";
+#elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)     // M43 generation: 441 = 417's text plus M43's
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
     " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
@@ -314,8 +322,8 @@ static uint8_t diag_capture_held = 0;
 // before each page then reads fresh values. A save of the summary takes about 0.2 s, a
 // capture about 2.1 s more.
 static diag_save_t diag_sv;
-#if DIAG_MATH_CHECK
-uint32_t diag_save_running(void) { return diag_sv.phase != 0u; }     // review M35 M1 (diag_math.h)
+#if DIAG_MATH_CHECK || DIAG_FV
+uint32_t diag_save_running(void) { return diag_sv.phase != 0u; }     // review M35 M1 (diag_math.h); M46: refusal 9 / abort 11
 #endif
 #if DIAG_CAPTURE_RETIRED
 // M33: no result is ever made. Since the gen commit (2026-12-07, specs/display-motor-contract.md) byte 3 of the type-5
@@ -923,6 +931,9 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
 
     case CMD_SAVE: {
         if (diag_busy(diag_state)) return ANS_BUSY;
+#if DIAG_FV
+        return ANS_BUSY;        // M46 (hub ruling): 457 writes NO flash - the display's Save is answered busy, always
+#endif
         // The ride summary is written first, when this power-on has drive-on time worth a
         // record; then the capture to slot `arg`, when diag_buf holds one. Neither: refused.
         uint8_t do_sum = (diag_ride.passes_on >= DIAG_SUM_MIN_ON_PASSES);
@@ -1203,9 +1214,10 @@ void diag_task(void)
     if (!diag_math_page_ok()) return;   // review M35 M1: no Save page (nor a start) in the pass that ran a check step
 #endif
     // saving: a running save goes on; else the summary saves itself at a stop
-    if (diag_sv.phase != 0u) {
-        diag_save_poll();
-    } else if ((diag_auto_fails < 3u) && !(ui8_m_system_state & ERROR_NOT_INIT)
+    if (!DIAG_FV && (diag_sv.phase != 0u)) {   // M46: in 457 no Save runs (none starts: the phase stays 0), and the
+        diag_save_poll();                       // Save machine and every flash writer are not linked (fv_noflash.py)
+    } else if (!DIAG_FV         // M46 (hub ruling): 457 writes no flash - the automatic save is never due
+               && (diag_auto_fails < 3u) && !(ui8_m_system_state & ERROR_NOT_INIT)
                // not while a capture is being recorded or analysed. While one is only ARMED
                // the save does run (M8b, review N1: an armed capture that never triggers
                // must not cost the ride its record); a ring capture then has a gap of one

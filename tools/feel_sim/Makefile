@@ -116,7 +116,7 @@ limit_extract.inc: $(REPO)/ebike_app.c Makefile
 # the motor enable / disable decision of ebike_control_motor() (enable gate, 95f9fb1 + 2026-11-04 trip flags)
 gate_extract.inc: $(REPO)/ebike_app.c Makefile
 	awk '/^    \/\/ check if the motor should be enabled or disabled/{f=1} /^\t\/\*  is not in 860C tsdz2 version/{f=0} f{print}' $< > $@
-	@grep -q "motor_enable_pwm();" $@ && grep -q "fault_idc_fast" $@ && [ $$(wc -l < $@) -lt 40 ] || \
+	@grep -q "motor_enable_pwm();" $@ && grep -q "fault_idc_fast" $@ && [ $$(wc -l < $@) -lt 50 ] || \
 	  (echo "ERROR: enable-gate extraction from ebike_app.c failed"; rm -f $@; exit 1)
 
 # the motor_just_starting block of CCU80_0_IRQHandler() (PLL anchor at motor enable)

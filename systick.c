@@ -14,6 +14,9 @@
 #include "diag_ride.h"
 #include "diag_peak.h"
 extern diag_peak_t diag_peak;
+#if DIAG_BUILD && DIAG_FV
+#include "foc_fv.h"                         // M46: fv_tick / fv_pass / fv (the sequencer: foc_fv.c)
+#endif
 #endif
 #endif
 #if DIAG_FOC_ACT
@@ -139,7 +142,7 @@ void SysTick_Handler(void) {
     #if DIAG_FOC_ACT
     foc_rec_tick();                         // the duty's "why down" flags; stand variant: a trip just counted goes into the regulator's record. Observe only
     #endif
-    #if DIAG_BUILD && defined(__arm__)
+    #if DIAG_BUILD && defined(__arm__) && !DIAG_FV  // (M46: not in 457 - a recorder; its latch is then filled once by ISR1 and left)
     foc_shadow_tick();                      // FOC shadow: one sample per millisecond, observe only (foc_shadow.h)
     #endif
     // --------- 1) cadence ---------
@@ -393,6 +396,9 @@ void SysTick_Handler(void) {
     update_lead_angle();
     systick_security_checks(); // this must be before update_duty_cycle() because it can change the way duty cycle is calculated
     update_duty_cycle();    // apply ramp up/down on duty cycle   
+    #if DIAG_BUILD && DIAG_FV
+    fv_tick();              // M46 (X1): the app's duty 0 after it as well (a belt: update_duty_cycle holds it at 0 itself)
+    #endif
     debug_rpm = pll_get_rpm();
     debug_erps = pll_get_erps();
     #if DIAG_BUILD && defined(__arm__)
@@ -571,6 +577,10 @@ foc_poll_t foc_poll;                    // RAM, address from the map: one row pe
 #if DIAG_L2_REC
 #include "foc_l2.h"                         // M42: the L2 record (recording only)
 extern l2_t l2_ram;                         // diag.c, in the NOLOAD section .l2_ram
+#if DIAG_FV
+#include "foc_fv.h"                         // M46 (457, STAND ONLY): the fixed-vector step's sequencer (foc_fv.c)
+extern volatile int32_t fv_in_iq, fv_in_id; // foc_fv.c: the pass's raw means, written below just before fv_pass
+#endif
 #endif
 #if DIAG_L2H
 #include "foc_l2h.h"                        // M42 image 2: the hall cure's counters (recording only)
@@ -809,6 +819,9 @@ static void __attribute__((noinline)) tq_lim_pass(void)
         li.duty = (uint8_t) (ui16_g_duty_cycle >> 8);
         li.level = tq_lim.level_used;
         li.ms = ui32_ms_counter;
+#if DIAG_FV
+        if (fv.state == FV_IDLE)                // M46: the L2 pass does nothing while the fixed-vector test is not idle
+#endif
         l2_pass(&l2_ram, &li);
     }
 #endif
@@ -1091,7 +1104,14 @@ void update_lead_angle(void)
         i32_iq_sum = 0;
         ui8_id_iq_counter = ID_IQ_COUNTER; // 64 Reset counter
         __set_PRIMASK(primask);
+#if DIAG_BUILD && DIAG_FV
+        fv_in_id = Id_filt;     // M46: the raw means (the vector's frame: ISR1's Park uses the test's angle), before the
+        fv_in_iq = Iq_filt;     // corrected trim's frame below; kept until the next fresh pair
+#endif
     }
+#if DIAG_BUILD && DIAG_FV
+    fv_pass();                  // M46: the fixed-vector test's 5 ms pass (foc_fv.c): the token, the gate, the forced-off, the arm
+#endif
 
 #if DIAG_BUILD
     // corrected trim (lead_trim.h): in mode 2 the means below are the corrected-frame ones;
@@ -1364,7 +1384,7 @@ void update_lead_angle(void)
         lead_trim_obs.limit_hi = (int16_t) lead_trim_hi;
         lead_trim_obs.pinned = lead_trim_pinned;
         lead_trim_obs.seq++;            // even: consistent
-#if defined(__arm__)    // not in the host harnesses, which compile this file whole
+#if defined(__arm__) && !DIAG_FV    // not in the host harnesses, which compile this file whole; M46: not in 457 (a recorder)
         // ride summary (diag_ride.h): one observe-only step per 200 Hz pass
         diag_ride_tick(lead_trim_fresh, (uint8_t) (
               ((fw_lead_offset_q8_8 >= FW_LEAD_FREEZE_MIN_Q8_8) ? DIAG_RIDE_F_FW_FREEZE : 0)
@@ -1639,6 +1659,11 @@ uint32_t debug_overshoot_cut_cnt = 0;   // ms the overshoot cutback acted (debug
 volatile uint8_t ui8_overshoot_ref_cap = 0;
 
 void update_duty_cycle(void){
+#if DIAG_BUILD && DIAG_FV
+    // M46 (R1, found by the race harness): in 457 the app's duty is 0 at every instant - written 0 and returned from as
+    // the FIRST statement, whatever the state (a zero written only after this function left ISR0 a window)
+    if (fv_app_duty_held()) { ui16_g_duty_cycle = 0; return; }
+#endif
     // update ramp steps when they change
     if (ui8_controller_duty_cycle_ramp_up_inverse_step_prev != ui8_controller_duty_cycle_ramp_up_inverse_step) {
         if (ui8_controller_duty_cycle_ramp_up_inverse_step == 0) ui8_controller_duty_cycle_ramp_up_inverse_step = 10;  // éviter division par zéro

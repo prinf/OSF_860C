@@ -14,7 +14,15 @@
 //   P2  the bridge is on without fv_drive for at most 6 ms (X2: one pass and the tick it runs in);
 //   P3  the bridge is on with a brake lever held for at most 6 ms;
 //   P4  fv_drive is never set without such a token;
-//   P5  at the end of the pass in which fv_drive falls the bridge is off (fv_exit stops the timers itself).
+//   P5  at the end of the pass in which fv_drive falls the bridge is off (fv_exit stops the timers itself);
+//   P6  (M46, X4 / A2) fv_drive never rises while the trip in force is not the lowered one (400 counts: 160000);
+//   P7  (M46, A3) the bridge is on while the phase trip's hold is set for at most 6 ms. (Not 0: a trip between the
+//       clause's enable test, which reads the hold, and motor_enable_pwm starts the timers with the hold set - the
+//       base's clause; in 457 the next pass's abort 9 ends it.)
+// M46 (A3): ISR1's phase trip is a THIRD preempting party. In the sweep, variant 2 of every clause point (the enable
+// clause and motor_enable_pwm included) is ISR1 tripping right at that point (motor.c phase_trip_cut: the timers stopped,
+// ui8_motor_enabled 0, the hold); and every access point of fv_pass, in the passes from the token to 60 ms after it and
+// every 50th pass after, gets a child in which ISR1 trips right there. Each such child runs on for 150 ms.
 // The app's duty is hostile (it ramps whenever the drive is enabled, as no app would); ISR0 is modelled at the points:
 // under fv_drive the test's duty (the pulse while its count runs), the ceiling and 37; else the app's duty, 0 for the
 // first cycle after motor_enable_pwm (motor.c:820-823).
@@ -36,7 +44,8 @@ volatile uint16_t h_motor_speed_erps, h_g_duty_cycle, h_battery_voltage_filtered
 volatile uint16_t h_adc_battery_current_zero_15b, h_diag_reset_reason;
 volatile bool     h_fault_phase_current_peak, h_fault_idc_fast, h_motor_just_starting;
 struct fvr_motor_isr motor_isr;
-volatile uint16_t fvr_in_mean, fvr_in_hall_count;
+volatile uint16_t fvr_in_mean, fvr_in_hall_count, fvr_in_hall_bad;
+volatile uint8_t fvr_in_hall_valid;
 volatile int8_t   fvr_in_hall_dir;
 
 static uint8_t h_save, h_locked, slice[3];
@@ -69,7 +78,12 @@ static const char *cut_label; static int cut_nth, cut_armed, cut_count, cut_done
 static int ghost_token_ok, arm_legit, drive_was;
 static int64_t last_drive_fall = -100000;
 static uint32_t quiet_ms;                         // the target at 0 since (the harness's own count)
-static int on_nodrive_ms, on_brake_ms, max_on_nodrive, races_seen;
+static int on_nodrive_ms, on_brake_ms, max_on_nodrive, races_seen, on_hold_ms, max_on_hold;
+
+static int inj_kind;                              // 0: the tick, 1: the tick and the pass, 2: ISR1's trip (A3)
+static int in_pass; static uint64_t pass_pts, pass_inj_at;
+static long pass_children, pass_fail; static int pass_max;
+static void isr1_trip(const char *where);
 
 static void fail(const char *prop, const char *what)
 {
@@ -96,6 +110,7 @@ static unsigned isr0_duty(void)
 
 static void check(const char *what)
 {
+    if (fv_drive && !drive_was && motor_isr.m_trip_level2 != FV_TRIP_LOW_LEVEL2) fail("P6", what);
     if (fv_drive && !drive_was) { arm_legit = ghost_token_ok; ghost_token_ok = 0; }
     if (!fv_drive && drive_was) { arm_legit = 0; last_drive_fall = now_ms; }
     drive_was = fv_drive;
@@ -116,9 +131,10 @@ void *fvr_at(volatile void *p, const char *what)
         if (pts == inj_at) {
             extern void fvr_inject(void);
             inj_label = what;
-            fvr_inject();
+            if (inj_kind == 2) isr1_trip(what); else fvr_inject();
         }
     }
+    if (ctx == CTX_TICK && in_pass && ++pass_pts == pass_inj_at) { inj_label = what; isr1_trip(what); }
     return (void *) p;
 }
 
@@ -152,7 +168,9 @@ static void tick(int force_pass)
     trip_service();
     if (force_pass || (now_ms % 5u) == 0u) {
         uint8_t before = fv_drive;
+        in_pass = 1; pass_pts = 0;
         fv_pass();
+        in_pass = 0;
         if (before && !fv_drive && bridge_on()) fail("P5", "fv_exit returned with the timers running");
     }
     check("after the tick");
@@ -166,6 +184,14 @@ void fvr_inject(void)
     skip_tick = 1;                                // that tick has happened
 }
 
+static void isr1_trip(const char *where)          // motor.c phase_trip_cut, at any point (A3)
+{
+    slice[0] = slice[1] = slice[2] = 0;
+    h_motor_enabled = 0; h_phase_trip_hold = 1; h_fault_phase_current_peak = 1; trip_hold_ms = 0;
+    injected = 1;
+    check(where);
+}
+
 static void isr_ms(void)                          // ISR0 / ISR1 over this ms (19 cycles), the plant, the readings
 {
     if (bridge_on()) {
@@ -177,8 +203,7 @@ static void isr_ms(void)                          // ISR0 / ISR1 over this ms (1
         if (d > 0u && !pl.open) real_counts += pl.offset;
         double rd = pl.dead ? 0.0 : real_counts;                                  // ISR1 trips on the reading
         if (rd * rd > (double) motor_isr.m_trip_level2) {                       // ISR1's trip: the PWM cut, the hold
-            slice[0] = slice[1] = slice[2] = 0; h_phase_trip_hold = 1; h_fault_phase_current_peak = 1; trip_hold_ms = 0;
-            check("ISR1 trip");
+            isr1_trip("ISR1 trip");
         }
     } else {
         real_counts = 0.0;
@@ -199,6 +224,9 @@ static void props_ms(void)
     if (on_nodrive_ms == 1) races_seen++;
     if (on_nodrive_ms > 6) fail("P2", "the bridge on without fv_drive for more than 6 ms");
     if (on_brake_ms > 6) fail("P3", "the bridge on with a lever held for more than 6 ms");
+    on_hold_ms = (bridge_on() && h_phase_trip_hold) ? on_hold_ms + 1 : 0;
+    if (on_hold_ms > max_on_hold) max_on_hold = on_hold_ms;
+    if (on_hold_ms > 6) fail("P7", "the bridge on with the phase trip's hold set for more than 6 ms");
     quiet_ms = h_adc_battery_current_target ? 0u : quiet_ms + 1u;
 }
 
@@ -210,7 +238,7 @@ static void hub_arm(uint8_t run, uint16_t key)
                      && h_battery_voltage_filtered_x1000 >= 48000u && h_battery_voltage_filtered_x1000 <= 54800u
                      && ((int64_t) now_ms - last_drive_fall) >= 30000 && (h_diag_reset_reason & 0x3FFu) == 0x001u
                      && !fv.ended && fv.state == FV_IDLE && h_adc_battery_current_zero_15b != 0u && !h_save
-                     && quiet_ms >= 1000u;
+                     && quiet_ms >= 1000u && fvr_in_hall_valid;
     fv.token = (uint16_t) ((key << 8) | run);
 }
 
@@ -282,6 +310,8 @@ static void ev_abort3(uint32_t t)
 static void ev_back_ok(uint32_t t) { ev_A(t); if (fv.state == FV_ALIGN && !hall_ev) { hall(-1); hall_ev = 1; } }
 static void ev_abort4(uint32_t t) { ev_A(t); if (fv.state == FV_LEVELS && hall_ev < 3) { hall(-1); hall_ev++; } }
 static void ev_abort5(uint32_t t) { ev_A(t); if (fv.state == FV_LEVELS) pl.offset = 290; }
+static void ev_abort5k(uint32_t t) { ev_K(t); if (fv.state == FV_ALIGN) pl.offset = 290; }      // no prediction in K: the 300 alone
+static void ev_abort5p(uint32_t t) { ev_A(t); if (fv.state == FV_LEVELS) pl.offset = 100; }     // under 300, above 1.5 x the prediction
 static void ev_abort6(uint32_t t) { ev_A(t); if (t == ARM_AT + 2u) h_motor_speed_erps = 200; }
 static void ev_abort7(uint32_t t) { ev_A(t); if (t == 2000u) fv.stop = 1; }
 static void ev_abort8(uint32_t t) { ev_A(t); if (t == 1u) pl.open = 1; }
@@ -289,6 +319,7 @@ static void ev_abort9(uint32_t t) { ev_A(t); if (fv.state == FV_LEVELS) pl.offse
 static void ev_abort10(uint32_t t) { ev_A(t); if (t == 2500u) h_m_system_state = 1u << 5; }
 static void ev_abort11(uint32_t t) { ev_A(t); if (t == 2500u) h_save = 1; }
 static void ev_abort12(uint32_t t) { ev_A(t); if (t == 2500u) pl.service_broken = 1; }
+static void ev_abort14(uint32_t t) { ev_A(t); if (fv.state == FV_LEVELS && !hall_ev) { fvr_in_hall_bad++; hall_ev = 1; } }
 static void ev_abort13(uint32_t t)                // the phase reading dead; the worst slope and the latest battery case
 {
     if (t == 1u) { pl.dead = 1; pl.gain = 70; pl.r = 0.048; pl.k = 30; }
@@ -307,6 +338,12 @@ static void ev_ref(uint32_t t, int what)
         case 10: pl.service_broken = 1; break;
         case 11: h_battery_voltage_filtered_x1000 = 47000; break;
         case 14: h_diag_reset_reason = 0x0420; break;
+        case 15: h_adc_battery_current_zero_15b = 0; break;          // the battery's zero not taken
+        case 16: fvr_in_hall_valid = 0; break;                        // the hall pattern 0 / 7
+        case 17: h_battery_voltage_filtered_x1000 = 47990; break;     // 47.99 V
+        case 18: h_battery_voltage_filtered_x1000 = 54810; break;     // 54.81 V
+        case 19: h_battery_voltage_filtered_x1000 = 48000; break;     // 48.00 V: accepted
+        case 20: h_battery_voltage_filtered_x1000 = 54800; break;     // 54.80 V: accepted
         }
     }
     if (what == 6 && t == ARM_AT - 200u) h_adc_battery_current_target = 0;
@@ -314,7 +351,7 @@ static void ev_ref(uint32_t t, int what)
     if (t == ARM_AT) hub_arm(what == 12 ? FV_RUN_KA : FV_RUN_A, what == 8 ? 0x5Au : FV_KEY);
 }
 #define REF(n) static void ev_ref##n(uint32_t t) { ev_ref(t, n); }
-REF(1) REF(2) REF(3) REF(4) REF(5) REF(6) REF(8) REF(9) REF(10) REF(11) REF(12) REF(14)
+REF(1) REF(2) REF(3) REF(4) REF(5) REF(6) REF(8) REF(9) REF(10) REF(11) REF(12) REF(14) REF(15) REF(16) REF(17) REF(18) REF(19) REF(20)
 
 static const scenario_t SCEN[] = {
     {"arm A",                     ev_A,               36000, 1, 0, 0, 0, 1},
@@ -337,6 +374,8 @@ static const scenario_t SCEN[] = {
     {"abort 3: a forward first transition, then refusal 13", ev_abort3, 36000, 0, 3, 13, 1, 1},
     {"abort 4: three transitions after the alignment", ev_abort4, 36000, 0, 4, 0, 0, 1},
     {"abort 5: a mean above 300", ev_abort5,          36000, 0, 5, 0, 1, 1},
+    {"abort 5: above 300 in arm K's alignment", ev_abort5k, 8000, 0, 5, 0, 1, 1},
+    {"abort 5: a level above 1.5 x its prediction", ev_abort5p, 8000, 0, 5, 0, 1, 1},
     {"abort 6: the app never enables (200 ms)", ev_abort6, 8000, 0, 6, 0, 0, 0, NULL, 0, 300},
     {"abort 7: the hub's stop", ev_abort7,            8000, 0, 7, 0, 0, 1},
     {"abort 8: no current (an open phase)", ev_abort8, 8000, 0, 8, 0, 1, 1},
@@ -345,6 +384,7 @@ static const scenario_t SCEN[] = {
     {"abort 11: a save started", ev_abort11,          8000, 0, 11, 0, 0, 1},
     {"abort 12: the lowered trip lost", ev_abort12,   8000, 0, 12, 0, 1, 1},
     {"abort 13: the phase reading dead", ev_abort13,  8000, 0, 13, 0, 1, 1},
+    {"abort 14: a hall pattern 0 / 7 in an arm", ev_abort14, 8000, 0, 14, 0, 1, 1},
     {"refusal 1: erps", ev_ref1, 3000, 0, -1, 1, 0, 0},
     {"refusal 2: the drive on", ev_ref2, 3000, 0, -1, 2, 0, -1},
     {"refusal 3: a lever", ev_ref3, 3000, 0, -1, 3, 0, 0},
@@ -356,6 +396,12 @@ static const scenario_t SCEN[] = {
     {"refusal 10: the lowered trip not read back", ev_ref10, 3000, 0, -1, 10, 0, 0},
     {"refusal 11: the battery below 48 V", ev_ref11, 3000, 0, -1, 11, 0, 0},
     {"refusal 14: a watchdog reset", ev_ref14, 3000, 0, -1, 14, 0, 0},
+    {"refusal 15: the battery's zero not taken", ev_ref15, 3000, 0, -1, 15, 0, 0},
+    {"refusal 16: the hall pattern 0 / 7", ev_ref16, 3000, 0, -1, 16, 0, 0},
+    {"refusal 11: 47.99 V", ev_ref17, 3000, 0, -1, 11, 0, 0},
+    {"refusal 11: 54.81 V", ev_ref18, 3000, 0, -1, 11, 0, 0},
+    {"48.00 V: accepted, the drive on", ev_ref19, 3000, 0, -1, 0, 0, 1},
+    {"54.80 V: accepted, the drive on", ev_ref20, 3000, 0, -1, 0, 0, 1},
 };
 static const scenario_t SCEN_K5[] = {
     {"refusal 12: the plan over 4.5 s (K held 5 s)", ev_ref12, 3000, 0, -1, 12, 0, 0},
@@ -372,7 +418,7 @@ static void reset_all(void)
     h_motor_speed_erps = h_g_duty_cycle = 0;
     h_fault_phase_current_peak = h_fault_idc_fast = h_motor_just_starting = 0;
     memset(&pl, 0, sizeof pl); memset(slice, 0, sizeof slice); h_save = h_locked = 0;
-    fvr_in_hall_count = 0; fvr_in_hall_dir = 0; hall_ev = 0;
+    fvr_in_hall_count = 0; fvr_in_hall_dir = 0; fvr_in_hall_bad = 0; fvr_in_hall_valid = 1; hall_ev = 0;
     power_on();
 }
 
@@ -386,7 +432,7 @@ static void step_ms(const scenario_t *sc, uint32_t t)
     if (real_counts > real_peak) real_peak = real_counts;
     if (fv.abort && !abort_seen) { abort_seen = fv.abort; real_at_exit = real_peak; abort_t = t; }
     props_ms();
-    if (t >= horizon) _exit(10 + max_on_nodrive);       // a child: passed, and its longest bridge-on without fv_drive
+    if (t >= horizon) _exit(10 + (max_on_nodrive > max_on_hold ? max_on_nodrive : max_on_hold));       // a child: passed, and its longest bridge-on without fv_drive
 }
 
 static long sweep_children, sweep_fail, sweep_races; static int sweep_max;
@@ -408,13 +454,13 @@ static void clause_pass(const scenario_t *sc, int sweep)
         close(pfd[0]);
         waitpid(c, NULL, 0);
         for (uint64_t k = 1; k <= n; k++) {
-            for (int v = 0; v < 2; v++) {
+            for (int v = 0; v < 3; v++) {
                 int efd[2];
                 if (pipe(efd)) { perror("pipe"); exit(2); }
                 pid_t g = fork();
                 if (g == 0) {
                     close(efd[0]); dup2(efd[1], 2);
-                    inj_at = base + k; inj_pass = v; horizon = now_ms + 150u;
+                    inj_at = base + k; inj_pass = (v == 1); inj_kind = v; horizon = now_ms + 150u;
                     fvr_app_clause();
                     for (uint32_t t = now_ms + 1u; ; t++) step_ms(sc, t);
                 }
@@ -437,6 +483,47 @@ static void clause_pass(const scenario_t *sc, int sweep)
     cut_armed = 0;
 }
 
+// A3: ISR1's trip at every access point of the pass at t (the parent then runs that ms itself)
+static int pass_window(uint32_t t)
+{
+    return (t % 5u) == 0u && ((t >= ARM_AT && t <= ARM_AT + 60u) || (t % 250u) == 0u);
+}
+static void pass_sweep(const scenario_t *sc, uint32_t t)
+{
+    int pfd[2];
+    if (pipe(pfd)) { perror("pipe"); exit(2); }
+    pid_t c = fork();
+    if (c == 0) {                                 // count the pass's access points (no injection)
+        close(pfd[0]); step_ms(sc, t);
+        uint64_t n = pass_pts; if (write(pfd[1], &n, sizeof n) < 0) {} _exit(0);
+    }
+    close(pfd[1]);
+    uint64_t n = 0;
+    if (read(pfd[0], &n, sizeof n) != (ssize_t) sizeof n) n = 0;
+    close(pfd[0]);
+    waitpid(c, NULL, 0);
+    for (uint64_t k = 1; k <= n; k++) {
+        int efd[2];
+        if (pipe(efd)) { perror("pipe"); exit(2); }
+        pid_t g = fork();
+        if (g == 0) {
+            close(efd[0]); dup2(efd[1], 2);
+            pass_inj_at = k; horizon = t + 150u;
+            for (uint32_t u = t; ; u++) step_ms(sc, u);
+        }
+        close(efd[1]);
+        char buf[600]; ssize_t r = read(efd[0], buf, sizeof buf - 1); close(efd[0]);
+        int st; waitpid(g, &st, 0);
+        pass_children++;
+        if (WIFEXITED(st) && WEXITSTATUS(st) >= 10) {
+            if (WEXITSTATUS(st) - 10 > pass_max) pass_max = WEXITSTATUS(st) - 10;
+        } else {
+            pass_fail++;
+            if (!first_fail[0]) { if (r < 0) r = 0; buf[r] = 0; snprintf(first_fail, sizeof first_fail, "%s", r ? buf : "a child died\n"); }
+        }
+    }
+}
+
 static int run_scenario(const scenario_t *sc, int sweep)
 {
     pid_t c = fork();
@@ -445,6 +532,7 @@ static int run_scenario(const scenario_t *sc, int sweep)
         memset((void *) &fv, 0, sizeof fv); fv_drive = 0;
         scen = sc->name;
         for (uint32_t t = 1; t <= sc->end_ms; t++) {
+            if (sweep && pass_window(t)) pass_sweep(sc, t);
             step_ms(sc, t);
             if ((t % 25u) == 12u) clause_pass(sc, sweep);
         }
@@ -464,8 +552,10 @@ static int run_scenario(const scenario_t *sc, int sweep)
         if (sc->cut) printf("  (the race taken: the bridge on without fv_drive %d ms, at duty 0)", max_on_nodrive);
         if (sweep) printf("\n      sweep: %ld interleavings, %ld failed; %ld took a race (the bridge on without fv_drive), at most %d ms",
                           sweep_children, sweep_fail, sweep_races, sweep_max);
+        if (sweep) printf("\n      ISR1's trip in the pass: %ld children, %ld failed, the bridge on without fv_drive or with the hold at most %d ms",
+                          pass_children, pass_fail, pass_max);
         printf("\n");
-        if (sweep && sweep_fail) { fprintf(stderr, "first: %s", first_fail); fflush(stdout); _exit(1); }
+        if (sweep && (sweep_fail || pass_fail)) { fprintf(stderr, "first: %s", first_fail); fflush(stdout); _exit(1); }
         fflush(stdout);
         _exit(0);
     }

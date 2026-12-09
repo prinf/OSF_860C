@@ -20,6 +20,9 @@
 #include "foc_l2.h"                 // M42 image 1: the L2 record, R and A (recording only)
 extern l2_t l2_ram;                 // diag.c, in the NOLOAD section .l2_ram
 #endif
+#if DIAG_BUILD && DIAG_FV
+#include "foc_fv.h"                 // M46 (457, STAND ONLY): the fixed-vector step - ISR0's two inputs under fv_drive
+#endif
 #if DIAG_BUILD && DIAG_L2H
 #include "foc_l2h.h"                // M42 image 2: the hall cure's would-fire counters, H (recording only)
 extern l2h_t l2h_ram;               // diag.c, in the NOLOAD section .l2_ram
@@ -363,7 +366,15 @@ void phase_trip_service(int32_t pll_velocity)
 {
     phase_trip_t *t = &phase_trip;
     uint8_t out = phase_trip_step(t, ui32_ms_counter, phase_trip_hold);
+#if DIAG_BUILD && DIAG_FV
+    {   // M46 (X4): while the fixed-vector test holds it lowered, the level in force is min(level, 400)
+        uint32_t lvl = t->level;
+        if (fv_trip_low() && (lvl > FV_TRIP_LOW)) lvl = FV_TRIP_LOW;
+        motor_isr.m_trip_level2 = lvl * lvl;
+    }
+#else
     motor_isr.m_trip_level2 = (uint32_t) t->level * t->level;
+#endif
     if (out & PHASE_TRIP_OUT_NEW) {
         uint32_t erps = ui16_motor_speed_erps, duty = ui16_g_duty_cycle >> 8;
         uint32_t where = (erps > 1023u) ? 1023u : erps;
@@ -920,6 +931,16 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // here we use the lead angle based on a table on velocity and a correction to set Id around 0 
     uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + ui16_lead_total_q8_8;
     uint8_t ui8_lut_index = (uint8_t)(ui16_SVM_table_index_q8_8 >> 8);
+    #if DIAG_BUILD && DIAG_FV
+    // M46 (foc_fv.h, X5): only while fv_drive is 1 the test's angle replaces the modulator's; ISR1's Park and the ring
+    // use it too. fv_drive is read ONCE (volatile) for both of ISR0's test branches
+    uint32_t fv_on = fv_drive;
+    if (fv_on) {
+        uint16_t fv_a = fv.angle;
+        ui16_angle_for_id_prev_q8_8 = fv_a;
+        ui8_lut_index = (uint8_t) (fv_a >> 8);
+    }
+    #endif
 
     /*
     if (ui8_motor_enabled) {
@@ -953,6 +974,17 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     
     // fill the PWM parameters; 
     uint16_t temp_duty_cycle = (ui16_g_duty_cycle + 0x80) >> 8; // rounding
+    #if DIAG_BUILD && DIAG_FV
+    if (fv_on) {    // M46: the test's duty - the pulse while its count runs (counted down HERE: a pulse ends by itself, X6),
+                    // else the hold (0 while waiting and between pulses); then min(the ceiling in RAM, 37 compiled)
+        uint32_t fv_n = fv.pulse_n, fv_d;
+        if (fv_n) { fv_d = fv.pulse_duty; fv.pulse_n = (uint8_t) (fv_n - 1u); } else { fv_d = fv.hold_duty; }
+        uint32_t fv_c = fv.ceiling;
+        if (fv_d > fv_c) fv_d = fv_c;
+        if (fv_d > FV_CAP_COMPILED) fv_d = FV_CAP_COMPILED;
+        temp_duty_cycle = (uint16_t) fv_d;
+    }
+    #endif
     #if DIAG_BUILD
     diag_isr0_duty = (uint8_t) temp_duty_cycle; // diagnostics capture v2: a store, read only by the capture hook
     #endif

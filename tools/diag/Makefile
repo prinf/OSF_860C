@@ -330,7 +330,9 @@ trip_test: trip_test.c $(REPO)/phase_trip.h $(REPO)/phase_trip.c $(REPO)/motor.c
 	 grep -qF 'if (out & PHASE_TRIP_OUT_RELEASE) phase_trip_hold = 0;' $(REPO)/motor.c && \
 	 grep -qF '.m_trip_level2 = (uint32_t) PHASE_TRIP_LEVEL_MAX * PHASE_TRIP_LEVEL_MAX,' $(REPO)/motor.c && \
 	 grep -qF '.m_trip_tick = 0x80000000u,' $(REPO)/motor.c && \
-	 [ $$(cat $(REPO)/*.c | grep -c 'm_trip_level2 *=') = 2 ] || \
+	 grep -qF 'if (fv_trip_low() && (lvl > FV_TRIP_LOW)) lvl = FV_TRIP_LOW;' $(REPO)/motor.c && \
+	 grep -qF '        motor_isr.m_trip_level2 = lvl * lvl;' $(REPO)/motor.c && \
+	 [ $$(cat $(REPO)/*.c | grep -c 'm_trip_level2 *=') = 3 ] || \
 	 (echo "ERROR: the phase-trip lines of motor.c changed (or the level is written somewhere else) - update trip_test.c"; exit 1)
 	@grep -qF '&& (!phase_trip_hold) // phase-current trip' $(REPO)/ebike_app.c && \
 	 grep -qF 'phase_trip_service(i32_pll_velocity_filt_q8_8X1024);' $(REPO)/systick.c && \
@@ -879,17 +881,20 @@ l2_glue_mut: $(L2GLUE_DEPS)
 
 # the fixed-vector sequencer's race harness (the hub, 2026-12-09; host only, no firmware file, no variant): ebike_app.c's real
 # enable / disable clauses (in the page's 457 form) and motor.c's real motor_enable_pwm / motor_disable_pwm, every access a
-# preemption point; the stand-in sequencer (fvrace/fv_standin.c) until the firmware's replaces it. make fv_race_mut: the
-# mutations (not in test)
+# preemption point; the stand-in sequencer (fvrace/fv_standin.c, the page's) and, since M46, the firmware's (foc_fv.c through
+# its host adapter fvrace/fv_fw.c: build 457's own text), each in its own output folder. make fv_race_mut: the mutations
+# (not in test)
 FVRACE_DEPS := fv_race.py fv_race_test.c fvrace/fvr_env.h fvrace/fv_seq.h fvrace/fv_standin.c $(REPO)/ebike_app.c \
-  $(REPO)/ebike_app.h $(REPO)/motor.c $(REPO)/main.h
+  $(REPO)/ebike_app.h $(REPO)/motor.c $(REPO)/main.h $(REPO)/foc_fv.h
 fv_race: $(FVRACE_DEPS)
-	python3 -I fv_race.py run
+	FVRACE_OUT=$(CURDIR)/fvrace_build/si python3 -I fv_race.py run
+fv_race_fw: $(FVRACE_DEPS) fvrace/fv_fw.c fvrace/fv_fw_body.h $(REPO)/foc_fv.c
+	FVRACE_OUT=$(CURDIR)/fvrace_build/fw python3 -I fv_race.py run --seq fvrace/fv_fw.c
 fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
-.PHONY: fv_race fv_race_mut
+.PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring l2_glue fv_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
+test: $(REPO)/diag_variant.h isr_equal m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke
 	./capret_test
 	./math_test
 	./ped_test

@@ -29,7 +29,10 @@ static struct {
     uint32_t arm_ms, step_ms, rest_ms, target_quiet_ms;
     uint16_t duty, db, mean_db, mean_align;
     uint8_t  seen_on, phase, sub, first_align_done, in_first_align, hall0, level_k;
+    uint16_t bad0;          // M46 (safety review C3): fvr_in_hall_bad at the arm's start
 } s;
+static inline uint16_t fva_hall_bad(void) { return fvr_in_hall_bad; }
+static inline uint8_t fva_hall_valid(void) { return fvr_in_hall_valid; }   // M46: refusal 16
 
 static uint16_t cap_steps(void)               // 3.75 V of fundamental in steps: 31 at 54.6 V, 36 at 48 V; never above 37
 {
@@ -51,7 +54,7 @@ static uint32_t planned_ms(uint8_t run)       // X7: the ramp at its maximum, fr
 
 static uint8_t ends_session(uint8_t code)
 {
-    return code == 3u || code == 5u || code == 8u || code == 9u || code == 10u || code == 12u || code == 13u;
+    return code == 3u || code == 5u || code == 8u || code == 9u || code == 10u || code == 12u || code == 13u || code == 14u;
 }
 
 static void fv_exit(uint8_t code)
@@ -91,6 +94,8 @@ static uint8_t gate(uint16_t t)
     if ((t >> 8) != FV_KEY || run < FV_RUN_A || run > FV_RUN_KC) return refuse(8u);
     if (fv.ended) return refuse(13u);
     if ((diag_reset_reason & 0x3FFu) != 0x001u) return refuse(14u);
+    if (ui16_adc_battery_current_zero_15b == 0u) return refuse(15u);
+    if (!fva_hall_valid()) return refuse(16u);
     if (fv.state == FV_REST) return refuse(7u);
     if (fv.state != FV_IDLE) return refuse(7u);
     if (ui16_motor_speed_erps != 0u) return refuse(1u);
@@ -225,6 +230,7 @@ void fv_pass(void)
             return;
         }
         s.arm_ms = 0u; s.step_ms = 0u; s.phase = 0u; s.seen_on = 0u; s.sub = 0u;
+        s.bad0 = fva_hall_bad();
         set_hold(0u);
         fv.state = FV_RAMP;
         fv_drive = 1u;
@@ -248,7 +254,13 @@ void fv_pass(void)
     if (diag_save_running()) { fv_exit(11u); return; }
     if (motor_isr.m_trip_level2 != FV_TRIP_LOW_LEVEL2) { fv_exit(12u); return; }
     if (m > 300u) { fv_exit(5u); return; }
+    if (fv.state == FV_LEVELS && fv.run == FV_RUN_A && s.sub == 0u && s.level_k > 0u) {     // M46: above 1.5 x its prediction
+        uint32_t slope = (s.mean_align > s.mean_db) ? (uint32_t) (s.mean_align - s.mean_db) / 2u : 0u;
+        uint32_t pred = (uint32_t) s.mean_db + slope * s.level_k;
+        if (2u * m > 3u * pred) { fv_exit(5u); return; }
+    }
     if (s.seen_on && ui8_adc_battery_current_filtered >= 4u && m < 50u) { fv_exit(13u); return; }
+    if (fva_hall_bad() != s.bad0) { fv_exit(14u); return; }     // abort 14: a hall pattern 0 / 7 in an arm (C3)
     uint8_t halls = (uint8_t) (fvr_in_hall_count - s.hall0);
     if (fv.state == FV_ALIGN && s.in_first_align && halls >= 1u && (fvr_in_hall_dir > 0 || halls > 2u)) { fv_exit(3u); return; }
     if (fv.state > FV_ALIGN && halls > 2u) { fv_exit(4u); return; }

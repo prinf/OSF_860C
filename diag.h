@@ -330,7 +330,17 @@
 #if DIAG_FAULT_OFF && !(DIAG_REG_VARIANT && DIAG_REG_REL && ((DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 2)) && !DIAG_MATH_VARIANT && !DIAG_KSUM_VARIANT)
 #error "DIAG_FAULT_OFF has ids for 409 / 373 + M43 (433 / 437) and their L2 (441 / 445) and L2H (449 / 453) images only"
 #endif
-#if DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)
+//   457 (M46, STAND ONLY, an ACTING image that gives NO assist): reg-rel-fv = 441 plus the fixed-vector step at
+//   standstill, half 1 (foc_fv.h / foc_fv.c; ebike-docs research/foc/fixed-vector-step-design-2026-12-09.md)
+#ifndef DIAG_FV
+#define DIAG_FV                 0
+#endif
+#if DIAG_FV && !(DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4))
+#error "DIAG_FV is reg-rel-fv only: 441 (the L2 record on 433) plus the fixed-vector step - build 457"
+#endif
+#if DIAG_FV
+#define DIAG_BUILD_ID           457
+#elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 4)
 #define DIAG_BUILD_ID           441
 #elif DIAG_FAULT_OFF && DIAG_L2_REC && (DIAG_TQ_BOOT == 2)
 #define DIAG_BUILD_ID           445
