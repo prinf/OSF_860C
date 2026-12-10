@@ -104,10 +104,13 @@ __attribute__((always_inline)) static inline void diag_isr_store(uint16_t I1, ui
 // three window compares; a sample that is not quiet is counted and, while the budget of
 // this millisecond lasts (diag_peak_admit), its raw values go into the ring and PendSV
 // is pended. The peaks and counters are updated in PendSV, which both PWM interrupts
-// preempt. Observe only.
+// preempt. Observe only - but for the rail latch (diag.h), which the regulators read.
 __attribute__((always_inline)) static inline void diag_isr_peak(uint16_t I1, uint16_t I2, uint16_t I3)
 {
     if (DIAG_PEAK_QUIET(&diag_peak, I1, I2, I3)) return;
+#if DIAG_RAIL_LATCH
+    if ((DIAG_AT_RAIL(I1) || DIAG_AT_RAIL(I2) || DIAG_AT_RAIL(I3)) && ui8_motor_enabled) rail_n++;     // (a quiet sample is at no rail)
+#endif
     if (!diag_peak_admit(&diag_peak)) return;
     uint32_t tick = ui32_pwm_ticks;
     volatile diag_peak_slot_t *s = &diag_peak_ring[tick & (DIAG_PEAK_RING - 1u)];

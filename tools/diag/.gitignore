@@ -25,6 +25,7 @@ summary_expected.txt
 decoded_summary.txt
 decoded_summary_zero.txt
 decoded_summary_noshadow.txt
+decoded_summary_rail.txt
 store_test
 region_store.bin
 decoded_store.txt

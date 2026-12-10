@@ -947,12 +947,18 @@ static int32_t lead_trim_corridor(const volatile int8_t *deg, int32_t velocity, 
     return ((d[i] * (v1 - velocity) + d[i + 1u] * (velocity - v0)) * 18204) / (100 * (v1 - v0));
 }
 
-// a phase channel was at a rail since the last pass (the peak-hold table counts them, diag_peak.h)
+// the samples with a phase channel at a rail, for the two regulators: each compares it with the count it saw last
+#if DIAG_RAIL_LATCH
+#define DRIVE_RAILS()   rail_n      // ISR1's rail latch (diag.h): NOT the peak-hold, which loses samples
+#else
+#define DRIVE_RAILS()   (diag_peak.rail_count[0] + diag_peak.rail_count[1] + diag_peak.rail_count[2])
+#endif
+// a phase channel was at a rail since the last pass
 #if defined(__arm__)
 static uint8_t lead_trim_rail_seen(void)
 {
     static uint32_t seen = 0;
-    uint32_t n = diag_peak.rail_count[0] + diag_peak.rail_count[1] + diag_peak.rail_count[2];
+    uint32_t n = DRIVE_RAILS();
     uint8_t r = (n != seen);
     seen = n;
     return r;
@@ -1163,7 +1169,7 @@ void update_lead_angle(void)
 #if DIAG_FOC_ACT
     {   // the Id regulator (foc_act.h; stand and reg variants): one pass
         static uint32_t rails_seen = 0;
-        uint32_t rails = diag_peak.rail_count[0] + diag_peak.rail_count[1] + diag_peak.rail_count[2];
+        uint32_t rails = DRIVE_RAILS();
         foc_act_in_t act_in;
         act_in.id = lead_trim_obs.id_corr;
         act_in.iq = lead_trim_obs.iq_corr;

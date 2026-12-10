@@ -884,6 +884,9 @@ static void diag_ride_seal(void)
     r->shadow_format = FOC_SH_CELL_FORMAT;
 #else
     r->shadow_format = FOC_SH_FORMAT_NONE;  // M29 item 1: the cells are not in this build (diag.h)
+#if DIAG_RAIL_LATCH
+    r->shadow_full = (uint16_t) ((rail_n > 0xFFFFu) ? 0xFFFFu : rail_n);    // the rail latch's count (diag_ride.h)
+#endif
 #endif
     r->wdt_gap_max = diag_wdt.gap_max;
     r->wdt_gap_page_max = diag_wdt.gap_page_max;

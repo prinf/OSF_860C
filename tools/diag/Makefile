@@ -1040,6 +1040,14 @@ isr_equal: isr_equal.py isr_cycles.py m0emu.py
 	python3 isr_equal.py $(REPO)
 .PHONY: isr_equal
 
+# the rail latch (next base, D2): no sample at a rail is lost to the regulators, on the newest 501 and 505; 469 (no latch)
+# the control. Its mutants: rail_latch_mut.py (builds images; not in make test)
+rail_latch: rail_latch.py isr_cycles.py tqrec_cost.py m0emu.py ../railmodel/interleaved.py
+	@set -e; s="motor.c systick.c diag.h diag_isr.h diag_peak.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); \
+	  e=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); f=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
+	  python3 -I rail_latch.py $$e --old $$o --quick; python3 -I rail_latch.py $$f --quick
+.PHONY: rail_latch
+
 # M46 (the hub, 2026-12-09; safety review C1): build 457 writes no flash - no flash writer linked, no reach to the ROM's flash
 # routines or NVMPROG - on the newest 457 elf, with the newest 441 as the control (the scan must find 441's); like isr_equal,
 # the elfs must be built and newer than the sources
@@ -1221,13 +1229,13 @@ ref_check: ref_check.py osftools.py
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20003FDC:0; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20003FDC:0; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001FD8:0; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001180:32 --shift 0x20001E63:33 --shift 0x20001E68:32 --shift 0x20003FDC:0 \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:80 --shift 0x20001E63:81 --shift 0x20001E68:80 --shift 0x20002380:88 --shift 0x20003FDC:0 \
 	    --new fv_hold_exp
 .PHONY: ram_equal
 # next-base C1 (E2): diag_standstill() also asks that slice U is stopped, in the START_SAFE images (the newest elf of each
@@ -1240,7 +1248,7 @@ standstill_c1: standstill_c1.py m0emu.py
 	  python3 -I standstill_c1.py $$l
 .PHONY: standstill_c1
 
-test: $(REPO)/diag_variant.h ref_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
+test: $(REPO)/diag_variant.h ref_check isr_equal rail_latch start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test
@@ -1415,6 +1423,9 @@ test: $(REPO)/diag_variant.h ref_check isr_equal start_mask fv_belt_inject fv_ho
 	@[ $$(grep -c -F -x -f summary_expected.txt decoded_summary.txt) -eq $$(wc -l < summary_expected.txt) ] || \
 	 (echo "ERROR: decode.py does not print the synthetic ride summary as written"; grep -v -F -x -f decoded_summary.txt summary_expected.txt; exit 1)
 	@# M29 item 1: reg-rel's record without the shadow cells (shadow_format 0xFF); the extension page still decoded
+	python3 decode.py region_sum_rail.bin > decoded_summary_rail.txt || (cat decoded_summary_rail.txt; exit 1)
+	@grep -q "^  rail_samples = 259" decoded_summary_rail.txt && ! grep -q "shadow_full" decoded_summary_rail.txt \
+	 && echo "decode.py (next base D2): 501's count of rail samples (bytes 738-739)" || (echo "ERROR: decode.py and the rail latch's count"; exit 1)
 	python3 decode.py region_sum_noshadow.bin --check > decoded_summary_noshadow.txt || (cat decoded_summary_noshadow.txt; exit 1)
 	@grep -q "^  shadow cells: not in this build" decoded_summary_noshadow.txt && ! grep -q "^  shadow\[" decoded_summary_noshadow.txt \
 	 && grep -q "^  shadow_format = 255" decoded_summary_noshadow.txt && grep -q "^  shadow_samples = 2400000" decoded_summary_noshadow.txt \

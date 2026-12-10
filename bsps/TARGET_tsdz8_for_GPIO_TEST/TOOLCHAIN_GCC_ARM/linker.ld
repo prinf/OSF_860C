@@ -265,7 +265,7 @@ SECTIONS
         * (COMMON);
         *(.gnu.linkonce.b*)
         /* the end of RAM's .bss, stated here and nowhere else: the variables defined with diag.h's BSS_TAIL(nn) (today
-           M44's start path, START_SAFE=1; empty and so without effect in every other image), so that no RAM address of
+           M44's start path and D2's rail latch, START_SAFE=1; empty and so without effect in every other image), so that no RAM address of
            the base moves wherever they are defined. Sorted by name (.bss.0_tail.nn): a new member, the next number,
            is appended and moves none of the others. Checked at link time by ASSERT (f) below, and in make test by
            tools/diag/bss_tail.py (its table: the members per image) */
@@ -333,6 +333,8 @@ SECTIONS
            "next base (f): start_safe_seen (BSS_TAIL 02) is not in the tail of .bss")
     ASSERT(DEFINED(start_safe_main) ? (start_safe_main >= __bss_tail_start && start_safe_main < __bss_tail_end) : 1,
            "next base (f): start_safe_main (BSS_TAIL 03) is not in the tail of .bss")
+    ASSERT(DEFINED(rail_n) ? (rail_n >= __bss_tail_start && rail_n < __bss_tail_end) : 1,
+           "next base (f): rail_n (BSS_TAIL 04) is not in the tail of .bss")
 
     /DISCARD/ :
     {

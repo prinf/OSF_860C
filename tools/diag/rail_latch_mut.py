@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""rail_latch_mut.py - the mutants of the rail latch (next base, D2): each is built as an image (tools/images.sh, in a copy
+of the tree without git) and rail_latch.py must FAIL on it. The unmutated copy runs first and must pass. A mutant whose
+text is not found once, or that does not build, fails by name.
+
+usage: MTB_SHARED=... rail_latch_mut.py     (about 1.5 minutes a mutant; its copy stays under ~/.cache/osf-mutate)
+"""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
+SPEC, NAME = 'reg-rel-limit-excess373::1:1', 'reg-rel-limit-excess373-m44'
+
+MUTANTS = [
+    ('low-limit', 'diag_peak.h', '(DIAG_PEAK_RAIL_LOW + 1u))', '(DIAG_PEAK_RAIL_LOW + 0u))'),
+    ('high-limit', 'diag_peak.h', 'DIAG_PEAK_RAIL_LOW - 2u)', 'DIAG_PEAK_RAIL_LOW - 1u)'),
+    ('channel-1', 'diag_isr.h', 'DIAG_AT_RAIL(I1) || ', ''),
+    ('channel-2', 'diag_isr.h', 'DIAG_AT_RAIL(I2) || ', ''),
+    ('channel-3', 'diag_isr.h', ' || DIAG_AT_RAIL(I3)', ''),
+    ('drive-off-too', 'diag_isr.h', 'DIAG_AT_RAIL(I3)) && ui8_motor_enabled)', 'DIAG_AT_RAIL(I3)))'),
+    ('never-counted', 'diag_isr.h', 'ui8_motor_enabled) rail_n++;', 'ui8_motor_enabled) rail_n = rail_n;'),
+    ('behind-the-budget', 'diag_isr.h', None, None),
+    ('regulator-reads-the-peak-hold', 'systick.c', 'uint32_t rails = DRIVE_RAILS();',
+     'uint32_t rails = diag_peak.rail_count[0] + diag_peak.rail_count[1] + diag_peak.rail_count[2];'),
+    ('trim-reads-the-peak-hold', 'systick.c', 'uint32_t n = DRIVE_RAILS();',
+     'uint32_t n = diag_peak.rail_count[0] + diag_peak.rail_count[1] + diag_peak.rail_count[2];'),
+]
+
+
+def mutate(src, name, old, new):
+    if name == 'behind-the-budget':         # the latch's three lines after the peak-hold's admission
+        a = src.index('#if DIAG_RAIL_LATCH\n    if ((DIAG_AT_RAIL')
+        b = src.index('#endif\n', a) + len('#endif\n')
+        admit = '    if (!diag_peak_admit(&diag_peak)) return;\n'
+        assert src[b:].startswith(admit)
+        return src[:a] + admit + src[a:b] + src[b + len(admit):]
+    return src.replace(old, new) if src.count(old) == 1 else None
+
+
+def main():
+    if not os.environ.get('MTB_SHARED'):
+        print('rail_latch_mut: MTB_SHARED is not set')
+        return 1
+    base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
+    d = tempfile.mkdtemp(dir=base, prefix='rail_mut_')
+    for f in subprocess.run(['git', '-C', REPO, 'ls-files'], capture_output=True, text=True, check=True).stdout.splitlines():
+        os.makedirs(os.path.dirname(os.path.join(d, f)), exist_ok=True)
+        shutil.copy2(os.path.join(REPO, f), os.path.join(d, f))
+
+    def run(label):
+        """'pass', 'fail' (rail_latch's own verdict) or 'no image'"""
+        r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', SPEC],
+                           cwd=d, capture_output=True, text=True)
+        e = glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s.elf' % (label, NAME)))
+        if len(e) != 1:
+            return 'no image', r.stdout[-300:] + r.stderr[-300:]
+        r = subprocess.run([sys.executable, '-I', os.path.join(d, 'tools/diag/rail_latch.py'), e[0], '--quick', '--first'],
+                           capture_output=True, text=True)
+        last = [x for x in r.stdout.splitlines() if 'FAIL' in x or 'OK' in x]
+        if r.returncode == 0:
+            return 'pass', ''
+        return ('fail', last[0].strip()) if r.returncode == 1 and last else ('no verdict', r.stderr[-300:])
+
+    verdict, text = run('control')
+    print('rail_latch_mut: the control (no mutation): %s %s' % (verdict, text), flush=True)
+    if verdict != 'pass':
+        print('rail_latch_mut: FAIL: the control does not pass')
+        return 1
+    killed, bad = 0, []
+    for name, fn, old, new in MUTANTS:
+        path = os.path.join(d, fn)
+        keep = open(path).read()
+        src = mutate(keep, name, old, new)
+        if src is None:
+            bad.append(name + ' (its text is not found once)')
+            continue
+        open(path, 'w').write(src)
+        verdict, text = run(name)
+        open(path, 'w').write(keep)
+        print('  %-32s %s' % (name, 'killed: ' + text if verdict == 'fail' else verdict.upper() + ' ' + text), flush=True)
+        if verdict == 'fail':
+            killed += 1
+        else:
+            bad.append('%s (%s)' % (name, verdict))
+    print('rail_latch_mut: %d of %d killed%s' % (killed, len(MUTANTS), '; NOT killed: ' + '; '.join(bad) if bad else ''))
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
