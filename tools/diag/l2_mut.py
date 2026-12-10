@@ -85,7 +85,7 @@ MUTS = [
 out = os.path.join(HERE, 'out_l2mut')
 os.makedirs(out, exist_ok=True)
 survived = []
-for name, a, b in MUTS:
+for name, a, b in [('CONTROL', [], None)] + MUTS:          # the control first: nothing mutated, and it must pass
     m = SRC
     for x, y in (a if isinstance(a, list) else [(a, b)]):   # a list: several edits together
         if m.count(x) != 1: sys.exit('mutation %r: anchor found %d times' % (name, m.count(x)))
@@ -95,9 +95,13 @@ for name, a, b in MUTS:
     r = subprocess.run(['gcc', '-O2', '-w', '-DDIAG_HOST', '-I', out, '-I', REPO, '-I', HERE, '-o', exe,
                         os.path.join(HERE, 'l2_test.c')], capture_output=True, text=True)
     if r.returncode:
+        if name == 'CONTROL': sys.exit('l2_mut: the unmutated copy does not build: no mutant is run\n' + r.stderr)
         print('%-36s killed (does not compile)' % name); continue
     p = subprocess.run([exe], capture_output=True, text=True, timeout=120)
     n = p.stdout.count('  FAIL ')
+    if name == 'CONTROL':
+        if p.returncode or ('PASS:' not in p.stdout): sys.exit('l2_mut: the unmutated copy fails: no mutant is run\n' + p.stdout[-2000:])
+        print('l2_mut: CONTROL passes: the unmutated copy', flush=True); continue
     if p.returncode < 0: print('%-36s killed (crashed, signal %d)' % (name, -p.returncode)); continue
     ok = (p.returncode == 0) and ('PASS:' in p.stdout)
     print('%-36s %s' % (name, 'SURVIVED' if ok else 'killed (%d failing checks)' % n))

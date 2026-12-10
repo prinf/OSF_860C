@@ -225,7 +225,7 @@ SURVIVE_OK = {
 def mut_one(m):
     name, old, new, what = m
     try:
-        exe = build('mut-' + name, 1, mutate=(old, new))
+        exe = build('mut-' + name, 1, mutate=(old, new) if old is not None else None)      # (None: the control)
         rc, out, err = run_exe(exe)
     except ExtractError as e:
         return 'error', 'ERROR     %-16s %s' % (name, e)
@@ -245,6 +245,11 @@ def cmd_mut(argv):
     from concurrent.futures import ProcessPoolExecutor
     sys.path.insert(0, os.path.join(HERE, '..'))
     import runbudget
+    kind, line = mut_one(('control', None, None, 'nothing mutated'))
+    if kind != 'survived':
+        print('start_race: the unmutated copy fails: no mutant is run\n' + line)
+        return 1
+    print('start_race: CONTROL passes: the unmutated copy', flush=True)
     n = {'killed': 0, 'survived': 0, 'equiv': 0, 'error': 0}
     with ProcessPoolExecutor(runbudget.jobs(len(todo))) as ex:
         for kind, line in ex.map(mut_one, todo):

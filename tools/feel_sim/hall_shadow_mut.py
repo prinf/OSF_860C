@@ -25,14 +25,18 @@ MUTS = [
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out', 'shmut')
 os.makedirs(out, exist_ok=True)
 survived = []
-for name, a, b in MUTS:
+for name, a, b in [('CONTROL', SRC, SRC)] + MUTS:          # the control first: nothing mutated, and it must pass
     if SRC.count(a) != 1: sys.exit('mutation %r: anchor found %d times' % (name, SRC.count(a)))
     open(os.path.join(out, 'hall_shadow.h'), 'w').write(SRC.replace(a, b))
     exe = os.path.join(out, 'sim')
     r = subprocess.run(['cc', '-O1', '-I', out, '-I', 'stubs', '-I', REPO, '-o', exe, 'hall_cure_harness.c', '-lm'],
                        capture_output=True, text=True)
     if r.returncode: sys.exit('mutation %r: build failed\n%s' % (name, r.stderr))
-    n = subprocess.run([exe], capture_output=True, text=True).stdout.count('    FAIL:')
+    p = subprocess.run([exe], capture_output=True, text=True)
+    n = p.stdout.count('    FAIL:')
+    if name == 'CONTROL':
+        if n or p.returncode or not p.stdout: sys.exit('hall_shadow_mut: the unmutated copy fails: no mutant is run\n' + p.stdout[-2000:])
+        print('hall_shadow_mut: CONTROL passes: the unmutated copy', flush=True); continue
     print('%-30s %s' % (name, 'killed (%d failing checks)' % n if n else 'SURVIVED'))
     if not n: survived.append(name)
 sys.exit(1 if survived else 0)

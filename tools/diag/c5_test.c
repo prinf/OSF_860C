@@ -84,8 +84,9 @@ static uint8_t f0[sizeof diag_host_flash], l0[sizeof diag_host_low];
 static long worst, saves, page_and;
 static long npass, pass_ops[4096];                  // of the last undisturbed save
 static char line[300];
-typedef struct { long move_op, fail, wrong, move_pass, trip_pass, cut_pass; } dist_t;
-static const dist_t NONE = { -1, -1, -1, -1, -1, -1 };
+typedef struct { long move_op, fail, wrong, move_pass, trip_pass, cut_pass, roll_step, roll_pass; } dist_t;     // roll: for that ONE pass of that step
+static const dist_t NONE = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static long rolled;                                 // the roll happened
 static void save(dist_t d)
 {
     memcpy(diag_host_flash, f0, sizeof f0); memcpy(diag_host_low, l0, sizeof l0);
@@ -97,19 +98,20 @@ static void save(dist_t d)
     sv.ext = &ext; sv.regp = regp; sv.trip = trip;
     ops = 0; fail_at = d.fail; wrong_at = d.wrong;
     uint8_t r = 0;
-    long k = 0;
+    long k = 0, st = -1, sp = 0;                     // the step, and the pass of it
+    rolled = 0;
     diag_save_start(&sv, 1, 0, 0, 0, 1000);
     for (uint32_t now = 1000; sv.phase && (k < 4000); now += 60u, k++) {
         uint8_t still = !(((d.move_op >= 0) && (ops >= d.move_op)) || ((d.move_pass >= 0) && (k >= d.move_pass)));
+        sp = (sv.step == st) ? sp + 1 : 0;
+        st = sv.step;
+        if ((st == d.roll_step) && (sp == d.roll_pass)) { still = 0; rolled = 1; }
         if (k == d.trip_pass) ((uint8_t *) trip)[DIAG_TRIP_COUNT_OFFSET]++;
-        long o = ops, done = sv.saves_ok;
+        long o = ops;
         bytes = 0;
         r = diag_save_run(&sv, now, still, &ride, 0, 0);
         if (bytes > worst) worst = bytes;
         if ((ops != o) && bytes) page_and++;
-#if DIAG_SAVE_SLICE
-        CHECK(still || !done || !bytes, "m12: the bike moved after the record, and a pass of %ld B ran", bytes);
-#endif
         pass_ops[k] = ops;
         if (!diag_save_holds_ride(&sv)) ((uint8_t *) &ride)[40]++;      // the 200 Hz pass
         if (k == d.cut_pass) break;                                     // the power goes
@@ -177,6 +179,18 @@ int main(void)
             save(d); printf("case %d op %ld fails: %s\n", c, k + 1, line);
             d = NONE; d.wrong = k + 1;
             save(d); printf("case %d op %ld wrong: %s\n", c, k + 1, line);
+        }
+        // K1: the bike rolls for ONE pass, in every pass of every step: as in the machine before (whose steps are one pass)
+        for (long s = 0; s < 24; s++) {
+            char first[300] = "";
+            for (long j = 0; j < 8; j++) {
+                dist_t d = NONE; d.roll_step = s; d.roll_pass = j;
+                save(d);
+                if (!rolled) break;
+                if (j) CHECK(!strcmp(first, line), "case %d rolled at step %ld pass %ld:\n  %s\n  %s", c, s, j, first, line);
+                strcpy(first, line);
+            }
+            if (first[0]) printf("case %d rolled at step %ld: %s\n", c, s, first);
         }
 #if DIAG_SAVE_SLICE
         save(NONE);

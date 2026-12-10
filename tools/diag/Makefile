@@ -449,6 +449,14 @@ store_test_reg: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_st
 # M22: the same store test with the release regime's 9th block (reg-rel); run in rel/ (its dumps stay apart)
 store_test_rel: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+# C5 (its review's K4): the same store test on the sliced save (the START_SAFE images'), whose byte counter (diag_store.c
+# DIAG_PASS) ends the run at more than 256 B of checksum or compare in a pass
+store_test_slice: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DDIAG_SAVE_SLICE=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_test_slice_run: store_test_slice
+	@mkdir -p slice && cd slice && ../store_test_slice > store_test_slice.log 2>&1 || (cat store_test_slice.log; exit 1)
+	@grep -q 'ALL OK' slice/store_test_slice.log && echo 'store_test_slice: ALL OK'
+.PHONY: store_test_slice_run
 # M37 commit 2: the same store test with the pedal leg's record (reg-rel-limit-rec, build 389): the trip page's form 0x33,
 # the record at 203 ... 232 in the checksum; run in ped/, its trip page decoded (store_test_ped_run). M37 review M2 (build
 # 405): form 0x36, the record at 203 ... 234 (free_still at 233)
@@ -725,6 +733,10 @@ tqrec473_check: $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h $(TQ473)/README.md
 diag_crc_extract.inc: $(REPO)/diag_store.c Makefile
 	awk '/^uint16_t diag_crc\(uint16_t crc, const uint8_t \*p, uint16_t n\)$$/{f=1} f{print} f && /^\}/{exit}' $< > $@
 	@grep -q "^}" $@ || (echo "ERROR: diag_crc extraction from diag_store.c failed"; rm -f $@; exit 1)
+# ... and diag_slice (C5), the real one: its includer says what DIAG_PASS(n), a pass's bytes, checks
+diag_slice_extract.inc: $(REPO)/diag_store.c Makefile
+	awk '/^uint16_t diag_slice\(uint16_t crc, const uint8_t \*p, uint32_t n\)$$/{f=1} f{print} f && /^\}/{exit}' $< > $@
+	@grep -q "DIAG_PASS(n)" $@ && grep -q "^}" $@ || (echo "ERROR: diag_slice extraction from diag_store.c failed"; rm -f $@; exit 1)
 # diag.c's command code verbatim (diag.c is not compiled on the host), for the answers' order and the arg-0 differential
 # against 469's text (tqrec_frame_tu.c built with TQ_WAVE_REC 0 and 1); the recorder's functions inside their #if
 # (G1-0: diag_rec_kind is retired - cmd 6 is answered 4 - and page 5 is diag_page's default: ten zeros)
@@ -759,7 +771,7 @@ tqrec_frame_ref.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_s
 	$(CC) $(CFLAGS) -Werror -Wno-unused-function -DTAG=ref -DTQ_WAVE_REC=0 -c -o $@ tqrec_frame_tu.c
 tqrec_frame_new.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_store.h $(REPO)/tq_rec.h Makefile
 	$(CC) $(CFLAGS) -Werror -Wno-unused-function -DTAG=new -DTQ_WAVE_REC=1 -c -o $@ tqrec_frame_tu.c
-tqrec_test: tqrec_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
+tqrec_test: tqrec_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_test.c $(REPO)/tq_rec.c $(REPO)/rec_store.c tqrec_frame_ref.o tqrec_frame_new.o
 # 473 (the review of 465, F6): diag.c's diag_flash_page verbatim, with the recorder (refuses the code pages) and without
 tqrec_fpage.inc: $(REPO)/diag.c Makefile
@@ -788,9 +800,9 @@ tqrec_run: tqrec_test tqrec_reply_gen tqrec_reply_gen473 tqrec_decode.py tqrec_d
 # reply; with its mutants of the decoder's reply code (a few seconds)
 # tqrec_reply_gen: the repo's recorder (G1-0, STROKES only; its blocks' area page says 509); tqrec_reply_gen473: the
 # bike's (tqrec473/, frozen)
-tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
+tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c $(REPO)/rec_store.c
-tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
+tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(TQ473)/tq_rec.c
 # STROKES' data byte for byte as the bike's recorder (473) writes it, below, at and past the ring's size; and 473's area
 # met by this recorder (never appended to)
@@ -798,7 +810,7 @@ tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(T
 tqrec_continue: tqrec_reply_gen tqrec_reply_gen473 tqrec_reply_gen_part tqrec_continue_test.py tqrec_decode.py rec_decode.py safe_rm.py
 	python3 -I tqrec_continue_test.py ./tqrec_reply_gen473 ./tqrec_reply_gen ./tqrec_reply_gen_part
 # its mutant: the record written into the ring byte by byte, half written ones too (a copy in tqrec_gt_build/, overwritten)
-tqrec_reply_gen_part: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
+tqrec_reply_gen_part: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
 	mkdir -p tqrec_gt_build
 	sed 's/    uint8_t \*p = r->rec;/    uint8_t *p = \&tqrec_ring[r->w];/' $(REPO)/tq_rec.c > tqrec_gt_build/tq_rec.c
 	test $$(grep -c 'uint8_t \*p = &tqrec_ring\[r->w\];' tqrec_gt_build/tq_rec.c) -eq 1
@@ -845,9 +857,12 @@ notinit_test: notinit_test.c notinit.inc notinit_config.inc notinit_switch.inc
 	$(CC) -O1 -g -Wall -Werror -o $@ notinit_test.c
 autosave_test: autosave_test.c crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/foc_page.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -o $@ autosave_test.c $(REPO)/diag_store.c -lm
-m48_measure: notinit_test autosave_test boot_walk.py isr_cycles.py m0emu.py tqrec_decode.py rec_decode.py rec_catalogue.json
+autosave_test_slice: autosave_test.c crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/foc_page.h $(REPO)/trip_log.h $(REPO)/foc_rel.h $(REPO)/tq_lim.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DTQ_PED_REC=1 -DDIAG_SAVE_SLICE=1 -o $@ autosave_test.c $(REPO)/diag_store.c -lm
+m48_measure: notinit_test autosave_test autosave_test_slice boot_walk.py isr_cycles.py m0emu.py tqrec_decode.py rec_decode.py rec_catalogue.json
 	./notinit_test
 	./autosave_test
+	./autosave_test_slice
 	python3 -I boot_walk.py $(REPO)
 # 485 (the hub's ruling of 2026-12-10): the Save's capture phase and the boot slot checks out (DIAG_CAP_PHASE_OUT); the
 # real diag_store.c as 477 and as 485 in the flash model: the boot scan but slot_valid and every ride-record Save equal
@@ -856,8 +871,10 @@ capout: capout_run.py capout_test.c crc16_extract.inc safe_rm.py $(REPO)/diag_st
 	python3 -I capout_run.py $(REPO)
 # C5 (the next-base generation): the save in passes of at most one page's checksum or compare, against the machine before
 # it (the same flash in every case); one page's checksum on the three images that save, in cycles
-c5: c5_run.py c5_test.c crc16_extract.inc m0emu.py safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h
-	@python3 -I c5_run.py $(REPO) --elf $$($(NEWEST_ELF) reg-rel-limit-excess373-m44) $$($(NEWEST_ELF) reg-rel-limit-on-m44) $$($(NEWEST_ELF) reg-rel-tqrec-m44)
+c5: c5_run.py c5_test.c c5_fw.py crc16_extract.inc m0emu.py isr_cycles.py tqrec_cost.py safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h
+	@python3 -I c5_run.py $(REPO)
+	@set -e; l=""; for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44; do \
+	  e=$$($(NEWEST_ELF) $$v); l="$$l $$e"; done; python3 -I c5_fw.py $$l
 c5_mut: c5_run.py c5_test.c crc16_extract.inc m0emu.py safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c
 	python3 -I c5_run.py $(REPO) --mutants
 .PHONY: c5 c5_mut
@@ -865,7 +882,7 @@ c5_mut: c5_run.py c5_test.c crc16_extract.inc m0emu.py safe_rm.py $(REPO)/diag_s
 # header it generates, and every signal's symbol is in the recorder's image
 rec_catalogue: rec_catalogue.py rec_catalogue.json $(REPO)/rec_catalogue.h
 	@python3 -I rec_catalogue.py selftest
-	@python3 -I rec_catalogue.py check $$($(NEWEST_ELF) reg-rel-tqrec-m44)
+	@set -e; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44); python3 -I rec_catalogue.py check $$e
 .PHONY: rec_catalogue
 capout_mut: capout_run.py capout_test.c crc16_extract.inc safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c
 	python3 -I capout_run.py $(REPO) --mutants
@@ -1256,7 +1273,7 @@ ref_check: ref_check.py osftools.py
 # (from data, ram_equal.py --show): 501 / 469 none; 505 / 437 none; 509 / 473 -4 from diag_wdt to the ring's queue (the
 # capture phase out, CAP_PHASE_OUT, as 485), and G1-0 (guided-rec; 473 = the hub's archived image): tqrec 16 B shorter
 # (RAW / EDGES fields, n / w scalars); E2: the area's RAM (tqrec_a, tqrec_buf, the mailbox) is rec_store.c's, linked
-# before the objects from at_stop_passes on (those +340, the area's -816 / -788), tqrec_q +38, the ring +56, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
+# before the objects from at_stop_passes on (those +340, the area's -816 / -788), tqrec_q +38, the ring +48, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
 # count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
@@ -1266,7 +1283,7 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  python3 -I ram_equal.py $$a $$b; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001B0C:340 --shift 0x20001E38:-816 --shift 0x20001E6C:-788 \
-	    --shift 0x20001F74:38 --shift 0x20001FD8:56 \
+	    --shift 0x20001F74:38 --shift 0x20001FD8:48 \
 	    --shift 0x20003FDC:0; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001180:32 --shift 0x20001E63:33 --shift 0x20001E68:32 --shift 0x20003FDC:0 \
@@ -1286,7 +1303,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

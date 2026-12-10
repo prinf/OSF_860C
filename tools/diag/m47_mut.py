@@ -66,7 +66,8 @@ def main():
     if not os.path.exists('glue_ride.o'):
         print('m47_mut: glue_ride.o missing - make glue_test first'); return 1
     killed, alive = [], []
-    for mu in MUTANTS:
+    # the control first: nothing mutated, every suite, and each must pass
+    for mu in [('CONTROL', 'tq_lim.h', None, None, list(SUITES))] + MUTANTS:
         name, fn, old, new = mu[:4]
         suites = mu[4] if len(mu) > 4 else ['m47']
         d = os.path.join(OUT, name)
@@ -76,9 +77,9 @@ def main():
             if h.endswith('.h'): shutil.copy2(os.path.join(REPO, h), d)
         shutil.copy2(os.path.join(REPO, 'systick.c'), d)
         src = open(os.path.join(d, fn)).read()
-        if src.count(old) != 1:
+        if old is not None and src.count(old) != 1:
             print('m47_mut: %s: the text to mutate is found %d times in %s - the mutant list is stale' % (name, src.count(old), fn)); return 1
-        open(os.path.join(d, fn), 'w').write(src.replace(old, new))
+        if old is not None: open(os.path.join(d, fn), 'w').write(src.replace(old, new))
         cc = os.environ.get('CC', 'gcc').split()
         by = None
         for su in suites:
@@ -95,7 +96,11 @@ def main():
                 why = [l.strip() for l in r.stdout.splitlines() if 'FAIL' in l or (' broken' in l and ': 0 broken' not in l
                        and ' 0 of ' not in l)][:2]
                 by = '%s: %s' % (su, ' / '.join(w[:110] for w in why)); break
-        if by:
+        if name == 'CONTROL':
+            if by:
+                print('m47_mut: the unmutated copy fails: no mutant is run (%s)' % by); return 1
+            print('m47_mut: CONTROL passes: the unmutated copy, every suite', flush=True)
+        elif by:
             killed.append(name)
             print('m47_mut: %-28s killed  (%s)' % (name, by))
         else:

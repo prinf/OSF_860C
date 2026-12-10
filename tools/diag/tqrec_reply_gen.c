@@ -35,7 +35,8 @@
 #ifdef REC_STORE_H_                 // the repo's recorder (form 3); without it 473's (tqrec473/)
 #define TQREC_BOOT() tqrec_boot(0x1234u)
 #define TQREC_FITS() rec_fits()
-uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n) { return diag_crc(crc, p, (uint16_t) n); }
+#define DIAG_PASS(n) do { if (!(n) || ((n) > 256u)) { printf("FAIL: a checksum of %u B in one call\n", (unsigned) (n)); exit(1); } } while (0)
+#include "diag_slice_extract.inc"
 #else
 #define TQREC_BOOT() tqrec_boot()
 #define TQREC_FITS() tqrec_fits()

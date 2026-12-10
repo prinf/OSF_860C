@@ -53,12 +53,24 @@ MUTANTS = [
     ('scan-any-magic', 'rec_store.c', '    if ((h->magic != TQREC_BLOCK_MAGIC) || ', '    if ('),
     ('scan-past-the-end', 'rec_store.c', '(p + np > TQREC_AREA_PAGES)', '(p + np > TQREC_AREA_PAGES + 1u)'),
     ('scan-last-page-refused', 'rec_store.c', '(p + np > TQREC_AREA_PAGES)', '(p + np >= TQREC_AREA_PAGES)'),
-    ('scan-no-crc', 'rec_store.c', '            || !tqrec_crc_ok((const uint8_t *) h, TQREC_H_CRC, (const uint8_t *) h + TQREC_HDR, h->data_len, h->crc)) return 0;', '            ) return 0;'),
-    ('scan-stops-at-a-gap', 'rec_store.c', 'if (!np) { np = 1u; continue; }', 'if (!np) break;'),
+    ('scan-no-crc', 'rec_store.c', 'if (!np || (diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, TQREC_H_CRC), (const uint8_t *) h + TQREC_HDR, h->data_len) != h->crc)', 'if (!np'),
+    ('scan-stops-at-a-gap', 'rec_store.c', '{ np = 1u; continue; }', 'break;'),
+    ('scan-time-not-bounded', 'rec_store.c', '        if (sum >= TQREC_AREA_PAGES) { A->area = TQREC_NOT_READY; return; }', '        (void) sum;'),
+    ('scan-one-bad-header-is-not-ready', 'rec_store.c', 'if (sum >= TQREC_AREA_PAGES)', 'if (sum >= TQREC_AREA_PAGES - 1u)'),
+    ('save-no-data', 'rec_store.c', 'if (!A->hdr.data_len || (np', 'if ((np'),
+    ('save-more-than-free', 'rec_store.c', '|| (np > rec_free()) ||', '||'),
+    ('save-one-page-more', 'rec_store.c', '|| (np > rec_free()) ||', '|| (np > rec_free() + 1u) ||'),
+    ('save-not-the-last-page', 'rec_store.c', '|| (np > rec_free()) ||', '|| (np >= rec_free()) ||'),
+    ('save-into-not-ready', 'rec_store.c', '|| (np > rec_free()) ||', '|| (np > (uint32_t) (TQREC_AREA_PAGES - A->next)) ||'),
+    ('save-no-index-left', 'rec_store.c', ' || (A->index == 255u)) np = 0;', ') np = 0;'),
+    ('save-refused-runs', 'rec_store.c', 'if (!A->sv_np || (s >', 'if ((s >'),
+    ('save-steps-past-its-end', 'rec_store.c', 'if (!A->sv_np || (s > A->sv_np + 1u)) return', 'if (!A->sv_np) return'),
+    ('slice-of-0', 'rec_store.c', 'A->sv_crc = diag_slice(A->sv_crc, tqrec_buf + TQREC_HDR, rec_fill(0));', 'A->sv_crc = diag_slice(A->sv_crc, tqrec_buf + TQREC_HDR, rec_fill(0)); (void) diag_slice(0, tqrec_buf, 0u);'),
+    ('slice-over-a-page', 'rec_store.c', 'diag_slice(0xFFFF, ap, TQREC_AREA_CRC)', '(diag_slice(0xFFFF, ap, TQREC_AREA_CRC + 3u), diag_slice(0xFFFF, ap, TQREC_AREA_CRC))'),
     ('scan-index-any-session', 'rec_store.c', 'if ((h->session == session) && (h->index > A->index))', '(void) session; if (h->index > A->index)'),
     ('scan-index-the-last', 'rec_store.c', 'if ((h->session == session) && (h->index > A->index))', 'if (h->session == session)'),
-    ('area-any-form', 'rec_store.c', ' || (ap[TQREC_A_FORM] != TQREC_FORM)\n', '\n'),
-    ('area-no-crc', 'rec_store.c', '\n                || !tqrec_crc_ok(ap, TQREC_AREA_CRC, ap, 0, a16[TQREC_AREA_CRC / 2u])) return;', ') return;'),
+    ('area-any-form', 'rec_store.c', ' || (ap[TQREC_A_FORM] != TQREC_FORM)) return;', ') return;'),
+    ('area-no-crc', 'rec_store.c', '(diag_slice(0xFFFF, ap, TQREC_AREA_CRC) != a16[TQREC_AREA_CRC / 2u]) || ', ''),
     ('not-ready-fits', 'rec_store.c', '(A->area == TQREC_NOT_READY) ? 0u : ', ''),
     ('index-255-fits', 'rec_store.c', '(rec_free() && (A->index < 255u))', '(rec_free())'),
     ('index-not-kept', 'rec_store.c', '    A->index = A->hdr.index;\n', ''),
@@ -208,7 +220,8 @@ def main():
 
 
 def run_mutants(keep, TIMEOUT, killed, alive):
-    for name, fn, old, new in MUTANTS:
+    # the control first: nothing mutated, in a copy as a mutant's, and it must pass
+    for name, fn, old, new in [('CONTROL', MUTANTS[0][1], '', '')] + MUTANTS:
         d = os.path.join(OUT, name)
         remove(d, OUT)
         os.makedirs(os.path.join(d, 'tools', 'diag'))
@@ -235,7 +248,12 @@ def run_mutants(keep, TIMEOUT, killed, alive):
         if to:
             why = ['killed by timeout (%.0f s): tqrec_test did not end' % TIMEOUT]
             if os.path.exists(img): os.remove(img)
-        if rc:
+        if name == 'CONTROL':
+            if rc:
+                print('tqrec_mut: the unmutated copy fails: no mutant is run (%s)' % (why[0] if why else 'exit %d' % rc))
+                return 1
+            print('tqrec_mut: CONTROL passes: the unmutated copy', flush=True)
+        elif rc:
             killed.append(name)
             print('tqrec_mut: %-28s killed  (%s)' % (name, (why[0] if why else 'exit %d' % rc)[:130]))
         else:

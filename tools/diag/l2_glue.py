@@ -332,6 +332,12 @@ def cmd_run(ids):
 
 
 def cmd_mut():
+    for i in sorted({i for m in MUTATIONS for i in m[1]}):
+        ok, msg = run_one(i, 'mut')
+        if not ok:
+            print('l2_glue: the unmutated copy of %d fails: no mutant is run: %s' % (i, msg))
+            return 1
+    print('l2_glue: CONTROL passes: the unmutated copy of every id', flush=True)
     killed = survived = equiv_survived = errors = 0
     lines = []
     for name, ids, f, old, new in MUTATIONS:

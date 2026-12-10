@@ -143,7 +143,9 @@ typedef struct {
     uint32_t trim_pinned;       // 728: passes with the pinned-duty rule in force, drive enabled
     uint16_t hall_latches;      // 732: times the trim's hall latch was set since power-on (time latched: why[11])
     uint8_t  irq0_unseen;       // 734: core cycles (32 = 1 us) of ISR0 / ISR1 that irq0_max / irq1_max do not
-    uint8_t  irq1_unseen;       // 735: see (motor.h); 0 in records before build 63, where they were 90 / 56
+    uint8_t  irq1_unseen;       // 735: see (motor.h); 0 in records before build 63, where they were 90 / 56.
+                                // C5 (501 / 505 / 509): instead the longest watchdog gap WITHOUT a page operation, u16 LE, watchdog clock cycles (32.768 kHz),
+                                // taken at the record's seal: a save's own passes show in the NEXT record of the power-on
     uint8_t  store_failed;      // 736: bit p = summary place p could not be written (a page failed) in this or an
                                 //      earlier power-on and has not been written since (diag_store.h; from build 67)
     uint8_t  shadow_format;     // 737: format of the shadow cells (foc_shadow.h): 0 = builds 47-66, 1 = from build 67,

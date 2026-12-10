@@ -90,7 +90,10 @@ hall_cure_sim: $(HALL_CURE_DEPS)
 	$(CC) $(CFLAGS) -o $@ hall_cure_harness.c -lm
 
 hall_cure_mut: $(HALL_CURE_DEPS)
-	@mkdir -p $(OUT); s=0; for m in $(HALL_CURE_MUTS); do \
+	@mkdir -p $(OUT); $(CC) $(CFLAGS) -o $(OUT)/hall_cure_control hall_cure_harness.c -lm || exit 1; \
+	o=$$($(OUT)/hall_cure_control) || { echo "hall_cure_mut: the unmutated harness fails: no mutant is run"; exit 1; }; \
+	if [ -z "$$o" ] || echo "$$o" | grep -q '^    FAIL:'; then echo "hall_cure_mut: the unmutated harness fails: no mutant is run"; exit 1; fi; \
+	echo "hall_cure_mut: CONTROL passes: the unmutated harness"; s=0; for m in $(HALL_CURE_MUTS); do \
 	  $(CC) $(CFLAGS) -D$$m -o $(OUT)/hall_cure_$$m hall_cure_harness.c -lm || exit 1; \
 	  n=$$($(OUT)/hall_cure_$$m | grep -c '^    FAIL:'); \
 	  if [ $$n -eq 0 ]; then echo "$$m: SURVIVED"; s=1; else echo "$$m: killed ($$n failing checks)"; fi; \

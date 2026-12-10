@@ -37,6 +37,7 @@ HDR_FMT = "<I4BHBBHH4B16sHBBHBBIHHHBBHHHH"
 HDR_NAMES = ("magic form hdr_len recipe flags session index card epoch data_len frame source period nsig sig pre_n "
              "trig_sig trig_mode trig_level hold arm_t trig_ms dur minutes vbat level mode off_raw off_clamp build crc").split()
 assert struct.calcsize(HDR_FMT) == HDR
+BUILD_CATALOGUE = {509: 2}      # the catalogue's version each build's blocks are made with (the header names the build alone)
 FRAME_MS = {0: 5, 1: 1}         # a sampled block's source -> the ms a unit of `period` is
 
 CAT = json.load(open(os.path.join(HERE, "rec_catalogue.json")))
@@ -118,6 +119,10 @@ def form_problems(h):
     """what does not fit the catalogue in a block that counts"""
     out, r = [], RECIPES.get(h["recipe"])
     unknown = [i for i in h["sig"] if i not in SIGNALS]
+    made = BUILD_CATALOGUE.get(h["build"])
+    if made != CAT["version"]:
+        out.append("build %d: %s, and this catalogue is version %d" % (
+            h["build"], "no catalogue version is known for it" if made is None else "its catalogue is version %d" % made, CAT["version"]))
     if r is None:
         out.append("recipe %d is not in the catalogue (version %d)" % (h["recipe"], CAT["version"]))
     elif r["signals"] != h["sig"]:

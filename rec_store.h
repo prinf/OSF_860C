@@ -13,12 +13,13 @@
  *   erased            EMPTY: the first block writes the area page (epoch = one above every epoch in the headers)
  *   form 3, its crc   VALID
  *   anything else     NOT READY (another form's area page, an old block where the base moved to): nothing is written
- *                     or erased; only the probe's erase step (tq_rec.h's mailbox) empties it
+ *                     or erased; only the probe's erase step (the mailbox below) empties it
  * Blocks from page 1: the 64 B header, its data, padded to whole pages with 0xFF. The header's page is written LAST,
  * each page after DIAG_SAVE_PAGE_GAP_MS, at a standstill, and read back. A page operation has its watchdog gap to
  * itself (diag_flash_page serves the watchdog before and after the page).
  * THE BOOT SCAN goes over EVERY page: a block counts with its magic, form, this epoch, its length inside the area and
- * its crc; the next block goes behind the LAST one that counts, so never over a page of a block that counts.
+ * its crc; the next block goes behind the LAST one that counts, so never over a page of a block that counts. Headers
+ * that claim more pages together than the area has (a damaged flash: the scan's time) make it NOT READY.
  */
 #ifndef REC_STORE_H_
 #define REC_STORE_H_
@@ -113,10 +114,11 @@ uint32_t rec_free(void);                    // pages free for blocks (0: not rea
 uint8_t rec_fits(void);                     // a block can be saved: a free page, an index left in this session
 uint32_t rec_pages(uint32_t len);           // the pages of a block of len data bytes
 tqrec_hdr_t *rec_save_hdr(uint16_t session);            // the header of the next block, cleared, this unit's fields in it
-void rec_save_start(uint32_t now_ms);                   // (hdr.data_len > 0 and it fits)
+void rec_save_start(uint32_t now_ms);       // refused (the step then answers DONE_FAIL, no page operation): the area not ready,
+                                            //   no data, more pages than are free, no index left in this session
 uint8_t rec_save_step(uint32_t now_ms, uint8_t still);  // one pass: TQREC_RUNNING / DONE_OK / DONE_FAIL
 uint8_t tqrec_flash(uint32_t addr, const uint32_t *src);    // every page operation of the recorder: the area only
-void tqrec_erase_poll(uint8_t still, uint8_t saving);       // the erase mailbox (tq_rec.h), every main-loop pass
+void tqrec_erase_poll(uint8_t still, uint8_t saving);       // the erase mailbox (below), every main-loop pass
 
 // provided by the ring's unit: the saved segment's byte at o (0 = its oldest)
 uint32_t tqrec_seg(uint32_t o);
@@ -124,7 +126,7 @@ uint32_t tqrec_seg(uint32_t o);
 // the erase mailbox
 typedef struct {
     uint32_t key;           // +0 TQREC_ERASE_KEY: the trigger, written last
-    uint16_t crc;           // +4 the area page's check value (tq_rec.h) as the hub's dump holds it
+    uint16_t crc;           // +4 the area page's check value (tq_rec.h has the rule) as the hub's dump holds it
     uint16_t answer;        // +6 TQREC_ERASE_ANS | reason after a use; 0 = none since the request
 } tqrec_mbox_t;
 extern volatile tqrec_mbox_t tqrec_mbox;

@@ -41,15 +41,6 @@ TQREC_CODE uint8_t tqrec_flash(uint32_t addr, const uint32_t *src)
     return diag_flash_page(addr, src) ? 1u : 0u;
 }
 
-// a crc over flash (with the double-bit error check): n1 bytes from a, then n2 from b. At a boot, before the watchdog
-// (later only of the area page: 254 B)
-TQREC_CODE static uint32_t tqrec_crc_ok(const uint8_t *a, uint32_t n1, const uint8_t *b, uint32_t n2, uint32_t want)
-{
-    diag_flash_read_begin();
-    uint32_t c = diag_crc(diag_crc(0xFFFF, a, (uint16_t) n1), b, (uint16_t) n2);
-    return diag_flash_read_ok() && (c == want);
-}
-
 // the area page: erased = an empty area (its epoch: one above every one in the headers); form 3 that checks = valid;
 // anything else = not ready
 TQREC_CODE static void rec_boot_area(void)
@@ -67,22 +58,22 @@ TQREC_CODE static void rec_boot_area(void)
         e = (e + 1u) & 0xFFFFu;        // above 0xFFFF: 1, not 0 (0 is no epoch)
     } else {
         A->area = TQREC_NOT_READY;
-        if ((*(const uint32_t *) (const void *) ap != TQREC_AREA_MAGIC) || (ap[TQREC_A_FORM] != TQREC_FORM)
-                || !tqrec_crc_ok(ap, TQREC_AREA_CRC, ap, 0, a16[TQREC_AREA_CRC / 2u])) return;
+        if ((*(const uint32_t *) (const void *) ap != TQREC_AREA_MAGIC) || (ap[TQREC_A_FORM] != TQREC_FORM)) return;
+        diag_flash_read_begin();
+        if ((diag_slice(0xFFFF, ap, TQREC_AREA_CRC) != a16[TQREC_AREA_CRC / 2u]) || !diag_flash_read_ok()) return;
         e = a16[TQREC_A_EPOCH / 2u];
         A->area = TQREC_VALID;
     }
     A->epoch = (uint16_t) (e ? e : 1u);
 }
 
-// the pages of the block at page p that counts; 0: none
-TQREC_CODE static uint32_t rec_block(uint32_t p)
+// the pages the header at page p claims, inside the area; 0: no header of this area
+TQREC_CODE static uint32_t rec_claim(uint32_t p)
 {
     const tqrec_hdr_t *h = TQREC_HPTR(p);
     uint32_t np = rec_pages(h->data_len);
     if ((h->magic != TQREC_BLOCK_MAGIC) || (h->form != TQREC_FORM) || (h->hdr_len != TQREC_HDR)
-            || (h->epoch != A->epoch) || (p + np > TQREC_AREA_PAGES)
-            || !tqrec_crc_ok((const uint8_t *) h, TQREC_H_CRC, (const uint8_t *) h + TQREC_HDR, h->data_len, h->crc)) return 0;
+            || (h->epoch != A->epoch) || (p + np > TQREC_AREA_PAGES)) return 0;
     return np;
 }
 
@@ -93,10 +84,14 @@ TQREC_CODE void rec_store_boot(uint16_t session)
     A->index = 0;
     rec_boot_area();
     if (A->area != TQREC_VALID) return;
-    for (uint32_t p = 1u, np; p < TQREC_AREA_PAGES; p += np) {
-        np = rec_block(p);
-        if (!np) { np = 1u; continue; }
+    for (uint32_t p = 1u, np, sum = 0; p < TQREC_AREA_PAGES; p += np) {
         const tqrec_hdr_t *h = TQREC_HPTR(p);
+        np = rec_claim(p);
+        sum += np;
+        if (sum >= TQREC_AREA_PAGES) { A->area = TQREC_NOT_READY; return; }     // (no area of this unit's claims so much)
+        diag_flash_read_begin();
+        if (!np || (diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, TQREC_H_CRC), (const uint8_t *) h + TQREC_HDR, h->data_len) != h->crc)
+                || !diag_flash_read_ok()) { np = 1u; continue; }
         A->blocks++;
         A->next = (uint8_t) (p + np);
         if ((h->session == session) && (h->index > A->index)) A->index = h->index;
@@ -129,7 +124,9 @@ TQREC_CODE tqrec_hdr_t *rec_save_hdr(uint16_t session)
 
 TQREC_CODE void rec_save_start(uint32_t now_ms)
 {
-    A->sv_np = (uint8_t) rec_pages(A->hdr.data_len);
+    uint32_t np = rec_pages(A->hdr.data_len);
+    if (!A->hdr.data_len || (np > rec_free()) || (A->index == 255u)) np = 0;      // (an area not ready has no free page)
+    A->sv_np = (uint8_t) np;
     A->sv_step = (A->area == TQREC_EMPTY) ? 0u : 1u;      // 0: the area page first
     A->sv_last_ms = now_ms - DIAG_SAVE_PAGE_GAP_MS;
     A->sv_sub = 0;                       // REC_SV_MAKE
@@ -159,6 +156,7 @@ TQREC_CODE uint8_t rec_save_step(uint32_t now_ms, uint8_t still)
 {
     uint32_t s = A->sv_step, k = s - 1u;                                // k: the block's page (np: the header's, last)
     uint32_t p = (s == 0u) ? 0u : (A->next + ((k < A->sv_np) ? k : 0u)); // the area's page
+    if (!A->sv_np || (s > A->sv_np + 1u)) return TQREC_DONE_FAIL;       // refused (rec_save_start), or at its end
     if (A->sv_sub == REC_SV_PAGE) {
         if ((uint32_t) (now_ms - A->sv_last_ms) < DIAG_SAVE_PAGE_GAP_MS) return TQREC_RUNNING;
         if (!still) return TQREC_DONE_FAIL;

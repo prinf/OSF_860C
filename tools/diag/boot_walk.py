@@ -12,13 +12,15 @@ reads them (its constants), and tqrec_boot is called. Cases:
   - as the first, the LAST block's crc broken: it does not count (55 blocks, the append point at page 56);
   - as the first, the FIRST block's crc broken: the scan goes on past it (55 blocks, the append point at page 57);
   - an erased area page with 56 stale headers behind it: an empty area, nothing counted;
-  - an area page of another form (473's): not ready, nothing counted.
+  - an area page of another form (473's): not ready, nothing counted;
+  - a damaged flash (the review of E2, S4): headers that each claim the whole area: the scan ends, not ready.
 Asserted: the area state, the blocks counted, the append point and the session's highest index per case; the cycles at
 most BOUND. m0emu counts no flash wait states: the real-flash time is an ESTIMATE from the flash accesses counted
 (instruction fetches from flash and the area's loads) at 1 ... 3 wait states. The scan runs before the main loop and
 before the watchdog's start, so a configuration frame after boot starts the not-ready window after it.
 """
 import os
+import re
 import struct
 import sys
 
@@ -64,6 +66,14 @@ def image(pages, bad, page0):
     return img
 
 
+def claims(n):
+    """a damaged flash: a header of this epoch in each of the first n pages, each claiming every page behind it"""
+    img = image((), None, area_page(5))
+    for p in range(1, n + 1):
+        img[p * N.PAGE:(p + 1) * N.PAGE] = block(p, 5, b'\x55' * ((N.AREA_PAGES - p) * N.PAGE - N.HDR), True)[:N.PAGE]
+    return img
+
+
 ONES = (1,) * 56
 NONE = bytes(b'\xff' * N.PAGE)
 # (case, the blocks' pages, the broken one, the area page) -> (area state, blocks, append point, index); rec_store.h
@@ -72,7 +82,18 @@ CASES = (('56 one-page blocks', ONES, None, area_page(5), (2, 56, 57, 56)),
          ('56 one-page, the last crc broken', ONES, 55, area_page(5), (2, 55, 56, 55)),
          ('56 one-page, the first crc broken', ONES, 0, area_page(5), (2, 55, 57, 56)),
          ('an erased area page', ONES, None, NONE, (1, 0, 1, 0)),
-         ("473's area page", ONES, None, area_page(5, 1), (0, 0, 1, 0)))
+         ("473's area page", ONES, None, area_page(5, 1), (0, 0, 1, 0)),
+         ('a damaged flash: 1 header of it all', 1, None, None, (2, 0, 1, 0)),
+         ('a damaged flash: 56 such headers', 56, None, None, (0, 0, 1, 0)))
+
+
+def watchdog_after(repo):
+    """the scan has no watchdog to meet: main.c starts it (once, and nothing else does) after diag_boot()"""
+    code = lambda f: re.sub(r'//[^\n]*', '', open(os.path.join(repo, f)).read())
+    main_c = code('main.c')
+    gen = code('bsps/TARGET_tsdz8_for_GPIO_TEST/config/GeneratedSource/cycfg_peripherals.c')
+    return (main_c.count('diag_boot();') == 1 and main_c.count('XMC_WDT_Start();') == 1 and 'XMC_WDT_Start' not in gen
+            and main_c.index('diag_boot();') < main_c.index('XMC_WDT_Start();'))
 
 
 def main(argv):
@@ -82,9 +103,10 @@ def main(argv):
         return 1
     print('boot_walk: tqrec_boot in %s on m0emu' % os.path.basename(elf))
     bad, worst = [], 0
+    if not watchdog_after(os.path.abspath(argv[1])): bad.append('the watchdog is not started once, in main.c, after diag_boot()')
     for name, pages, broken, page0, want in CASES:
         I = isr_cycles.Img(elf)
-        img = image(pages, broken, page0)
+        img = claims(pages) if isinstance(pages, int) else image(pages, broken, page0)
         o = N.AREA_BASE - I.emu.FLASH0
         I.emu.flash[o:o + len(img)] = img
         loads = [0]

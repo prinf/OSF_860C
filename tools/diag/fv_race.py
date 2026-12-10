@@ -442,6 +442,7 @@ SURVIVE_OK = {'scan-start': 'not a race property: the stale scan only adds to ha
 
 def mut_one(m, seq, ss=1):
     name, where, old, new, what = m
+    nomut = where in ('skip', 'control')            # (control: nothing mutated at all)
     if where == 'ss':
         if not ss:
             return 'na', 'n/a       %-11s %s (motor.c\'s START_SAFE form only)' % (name, what)
@@ -454,17 +455,17 @@ def mut_one(m, seq, ss=1):
         if where == 'skip':
             exe, _ = build('mut-' + name, seq, skip=(old,), ss=ss)
         else:
-            exe, _ = build('mut-' + name, seq, mutate=(where, old, new), ss=ss)
+            exe, _ = build('mut-' + name, seq, mutate=None if nomut else (where, old, new), ss=ss)
         rc, out, err = run_exe(exe, ['--quick'])         # the scenarios first; the sweep only if they pass
         how = 'scenarios'
         if rc == 0:
             rc, out, err = run_exe(exe)
             how = 'sweep'
-        exe5, _ = build('mut-' + name + '-k5', seq, mutate=None if where == 'skip' else (where, old, new),
+        exe5, _ = build('mut-' + name + '-k5', seq, mutate=None if nomut else (where, old, new),
                         extra=['-DFV_K_HOLD_MS=5000u'], skip=(old,) if where == 'skip' else (), ss=ss)
         rc5, out5, err5 = run_exe(exe5, ['--k5'])
         if rc5 == 0:
-            exe6, _ = build('mut-' + name + '-k5np', seq, mutate=None if where == 'skip' else (where, old, new),
+            exe6, _ = build('mut-' + name + '-k5np', seq, mutate=None if nomut else (where, old, new),
                             extra=['-DFV_K_HOLD_MS=5000u', '-DFV_PLAN_MAX_MS=99999u'], skip=(old,) if where == 'skip' else (), ss=ss)
             rc5, out5, err6 = run_exe(exe6, ['--k5np'])
             err5 = err5 + err6
@@ -485,6 +486,11 @@ def cmd_mut(argv):
     print('fv_race mutations on %s, motor.c %s' % (os.path.relpath(seq, HERE), 'START_SAFE (497)' if ss_arg(argv) else 'base (457)'))
     todo = [m for m in MUTATIONS if not names or m[0] in names]
     from concurrent.futures import ProcessPoolExecutor
+    kind, line = mut_one(('control', 'control', None, None, 'nothing mutated'), seq, ss_arg(argv))
+    if kind != 'survived':
+        print('fv_race: the unmutated copy fails: no mutant is run\n' + line)
+        return 1
+    print('fv_race: CONTROL passes: the unmutated copy', flush=True)
     n = {'killed': 0, 'survived': 0, 'equiv': 0, 'error': 0, 'na': 0}
     import sys as _s; _s.path.insert(0, os.path.join(HERE, '..')); import runbudget
     with ProcessPoolExecutor(runbudget.jobs(len(todo))) as ex:

@@ -1149,6 +1149,7 @@ def main():
         r = run(BASELINE, os.path.join(first, 'tools', 'diag'), BASELINE_LIMIT_S)
         if r.returncode != 0:
             print('ERROR: the unmutated copy does not pass:\n' + r.stdout); return 2
+        print('mutate_rel: CONTROL passes: every suite once on the unmutated copy', flush=True)
         copies = queue.Queue()
         copies.put(first)
         for w in range(1, jobs):

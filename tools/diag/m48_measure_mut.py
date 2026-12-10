@@ -71,7 +71,8 @@ def main():
 
 def run_mutants(keep):
     killed, alive = [], []
-    for name, fn, old, new, test in MUTANTS:
+    # the control first: nothing mutated, each test in a copy as a mutant's, and each must pass
+    for name, fn, old, new, test in [('CONTROL', 'main.c', '', '', t) for t in ('notinit_test', 'autosave_test')] + MUTANTS:
         d = os.path.join(OUT, name)
         remove(d, OUT)
         td = os.path.join(d, 'tools', 'diag')
@@ -90,7 +91,12 @@ def run_mutants(keep):
             return 1
         rc, out, to = run_pg([os.path.join(td, test)], TIMEOUT)
         why = ['killed by timeout (%.0f s)' % TIMEOUT] if to else [l for l in out.splitlines() if l.startswith('FAIL')]
-        if rc:
+        if name == "CONTROL":
+            if rc:
+                print("m48_measure_mut: the unmutated copy fails: no mutant is run: %s" % test)
+                return 1
+            print("m48_measure_mut: CONTROL passes: the unmutated copy, %s" % test, flush=True)
+        elif rc:
             killed.append(name)
             print('m48_measure_mut: %-28s killed  (%s)' % (name, (why[0] if why else 'exit %d' % rc)[:130]))
         else:

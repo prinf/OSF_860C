@@ -10,7 +10,8 @@ never again means a part - mutate_rel alone has no mutation of tq_rec.c, motor.c
                                                       --first-kill
     python3 -I mut_all.py list [REF]                  what would run; nothing is run
 
-A tool that ends non-zero, prints no mutant, or whose own summary disagrees with its lines is a FAILED row. A mutation
+A tool that ends non-zero, prints no mutant, has no line "TOOL: CONTROL passes" (its unmutated copy, by its mutants'
+own path, before the first mutant: a harness that fails by itself kills every mutant), or whose own summary disagrees with its lines is a FAILED row. A mutation
 target of a Makefile that is not in TOOLS fails the run before it starts.
 Module border: owns TOOLS (which tool mutates which file); runs the tools through their own commands, one after the
 other, and reads what they print. Their mutants and their scratch are theirs. mutate_rel.py reads other_tools() from here.
@@ -84,6 +85,7 @@ def read(out):
         elif re.search(r'\bkilled\b|\bKILLED by\b', line): n['killed'] += 1
     bad = []
     if not n['killed']: bad.append('no mutant killed')
+    if not re.search(r'^\S+: CONTROL passes', out, re.M): bad.append('no control: the unmutated copy not shown to pass')
     if said_any and said != n['killed']: bad.append('its summary says %d killed, its lines %d' % (said, n['killed']))
     return n, bad
 

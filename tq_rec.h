@@ -7,10 +7,10 @@
  *
  * THE QUEUE (the hub's cost ruling (A), 2026-12-09): SysTick only queues each ms (tqrec_tick: the 12 ADC bits and the
  * events) in a 32-entry FIFO; the main loop (tqrec_main, every pass) takes them out in order and formats them. A ms
- * that finds the queue full is not kept: the segment's LOST flag is set (the block's flags bit 2), never silently.
+ * that finds the queue full is not kept: the segment's LOST flag is set (the block's TQREC_F_LOST), never silently.
  *
  * THE RING (RAM, 7,936 B in the NOLOAD section .l2_ram behind .bss). The main loop writes STROKES, ms by ms from the
- * queue (G1-0: RAW and EDGES, 473's other kinds, are retired; their blocks in an area are still walked and decoded):
+ * queue (RAW and EDGES, 473's other kinds, are retired):
  *   STROKES  a period of 100 ms = ten 16-bit words (one per 10 ms: bits 0-7 the mean torque t8, 8-11 the ms 0-9 of a
  *            reference PAS edge in the 10 ms, 15 = none, 12-13 the PAS index mod 4, 14 a 0x80 reset, 15 the brake) and
  *            an 8 B status (0: the PAS index 0-19 | the count of live norms << 5; 1: q in counts / 4; 2: erps / 2;
@@ -47,7 +47,7 @@
 #include "rec_store.h"    // the area, the block header, the Save
 
 // G1-0 (guided-rec, the hub's ruling of 2026-12-10): STROKES is the only kind - RAW, EDGES and REC_KIND (cmd 6) are
-// retired, page 5 answers ten zeros (diag.c). The header's kind byte stays (1 = STROKES: the form-1 block's decoder reads it)
+// retired, page 5 answers ten zeros (diag.c). 1 is the recipe STROKES in the block header
 #define TQREC_STROKES           1u
 
 #define TQREC_RING_BYTES        7936u                   // the contract's ring (G1-0: was 8,192 with RAW / EDGES)
@@ -73,7 +73,7 @@ typedef struct {
     uint8_t  live_r;
     uint8_t  rot_k, rot;        // STROKES: a window for the main loop to put in time order (rotated left by rot_k
                                 //   periods from rot_base); rot: pending
-    uint8_t  lost;              // the queue was full in this segment (the block's flags bit 2)
+    uint8_t  lost;              // the queue was full in this segment (the block's TQREC_F_LOST)
     // ---- the recorder's state ----
     volatile uint8_t go;        // the boot zero is known: recording
     volatile uint8_t hold;      // a block Save holds the segment (the queue's ms are not formatted)

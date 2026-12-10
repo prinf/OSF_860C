@@ -303,7 +303,8 @@ bool diag_slot_check(uint8_t s);
 #define DIAG_SAVE_SLICE         0
 #endif
 #endif
-uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n);      // at most a page of checksum a pass (diag_store.c)
+uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n);      // a save's checksum: n 1 ... 256, at most 256 B in a pass (a host
+                                                                      // harness ends on more)
 typedef struct {
     // summary places, from the scan at start-up and kept up to date
     uint8_t  valid[DIAG_SUM_PLACES];
@@ -328,12 +329,19 @@ typedef struct {
 #if !defined(DIAG_CAP_PHASE_OUT) || !DIAG_CAP_PHASE_OUT
     uint8_t  slot_valid[2];     // 485 (CAP_PHASE_OUT): none - no slots, no capture phase (P0.9 bits 3 / 5 are 0)
 #endif
+#if DIAG_SAVE_SLICE
+    uint8_t  pk_old;            // C5: the pick so far (pk_best) is a page that checks (this and the two below: in holes)
+#endif
     uint16_t crc;
     uint32_t last_ms;
     // extension page (diag_ride.h): 0 = none (then the save ends with the record, as before build 91)
     diag_ext_t *ext;
     uint8_t  ext_place;         // place of the last extension page write
     uint8_t  ext_saves;         // extension pages written in this power-on (stops at 255)
+#if DIAG_SAVE_SLICE
+    uint8_t  sub;               // C5: where inside `step` the save is (0 = at its start): the record's page, the pick's place
+    uint8_t  pk_best;           // C5: the pick so far: its place
+#endif
 #if DIAG_REG_VARIANT
     // the regulator's page (foc_page.h), 256 bytes: 0 = none
     uint32_t *regp;

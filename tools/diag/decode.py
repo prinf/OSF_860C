@@ -1089,8 +1089,8 @@ def decode_summary(sb, title="ride summary"):
     if version >= 3:
         u0, u1 = struct.unpack_from("<BB", sb, 734)
         if build_id in (501, 505, 509):        # C5: the two bytes are the longest gap without a page; the constants as before
-            print("  wdt_gap_nopage_max = %d  -> %.2f ms" % (u0 | u1 << 8, (u0 | u1 << 8) / 32.768))
-            u0, u1 = 82, 63         # (motor.h ISR0 / ISR1_UNSEEN_CYCLES)
+            print("  wdt_gap_nopage_max = %d  -> %.2f ms (up to this record's seal: this save's own passes are in the next record)" % (u0 | u1 << 8, (u0 | u1 << 8) / 32.768))
+            u0, u1 = 82, 63         # (motor.h ISR0 / ISR1_UNSEEN_CYCLES, as these builds have them)
         if not (u0 or u1):
             u0, u1 = 90, 56         # builds before 63 (counted from their images)
         print("    -> time the handlers really occupy: ISR0 %.1f us, ISR1 %.1f us (the maxima + %.1f / %.1f us they do not see)"

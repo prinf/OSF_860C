@@ -83,6 +83,7 @@ def main(argv):
         if "--mutants" in argv:
             src = open(os.path.join(REPO, "diag_store.c")).read()
             alive = []
+            print("capout_run: CONTROL passes: the unmutated form, above")
             for i, (name, old, new) in enumerate(MUTANTS):
                 if src.count(old) != 1:
                     print("capout_run: mutant '%s': its text is not found exactly once - the list is stale" % name)

@@ -160,9 +160,13 @@ notinit_config.inc
 notinit_switch.inc
 notinit_test
 autosave_test
+autosave_test_slice
+store_test_slice
+slice/
 tqrec_reply_gen
 tqrec_reply_gen485
 tqrec_reply_gen473
 tqrec_reply_gen_part
+tqrec_reply_gen_gt
 tqbench_gen
 tqbench_replay

@@ -60,10 +60,11 @@
 
 #include "crc16_extract.inc"
 #include "diag_crc_extract.inc"
-// diag_store.c's diag_slice (C5): here it also holds its callers to 1 ... 256 B
 static uint32_t slice_bad;
 static uint32_t gap_crc, gap_crc_max, gap_mixed;        // C5 / K5: the checksum bytes since the pass began; a pass with a page and any
-uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n) { if (!n || (n > 256u)) slice_bad++; gap_crc += n; return diag_crc(crc, p, (uint16_t) n); }
+// diag_store.c's real diag_slice (C5): its callers are held to 1 ... 256 B a call
+#define DIAG_PASS(n) do { if (!(n) || ((n) > 256u)) slice_bad++; gap_crc += (n); } while (0)
+#include "diag_slice_extract.inc"
 static void gap_end(uint32_t pages)
 {
     if (gap_crc > gap_crc_max) gap_crc_max = gap_crc;
@@ -636,6 +637,56 @@ static void t_not_ready_and_epoch(void)
 }
 
 // ============================================================================================================ X
+// rec_store.c's own refusals (the review of E2, S1): a Save started wrongly in each way, as a caller that asked nothing
+static void bad_start(const char *what, uint32_t data_len, uint32_t yes)
+{
+    uint32_t o = ops, n = 0, r = TQREC_RUNNING, t = now;
+    static uint8_t before[sizeof diag_host_flash];
+    memcpy(before, diag_host_flash, sizeof before);
+    rec_save_hdr(0x1234u)->data_len = (uint16_t) data_len;
+    rec_save_start(t);
+    for (; (n < 400u) && (r == TQREC_RUNNING); n++, t += 60u) r = rec_save_step(t, 1);
+    if (yes) { CHECK(r == TQREC_DONE_OK, "%s: saved (answer %u)", what, r); return; }
+    CHECK(r == TQREC_DONE_FAIL && n == 1u && ops == o && !memcmp(before, diag_host_flash, sizeof before),
+          "%s: refused at once, nothing written (answer %u after %u passes, %u page operations)", what, r, n, ops - o);
+}
+static void t_store_refuses(void)
+{
+    erase_all();
+    power_on();
+    uint32_t o = ops;
+    CHECK(rec_save_step(now, 1) == TQREC_DONE_FAIL && ops == o, "a step with no Save started");
+    bad_start("no data", 0, 0);
+    bad_start("a page more than the area has", 56u * 256u - TQREC_HDR + 1u, 0);
+    bad_start("the longest length (256 pages: 0 in a byte)", 65535u, 0);
+    bad_start("the area page not read", 1u, 1);
+    o = ops;
+    CHECK(rec_save_step(now, 1) == TQREC_DONE_FAIL && ops == o, "a step after the Save's end");
+    bad_start("one page more than is free", 55u * 256u - TQREC_HDR + 1u, 0);
+    tqrec_a.index = 255u;
+    bad_start("no index left", 1u, 0);
+    tqrec_a.index = 1u;
+    bad_start("every free page", 55u * 256u - TQREC_HDR, 1);
+    bad_start("a full area", 1u, 0);
+    AREA[100] = 0;
+    power_on();
+    bad_start("an area not ready", 1u, 0);
+    AREA[100] = 0xFF;
+    // the boot scan's time (S4): headers of this epoch that claim more than the area has
+    power_on();
+    tqrec_hdr_t h;
+    for (uint32_t bad = 1; bad < 3u; bad++) {
+        memset(AREA + 256, 0xFF, 56u * 256u);
+        for (uint32_t k = 0; k < bad; k++) {
+            hdr_of(&h, tqrec_a.epoch, (TQREC_AREA_PAGES - 1u - k) * 256u - TQREC_HDR);
+            h.crc ^= 1u;
+            memcpy(AREA + 256u * (1u + k), &h, sizeof h);
+        }
+        power_on();
+        CHECK(tqrec_a.area == ((bad == 1u) ? TQREC_VALID : TQREC_NOT_READY) && !tqrec_a.blocks, "%u damaged headers of the whole area: state %u", bad, tqrec_a.area);
+    }
+}
+
 static void t_failures(void)
 {
     erase_all();
@@ -1709,6 +1760,7 @@ int main(int argc, char **argv)
     t_cut_and_full();
     t_not_ready_and_epoch();
     t_old_area();
+    t_store_refuses();
     t_failures();
     t_f2_failed_paused_save();
     t_small();

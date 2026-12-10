@@ -21,18 +21,27 @@ COPY = os.path.join(HERE, 'rec_catalogue.json')
 HEADER = os.path.join(osftools.REPO, 'rec_catalogue.h')
 HUB = os.path.join('specs', 'recording-catalogue.json')
 NSIG_MAX = 16       # the block header's sig[16]
+VERSION = 2         # the catalogue this generator was written for
+VECTORS = os.path.join('specs', 'recording-catalogue-vectors')        # the hub's shared test vectors
+KEYS = {'signals': ('id', 'name', 'width', 'signed', 'retired'), 'recipes': ('id', 'name', 'source', 'signals', 'period_min', 'period_max', 'retired')}
 SOURCES = ('pass200', 'queue1ms', 'formatter')
 
 
 def faults(c):
     """what is wrong with the catalogue, as a list (empty: good)"""
-    bad = []
+    if c.get('version') != VERSION: return ['old version: %r, only %d is accepted' % (c.get('version'), VERSION)]
+    bad = ['a missing key: the catalogue has no "%s"' % k for k in ('signals', 'recipes', 'sources', 'arm') if k not in c]
+    bad += ['a missing key: %s %s has no "%s"' % (t[:-1], x.get('id', '?'), k) for t in KEYS for x in c.get(t, []) for k in KEYS[t] if k not in x]
+    bad += ['a missing key: recipe %s has no "frame_bytes"' % r.get('id', '?') for r in c.get('recipes', [])
+            if r.get('source') != 'formatter' and 'frame_bytes' not in r]
+    if bad: return bad
     sig = {s['id']: s for s in c['signals']}
     rec = {r['id']: r for r in c['recipes']}
     if len(sig) != len(c['signals']): bad.append('a signal id twice')
     if len(rec) != len(c['recipes']): bad.append('a recipe id twice')
     for s in c['signals']:
         if not 1 <= s['id'] <= 255: bad.append('signal %d: the id is not 1-255' % s['id'])
+        if s['signed'] not in (0, 1): bad.append('signal %d: signed %r' % (s['id'], s['signed']))
         if s['width'] not in (1, 2): bad.append('signal %d: width %d' % (s['id'], s['width']))
         if ('symbol' in s) == ('computed' in s): bad.append('signal %d: a symbol or a computed name, one of them' % s['id'])
         if s.get('offset', 0) % s['width']: bad.append('signal %d: an odd offset of a 2 B read' % s['id'])
@@ -49,6 +58,8 @@ def faults(c):
         if lost:
             bad.append(n + ': unknown signals %s' % lost)
             continue
+        gone = [i for i in r['signals'] if sig[i]['retired']]
+        if gone and not r['retired']: bad.append(n + ': a live recipe with retired signals %s' % gone)
         off = 0
         for i in r['signals']:
             if off % sig[i]['width']: bad.append(n + ': signal %d (2 B) at the odd frame offset %d' % (i, off))
@@ -148,11 +159,37 @@ def check(elf=None):
     return 1 if bad else 0
 
 
+# the hub's rule (index.json) -> what this generator's message says
+RULES = {'frame_bytes equals the sum of the recipe\'s signal widths': 'add up to', 'a 2 B signal lies at an even offset in the frame': 'odd frame offset',
+         'a signal id is never reused': 'signal id twice', 'a recipe id is never reused': 'recipe id twice',
+         'only the version the generator was written for is accepted (2)': 'old version', 'a live recipe names no retired signal': 'retired signals',
+         'a missing key is refused by name, not by a traceback': 'missing key', 'a recipe names only signals of the catalogue': 'unknown signals',
+         'a reserved recipe id is not used': 'reserved id'}
+
+
+def vectors():
+    """(the fault files, the failures): the hub's shared vectors; a file or a rule this does not know is a failure"""
+    d = os.path.join(osftools.hub_dir(), VECTORS)
+    rd = lambda f: open(os.path.join(d, f), 'rb').read()
+    ix, bad = json.loads(rd('index.json')), 0
+    try: load(rd(ix['good']['file']))
+    except SystemExit as e: print('  FAIL: the hub\'s good vector: %s' % e); bad += 1
+    if hashlib.sha256(open(COPY, 'rb').read()).hexdigest() != ix['good']['catalogue_sha256']: print('  FAIL: the vectors are another catalogue\'s'); bad += 1
+    for f in ix['faults']:
+        got = faults(json.loads(rd(f['file'])))
+        want = RULES.get(f['rule'])
+        if not want or not any(want in g for g in got):
+            print('  FAIL: %s: not refused for "%s": %s' % (f['file'], f['rule'], got)); bad += 1
+    if not ix['faults']: print('  FAIL: the hub\'s vectors hold no fault'); bad += 1
+    return len(ix['faults']), bad
+
+
 def selftest():
     """each fault alone, on a catalogue that is good without it"""
-    good = {'signals': [{'id': 1, 'width': 2, 'symbol': 'a', 'offset': 0}, {'id': 2, 'width': 1, 'symbol': 'b', 'offset': 0}],
-            'recipes': [{'id': 1, 'name': 'F', 'source': 'formatter', 'signals': [], 'period_min': 0, 'period_max': 0},
-                        {'id': 2, 'name': 'S', 'source': 'pass200', 'signals': [1, 2], 'frame_bytes': 3, 'period_min': 1, 'period_max': 255}],
+    good = {'version': VERSION, 'signals': [{'id': 1, 'name': 'a', 'signed': 0, 'retired': False, 'width': 2, 'symbol': 'a', 'offset': 0},
+                        {'id': 2, 'name': 'b', 'signed': 1, 'retired': False, 'width': 1, 'symbol': 'b', 'offset': 0}],
+            'recipes': [{'id': 1, 'name': 'F', 'source': 'formatter', 'retired': False, 'signals': [], 'period_min': 0, 'period_max': 0},
+                        {'id': 2, 'name': 'S', 'source': 'pass200', 'retired': False, 'signals': [1, 2], 'frame_bytes': 3, 'period_min': 1, 'period_max': 255}],
             'recipe_ids_reserved': {'3': 'x'}, 'sources': {'pass200': {}, 'formatter': {}},
             'arm': {'P4_recipe': [1, 2], 'P8_trig_sig': [0, 2]}}
     s0, s1, r0, r1 = ('signals', 0), ('signals', 1), ('recipes', 0), ('recipes', 1)
@@ -160,16 +197,20 @@ def selftest():
              (r1, 'id', 1, 'recipe id twice'), (r1, 'id', 3, 'reserved'), (r1, 'source', 'isr', 'the source'), (r1, 'period_min', 0, 'period range'),
              (r1, 'signals', [2] * 17, '17 signals'), (r0, 'period_max', 1, 'a formatter has'), (s1, 'id', 1, 'signal id twice'),
              (s1, 'id', 256, 'not 1-255'), (s0, 'width', 4, 'width 4'), (s0, 'offset', 1, 'odd offset'), (s1, 'computed', 'c', 'one of them'),
+             (s0, 'signed', 2, 'signed 2'), (s1, 'retired', True, 'retired signals'), (('version', None), None, 1, 'old version'),
              (('arm', None), 'P4_recipe', [1, 4], 'P4_recipe'), (('arm', None), 'P8_trig_sig', [0, 9], 'P8_trig_sig')]
     bad = 0 if not faults(good) else 1
     if bad: print('  FAIL: the good catalogue is refused: %s' % faults(good))
     for (top, i), key, val, want in cases:
         c = copy.deepcopy(good)
-        (c[top] if i is None else c[top][i])[key] = val
+        if key is None: c[top] = val
+        else: (c[top] if i is None else c[top][i])[key] = val
         if not any(want in f for f in faults(c)):
             bad += 1
             print('  FAIL: %s %s = %r is not refused for "%s": %s' % (top, key, val, want, faults(c)))
-    print('rec_catalogue selftest: %s' % ('%d FAILED' % bad if bad else 'ALL OK - %d faults, each refused' % len(cases)))
+    n, b = vectors()
+    bad += b
+    print('rec_catalogue selftest: %s' % ('%d FAILED' % bad if bad else 'ALL OK - %d faults and the hub\'s %d vectors, each refused for its rule' % (len(cases), n)))
     return 1 if bad else 0
 
 
