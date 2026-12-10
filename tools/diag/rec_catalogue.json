@@ -1,0 +1,400 @@
+{
+  "version": 2,
+  "about": "The recording cards' ONE catalogue (specs/recording-cards-contract.md, sections 3, 5, 6). The source for the motor's generated rec_catalogue.h, the display's generator (tools/cards copy, sha256 + version stamped) and the hub's decoder. Rules: a signal id and a recipe row are never changed or reused - a change is a new id, an old one is marked retired; 'version' is raised at every change. Draft by the motor session 2026-12-10 from next-base 3c50f74 (symbols and types read in the code); scales are 'raw' until G1 fills them from the existing decoders.",
+  "recorder_level": 1,
+  "signals": [
+    {
+      "id": 1,
+      "name": "erps",
+      "unit": "raw",
+      "scale": "1",
+      "width": 2,
+      "signed": false,
+      "symbol": "ui16_motor_speed_erps",
+      "offset": 0,
+      "writer": "G1 to name",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 2,
+      "name": "duty",
+      "unit": "raw",
+      "scale": "1",
+      "width": 2,
+      "signed": false,
+      "symbol": "ui16_g_duty_cycle",
+      "offset": 0,
+      "writer": "ISR0",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 3,
+      "name": "battery current, filtered",
+      "unit": "raw",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "motor_isr",
+      "offset": 2,
+      "writer": "ISR0",
+      "since": 1,
+      "retired": false,
+      "note": "motor_isr.m_battery_filtered (motor.h:48; ui8_adc_battery_current_filtered is a macro for it)"
+    },
+    {
+      "id": 4,
+      "name": "current target (controller)",
+      "unit": "raw",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_controller_adc_battery_current_target",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 5,
+      "name": "torque ADC, filtered",
+      "unit": "raw",
+      "scale": "1",
+      "width": 2,
+      "signed": false,
+      "symbol": "ui16_adc_torque_filtered",
+      "offset": 0,
+      "writer": "G1 to name",
+      "since": 1,
+      "retired": false,
+      "note": "the push = this above the header's off_raw (computed by the decoder)"
+    },
+    {
+      "id": 6,
+      "name": "pedal torque delta",
+      "unit": "raw",
+      "scale": "1",
+      "width": 2,
+      "signed": false,
+      "symbol": "ui16_adc_pedal_torque_delta",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false,
+      "note": "static in ebike_app.c (loses static in G1); the firmware's mode-scaled demand, not the raw push"
+    },
+    {
+      "id": 7,
+      "name": "throttle",
+      "unit": "raw",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_throttle_adc_in",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false,
+      "note": "mapped 0-255 (ebike_app.c:1781)"
+    },
+    {
+      "id": 8,
+      "name": "cadence",
+      "unit": "rpm",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_pedal_cadence_RPM",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 9,
+      "name": "wheel speed",
+      "unit": "km/h",
+      "scale": "1/10",
+      "width": 2,
+      "signed": false,
+      "symbol": "ui16_wheel_speed_x10",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false,
+      "note": "static in ebike_app.c (loses static in G1)"
+    },
+    {
+      "id": 10,
+      "name": "battery voltage",
+      "unit": "V",
+      "scale": "1/1000",
+      "width": 2,
+      "signed": false,
+      "symbol": "ui16_battery_voltage_filtered_x1000",
+      "offset": 0,
+      "writer": "G1 to name",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 11,
+      "name": "drive enabled",
+      "unit": "",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_motor_enabled",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 12,
+      "name": "brake",
+      "unit": "",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_brake_state",
+      "offset": 0,
+      "writer": "G1 to name",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 13,
+      "name": "Id, corrected frame",
+      "unit": "raw",
+      "scale": "1/8",
+      "width": 2,
+      "signed": true,
+      "symbol": "lead_trim_obs",
+      "offset": 4,
+      "writer": "SysTick",
+      "since": 1,
+      "retired": false,
+      "note": "64-cycle mean, 15-bit units (raw count x 8)"
+    },
+    {
+      "id": 14,
+      "name": "Iq, corrected frame",
+      "unit": "raw",
+      "scale": "1/8",
+      "width": 2,
+      "signed": true,
+      "symbol": "lead_trim_obs",
+      "offset": 6,
+      "writer": "SysTick",
+      "since": 1,
+      "retired": false,
+      "note": "as 13"
+    },
+    {
+      "id": 15,
+      "name": "field-weakening lead",
+      "unit": "deg",
+      "scale": "360/65536",
+      "width": 2,
+      "signed": true,
+      "symbol": "fw_lead_offset_q8_8",
+      "offset": 0,
+      "writer": "SysTick",
+      "since": 1,
+      "retired": false,
+      "note": "int32; its low 16 bits (little-endian bytes 0-1). G1 checks the range never needs the high half"
+    },
+    {
+      "id": 16,
+      "name": "system state (errors)",
+      "unit": "",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_m_system_state",
+      "offset": 0,
+      "writer": "G1 to name",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 17,
+      "name": "duty target",
+      "unit": "raw",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_duty_cycle_target",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 18,
+      "name": "assist level",
+      "unit": "",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "ui8_riding_mode_parameter",
+      "offset": 0,
+      "writer": "main",
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 19,
+      "name": "standstill",
+      "unit": "",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "computed": "diag_standstill",
+      "writer": "the sampler",
+      "since": 1,
+      "retired": false
+    }
+  ],
+  "recipes": [
+    {
+      "id": 1,
+      "name": "STROKES",
+      "source": "formatter",
+      "signals": [],
+      "bytes_per_s": 280,
+      "period_min": 0,
+      "period_max": 0,
+      "since": 1,
+      "retired": false,
+      "note": "the 1 ms queue's formatter, today's 28 B record per 100 ms; pre and length in whole records"
+    },
+    {
+      "id": 2,
+      "name": "DRIVE",
+      "source": "pass200",
+      "signals": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        7,
+        8,
+        9,
+        11
+      ],
+      "frame_bytes": 13,
+      "period_min": 1,
+      "period_max": 255,
+      "since": 1,
+      "retired": false
+    },
+    {
+      "id": 4,
+      "name": "DRIVE-START",
+      "source": "pass200",
+      "signals": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        14,
+        8,
+        11,
+        12
+      ],
+      "frame_bytes": 13,
+      "period_min": 1,
+      "period_max": 255,
+      "since": 1,
+      "retired": false
+    }
+  ],
+  "recipe_ids_reserved": {
+    "3": "TORQUE-1MS, G2 (the 1 ms queue, sampled; its raw-torque signal id added in G2)"
+  },
+  "sources": {
+    "pass200": {
+      "tick_ms": 5,
+      "header_source": 0
+    },
+    "queue1ms": {
+      "tick_ms": 1,
+      "header_source": 1
+    },
+    "formatter": {
+      "tick_ms": 0,
+      "header_source": 2
+    }
+  },
+  "ring_bytes": 7936,
+  "header_bytes": 64,
+  "page_bytes": 256,
+  "arm": {
+    "P4_recipe": [
+      1,
+      4
+    ],
+    "P5_period": [
+      0,
+      255
+    ],
+    "P6_pre": [
+      0,
+      255
+    ],
+    "P7_length": [
+      1,
+      255
+    ],
+    "P8_trig_sig": [
+      0,
+      19
+    ],
+    "P9_comparison": [
+      0,
+      4
+    ],
+    "P9_arming": [
+      0,
+      2
+    ],
+    "P9_end": [
+      0,
+      0
+    ],
+    "P10_11_level": [
+      0,
+      65535
+    ],
+    "P12_hold": [
+      0,
+      255
+    ],
+    "P13_arm_t": [
+      0,
+      255
+    ],
+    "P14_giveup": [
+      0,
+      255
+    ],
+    "P15_p1": [
+      0,
+      0
+    ]
+  },
+  "arm_rules": [
+    "P4 must name a recipe that is not retired (3 is refused until G2)",
+    "P5 within the recipe's period_min..period_max (a formatter: 0)",
+    "P8 = 0 needs comparison 0 and arming 0; P8 > 0 needs a comparison 1-4 and a signal that is not retired",
+    "P6 > 0 needs P8 > 0",
+    "P9 bits 3-4 = 3 and bits 5-7 != 0 are refused",
+    "the window (P6 + P7) x frame_bytes x samples per s / 10 <= ring_bytes (a formatter: bytes_per_s); pages = ceil((header_bytes + window bytes) / page_bytes) <= the free area pages",
+    "P10-11 compared in the trigger signal's own signedness (u16 for unsigned, i16 for signed; a 1 B unsigned signal against 0-255)"
+  ]
+}

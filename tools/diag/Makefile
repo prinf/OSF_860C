@@ -865,6 +865,12 @@ c5: c5_run.py c5_test.c crc16_extract.inc m0emu.py safe_rm.py $(REPO)/diag_store
 c5_mut: c5_run.py c5_test.c crc16_extract.inc m0emu.py safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c
 	python3 -I c5_run.py $(REPO) --mutants
 .PHONY: c5 c5_mut
+# E1 (the guided recordings): the committed copy of the recording catalogue is the hub's file, rec_catalogue.h is the
+# header it generates, and every signal's symbol is in the recorder's image
+rec_catalogue: rec_catalogue.py rec_catalogue.json $(REPO)/rec_catalogue.h
+	@python3 -I rec_catalogue.py selftest
+	@python3 -I rec_catalogue.py check $$($(NEWEST_ELF) reg-rel-tqrec-m44)
+.PHONY: rec_catalogue
 capout_mut: capout_run.py capout_test.c crc16_extract.inc safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c
 	python3 -I capout_run.py $(REPO) --mutants
 m48_measure_mut: m48_measure_mut.py m48_measure
@@ -1283,7 +1289,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout c5 tqrec_continue tqcode_equal
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout c5 rec_catalogue tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test
