@@ -15,6 +15,7 @@
 
 // the window of raw values in which channel c has nothing to report: within
 // min(peak, level 0) of the zero level and off both rails
+// (the clips at the rails are the drive's too: diag_isr.h, the rail latch)
 static void diag_peak_window(diag_peak_t *p, uint8_t c)
 {
     int32_t limit = (p->peak[c] < DIAG_PEAK_LEVEL_0) ? p->peak[c] : (int32_t) DIAG_PEAK_LEVEL_0;

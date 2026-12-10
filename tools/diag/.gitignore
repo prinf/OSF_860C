@@ -163,3 +163,6 @@ tqrec_reply_gen
 tqrec_reply_gen485
 tqbench_gen
 tqbench_replay
+rail_quiet_test
+rail_quiet_ctl
+rail_quiet_ctl.c

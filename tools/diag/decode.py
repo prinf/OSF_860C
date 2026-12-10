@@ -1179,7 +1179,7 @@ def decode_summary(sb, title="ride summary"):
         print("  shadow_format = %d" % sh_format)
         if 2 <= sh_format < 0xFF:
             print("    -> format 2: the cells as format 1; the shadow's feed-forward has the resistance term (2.7 mV per count), so I_f no longer contains R i")
-        if build_id in (501, 505, 509):     # the rail latch (next-base D2): the field is its count
+        if build_id in (501, 505, 513):     # the rail latch (next-base D2; next-base's 509 has none): the field is its count
             print("  rail_samples = %s%d" % ("at least " if sh_full == 65535 else "", sh_full))
             print("    -> samples with a phase channel at a rail, the drive on, since power-on: every one (peak_rail_count: those the peak-hold looked at)")
         else:

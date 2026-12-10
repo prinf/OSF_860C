@@ -10,9 +10,11 @@ the drive. On m0emu; the interleaved part is the reviewer's model, tools/railmod
   lost      one rail sample in the first ISR1 of the long ms, SysTick's start at 70 places of the PWM period, at several
             interrupt loads (interleaved.py): it must reach the regulator in every one
   places    one rail sample in each of the 19 PWM cycles of each of 5 ms, at 400 and at 900 counts of phase current
-  trim      the lead trim in mode 3 holds in the pass after the sample (its own reader of the count)
+  trim      the lead trim in mode 3 holds in the pass after the sample (its own reader of the count), and in that one alone
   acting    the same 70 places with the Id regulator acting: in the pass after the sample the regulator HOLDS, so the
-            applied angle differs from the ride without the sample - and the compare values ISR0 writes with it
+            applied angle differs from the ride without the sample - and the compare values ISR0 writes with it. It holds in
+            exactly ONE pass: the hold ends
+  record    the ride record's bytes 738-739 are the count, 65535 at most (the image's own diag_ride_seal)
 The OLD image is the control of all but `rule`: samples must be lost in it (or the model proves nothing).
 exit 1 on a failure.
 """
@@ -152,27 +154,30 @@ def acting(path, O, step=24):
     """(phases in which the sample changed nothing the drive does, phases; the regulator's angle without a sample)"""
     S = ready(path, O, act=True)
     base = S.snap()
-    same = n = 0
+    h = open(os.path.join(REPO, 'foc_act.h')).read()
+    rail = int(re.search(r'#define FOC_ACT_HOLD_RAIL\s+(\d+)u', h).group(1))
+    same = n = once = 0
     for d in range(0, M.PER, step):
         runs = []
         for sample in (False, True):
             S.restore(base)
             S.next_st += d
             S.inject_ms = S.ms if sample else -1
-            deltas, S.ccu = [], []
-            for _ in range(12):
+            deltas, holds, S.ccu = [], [], []
+            for _ in range(22):
                 S.run_ms(1)
                 deltas.append(S.I.r('foc_act', 20, 2))
+                holds.append(S.I.r('foc_act', 36, 1) == rail)
             runs.append((deltas, S.ccu))
         (d0, c0), (d1, c1) = runs
         if len(set(d0)) < 2:
-            raise SystemExit('rail_latch: the regulator is not acting in the ride without the sample (angle %s, why %d, hold %d)'
-                             % (d0, S.I.r('foc_act', 33, 1), S.I.r('foc_act', 36, 1)))
+            return None, (d0, S.I.r('foc_act', 33, 1), S.I.r('foc_act', 36, 1)), 0
         n += 1
         same += (d0 == d1 and c0 == c1)
+        once += (sum(holds) == 5)                      # (the sample's run) one pass = 5 ms
         if (d0 == d1) != (c0 == c1):
             print('  (phase %d: the angle %s, the compare values %s)' % (d, 'same' if d0 == d1 else 'differs', 'same' if c0 == c1 else 'differ'))
-    return same, n
+    return same, n, once
 
 
 def trim(path, O):
@@ -181,7 +186,7 @@ def trim(path, O):
     S = ready(path, O, act=True)
     I = S.I
     hold = [n for n in I.elf.syms if n.startswith('holdoff.')]
-    base, n = None, 0
+    n = once = 0
 
     def drive():
         for h in hold:
@@ -196,11 +201,12 @@ def trim(path, O):
     for d in range(0, M.PER, 120):
         S.restore(base); S.next_st += d; S.inject_ms = S.ms
         got = 0
-        for _ in range(8):
+        for _ in range(18):
             drive(); S.run_ms(1)
-            got |= I.r('lead_trim_obs', 21, 1) == 1
+            got += I.r('lead_trim_obs', 21, 1) == 1
         n += bool(got)
-    return n, I.r('lead_trim_obs', 12, 1), I.r('lead_trim_obs', 13, 1)
+        once += (got == 5)
+    return n, once, I.r('lead_trim_obs', 12, 1), I.r('lead_trim_obs', 13, 1)
 
 
 def rule(path):
@@ -229,7 +235,27 @@ def rule(path):
                         bad += 1
                         if bad < 4:
                             print('  rule: channel %d, reading %d, the drive %s: rail_n %d, wanted %d' % (c, raw, 'on' if on else 'off', got, want))
+    I.emu.ram[:] = ram
+    I.w('ui8_motor_enabled', 0, 1, 1)
+    I.p.adc = (4095, 2048, 2048)
+    for n in (255, 65535):                      # the word is wide enough
+        I.w('rail_n', 0, 4, n)
+        I.run(1, 25.0)
+        runs += 1
+        if I.r('rail_n', 0, 4) != n + 1:
+            bad += 1
+            print('  rule: after %d the count is %d' % (n, I.r('rail_n', 0, 4)))
     return bad, runs
+
+
+def record(path):
+    """(rail_n, the record's bytes 738-739) for a few counts"""
+    I, got = ic.Img(path), []
+    for n in (0, 300, 65535, 65536, 0x12345):
+        I.w('rail_n', 0, 4, n)
+        I.emu.call(I.elf.sym('diag_ride_seal'), I.sp - 64)
+        got.append((n, I.r('diag_ride', 738, 2)))
+    return got
 
 
 def main():
@@ -250,6 +276,17 @@ def main():
                 print('rail_latch: FAIL (the first)')
                 sys.exit(1)
     print('rail_latch: %s%s' % (os.path.basename(a.new), ', the control ' + os.path.basename(a.old) if a.old else ''))
+    # (a reader that does not keep the count it saw holds for ever, and the compiler drops its word)
+    syms, gone = ic.Img(a.new).elf.syms, False
+    for w, who in (('rails_seen.', 'the regulator'), ('seen.', 'the trim')):
+        kept = any(x.startswith(w) for x in syms)
+        say(kept, 'readers: %s keeps the count it saw last' % who)
+        gone |= not kept
+    if gone:
+        print('rail_latch: FAIL')               # (the rest reads these words)
+        return 1
+    got = record(a.new)
+    say(all(r == min(n, 65535) for n, r in got), 'record: (count, bytes 738-739) %s' % got)
     bad, n = rule(a.new)
     say(not bad, 'rule: %d readings through ISR1, %d wrong' % (n, bad))
     for card in [None] + a.card:
@@ -259,18 +296,24 @@ def main():
     for amp in (400, 900):
         k = places(a.new, O, amp)
         say(k == 95, 'places: seen at %d of 95 (%d counts)' % (k, amp))
-    k, n = acting(a.new, O, step)
+    k, n, once = acting(a.new, O, step)
+    say(k is not None, 'acting: the regulator acts in a ride without a sample' + ('' if k is not None else ' (angle %s, why %d, hold %d)' % n))
+    if k is None:
+        print('rail_latch: FAIL')               # (nothing to compare)
+        return 1
     say(k == 0, 'acting: the drive does the same with and without the sample at %d of %d places' % (k, n))
-    k, mode, why = trim(a.new, O)
+    say(once == n, 'acting: the regulator holds in exactly one pass at %d of %d places' % (once, n))
+    k, once, mode, why = trim(a.new, O)
     say(k == 14 and mode == 3 and why == 0, 'trim: held for the rail at %d of 14 places (mode %d, why %d)' % (k, mode, why))
+    say(once == 14, 'trim: in exactly one pass at %d of 14' % once)
     if a.old:
         k, n = lost(a.old, O, 0, None, step)
         say(k > 0, 'the control: lost at %d of %d places' % (k, n))
         k = places(a.old, O, 900)
         say(k < 95, 'the control: seen at %d of 95 (900 counts)' % k)
-        k, n = acting(a.old, O, step)
-        say(0 < k < n, 'the control: the drive does the same with and without the sample at %d of %d places' % (k, n))
-        k, mode, why = trim(a.old, O)
+        k, n, _ = acting(a.old, O, step)
+        say(k is not None and 0 < k < n, 'the control: the drive does the same with and without the sample at %s of %s places' % (k, n))
+        k, _, mode, why = trim(a.old, O)
         say(k < 14 and mode == 3 and why == 0, 'the control: the trim held at %d of 14 places' % k)
     print('rail_latch: %s' % ('ALL OK' if not fails else 'FAIL (%d)' % len(fails)))
     return 1 if fails else 0

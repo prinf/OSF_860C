@@ -107,6 +107,8 @@ __attribute__((always_inline)) static inline void diag_isr_store(uint16_t I1, ui
 // preempt. Observe only - but for the rail latch (diag.h), which the regulators read.
 __attribute__((always_inline)) static inline void diag_isr_peak(uint16_t I1, uint16_t I2, uint16_t I3)
 {
+    // THE DRIVE DEPENDS ON THIS TEST TOO: the rail latch below it is what the regulators read, so a sample at a rail must
+    // never be quiet, whatever the windows (diag_peak_window; tools/diag/rail_quiet_test.c proves it for every zero level)
     if (DIAG_PEAK_QUIET(&diag_peak, I1, I2, I3)) return;
 #if DIAG_RAIL_LATCH
     if ((DIAG_AT_RAIL(I1) || DIAG_AT_RAIL(I2) || DIAG_AT_RAIL(I3)) && ui8_motor_enabled) rail_n++;     // (a quiet sample is at no rail)

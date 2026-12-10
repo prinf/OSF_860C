@@ -1042,11 +1042,21 @@ isr_equal: isr_equal.py isr_cycles.py m0emu.py
 
 # the rail latch (next base, D2): no sample at a rail is lost to the regulators, on the newest 501 and 505; 469 (no latch)
 # the control. Its mutants: rail_latch_mut.py (builds images; not in make test)
-rail_latch: rail_latch.py isr_cycles.py tqrec_cost.py m0emu.py ../railmodel/interleaved.py
+rail_latch: rail_quiet rail_latch.py isr_cycles.py tqrec_cost.py m0emu.py ../railmodel/interleaved.py
 	@set -e; s="motor.c systick.c diag.h diag_isr.h diag_peak.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); \
 	  e=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); f=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
 	  python3 -I rail_latch.py $$e --old $$o --quick; python3 -I rail_latch.py $$f --quick
 .PHONY: rail_latch
+# no reading at a rail is ever "quiet"; the controls: the window without its clip at each rail must fail
+rail_quiet: rail_quiet_test.c $(REPO)/diag_peak.c $(REPO)/diag_peak.h
+	@set -e; $(CC) $(CFLAGS) -o rail_quiet_test rail_quiet_test.c $(REPO)/diag_peak.c; ./rail_quiet_test; \
+	for x in 'lo = (int32_t) DIAG_PEAK_RAIL_LOW + 1;' 'hi = (int32_t) DIAG_PEAK_RAIL_HIGH - 1;'; do \
+	  [ $$(grep -cF "$$x" $(REPO)/diag_peak.c) = 1 ] || { echo "ERROR: rail_quiet: the control's text is not found once: $$x"; exit 1; }; \
+	  python3 -I -c 'import sys; print(open(sys.argv[1]).read().replace(sys.argv[2], ";"))' $(REPO)/diag_peak.c "$$x" > rail_quiet_ctl.c; \
+	  $(CC) $(CFLAGS) -Wno-empty-body -o rail_quiet_ctl rail_quiet_test.c rail_quiet_ctl.c; \
+	  if ./rail_quiet_ctl >/dev/null; then echo "ERROR: rail_quiet: the control without \"$$x\" passes"; exit 1; fi; done; \
+	echo "rail_quiet: both controls fail, as they must"
+.PHONY: rail_quiet
 
 # the motor-temperature path is out (next base, B3): the optional input is the throttle or nothing, through the built images'
 # own receive path; 469, which has the path, the control. Its mutants: rx_path_mut.py
@@ -1190,26 +1200,26 @@ start_race_mut: $(STARTRACE_DEPS)
 start_mask: start_mask_cycles.py m0emu.py
 	@set -e; for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do \
 	  e=$$($(NEWEST_ELF) $$v motor.c motor.h main.c ebike_app.c); \
-	  python3 -I start_mask_cycles.py $$e | tail -3; done
+	  o=$$(python3 -I start_mask_cycles.py $$e) || { echo "$$o"; exit 1; }; echo "$$o" | tail -3; done
 .PHONY: start_race start_race_mut start_mask
 # M46 on M44 (489, 493, now 497; the hub, 2026-12-10): the belt at the instruction level - SysTick (belt, main-loop marker,
 # belt) at every instruction boundary of fv_exit (codes 0-15), fv_pass's X2 idle pass, an abort from the pass and (493)
 # the pass that takes the hold's expiry (abort 15), in the newest 497 elf; the call graph (SysTick cannot preempt them today: a guard); a control that must fail
 fv_belt_inject: fv_belt_inject.py m0emu.py
 	@set -e; e=$$($(NEWEST_ELF) reg-rel-fv-m44 foc_fv.c motor.c systick.c main.c Makefile); \
-	  python3 -I fv_belt_inject.py $$e | grep -v '^  exit-'
+	  o=$$(python3 -I fv_belt_inject.py $$e) || { echo "$$o"; exit 1; }; echo "$$o" | grep -v '^  exit-'
 .PHONY: fv_belt_inject
 
 # 497 (the delta review of 493, D1; the hub, 2026-12-10): ISR0's expiring cycle injected at every instruction boundary
 # of fv_pass where it can run (an arm mid-pass, the pass with the hub's stop, the pass with a lever): every copy ends
 # the arm in that pass by abort 15, the session ended, every row FV_ROW_HOLE; the newest 497 elf. The control: 493's
 # elf (the hold count without the late reads, archived, never flashed) must FAIL
-# (493 is m37's archived image, never rebuilt on next-base: a fixed file in m37's Release folder, deliberately not $(REL))
-FV493_ELF = $(REPO)/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-20261210_0808-reg-rel-fv-m44.elf
+# (493 is m37's archived image, never rebuilt on next-base: the hub's copy. In a worktree that is not beside the hub: HUB_DIR=... - without it this test FAILS)
+FV493_ELF = $(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/m46-fv-2026-12-09/image-493/tsdz8-fw-20261210_0808-reg-rel-fv-m44.elf
 fv_hold_inject: fv_hold_inject.py fv_belt_inject.py m0emu.py
 	@set -e; e=$$($(NEWEST_ELF) reg-rel-fv-m44 foc_fv.c motor.c systick.c main.c Makefile); \
 	  python3 -I fv_hold_inject.py $$e; \
-	  python3 -I fv_hold_inject.py $(FV493_ELF) --expect-fail | tail -1
+	  o=$$(python3 -I fv_hold_inject.py $(FV493_ELF) --expect-fail) || { echo "$$o"; exit 1; }; echo "$$o" | tail -1
 .PHONY: fv_hold_inject
 
 # next base (477-F3; the review of B1, F1 / F2 / F3): the BSS_TAIL members (bss_tail.py's table) are the END of .bss, in
