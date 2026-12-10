@@ -25,8 +25,11 @@ MUTANTS = [
     ('d3-speed-0-kept', 'ebike_app.c', '(uint8_t) (ui8_wheel_speed_max - 1u) > 98u', 'ui8_wheel_speed_max > 99u'),
     ('d3-speed-100-kept', 'ebike_app.c', '(uint8_t) (ui8_wheel_speed_max - 1u) > 98u', '(uint8_t) (ui8_wheel_speed_max - 1u) > 99u'),
     ('d3-speed-99-bounded', 'ebike_app.c', '(uint8_t) (ui8_wheel_speed_max - 1u) > 98u', '(uint8_t) (ui8_wheel_speed_max - 1u) > 97u'),
-    ('d3-cut-off-389-kept', 'ebike_app.c', '_cut_off_x10 < 390u', '_cut_off_x10 < 389u'),
-    ('d3-cut-off-390-bounded', 'ebike_app.c', '_cut_off_x10 < 390u', '_cut_off_x10 <= 390u'),
+    ('d3-cut-off-389-kept', 'ebike_app.c', '_cut_off_x10 - 390u) > 277u', '_cut_off_x10 - 389u) > 278u'),
+    ('d3-cut-off-390-bounded', 'ebike_app.c', '_cut_off_x10 - 390u) > 277u', '_cut_off_x10 - 391u) > 276u'),
+    ('d3-cut-off-667-bounded', 'ebike_app.c', '_cut_off_x10 - 390u) > 277u', '_cut_off_x10 - 390u) > 276u'),
+    ('d3-cut-off-668-kept', 'ebike_app.c', '_cut_off_x10 - 390u) > 277u', '_cut_off_x10 - 390u) > 278u'),
+    ('d3-cut-off-no-ceiling', 'ebike_app.c', '(ui16_battery_low_voltage_cut_off_x10 - 390u) > 277u', 'ui16_battery_low_voltage_cut_off_x10 < 390u'),
     ('d3-cut-off-420', 'ebike_app.c', 'ui16_battery_low_voltage_cut_off_x10 = 422;', 'ui16_battery_low_voltage_cut_off_x10 = 420;'),
     ('d3-perimeter-749-kept', 'ebike_app.c', '(ui16_wheel_perimeter - 750u) > 2250u', '(ui16_wheel_perimeter - 749u) > 2251u'),
     ('d3-perimeter-3001-kept', 'ebike_app.c', '(ui16_wheel_perimeter - 750u) > 2250u', '(ui16_wheel_perimeter - 750u) > 2251u'),
@@ -35,7 +38,11 @@ MUTANTS = [
     ('d3-range-49-kept', 'ebike_app.c', 'ui16_adc_pedal_torque_range < 50u', 'ui16_adc_pedal_torque_range < 49u'),
     ('d3-range-50-bounded', 'ebike_app.c', 'ui16_adc_pedal_torque_range < 50u', 'ui16_adc_pedal_torque_range <= 50u'),
     ('d3-range-0-is-1', 'ebike_app.c', 'ui16_adc_pedal_torque_range = 65535;', 'ui16_adc_pedal_torque_range = 1;'),
-    ('d3-delay-from-the-byte', 'diag.h', '#define DIAG_RX_BOUNDS          DIAG_START_SAFE', '#define DIAG_RX_BOUNDS          0'),
+    ('d3-emtb-255-kept', 'ebike_app.c', 'if (ui8_riding_mode_parameter > 254u) ui8_riding_mode_parameter = 254;', ''),
+    ('d3-emtb-254-bounded', 'ebike_app.c', 'if (ui8_riding_mode_parameter > 254u) ui8_riding_mode_parameter = 254;', 'if (ui8_riding_mode_parameter > 253u) ui8_riding_mode_parameter = 253;'),
+    ('d3-delay-3', 'ebike_app.c', 'static const uint8_t ui8_battery_overcurrent_delay = 2;', 'static const uint8_t ui8_battery_overcurrent_delay = 3;'),
+    ('d3-delay-from-the-byte', 'ebike_app.c', None, None),
+    ('d3-none', 'diag.h', '#define DIAG_RX_BOUNDS          DIAG_START_SAFE', '#define DIAG_RX_BOUNDS          0'),
 ]
 
 if __name__ == '__main__':

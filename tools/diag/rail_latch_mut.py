@@ -42,6 +42,10 @@ MUTANTS = [
 
 
 def mutate(src, name, old, new):
+    if name == 'd3-delay-from-the-byte':    # rx_path_mut.py's: the three places of the one value
+        a, b = '#if DIAG_RX_BOUNDS\nstatic const', '#if !DIAG_RX_BOUNDS\n\t\tui8_battery_overcurrent_delay ='
+        if src.count(a) != 1 or src.count(b) != 1: return None
+        return src.replace(a, a.replace('DIAG_RX_BOUNDS', '0')).replace(b, b.replace('!DIAG_RX_BOUNDS', '1'))
     if name == 'behind-the-budget':         # the latch's three lines after the peak-hold's admission
         a = src.index('#if DIAG_RAIL_LATCH\n    if ((DIAG_AT_RAIL')
         b = src.index('#endif\n', a) + len('#endif\n')

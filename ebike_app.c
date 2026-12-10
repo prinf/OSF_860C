@@ -3238,7 +3238,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui16_battery_low_voltage_cut_off_x10 = (((uint16_t) ui8_rx_buffer[4]) << 8) + ((uint16_t) ui8_rx_buffer[3]);
 
 #if DIAG_RX_BOUNDS
-		if (ui16_battery_low_voltage_cut_off_x10 < 390u) ui16_battery_low_voltage_cut_off_x10 = 422;  // the display's default, as it sends it
+		// 39.0 V ... 66.7, the most the display's menu sends (63.0 V at its 95.0 % calibration): else the display's default, as
+		// it sends it (a high one wraps below: no shutdown)
+		if ((ui16_battery_low_voltage_cut_off_x10 - 390u) > 277u) ui16_battery_low_voltage_cut_off_x10 = 422;
 #endif
 
 		// set low voltage cutoff (10 bit)

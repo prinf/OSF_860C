@@ -167,6 +167,7 @@ rail_quiet_test
 rail_quiet_ctl
 rail_quiet_ctl.c
 emtb.inc
+cutoff.inc
 emtb_test
 emtb_ctl
 emtb_ctl.txt

@@ -1065,13 +1065,17 @@ rx_path: rx_path.py isr_cycles.py m0emu.py emtb_test
 	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
 	  python3 -I rx_path.py $$l --old $$o
 	./emtb_test
-	@if ./emtb_ctl > /dev/null 2> emtb_ctl.txt; then echo 'ERROR: the control of emtb_test is not stopped'; exit 1; fi; \
-	  grep -q 'division by zero' emtb_ctl.txt && echo 'emtb_test: the control (no bound) divides by 0, as it must'
+	@if ./emtb_ctl > emtb_ctl.txt 2>&1; then echo 'ERROR: the control of emtb_test is not stopped'; exit 1; fi; \
+	  grep -q '255 acts as 254: FAIL' emtb_ctl.txt && grep -q 'the cut-off: FAIL' emtb_ctl.txt && grep -q 'division by zero' emtb_ctl.txt && echo 'emtb_test: the control (no bound) divides by 0, as it must'
 .PHONY: rx_path
 emtb.inc: $(REPO)/ebike_app.c Makefile
 	awk '$$0 == "static void apply_emtb_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
-	@grep -q 'ui8_riding_mode_parameter = 254' $@ || (echo "ERROR: eMTB mode not found in emtb.inc"; rm -f $@; exit 1)
-emtb_test: emtb_test.c emtb.inc Makefile
+	@grep -q 'eMTB_ASSIST_DENOMINATOR_MIN' $@ || (echo "ERROR: eMTB mode not found in emtb.inc"; rm -f $@; exit 1)
+cutoff.inc: $(REPO)/ebike_app.c $(REPO)/main.h Makefile
+	grep -hE '^#define[[:space:]]+(BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000|DIFFERENCE_CUT_OFF_SHUTDOWN_10_BIT)[[:space:]]' $(REPO)/main.h > $@
+	awk '/\/\/ battery low voltage cut-off x10$$/ {f=1} f {print} f && /ui16_adc_voltage_shutdown =/ {exit}' $(REPO)/ebike_app.c >> $@
+	@grep -q 'ui16_adc_voltage_shutdown =' $@ || (echo "ERROR: the cut-off not found for cutoff.inc"; rm -f $@; exit 1)
+emtb_test: emtb_test.c emtb.inc cutoff.inc Makefile
 	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=1 -o $@ emtb_test.c
 	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=0 -o emtb_ctl emtb_test.c
 
