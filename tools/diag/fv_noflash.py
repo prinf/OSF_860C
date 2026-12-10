@@ -12,7 +12,7 @@
   3. the control: the same scan on a base image (441) must find them (in XMC_FLASH_* / diag_flash_page), or the scan
      proves nothing.
 usage: fv_noflash.py IMAGE.elf --control BASE.elf          exit 1 on any finding in IMAGE or a blind control
-       fv_noflash.py --repo REPO    (make test): the newest 457 and 441 elfs in the build folder, as isr_equal finds
+       fv_noflash.py --repo REPO [--variant V]   (make test): the newest 457 (or V: 489 is reg-rel-fv-m44) and 441 elfs in the build folder, as isr_equal finds
                                     them; a missing elf, or one older than the sources, fails
 """
 import glob, os, re, subprocess, sys
@@ -101,11 +101,11 @@ def scan(elf):
 SOURCES = ['diag.c', 'diag_store.c', 'systick.c', 'motor.c', 'foc_fv.c', 'ebike_app.c', 'Makefile']
 
 
-def from_repo(repo):
+def from_repo(repo, variant='reg-rel-fv-m43'):
     rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
     src_t = max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES)
     out = []
-    for name in ('reg-rel-fv-m43', 'reg-rel-l2-409-m43'):
+    for name in (variant, 'reg-rel-l2-409-m43'):
         f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % name)))
         if not f:
             raise SystemExit('fv_noflash: FAIL: no %s elf (build it first)' % name)
@@ -116,8 +116,9 @@ def from_repo(repo):
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == '--repo':
-        img, ctl = from_repo(os.path.abspath(sys.argv[2]))
+    if len(sys.argv) in (3, 5) and sys.argv[1] == '--repo':          # [--variant V]: 489 is reg-rel-fv-m44
+        img, ctl = from_repo(os.path.abspath(sys.argv[2]), sys.argv[4] if len(sys.argv) == 5 and sys.argv[3] == '--variant'
+                             else 'reg-rel-fv-m43')
         sys.argv = [sys.argv[0], img, '--control', ctl]
     if len(sys.argv) != 4 or sys.argv[2] != '--control':
         print(__doc__)

@@ -13,7 +13,7 @@ of the duty ISR0 applies (min(hold, ceiling, 37)), 15-bit. During the alignment 
 handler's own instructions, at 32 MHz.
 
     python3 fv_cost.py IMAGE.elf          prints the passes' cycles per state and arm, the scan's bound
-    python3 fv_cost.py --repo REPO        (make test) the newest 457; exit 1 if a pass exceeds BOUND_US or an arm
+    python3 fv_cost.py --repo REPO [--variant V]   (make test) the newest 457 (--variant reg-rel-fv-m44: 489); exit 1 if a pass exceeds BOUND_US or an arm
                                           does not reach its end (DONE, abort 0)
 """
 import glob
@@ -151,10 +151,11 @@ def scans(elf, transitions, n=L2_RING_N):
 def main(argv):
     if '--repo' in argv:
         repo = os.path.abspath(argv[argv.index('--repo') + 1])
-        f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-reg-rel-fv-m43.elf')))
-        srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'foc_fv.h', 'systick.c', 'Makefile')]
+        v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 489: reg-rel-fv-m44
+        f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-%s.elf' % v)))
+        srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'foc_fv.h', 'systick.c', 'motor.c', 'Makefile')]
         if not f or os.path.getmtime(f[-1]) < max(os.path.getmtime(x) for x in srcs):
-            print('fv_cost: FAIL: no 457 elf newer than the sources'); return 1
+            print('fv_cost: FAIL: no %s elf newer than the sources' % v); return 1
         elf = f[-1]
     else:
         elf = argv[1]

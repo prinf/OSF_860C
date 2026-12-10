@@ -29,7 +29,8 @@ PAIRS = [('reg-rel-limit-ped', 'reg-rel-l2-409'), ('reg-rel-limit-on', 'reg-rel-
          ('reg-rel-limit-excess373-m43', 'reg-rel-tqrec-m43'),          # M48: 473 against 469 (the recorder: SysTick and the main loop)
          ('reg-rel-limit-excess373-m44', 'reg-rel-tqrec-m44'),          # 485 against 477 (the recorder, the capture phase out)
          ('reg-rel-limit-excess373-m43', 'reg-rel-limit-excess373-m44'),   # M44 + M49: 477 against 469 (the start path: the main
-         ('reg-rel-limit-on-m43', 'reg-rel-limit-on-m44')]              # loop and SysTick; the latch: SysTick) / 481 against 437
+         ('reg-rel-limit-on-m43', 'reg-rel-limit-on-m44'),              # loop and SysTick; the latch: SysTick) / 481 against 437
+         ('reg-rel-fv-m43', 'reg-rel-fv-m44')]                          # M46 on M44: 489 against 457 (the start path; ISR0 / ISR1 untouched)
 SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h', 'fault_off.S', 'main.c']
 
 

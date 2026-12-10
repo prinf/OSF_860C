@@ -20,7 +20,8 @@ The cost: ISR0's and ISR1's cycles with the test on and off (the handler's own i
 the 39 us bound.
 
     python3 fv_isr.py 457.elf [--cycles N] [--seed S]        exit 1 on any failure
-    python3 fv_isr.py --repo REPO                              (make test) the newest 457 elf, newer than its sources
+    python3 fv_isr.py --repo REPO [--variant V]                (make test) the newest 457 elf, newer than its sources
+                                                               (--variant reg-rel-fv-m44: 489's)
                                                                and then the check's own controls (below)
 
 The controls: ISR0's fixed-vector code patched in the emulator's RAM (the handler runs from RAM), each patch on its
@@ -232,9 +233,10 @@ def run(argv, mutant, quiet=False):
     if '--repo' in argv:
         repo = os.path.abspath(argv[argv.index('--repo') + 1])
         rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
-        f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-reg-rel-fv-m43.elf')))
+        v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 489: reg-rel-fv-m44
+        f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % v)))
         if not f:
-            print('fv_isr: FAIL: no reg-rel-fv-m43 elf (build 457 first)'); return 1
+            print('fv_isr: FAIL: no %s elf (build it first)' % v); return 1
         if os.path.getmtime(f[-1]) < max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES):
             print('fv_isr: FAIL: %s is older than the sources (build it again)' % os.path.basename(f[-1])); return 1
         elf = f[-1]

@@ -371,14 +371,17 @@
 #ifndef DIAG_CAP_PHASE_OUT
 #define DIAG_CAP_PHASE_OUT      0
 #endif
-#if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && !DIAG_FV \
-        && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2) && !TQ_WAVE_REC)))
-#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477), 437 (481) and the recorder (485) only"
+#if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && ((!DIAG_FV \
+        && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2) && !TQ_WAVE_REC))) \
+        || (DIAG_FV && !TQ_WAVE_REC && (DIAG_EXCESS == 0))))
+#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477), 437 (481), the recorder (485) and the fixed-vector step (489) only"
 #endif
 #if DIAG_CAP_PHASE_OUT != (DIAG_START_SAFE && TQ_WAVE_REC)
 #error "CAP_PHASE_OUT=1 is 485 alone: the recorder with START_SAFE / LATCH373 (and 485 needs it)"
 #endif
-#if DIAG_FV
+#if DIAG_FV && DIAG_START_SAFE
+#define DIAG_BUILD_ID           489     // M46 on M44 + M49: 457 with the start path (the hub's ruling (a)), STAND ONLY
+#elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
 #define DIAG_BUILD_ID           485     // M44 + M49's second step: 473's recorder on 477, the dead capture phase out

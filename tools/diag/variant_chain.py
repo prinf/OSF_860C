@@ -85,6 +85,11 @@ TABLE = {
     'reg-rel-fv-m43':      (457, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
                                                      ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
                                                      ' ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT + FV_TEXT),
+    # M46 on M44 (the hub's ruling (a) of 2026-12-10): 489 = 457 plus M44 + M49 (the latch to 373's law, as 477's text)
+    'reg-rel-fv-m44':      (489, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+                                                     ' start3 18, raise off; lever: plain ceiling, level 900; latch to'
+                                                     ' 373\'s law) ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT
+                                                     + FV_TEXT + SS_TEXT),
     # M47 (the hub's ruling 2026-12-09): 461 = 433 with the pedals' law limiting only the excess (TQ_LIM_EXCESS)
     'reg-rel-limit-excess-m43': (461, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
                                                           ' excess over demand+60 limited, start 30, cap 500+7erps, raise'
@@ -132,7 +137,8 @@ MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': 
            'reg-rel-tqrec-m43': ('reg-rel-tqrec', ['FAULT_OFF=1']),
            'reg-rel-limit-excess373-m44': ('reg-rel-limit-excess373', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
            'reg-rel-limit-on-m44': ('reg-rel-limit-on', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
-           'reg-rel-tqrec-m44': ('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=1'])}
+           'reg-rel-tqrec-m44': ('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=1']),
+           'reg-rel-fv-m44': ('reg-rel-fv', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1'])}
 EXCESS_ON = ('reg-rel-limit-excess', 'reg-rel-tqrec-')      # the images with DIAG_EXCESS 1 or 2 (473 is 469 plus the recorder)
 EXCESS_2 = ('reg-rel-limit-excess373-', 'reg-rel-tqrec-')   # DIAG_EXCESS 2: 469 and 473
 L2_ON = ('reg-rel-l2-', 'reg-rel-fv-')     # the images with DIAG_L2_REC 1 (457 is 441 plus the fixed-vector step)

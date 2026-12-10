@@ -11,8 +11,10 @@ leftover angle needs arm D's ratio).
 DUMP: a folder pitstop.sh wrote (its ram_all.bin: `savebin ram_all.bin 0x20000000 0x4000`, 16 KB of SRAM from
 0x20000000; ident.bin, when there, is printed as the identity), or such a RAM file itself. The format is
 pitstop.sh's (research/foc/lead-trim-second-analysis-2026-12-04/pitstop.sh) as ride_verdict.py reads it; ride_check.py
-reads only the flash files of the same folder. MAP: 457's GNU ld map (the symbols fv, fv_drive, l2_ram, motor_isr with
-their input sections' sizes).
+reads only the flash files of the same folder. MAP: the image's GNU ld map (the symbols fv, fv_drive, l2_ram, motor_isr with
+their input sections' sizes): 457's, or 489's (457 + M44 + M49, 2026-12-10: these four and the pack voltage at the same
+addresses as in 457 - M44's .bss moves only symbols from 0x2000207C on - but give the map of the image the bike carries).
+The identity must read build=457 or build=489, or a LOOK is printed.
 
 The layouts are computed here from foc_fv.h / foc_l2.h / motor.h with the ARM EABI's natural alignment (fv_read_test.py
 checks every member's offset against the elf's DWARF). The map's sizes of fv, l2_ram and motor_isr must equal the
@@ -149,6 +151,7 @@ MOTOR_ISR_SIZE = 64
 MOTOR_ISR_OFF = {'m_cordic_offset': 0, 'm_fault_phase_peak': 4, 'm_bias_u': 6, 'm_bias_v': 8, 'm_bias_w': 10,
                  'm_trip_hold': 19, 'm_trip_level2': 56}
 VBAT_SYM = 'ui16_battery_voltage_filtered_x1000'    # ebike_app.c: the pack voltage at the dump (the steps' volts)
+IDENT_BUILDS = ('build=457 ', 'build=489 ')       # the fixed-vector images (457; 489 = 457 + M44 + M49)
 FV_TRIP_LOW_LEVEL2 = 160000
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -933,7 +936,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description='build 457: the fixed-vector test read out of pitstop RAM dumps')
     ap.add_argument('dump', nargs='+',
                     help='a pitstop folder (its %s) or a RAM file read from 0x%08X; one per arm' % (RAM_FILE, RAM_BASE))
-    ap.add_argument('--map', required=True, help="457's map")
+    ap.add_argument('--map', required=True, help="the image's map (457's or 489's)")
     ap.add_argument('--csv', metavar='OUTDIR', help='write the CSV files here (one sub-folder per dump when several)')
     ap.add_argument('--k', type=float, default=None,
                     help='counts per amp when no clamp reading is given (default %g: the page\'s assumption)' % K_ASSUMED)
@@ -1036,7 +1039,7 @@ def read_one(a, syms):
     print('  fv 0x%08X (%d B), l2_ram 0x%08X (%d B), motor_isr 0x%08X, fv_drive 0x%08X: sizes match the headers'
           % (syms['fv'][0], FV_T.size, syms['l2_ram'][0], L2_T.size, mi, syms['fv_drive'][0]))
     if ident is not None:
-        print('  identity: %s%s' % (ident, '' if 'build=457' in ident else '   LOOK: not build 457'))
+        print('  identity: %s%s' % (ident, '' if any(b in ident for b in IDENT_BUILDS) else '   LOOK: not build 457 or 489'))
     elif os.path.isdir(a.dump):
         print('  identity: no ident.bin / no identity string in the folder')
 

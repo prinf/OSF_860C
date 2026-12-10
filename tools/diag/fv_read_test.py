@@ -309,7 +309,7 @@ def case_a(tmp, nm, dw, mapf):
               'kept from the last completed arm', 'left out of every fit (CAPPED / HALL): rows 1, 6, 7',
               'ring 1, time order from its oldest record 300'):
         check(s in txt, 'case A prints %r' % s)
-    check('LOOK: not build 457' not in txt, 'case A: no identity LOOK')
+    check('LOOK: not build 457 or 489' not in txt, 'case A: no identity LOOK')
     # the session
     sv = {r['key']: r['value'] for r in rcsv(out, 'fv_session.csv')}
     for k, v in sess.items():
@@ -1026,6 +1026,21 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
         print('  %-8s %-42s truth %8.3f  read %s%s' % (case, q, truth, '%8.3f' % got if got is not None else '       -', d))
 
 
+def ident_cases(tmp, mapf):
+    """489 (457 + M44 + M49, 2026-12-10): case A's dump under the identities 489 (no LOOK), 485 and 4890 (a LOOK)"""
+    ram = open(os.path.join(tmp, 'ride_a', 'ram_all.bin'), 'rb').read()
+    for tag, ident, look in (('489', b'OSF860C-DIAG build=489 variant=reg-rel-fv STAND ONLY', False),
+                             ('485', b'OSF860C-DIAG build=485 variant=reg-rel-tqrec', True),
+                             ('4890', b'OSF860C-DIAG build=4890 variant=reg-rel-fv', True)):
+        d = os.path.join(tmp, 'ident_' + tag)
+        os.makedirs(d)
+        open(os.path.join(d, 'ram_all.bin'), 'wb').write(ram)
+        open(os.path.join(d, 'ident.bin'), 'wb').write(b'\xff' * 64 + ident + b'\x00')
+        rc, txt = run([d, '--map', mapf])
+        eq(rc, 0, 'identity %s: exit' % tag)
+        check(('LOOK: not build 457 or 489' in txt) == look, 'identity %s: %s' % (tag, 'a LOOK' if look else 'no LOOK'))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--elf')
@@ -1062,6 +1077,7 @@ def main():
         open(mapf, 'w').write(map_text(nm))
         eq({k: v for k, v in fv_read.map_symbols(mapf).items() if k in nm}, nm, 'the synthetic map parsed')
         case_a(tmp, nm, dw, mapf)
+        ident_cases(tmp, mapf)
         case_b(tmp, nm, dw, mapf)
         case_c(tmp, nm, dw, mapf)
         refusals(tmp, nm)

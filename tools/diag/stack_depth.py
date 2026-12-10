@@ -7,9 +7,10 @@ An indirect call (blx rN / bx rN that is not a return / mov pc) or a cycle is li
 for that root; the tool says so instead of hiding it.
 
     python3 stack_depth.py IMAGE.elf [--base BASE.elf] [--path NAME]
-    python3 stack_depth.py --repo REPO      (make test, M46 item 8) the newest 457 against the newest 441: exit 1 if
-                                            any root's worst path is deeper in 457, a new indirect call appears, the
-                                            Stack section differs, or the nested worst case (below) grows
+    python3 stack_depth.py --repo REPO      (make test, M46 item 8) the newest 457 against the newest 441, and the
+                                            newest 489 against 457 (PAIRS): exit 1 if any root's worst path is deeper
+                                            than the pair allows, a new indirect call appears, the Stack section
+                                            differs, or the nested worst case (below) grows
 
 The nested worst case: main's path, plus one handler per priority level with its 32 B exception frame - main.c /
 diag.c / adc.c / SysTick_Config: level 3 SysTick or PendSV, level 2 CCU80_0 or CCU80_1, level 1 POSIF0_0 (and
@@ -129,43 +130,55 @@ def stack_section(path):
     return None
 
 
-def check(repo):
+# the pairs make test checks (image, its base, the bytes a root may grow by): 457 against 441 - nothing deeper; 489
+# against 457 - M44's own +8 B in main's frame (main.c's loop: start_safe_main; as 477 against 469), nothing else
+PAIRS = [('457', 'reg-rel-fv-m43', '441', 'reg-rel-l2-409-m43', {}),
+         ('489', 'reg-rel-fv-m44', '457', 'reg-rel-fv-m43', {'main': 8})]
+
+
+def check_pair(rel, srcs, ki, vi, kb, vb, allow):
     import glob
-    rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
-    srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'systick.c', 'motor.c', 'diag.c', 'ebike_app.c', 'Makefile')]
     pick = {}
-    for k, v in (('457', 'reg-rel-fv-m43'), ('441', 'reg-rel-l2-409-m43')):
+    for k, v in ((ki, vi), (kb, vb)):
         f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % v)))
         if not f or os.path.getmtime(f[-1]) < max(os.path.getmtime(x) for x in srcs):
             print('stack_depth: FAIL: no %s elf newer than the sources (build it)' % k); return 1
         pick[k] = f[-1]
-    img, base = Image(pick['457']), Image(pick['441'])
+    img, base = Image(pick[ki]), Image(pick[kb])
     ri, rb = report(img), report(base)
     bad = []
     for r, (d, p, n) in sorted(ri.items()):
         b = rb.get(r)
         if b is None:
-            bad.append('%s: a root not in 441' % r); continue
-        if d > b[0]:
-            bad.append('%s: %d B, 441 %d B' % (r, d, b[0]))
+            bad.append('%s: a root not in %s' % (r, kb)); continue
+        if d > b[0] + allow.get(r, 0):
+            bad.append('%s: %d B, %s %d B%s' % (r, d, kb, b[0], (' (+%d B allowed)' % allow[r]) if r in allow else ''))
         new = sorted(set(x.split(' at ')[0] for x in n) - set(x.split(' at ')[0] for x in b[2]))
         if new:
             bad.append('%s: new indirect calls / cycles: %s' % (r, '; '.join(new)))
-    if stack_section(pick['457']) != stack_section(pick['441']):
-        bad.append('the Stack section: %s, 441 %s' % (stack_section(pick['457']), stack_section(pick['441'])))
+    if stack_section(pick[ki]) != stack_section(pick[kb]):
+        bad.append('the Stack section: %s, %s %s' % (stack_section(pick[ki]), kb, stack_section(pick[kb])))
     ni, nb = nested(img), nested(base)
-    if ni > nb:
-        bad.append('the nested worst case %d B, 441 %d B' % (ni, nb))
-    sz = stack_section(pick['457'])
-    print('stack_depth: 457 against 441: the worst path per root %s; nested worst case %d B (441 %d B) of the %d B stack'
-          % (', '.join('%s %d (%+d)' % (r.replace('_IRQHandler', '').replace('_Handler', ''), ri[r][0], ri[r][0] - rb[r][0])
-                       for r in sorted(ri, key=lambda x: -ri[x][0]) if ri[r][0] and r in rb), ni, nb, sz[0] if sz else 0))
+    if ni > nb + max(allow.values() or [0]):
+        bad.append('the nested worst case %d B, %s %d B' % (ni, kb, nb))
+    sz = stack_section(pick[ki])
+    print('stack_depth: %s against %s: the worst path per root %s; nested worst case %d B (%s %d B) of the %d B stack'
+          % (ki, kb, ', '.join('%s %d (%+d)' % (r.replace('_IRQHandler', '').replace('_Handler', ''), ri[r][0], ri[r][0] - rb[r][0])
+                               for r in sorted(ri, key=lambda x: -ri[x][0]) if ri[r][0] and r in rb), ni, kb, nb, sz[0] if sz else 0))
     for x in bad:
         print('  FAIL ' + x)
     if bad:
         print('stack_depth: FAIL'); return 1
-    print('stack_depth: OK - 457 needs no more stack than 441 on any path (fv_t and the copies are static, not stack)')
+    print('stack_depth: OK - %s needs no more stack than %s on any path%s' % (
+        ki, kb, (' but ' + ', '.join('%s +%d B at most' % kv for kv in allow.items())) if allow else
+        ' (fv_t and the copies are static, not stack)'))
     return 0
+
+
+def check(repo):
+    rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
+    srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'systick.c', 'motor.c', 'diag.c', 'ebike_app.c', 'main.c', 'Makefile')]
+    return 1 if any(check_pair(rel, srcs, *p) for p in PAIRS) else 0
 
 
 def main(argv):

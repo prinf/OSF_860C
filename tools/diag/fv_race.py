@@ -10,8 +10,10 @@ compiles them with fvrace/fvr_env.h (every access a preemption point), the seque
 firmware's when the go comes: --seq PATH) and fv_race_test.c, and runs every scenario; the sweep scenarios at every
 point of every clause pass, with the tick and with the tick and the pass.
 
-usage: fv_race.py run [--quick] [--seq PATH]     the harness (and the refusal-12 build, K held 5 s)
-       fv_race.py mut [NAME ...]                 the mutations: each must be KILLED
+usage: fv_race.py run [--quick] [--seq PATH] [--ss 0|1]   the harness (and the refusal-12 build, K held 5 s)
+       fv_race.py mut [--seq PATH] [--ss 0|1] [NAME ...]  the mutations: each must be KILLED
+--ss 1 (the default since 2026-12-10): motor.c in its START_SAFE form, as build 489 has it (M44: the masked try, the
+counted retry and the fatal error, the belt in the tick, its main-loop marker); --ss 0: the base's (457, the record).
 exit 1 on a failure.
 """
 import os
@@ -129,18 +131,32 @@ def defines(path, names):
     return out
 
 
-def gen_app(skip=()):
+def gen_app(skip=(), ss=1):
     app = open(os.path.join(REPO, 'ebike_app.c')).read()
     mot = open(os.path.join(REPO, 'motor.c')).read()
-    # M44: motor.c's START_SAFE blocks resolved to the base's branch (457 is built without START_SAFE; its next build for
-    # a flash carries it - the hub's ruling (a) of 2026-12-10 - and is then raced by start_race.py)
+    # M44: motor.c's START_SAFE blocks resolved to one branch. ss 1 (the default since 2026-12-10): 489, the fixed-vector
+    # image with the start path (the hub's ruling (a)): the masked try, the counted retry, the belt and its main-loop
+    # marker, as start_race.py takes them; ss 0: 457, the base's motor_enable_pwm (kept as the record)
     if os.path.dirname(os.path.abspath(__file__)) not in sys.path:      # python3 -I: the tool's own folder
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from start_race import resolve_ss
-    mot = resolve_ss(mot, 0)
+    mot = resolve_ss(mot, ss)
     # 457's own text; for the N2 / X1 kill checks, the base's text with the page's form applied but the skipped term
     clauses, how = page_form(extract_clauses(resolve_fv(app, not skip)), skip)
     en = extract_function(mot, 'void motor_enable_pwm(void) {', 'motor.c')
+    if ss:
+        if 'void motor_enable_pwm(void) {\n    uint32_t primask = __get_PRIMASK();' not in en:
+            raise ExtractError('motor.c: the START_SAFE motor_enable_pwm does not begin with its PRIMASK save')
+        mn = open(os.path.join(REPO, 'main.c')).read()
+        if not re.search(r'while \(1\) // main loop\s*\{\s*#if DIAG_BUILD && DIAG_START_SAFE\s*start_safe_main = 1u;', mn):
+            raise ExtractError('main.c: start_safe_main = 1u is not the first statement of the main loop (the belt would never count)')
+        en = '\n'.join(['volatile uint16_t start_safe_n;', 'volatile uint8_t start_safe_main;'] +
+                       defines(os.path.join(REPO, 'motor.c'), ['START_SAFE_TRIES', 'START_SAFE_BELT_FATAL']) +
+                       [extract_function(mot, 'static void start_safe_count(uint32_t shift)', 'motor.c'), en,
+                        extract_function(mot, 'void start_safe_belt(void)', 'motor.c')])
+        how += '; motor.c in its START_SAFE form (489)'
+    else:
+        how += '; motor.c in its base form (457)'
     dis = extract_function(mot, 'void motor_disable_pwm(void) {', 'motor.c')
     d = defines(os.path.join(REPO, 'ebike_app.h'),
                 ['ERROR_MOTOR_BLOCKED', 'ERROR_THROTTLE', 'ERROR_FATAL', 'ERROR_BATTERY_OVERCURRENT'])
@@ -152,12 +168,12 @@ def gen_app(skip=()):
     return '\n'.join(c), how
 
 
-def build(tag, seq_src, mutate=None, extra=(), skip=()):
+def build(tag, seq_src, mutate=None, extra=(), skip=(), ss=1):
     d = os.path.join(OUT, tag)
     if os.path.isdir(d) and not os.path.islink(d):
         shutil.rmtree(d)
     os.makedirs(d)
-    app, how = gen_app(skip)
+    app, how = gen_app(skip, ss)
     seq = open(seq_src).read()
     test = open(os.path.join(HERE, 'fv_race_test.c')).read()
     if '#include "fv_fw_body.h"' in seq:        # M46: the firmware's sequencer, its text inlined (the mutations reach it)
@@ -165,14 +181,21 @@ def build(tag, seq_src, mutate=None, extra=(), skip=()):
     if mutate:
         where, old, new = mutate
         tgt = {'seq': seq, 'app': app, 'test': test}[where]
-        if isinstance(old, tuple):              # alternatives (the stand-in's / the firmware's text): the one found once
+        if isinstance(old, list):               # several edits in one mutant: (old, new) pairs, each found once
+            for o, n_ in old:
+                if tgt.count(o) != 1:
+                    raise ExtractError('mutation: %r found %d times in %s' % (o[:50], tgt.count(o), where))
+                tgt = tgt.replace(o, n_)
+            old = new = None
+        elif isinstance(old, tuple):              # alternatives (the stand-in's / the firmware's text): the one found once
             hits = [i for i, o in enumerate(old) if tgt.count(o) == 1]
             if len(hits) != 1:
                 raise ExtractError('mutation: no single alternative of %r found once in %s' % (old[0][:40], where))
             old, new = old[hits[0]], new[hits[0]]
-        if tgt.count(old) != 1:
-            raise ExtractError('mutation: %r found %d times in %s' % (old[:50], tgt.count(old), where))
-        tgt = tgt.replace(old, new)
+        if old is not None:
+            if tgt.count(old) != 1:
+                raise ExtractError('mutation: %r found %d times in %s' % (old[:50], tgt.count(old), where))
+            tgt = tgt.replace(old, new)
         if where == 'seq':
             seq = tgt
         elif where == 'app':
@@ -183,7 +206,7 @@ def build(tag, seq_src, mutate=None, extra=(), skip=()):
         open(os.path.join(d, n), 'w').write(t)
     exe = os.path.join(d, 'fv_race')
     cmd = ['gcc', '-O1', '-g', '-std=gnu11', '-Wall', '-Wno-unused-function', '-I', os.path.join(HERE, 'fvrace'),
-           '-I', d, '-I', REPO] + list(extra) + ['-o', exe, os.path.join(d, 'fv_race_test.c'), os.path.join(d, 'fvr_app.c'),
+           '-I', d, '-I', REPO, '-DFVR_SS=%d' % ss] + list(extra) + ['-o', exe, os.path.join(d, 'fv_race_test.c'), os.path.join(d, 'fvr_app.c'),
                                      os.path.join(d, 'fv_seq.c'), '-lm']
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
@@ -196,19 +219,25 @@ def run_exe(exe, args=(), timeout=1800):
     return r.returncode, r.stdout, r.stderr
 
 
+def ss_arg(argv):
+    """--ss 0|1 (default 1: 489's motor.c, START_SAFE; 0: 457's, the base's - kept as the record)"""
+    return int(argv[argv.index('--ss') + 1]) if '--ss' in argv else 1
+
+
 def cmd_run(argv):
     quick = '--quick' in argv
     seq = argv[argv.index('--seq') + 1] if '--seq' in argv else STANDIN
-    exe, how = build('main', seq)
+    ss = ss_arg(argv)
+    exe, how = build('main', seq, ss=ss)
     print('fv_race: the clauses: %s; the sequencer: %s' % (how, os.path.relpath(seq, HERE)))
     rc, out, err = run_exe(exe, ['--quick'] if quick else [])
     sys.stdout.write(out)
     sys.stderr.write(err)
-    exe5, _ = build('k5', seq, extra=['-DFV_K_HOLD_MS=5000u'])
+    exe5, _ = build('k5', seq, extra=['-DFV_K_HOLD_MS=5000u'], ss=ss)
     rc5, out5, err5 = run_exe(exe5, ['--k5'])
     sys.stdout.write(out5)
     sys.stderr.write(err5)
-    exe6, _ = build('k5np', seq, extra=['-DFV_K_HOLD_MS=5000u', '-DFV_PLAN_MAX_MS=99999u'])
+    exe6, _ = build('k5np', seq, extra=['-DFV_K_HOLD_MS=5000u', '-DFV_PLAN_MAX_MS=99999u'], ss=ss)
     rc6, out6, err6 = run_exe(exe6, ['--k5np'])
     sys.stdout.write(out6)
     sys.stderr.write(err6)
@@ -314,40 +343,60 @@ MUTATIONS = [
     ('vbat', 'fw', '            fv.vbat_40 = ', '            (void) ', 'the arm\'s voltage not stored (P9)'),
     ('enable-pwm', 'app', 'motor_just_starting = true;', 'motor_just_starting = false;',
      'motor_enable_pwm without the first cycle at duty 0 (a check on the harness\'s ISR0)'),
+    # M44 in the fixed-vector image (489; 'ss': motor.c's START_SAFE form only)
+    ('ss-recheck', 'ss', [('        if (!ui8_motor_enabled || phase_trip_hold) break;', '        if (!ui8_motor_enabled) break;'),
+                          ('        if (fault_idc_fast || fault_phase_current_peak\n', '        if (fault_idc_fast\n')], None,
+     'M44: the masked try does not re-read the trip hold and the phase peak (the trip before the flag write: P11)'),
+    ('ss-nomask', 'ss', '        __disable_irq();\n', '', 'M44: the try not masked (a trip between the re-test and the pulse: P11)'),
+    ('belt-one-tick', 'ss', '        if (!seen) {', '        if (0) {',
+     'M44: the belt on one tick (a false event in the disable clause\'s gap: P10)'),
+    ('belt-no-main', 'ss', '        } else if (start_safe_main) {', '        } else if (1) {',
+     'M44: the belt\'s 2nd tick counted without a main-loop pass'),
+    ('ss-fatal', 'ss', '        if (!--tries) { start_safe_count(8u); fatal = 1; break; }',
+     '        if (!--tries) { start_safe_count(8u); break; }',
+     'M44: the failed start without the fatal error (the timers never run: abort 10 and refusal 13 expected)'),
 ]
 SURVIVE_OK = {'scan-start': 'not a race property: the stale scan only adds to hall_count after the axis is chosen; its '
                             'effect is the pass\'s cost (the ring since the last arm in one pass) - caught by fv_cost\'s two '
                             'arms (508 us against the 96-record bound, 2026-12-09)',
               'exit-order': 'the order inside fv_exit is not a safety property: fv_drive and the timers both end within '
-                            'the same pass, and ISR0 applies the app\'s duty (0) in between',
+                            'the same pass, and ISR0 applies the app\'s duty (0) in between; for M44\'s belt (489) the '
+                            'flag written before the stop IS a gap - fv_belt_inject.py kills that order, built, at the '
+                            'instruction level (here the pass is one step)',
               'fv_tick-belt': 'a belt: update_duty_cycle itself holds the app\'s duty at 0 (X1-duty is the mutation that matters)',
               'enable-pwm': 'harmless while the app\'s duty is held at 0 (X1-duty is the mutation that matters)',
+              'belt-no-main': 'needs two ticks inside one main-loop gap (a SysTick longer than 1 ms, tail-chained: the critique\'s '
+                              'finding 2); fv_race injects one tick per point - start_race.py kills it (belt-no-main)',
               'trip-hold': 'redundant in 457: after a trip the clause can enable only while fv_drive is 1, and the next pass '
                            'drops it (abort 9) - P7\'s 6 ms hold; the base\'s term, unchanged in the image'}
 
 
-def mut_one(m, seq):
+def mut_one(m, seq, ss=1):
     name, where, old, new, what = m
+    if where == 'ss':
+        if not ss:
+            return 'na', 'n/a       %-11s %s (motor.c\'s START_SAFE form only)' % (name, what)
+        where = 'app'
     if where == 'fw':
         if os.path.basename(seq) != 'fv_fw.c':
             return 'na', 'n/a       %-11s %s (the firmware\'s sequencer only)' % (name, what)
         where = 'seq'
     try:
         if where == 'skip':
-            exe, _ = build('mut-' + name, seq, skip=(old,))
+            exe, _ = build('mut-' + name, seq, skip=(old,), ss=ss)
         else:
-            exe, _ = build('mut-' + name, seq, mutate=(where, old, new))
+            exe, _ = build('mut-' + name, seq, mutate=(where, old, new), ss=ss)
         rc, out, err = run_exe(exe, ['--quick'])         # the scenarios first; the sweep only if they pass
         how = 'scenarios'
         if rc == 0:
             rc, out, err = run_exe(exe)
             how = 'sweep'
         exe5, _ = build('mut-' + name + '-k5', seq, mutate=None if where == 'skip' else (where, old, new),
-                        extra=['-DFV_K_HOLD_MS=5000u'], skip=(old,) if where == 'skip' else ())
+                        extra=['-DFV_K_HOLD_MS=5000u'], skip=(old,) if where == 'skip' else (), ss=ss)
         rc5, out5, err5 = run_exe(exe5, ['--k5'])
         if rc5 == 0:
             exe6, _ = build('mut-' + name + '-k5np', seq, mutate=None if where == 'skip' else (where, old, new),
-                            extra=['-DFV_K_HOLD_MS=5000u', '-DFV_PLAN_MAX_MS=99999u'], skip=(old,) if where == 'skip' else ())
+                            extra=['-DFV_K_HOLD_MS=5000u', '-DFV_PLAN_MAX_MS=99999u'], skip=(old,) if where == 'skip' else (), ss=ss)
             rc5, out5, err6 = run_exe(exe6, ['--k5np'])
             err5 = err5 + err6
     except ExtractError as e:
@@ -363,14 +412,14 @@ def mut_one(m, seq):
 def cmd_mut(argv):
     """every mutation, one mutant per core (each in its own build folder)"""
     seq = argv[argv.index('--seq') + 1] if '--seq' in argv else STANDIN
-    names = [a for a in argv if not a.startswith('-') and a != seq]
-    print('fv_race mutations on %s' % os.path.relpath(seq, HERE))
+    names = [a for a in argv if not a.startswith('-') and a != seq and not (argv.index(a) > 0 and argv[argv.index(a) - 1] == '--ss')]
+    print('fv_race mutations on %s, motor.c %s' % (os.path.relpath(seq, HERE), 'START_SAFE (489)' if ss_arg(argv) else 'base (457)'))
     todo = [m for m in MUTATIONS if not names or m[0] in names]
     from concurrent.futures import ProcessPoolExecutor
     n = {'killed': 0, 'survived': 0, 'equiv': 0, 'error': 0, 'na': 0}
     import sys as _s; _s.path.insert(0, os.path.join(HERE, '..')); import runbudget
     with ProcessPoolExecutor(runbudget.jobs(len(todo))) as ex:
-        for kind, line in ex.map(mut_one, todo, [seq] * len(todo)):
+        for kind, line in ex.map(mut_one, todo, [seq] * len(todo), [ss_arg(argv)] * len(todo)):
             print(line, flush=True)
             n[kind] += 1
     print('fv_race mutations: %d killed, %d survived, %d survive as named, %d errors' % (n['killed'], n['survived'],

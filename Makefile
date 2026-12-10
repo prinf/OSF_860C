@@ -96,6 +96,8 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1 START_SAFE=1 LATCH373=1   (M44 + M49: build 477
 #                                              = 469 with the safe start path and the latch to 373's law; with
 #                                              VARIANT=reg-rel-limit-on: build 481 = 437 with the same)
+#   make build CONFIG=Release VARIANT=reg-rel-fv FAULT_OFF=1 START_SAFE=1 LATCH373=1   (build 489 = 457 + M44 + M49, STAND ONLY:
+#       the hub's ruling (a) of 2026-12-10 - 457 is not offered again without the start path)
 #   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1 LATCH373=1 CAP_PHASE_OUT=1   (build 485 = 477
 #                                              plus 473's recorder; the Save's capture phase and the boot slot checks out)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
@@ -282,8 +284,8 @@ endif
 ifneq ($(FAULT_OFF),1)
 $(error START_SAFE=1 LATCH373=1 is built on the M43 bases: FAULT_OFF=1 is required)
 endif
-ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on reg-rel-tqrec),$(VARIANT))
-$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477), reg-rel-limit-on (481) and reg-rel-tqrec (485, with CAP_PHASE_OUT=1) only, not "$(VARIANT)")
+ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on reg-rel-tqrec reg-rel-fv),$(VARIANT))
+$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477), reg-rel-limit-on (481), reg-rel-tqrec (485, with CAP_PHASE_OUT=1) and reg-rel-fv (489) only, not "$(VARIANT)")
 endif
 endif
 # 485 (the hub's ruling of 2026-12-10): CAP_PHASE_OUT=1 = the Save's capture phase and the two boot slot checks compiled
@@ -311,7 +313,9 @@ CY_IGNORE += tq_rec.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
 # M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well
-ifeq ($(DIAG_VARIANT_FV),1)
+ifeq ($(DIAG_VARIANT_FV)$(START_SAFE),11)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m44
+else ifeq ($(DIAG_VARIANT_FV),1)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m43
 else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H)$(FAULT_OFF),101)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)-m43
@@ -364,7 +368,9 @@ ifeq ($(DIAG_VARIANT_STAMP),)
 $(error could not write diag_variant.h)
 endif
 
-ifeq ($(DIAG_VARIANT_FV),1)
+ifeq ($(DIAG_VARIANT_FV)$(START_SAFE),11)
+APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m44
+else ifeq ($(DIAG_VARIANT_FV),1)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m43
 else ifneq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),00)
 ifeq ($(FAULT_OFF),1)

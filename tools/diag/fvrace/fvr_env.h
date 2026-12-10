@@ -60,6 +60,15 @@ void fvr_stop(int slice);
 void motor_enable_pwm(void);
 void motor_disable_pwm(void);
 
+// M44 (489, FVR_SS 1): PRIMASK. While it is 1 no interrupt runs: the harness takes no tick, no pass and no ISR1 trip
+// at a main-loop point (fv_race_test.c); the first point after the unmask is where a pending one would run
+uint32_t fvr_get_primask(void);
+void fvr_disable_irq(void);
+void fvr_set_primask(uint32_t m);
+#define __get_PRIMASK()       fvr_get_primask()
+#define __disable_irq()       fvr_disable_irq()
+#define __set_PRIMASK(m)      fvr_set_primask(m)
+
 // the sequencer's inputs that the page names only by meaning (the firmware's sequencer maps them at the drop-in):
 // the pass's phase mean (counts, along and across the axis), the hall count since the power-on, the last transition's
 // direction (+1 forward in the firmware's sector order, -1 backward)

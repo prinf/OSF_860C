@@ -19,6 +19,12 @@
 //   P7  (M46, A3) the bridge is on while the phase trip's hold is set for at most 6 ms. (Not 0: a trip between the
 //       clause's enable test, which reads the hold, and motor_enable_pwm starts the timers with the hold set - the
 //       base's clause; in 457 the next pass's abort 9 ends it.)
+//   With FVR_SS 1 (489: motor.c's START_SAFE form, M44; the default since 2026-12-10), also:
+//   P10 the belt (start_safe_belt, in every tick as in SysTick) counts no event in any scenario or interleaving: a
+//       fixed-vector pulse is never "slice U running with the flag 0" at two ticks with a main-loop pass between;
+//   P11 the bridge never starts while the phase trip's hold is set (M44's masked re-test: P7's window gone), and no
+//       start fails (the failed-start count 0) unless the scenario makes the timers never run.
+//   PRIMASK is honoured: no tick, pass or ISR1 trip at a main-loop point while it is 1.
 // M46 (A3): ISR1's phase trip is a THIRD preempting party. In the sweep, variant 2 of every clause point (the enable
 // clause and motor_enable_pwm included) is ISR1 tripping right at that point (motor.c phase_trip_cut: the timers stopped,
 // ui8_motor_enabled 0, the hold); and every access point of fv_pass, in the passes from the token to 60 ms after it and
@@ -84,6 +90,17 @@ static uint32_t quiet_ms;                         // the target at 0 since (the 
 static int on_nodrive_ms, on_brake_ms, max_on_nodrive, races_seen, on_hold_ms, max_on_hold;
 
 static int inj_kind;                              // 0: the tick, 1: the tick and the pass, 2: ISR1's trip (A3)
+static uint32_t h_primask;                        // M44: PRIMASK (fvr_env.h)
+uint32_t fvr_get_primask(void) { return h_primask; }
+void fvr_disable_irq(void) { h_primask = 1u; }
+void fvr_set_primask(uint32_t m) { h_primask = m; }
+#if FVR_SS
+extern volatile uint16_t start_safe_n;            // motor.c (extracted): belt events | failed starts << 8
+extern volatile uint8_t start_safe_main;          // main.c sets it at the top of every main-loop pass
+void start_safe_belt(void);
+#endif
+static int nostart;                               // the timers never start (the global start pulse does nothing)
+static int on_hold_start;                         // P11: the timers started while the hold was set
 static int in_pass; static uint64_t pass_pts, pass_inj_at;
 static long pass_children, pass_fail; static int pass_max;
 static void isr1_trip(const char *where);
@@ -124,6 +141,7 @@ static void check(const char *what)
 void *fvr_at(volatile void *p, const char *what)
 {
     check(what);
+    if (ctx == CTX_MAIN && h_primask) return (void *) p;       // M44: masked - nothing interrupts here
     if (ctx == CTX_MAIN && cut_armed && strcmp(what, cut_label) == 0 && ++cut_count == cut_nth) {
         extern void fvr_inject(void);
         cut_armed = 0; cut_hit = 1; inj_label = what; inj_pass = 1;
@@ -141,7 +159,15 @@ void *fvr_at(volatile void *p, const char *what)
     return (void *) p;
 }
 
-void fvr_trig_high(uint32_t m) { fvr_at(NULL, "XMC_SCU_SetCcuTriggerHigh"); if (m) slice[0] = slice[1] = slice[2] = 1; check("timers started"); }
+void fvr_trig_high(uint32_t m)
+{
+    fvr_at(NULL, "XMC_SCU_SetCcuTriggerHigh");
+    if (m && !nostart) {
+        if (!bridge_on() && h_phase_trip_hold) on_hold_start = 1;
+        slice[0] = slice[1] = slice[2] = 1;
+    }
+    check("timers started");
+}
 void fvr_trig_low(uint32_t m) { (void) m; fvr_at(NULL, "XMC_SCU_SetCcuTriggerLow"); }
 bool fvr_running(int sl) { fvr_at(NULL, "XMC_CCU8_SLICE_IsTimerRunning"); return slice[sl]; }
 void fvr_stop(int sl) { fvr_at(NULL, "XMC_CCU8_SLICE_StopClearTimer"); slice[sl] = 0; check("timer stopped"); }
@@ -164,6 +190,10 @@ static void tick(int force_pass)
 {
     int c = ctx;
     ctx = CTX_TICK;
+#if FVR_SS
+    start_safe_belt();                            // systick.c:147, early in SysTick (before the pass)
+    check("start_safe_belt");
+#endif
     app_duty();
     check("update_duty_cycle");
     fv_tick();
@@ -276,6 +306,9 @@ typedef struct scenario {
     int no_assist;                                // M46 (X1): the bridge never runs, ui8_motor_enabled never 1, the duty 0
     int want_kept;                                // M46 ruling (i): 1 the last arm kept its axis, 2 re-chose it; 0 not checked
     int fw_only;                                  // the firmware's sequencer only (the stand-in has no kept axis)
+    int ss_shut;                                  // M44 (FVR_SS): the named ISR1 cut taken, and the bridge never on - not
+                                                  // with the flag 0, not with the hold (the window gone)
+    int nostart;                                  // M44: the timers never start; the failed start and the fatal error expected
 } scenario_t;
 
 static int drive_seen;
@@ -333,6 +366,15 @@ static void ev_lever_at_enable(uint32_t t)
     ev_A(t);
     if (fv_drive && !h_motor_enabled && (t % 25u) == 11u) h_brake_state = 1;
     if (t == 40000u) h_brake_state = 0;
+}
+// M44: the lever while the drive runs, at a ms whose clause pass comes before fv's pass (t % 25 == 12, not a multiple of
+// 5): the app's disable clause writes the flag 0 before it stops the timers - the gap the belt's two ticks and its
+// main-loop pass exist for (P10: no event); the sweep puts a tick at every point of that clause
+static int lever_done;
+static void ev_lever_drive(uint32_t t)
+{
+    ev_A(t);
+    if (!lever_done && bridge_on() && h_motor_enabled && (t % 25u) == 12u) { h_brake_state = 1; lever_done = 1; }
 }
 static void ev_throttle_arm(uint32_t t) { ev_A(t); if (t == 1800u) { h_throttle_adc_in = 60; h_adc_battery_current_target = 50; } }
 static int hall_ev;
@@ -435,16 +477,30 @@ static const scenario_t SCEN[] = {
     {"a lever while the app enables", ev_lever_at_enable, 3000, 1, 1, 0, 0, -1},
     {"cut (a): the pass between the enable test and 'enabled = 1'", ev_stop_at_enable, 3000, 0, 7, 0, 0, -1,
      "h_motor_enabled", 3},
+#if !FVR_SS
     {"cut (b): the pass inside motor_enable_pwm, before the timers", ev_stop_at_enable, 3000, 0, 7, 0, 0, -1,
      "XMC_SCU_SetCcuTriggerHigh", 1},
+#endif
     // M46, the enable clause's window (research/foc/enable-clause-trip-window-2026-12-09.md): ISR1 cuts after 'enabled = 1'
     // and before the timers run; motor_enable_pwm then starts them with the flag 0 and the hold set. In 457 the next pass
     // ends it (abort 9 on the hold): the bridge on with the flag 0 for at most 5 ms. Abort 9 is the only cover: abort 10
     // needs seen_on, not yet set when the cut lands before the bridge first runs (the ab9 mutant fails both, P7)
+#if !FVR_SS
     {"the window (a): ISR1 cuts at motor_enable_pwm's first access", ev_A, 3000, 0, 9, 0, 1, -1,
      "h_motor_just_starting", 1, 0, 1, 5},
     {"the window (b): ISR1 cuts between the trigger and the running check", ev_A, 3000, 0, 9, 0, 1, -1,
      "XMC_CCU8_SLICE_IsTimerRunning", 1, 0, 1, 5},
+#else
+    // M44 (489): every access of motor_enable_pwm's try is masked, so the base's two window cuts cannot land there
+    // (the sweep's points skip them: nothing interrupts under PRIMASK). What remains is the critique's finding 1: ISR1
+    // trips between the clause's tests and its flag write ('enabled = 1' writes 1 over the trip's 0): the masked try
+    // reads the hold and the phase peak again and does not start; the next pass ends the arm (abort 9)
+    {"M44: ISR1 trips at the clause's flag write (finding 1)", ev_A, 3000, 0, 9, 0, 1, 0,
+     "h_motor_enabled", 3, 0, 1, 0, 0, 0, 0, 1},       // the 3rd access: the write (as cut (a))
+    {"M44: a lever while the drive runs: the disable clause's gap", ev_lever_drive, 3000, 1, 1, 0, 0, 1},
+    {"M44: the timers never start: 11 tries, the fatal error", ev_two, 72000, 0, 10, 13, 1, 0,
+     NULL, 0, 0, 0, 0, 0, 0, 0, 0, 1},
+#endif
     {"abort 2: throttle in an arm", ev_throttle_arm,  36000, 0, 2, 0, 0, 1},
     {"abort 3: a forward first transition, then refusal 13", ev_abort3, 36000, 0, 3, 13, 1, 1},
     {"abort 4: three transitions after the alignment", ev_abort4, 36000, 0, 4, 0, 0, 1},
@@ -494,6 +550,10 @@ static void reset_all(void)
     h_fault_phase_current_peak = h_fault_idc_fast = h_motor_just_starting = 0;
     memset(&pl, 0, sizeof pl); memset(slice, 0, sizeof slice); h_save = h_locked = 0;
     fvr_in_hall_count = 0; fvr_in_hall_dir = 0; fvr_in_hall_bad = 0; fvr_in_hall_valid = 1; fvr_in_hall_pat = 1; hall_ev = 0;
+    h_primask = 0; nostart = 0; on_hold_start = 0; lever_done = 0;
+#if FVR_SS
+    start_safe_n = 0; start_safe_main = 0;
+#endif
     power_on();
 }
 
@@ -507,7 +567,20 @@ static void step_ms(const scenario_t *sc, uint32_t t)
     if (real_counts > real_peak) real_peak = real_counts;
     if (fv.abort && !abort_seen) { abort_seen = fv.abort; real_at_exit = real_peak; abort_t = t; }
     props_ms();
+#if FVR_SS
+    if (start_safe_n & 0xFFu) fail("P10", "the belt counted an event");
+    if (on_hold_start) fail("P11", "the timers started while the phase trip's hold was set");
+    if ((start_safe_n >> 8) && !sc->nostart) fail("P11", "a start failed (the failed-start count above 0)");
+#endif
     if (t >= horizon) _exit(10 + (max_on_nodrive > max_on_hold ? max_on_nodrive : max_on_hold));       // a child: passed, and its longest bridge-on without fv_drive
+}
+
+static void main_pass(void)                       // one main-loop pass: its top (M44's marker for the belt), then the clauses
+{
+#if FVR_SS
+    start_safe_main = 1u;                         // main.c: the first statement of the main loop
+#endif
+    fvr_app_clause();
 }
 
 static long sweep_children, sweep_fail, sweep_races; static int sweep_max;
@@ -522,7 +595,7 @@ static void clause_pass(const scenario_t *sc, int sweep)
         if (pipe(pfd)) { perror("pipe"); exit(2); }
         uint64_t base = pts;
         pid_t c = fork();
-        if (c == 0) { close(pfd[0]); fvr_app_clause(); uint64_t n = pts - base; if (write(pfd[1], &n, sizeof n) < 0) {} _exit(0); }
+        if (c == 0) { close(pfd[0]); main_pass(); uint64_t n = pts - base; if (write(pfd[1], &n, sizeof n) < 0) {} _exit(0); }
         close(pfd[1]);
         uint64_t n = 0;
         if (read(pfd[0], &n, sizeof n) != (ssize_t) sizeof n) n = 0;
@@ -536,7 +609,7 @@ static void clause_pass(const scenario_t *sc, int sweep)
                 if (g == 0) {
                     close(efd[0]); dup2(efd[1], 2);
                     inj_at = base + k; inj_pass = (v == 1); inj_kind = v; horizon = now_ms + 150u;
-                    fvr_app_clause();
+                    main_pass();
                     for (uint32_t t = now_ms + 1u; ; t++) step_ms(sc, t);
                 }
                 close(efd[1]);
@@ -554,7 +627,7 @@ static void clause_pass(const scenario_t *sc, int sweep)
             }
         }
     }
-    fvr_app_clause();
+    main_pass();
     cut_armed = 0;
 }
 
@@ -607,6 +680,7 @@ static int run_scenario(const scenario_t *sc, int sweep)
         reset_all();
         memset((void *) &fv, 0, sizeof fv); fv_drive = 0;
         scen = sc->name;
+        nostart = sc->nostart;
         for (uint32_t t = 1; t <= sc->end_ms; t++) {
             if (sweep && pass_window(t)) pass_sweep(sc, t);
             step_ms(sc, t);
@@ -624,6 +698,10 @@ static int run_scenario(const scenario_t *sc, int sweep)
         else if (sc->cut && !sc->cut_isr1 && !(cut_hit && races_seen > 0)) { bad = 1; snprintf(why, sizeof why, "the cut %s (race %s)", cut_hit ? "taken" : "never reached", races_seen ? "seen" : "not seen"); }
         else if (sc->abort_within_ms > 0 && (int) (abort_t - ARM_AT) > sc->abort_within_ms) { bad = 1; snprintf(why, sizeof why, "abort %u at %u ms after the token (> %d)", abort_seen, abort_t - ARM_AT, sc->abort_within_ms); }
         else if (sc->want_kept && fv.axis_kept != (sc->want_kept == 1)) { bad = 1; snprintf(why, sizeof why, "the axis %s, want %s", fv.axis_kept ? "kept" : "re-chosen", sc->want_kept == 1 ? "kept" : "re-chosen"); }
+        else if (sc->ss_shut && !(cut_hit && max_on_flag0 == 0 && max_on_hold == 0 && !drive_seen)) { bad = 1; snprintf(why, sizeof why, "M44: the cut %s; the bridge on with the flag 0 %d ms, with the hold %d ms, the drive %s", cut_hit ? "taken" : "never reached", max_on_flag0, max_on_hold, drive_seen ? "on" : "never on"); }
+#if FVR_SS
+        else if (sc->nostart && (start_safe_n >> 8) != 1u) { bad = 1; snprintf(why, sizeof why, "M44: %u failed starts counted, want 1 (the fatal error at the first)", (unsigned) (start_safe_n >> 8)); }
+#endif
         else if (sc->want_abort == 13 && real_at_exit > 750.0) { bad = 1; snprintf(why, sizeof why, "abort 13 at %.0f counts (> 750)", real_at_exit); }
         if (bad) { fprintf(stderr, "FAIL scenario %s: %s\n", sc->name, why); _exit(1); }
         printf("ok    %-58s abort %2u refused %2u ended %u", sc->name, abort_seen, fv.refused, fv.ended);
@@ -632,6 +710,10 @@ static int run_scenario(const scenario_t *sc, int sweep)
         if (sc->cut && !sc->cut_isr1) printf("  (the race taken: the bridge on without fv_drive %d ms, at duty 0)", max_on_nodrive);
         if (sc->no_assist) printf("  (no assist: the bridge on 0 ms, the drive enabled 0 ms, a duty 0 ms)");
         if (sc->flag0_max_ms > 0) printf("  (the window taken: the bridge on with ui8_motor_enabled 0 for %d ms, bound %d)", max_on_flag0, sc->flag0_max_ms);
+        if (sc->ss_shut) printf("  (M44: the cut taken; the bridge never on, the trip's hold honoured under the mask)");
+#if FVR_SS
+        if (sc->nostart) printf("  (M44: 1 failed start, the fatal error, abort 10, the next token refused 13)");
+#endif
         if (sweep) printf("\n      sweep: %ld interleavings, %ld failed; %ld took a race (the bridge on without fv_drive), at most %d ms",
                           sweep_children, sweep_fail, sweep_races, sweep_max);
         if (sweep) printf("\n      ISR1's trip in the pass: %ld children, %ld failed, the bridge on without fv_drive or with the hold at most %d ms",
