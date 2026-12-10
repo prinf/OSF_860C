@@ -781,8 +781,41 @@ static int m49_main(void)
 #endif
 }
 #endif
+#if defined(GLUE_L1X) || (defined(GLUE_M49) && DIAG_LATCH373)
+// The review of 477 (2026-12-10, section 3.5): L1 across two COMPILES. `l1dump` prints one line per run of L1's sweep -
+// a hash of duty, q and erps in every ms. In 477's compile (GLUE_M49, DIAG_LATCH373 1) the law latched from power-on
+// (mode 3, tq_latch 1); in 437's own compile (GLUE_L1X: DIAG_TQ_BOOT 2, no excess, no latch switch) 373's mode 2 at
+// the level setting. make glue_rel_l1x compares the two outputs line by line.
+static int l1_dump(void)
+{
+    long runs = 0;
+    for (int sc = 0; sc < SC_N; sc++) for (int li = 0; li < 3; li++) for (int ni = 0; ni < 3; ni++)
+        for (unsigned p = 0; p < M47_NPLANT; p++) for (uint32_t ph = 0; ph < 5u; ph++) for (uint32_t lag = 1; lag <= 2u; lag++) {
+#ifdef GLUE_L1X
+            m47_run(&m47_tr[B373], B373, sc, m47_levels[li], m47_nms[ni], &m47_plants[p], ph, lag);
+            const m47_trace_t *o = &m47_tr[B373];
+#else
+            m49_latch_at = getenv("L1X_NOLATCH") ? 0xFFFFFFFFu : 0u;     // L1X_NOLATCH: the control (mode 3, not latched)
+            m47_run(&m47_tr[BM3], BM3, sc, m47_levels[li], m47_nms[ni], &m47_plants[p], ph, lag);
+            m49_latch_at = 0xFFFFFFFFu;
+            const m47_trace_t *o = &m47_tr[BM3];
+#endif
+            uint64_t h = 1469598103934665603ull;
+            for (uint32_t t = 0; t < o->n; t++) {
+                uint16_t v[3] = { o->duty[t], (uint16_t) o->q[t], (uint16_t) o->m[t] };
+                for (int i = 0; i < 6; i++) { h ^= ((const uint8_t *) v)[i]; h *= 1099511628211ull; }
+            }
+            printf("run %ld sc %d level %u nm %.0f plant %u phase %u lag %u: %u ms %016llx\n", runs++, sc, m47_levels[li],
+                   m47_nms[ni], p, ph, lag, o->n, (unsigned long long) h);
+        }
+    return 0;
+}
+#endif
 static int m47_main(int argc, char **argv)
 {
+#if defined(GLUE_L1X) || (defined(GLUE_M49) && DIAG_LATCH373)
+    if (argc >= 2 && !strcmp(argv[1], "l1dump")) return l1_dump();
+#endif
 #ifdef GLUE_M47W
     if (argc >= 2 && !strcmp(argv[1], "cases")) { if (argc > 2) m47_ripple = atof(argv[2]); m47w_cases(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "wave")) { if (argc > 3) m47_ripple = atof(argv[3]); if (argc > 4) m47w_theta0 = atof(argv[4]); m47w_wave((argc > 2) ? atof(argv[2]) : -1.0); return 0; }

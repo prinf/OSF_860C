@@ -53,6 +53,7 @@ static int trig_hi, trig_n, start_after;       // start_after: the trigger pulse
 static int vw_only;                             // V and W start at every pulse, U never (the task: "not ruled out")
 static jmp_buf hang_jmp;
 static int fired_masked;
+static int entry_mask;                          // the review's F1: PRIMASK on entry to the pass (1: entered masked)
 
 bool diag_drive_locked(void) { return false; }
 
@@ -99,6 +100,7 @@ uint32_t sr_get_primask(void) { sr_at(&primask, "primask"); return (uint32_t) pr
 void sr_set_primask(uint32_t m)
 {
     if (in_isr) return;
+    if (m && !primask) sr_at(&primask, "primask");  // the review's F2: the instruction BEFORE the mask is a point too
     primask = (int) m;
     if (!m && pending) { int p = pending; pending = 0; for (int b = 1; b <= 16; b <<= 1) if (p & b) run_isr(b); }
     sr_at(&primask, "primask");                 // the instruction after: a point
@@ -123,6 +125,7 @@ typedef struct {
     const char *name;
     int pre_enabled, pre_running, brake;    // the state before the pass
     int start_after;
+    int masked_entry;                       // the review's F1: the pass entered with PRIMASK 1 (no caller does)
 } scen_t;
 
 static void reset(const scen_t *sc)
@@ -132,12 +135,13 @@ static void reset(const scen_t *sc)
     h_start_safe_n = 0; h_start_safe_main = 1 /* the main loop has passed its top */; h_fault_phase_current_peak = false; h_fault_idc_fast = false; h_motor_just_starting = false;
     h_pwm_ticks = 1000u; h_adc_battery_current_15b = 0u; memset((void *) h_phase_trip_sample, 0, sizeof h_phase_trip_sample);
     motor_isr.m_trip_tick = 0x80000000u;
-    in_isr = 0; primask = 0; pending = 0; point = 0; target = -1; evt = E_NONE; fired_masked = 0;
+    entry_mask = sc->masked_entry;
+    in_isr = 0; primask = entry_mask; pending = 0; point = 0; target = -1; evt = E_NONE; fired_masked = 0;
     running[0] = running[1] = running[2] = sc->pre_running;
     trig_hi = 0; trig_n = 0; start_after = sc->start_after; vw_only = 0;
 }
 
-typedef struct { int hang, window, flag_no_run, belt, fatal, fails, on, masked, unhonoured; } res_t;
+typedef struct { int hang, window, flag_no_run, belt, fatal, fails, on, masked, unhonoured, pm_bad, starting; } res_t;
 
 static res_t one_run(const scen_t *sc, int e, long k, long *npoints)
 {
@@ -147,6 +151,12 @@ static res_t one_run(const scen_t *sc, int e, long k, long *npoints)
     if (setjmp(hang_jmp)) { r.hang = 1; in_isr = 0; primask = 0; return r; }
     sr_app_clause();
     if (npoints) *npoints = point;
+    // the review's F1: PRIMASK after the pass is what it was on entry; entered masked, an interrupt that fired is still
+    // pending (not delivered by the pass)
+    r.pm_bad = (primask != entry_mask) || (entry_mask && fired_masked && !pending);
+    r.starting = h_motor_just_starting;         // the review's F5 (read before ISR1 could consume it)
+    primask = 0;
+    if (pending) { int p = pending; pending = 0; for (int b = 1; b <= 16; b <<= 1) if (p & b) run_isr(b); }   // the caller unmasks
     target = -1;                                // after the pass: three ticks, nothing else injected
     for (int t = 0; t < 3; t++) {
         if (t == 2) r.window = running[0] && !h_motor_enabled;      // after two ticks
@@ -173,6 +183,8 @@ static void fail(const char *fmt, const char *a, const char *b, long k)
     bad++;
     if (!first[0]) snprintf(first, sizeof first, fmt, a, b, k);
 }
+// the review's F1: every other pass (entered with PRIMASK 0) leaves it 0
+static void pm_check(void) { if (SR_SS && primask) fail("a pass left PRIMASK %s%s (%ld)", "1", "", 0); }
 
 int main(int argc, char **argv)
 {
@@ -183,6 +195,7 @@ int main(int argc, char **argv)
         {"enable, the timers start at the 5th pulse (inside the retry)", 0, 0, 0, 5},
         {"enable, the timers start at the 11th pulse (the last try)", 0, 0, 0, 11},
         {"disable (the brake, the drive on)", 1, 1, 1, 1},
+        {"enable ENTERED MASKED (PRIMASK 1 kept; nothing delivered in the pass)", 0, 0, 0, 1, 1},
     };
     const int evts[] = {E_CUT, E_IDC, E_VADC, E_TICK, E_TICK2};
     long runs = 0, windows = 0, masked = 0, hangs = 0, unhon = 0;
@@ -194,6 +207,8 @@ int main(int argc, char **argv)
         long sw = 0, sm = 0;
         if (SR_SS) {
             if (sc->pre_enabled == 0 && !r0.on) fail("%s: no interrupt: the drive did not start%s (%ld)", sc->name, "", 0);
+            // the review's F5: a start begins from duty 0 - motor_just_starting set by the try that started the timers
+            if (sc->pre_enabled == 0 && r0.on && !r0.starting) fail("%s: no interrupt: started without motor_just_starting%s (%ld)", sc->name, "", 0);
             if (sc->pre_enabled == 1 && (running[0] || h_motor_enabled)) fail("%s: no interrupt: not stopped%s (%ld)", sc->name, "", 0);
         }
         for (unsigned ei = 0; ei < 5; ei++) {
@@ -203,6 +218,8 @@ int main(int argc, char **argv)
                 runs++;
                 if (r.masked) sm++;
                 if (r.hang) { hangs++; if (SR_SS) fail("%s / %s at point %ld: HANG", sc->name, ename(evts[ei]), k); continue; }
+                if (SR_SS && r.pm_bad) fail("%s / %s at point %ld: PRIMASK after the pass is not its entry value (or a pending interrupt was delivered masked)", sc->name, ename(evts[ei]), k);
+                if (SR_SS && r.on && !r.starting) fail("%s / %s at point %ld: the drive on without motor_just_starting", sc->name, ename(evts[ei]), k);
                 if (r.window) {
                     w++;
                     if (SR_SS) fail("%s / %s at point %ld: the WINDOW (slice U running, the flag 0)", sc->name, ename(evts[ei]), k);
@@ -237,13 +254,13 @@ int main(int argc, char **argv)
         } else {
             printf("  %-62s %ld pulses; drive %s, the flag %d, fatal %d, failed starts %d\n", sc->name, (long) trig_n,
                    r.on ? "ON" : "off", h_motor_enabled, r.fatal, r.fails);
-            if (SR_SS && (r.on || h_motor_enabled || running[0] || !r.fatal || r.fails != 1 || trig_n != 11))
+            if (SR_SS && (r.on || h_motor_enabled || running[0] || !r.fatal || r.fails != 1 || trig_n != 11 || r.pm_bad))
                 fail("%s: not ended as ruled (11 pulses, the drive off, fatal, 1 count)%s (%ld)", sc->name, "", trig_n);
         }
         if (SR_SS) {                            // the trips inside the retry loop: pending till the unmask, then they cut
             for (unsigned ei = 0; ei < 3; ei++) for (long k = 0; k <= n; k++) {
                 res_t q = one_run(sc, evts[ei], k, NULL);
-                if (q.hang || q.window || q.on || q.flag_no_run) fail("%s / %s at point %ld: hang, window or drive on", sc->name, ename(evts[ei]), k);
+                if (q.hang || q.window || q.on || q.flag_no_run || q.pm_bad) fail("%s / %s at point %ld: hang, window, drive on or PRIMASK", sc->name, ename(evts[ei]), k);
             }
         }
     }
@@ -254,7 +271,7 @@ int main(int argc, char **argv)
         reset(&sc); vw_only = 1;
         if (setjmp(hang_jmp)) { fail("%s: HANG%s (%ld)", sc.name, "", 0); }
         else {
-            sr_app_clause();
+            sr_app_clause(); pm_check();
             printf("  %-62s %d pulses; U %d V %d W %d, the flag %d, fatal %d\n", sc.name, trig_n, running[0], running[1],
                    running[2], h_motor_enabled, (h_m_system_state & ERROR_FATAL) != 0);
             if (running[0] || running[1] || running[2] || h_motor_enabled || !(h_m_system_state & ERROR_FATAL))
@@ -283,7 +300,7 @@ int main(int argc, char **argv)
         }
         int n3 = h_start_safe_n & 0xFF, fatal_before = (h_m_system_state & ERROR_FATAL) != 0;
         h_adc_battery_current_target = 10;      // the rider asks: the enable clause
-        sr_app_clause();
+        sr_app_clause(); pm_check();
         printf("  belt: 3 events (count %d, fatal before the next enable %d); the next enable: drive %s, the flag %d, fatal %d\n",
                n3, fatal_before, running[0] ? "ON" : "off", h_motor_enabled, (h_m_system_state & ERROR_FATAL) != 0);
         if (n3 != 3 || running[0] || h_motor_enabled || !(h_m_system_state & ERROR_FATAL))
@@ -292,7 +309,7 @@ int main(int argc, char **argv)
         reset(&st); h_adc_battery_current_target = 0;
         for (int ev = 1; ev <= 2; ev++) { running[0] = running[1] = running[2] = 1; run_isr(E_TICK); h_start_safe_main = 1; run_isr(E_TICK); }
         h_adc_battery_current_target = 10;
-        sr_app_clause();
+        sr_app_clause(); pm_check();
         printf("  belt: 2 events; the next enable: drive %s, fatal %d\n", (running[0] && h_motor_enabled) ? "ON" : "off",
                (h_m_system_state & ERROR_FATAL) != 0);
         if (!(running[0] && h_motor_enabled) || (h_m_system_state & ERROR_FATAL)) fail("belt: %s%s (%ld)", "2 events refused the drive", "", 0);
@@ -316,7 +333,7 @@ int main(int argc, char **argv)
         reset(&st); h_start_safe_n = 0xFE02u; start_after = 0;
         h_adc_battery_current_target = 10;
         h_start_safe_n = 0xFF00u;               // 255 failed starts, 0 belt events
-        sr_app_clause();
+        sr_app_clause(); pm_check();
         int f = h_start_safe_n >> 8;
         reset(&st); h_start_safe_n = 0x00FFu; h_adc_battery_current_target = 0;
         run_isr(E_TICK); h_start_safe_main = 1; run_isr(E_TICK);

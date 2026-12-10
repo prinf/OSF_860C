@@ -8,7 +8,9 @@
 # m44 = 1: START_SAFE=1 LATCH373=1 (M44 + M49, with fault 1): the image is named <v>-m44 (477 / 481)
 #
 # Trees: build/images/LABEL/t<i> (git-ignored), each a git archive of the working tree's state (git stash create;
-# HEAD when clean: new files must be staged) and a COPY of libs/ with mtb_shared made absolute (no links). Each tree is
+# HEAD when clean: new files must be staged), libs/ included (tracked since 2026-12-10), with mtb_shared made absolute in
+# the tree's libs/mtb.mk (no links). In a copy WITHOUT git (a bare `git archive` of a commit: the reproducibility
+# proof) the tree's files as they are, build/ left out. Each tree is
 # removed when its image is read; the run's folder at the end. Results: build/images/LABEL.md5 ("name hexmd5"), the
 # images in build/images/LABEL.keep/.
 #
@@ -43,7 +45,7 @@ reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373:
 reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1"
 while [ $# -gt 0 ]; do
   case $1 in
-    --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; shift 2;;
+    --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; SUBSET=1; shift 2;;
     *) echo "images.sh: unknown $1"; exit 2;;
   esac
 done
@@ -58,8 +60,15 @@ ROOT=$REPO/build/images/$L
 [ -e "$ROOT" ] && { echo "images.sh: STOP: $ROOT exists"; exit 1; }
 mkdir -p "$ROOT/res" "$ROOT.keep"
 cd "$REPO" || exit 1
-C=$(git stash create); C=${C:-HEAD}
-git archive --format=tar "$C" > "$ROOT/src.tar"
+if [ -e "$REPO/.git" ]; then
+  C=$(git stash create); C=${C:-HEAD}
+  git archive --format=tar "$C" > "$ROOT/src.tar"
+else
+  echo "images.sh: $REPO has no git: the files as they are (build/ left out)"
+  C="no-git (files)"
+  tar -cf "$ROOT/src.tar" --exclude=./build -C "$REPO" .
+fi
+tar -tf "$ROOT/src.tar" | grep -qx '\(\./\)\?libs/mtb\.mk' || { echo "images.sh: STOP: the source has no libs/mtb.mk (libs/ is tracked: commit or stage it)"; exit 1; }
 
 one() {   # one spec -> one line in $ROOT/res/<i>
   local spec=$1 i=$2 v b f m name extra t cc
@@ -69,7 +78,7 @@ one() {   # one spec -> one line in $ROOT/res/<i>
   if [ "$m" = "1" ]; then name="$name-m44"; extra="$extra FAULT_OFF=1 START_SAFE=1 LATCH373=1"
   elif [ "$f" = "1" ]; then name="$name-m43"; extra="$extra FAULT_OFF=1"; fi
   t=$ROOT/t$i
-  mkdir -p "$t" && tar -xf "$ROOT/src.tar" -C "$t" && cp -r "$REPO/libs" "$t/libs" || { echo "$i $name SETUP_FAILED" > "$ROOT/res/$i"; return; }
+  mkdir -p "$t" && tar -xf "$ROOT/src.tar" -C "$t" || { echo "$i $name SETUP_FAILED" > "$ROOT/res/$i"; return; }
   sed -i "s#=\.\./mtb_shared/#=$SHARED/#" "$t/libs/mtb.mk"
   touch "$ROOT/alive.$i"
   if [ "$CACHE" = 1 ]; then
@@ -103,7 +112,10 @@ rm -r -- "$ROOT/res"; rmdir -- "$ROOT"
 rc=0
 grep -q "FAILED\|LINK_FOUND" "$OUT" && rc=1
 if [ -n "$AGAINST" ]; then
-  if diff <(cut -d' ' -f1,2 "$AGAINST" | sort) <(cut -d' ' -f1,2 "$OUT" | sort) > "$ROOT.diff"; then
+  # --specs: the ids built are compared with their lines in FILE (a name not in FILE differs); else the whole list
+  if [ "${SUBSET:-0}" = 1 ]; then ref() { cut -d' ' -f1,2 "$AGAINST" | grep -F -x -f <(cut -d' ' -f1,2 "$OUT") | sort; }
+  else ref() { cut -d' ' -f1,2 "$AGAINST" | sort; }; fi
+  if diff <(ref) <(cut -d' ' -f1,2 "$OUT" | sort) > "$ROOT.diff"; then
     echo "images.sh: every id equal to $(basename "$AGAINST") ($(wc -l < "$OUT") images)"; rm -f "$ROOT.diff"
   else
     echo "images.sh: IDS DIFFER from $(basename "$AGAINST"):"; cat "$ROOT.diff"; rc=1

@@ -298,6 +298,13 @@ glue_rel_m49: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DGLUE_M49 -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -DDIAG_LATCH373=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m49_469: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DGLUE_M49 -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -DDIAG_LATCH373=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# The review of 477 (2026-12-10, 3.5): L1 across compiles - 477's code latched from power-on against 437's OWN compile
+# (DIAG_TQ_BOOT 2, no excess, no latch switch: 373 + M43's law) running mode 2, every ms of L1's sweep (glue_m47.h l1_dump)
+glue_rel_l1x_437: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=2 -DGLUE_M47 -DGLUE_L1X -DTQ_LIM_EXCESS=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+.PHONY: glue_rel_l1x
+glue_rel_l1x: glue_rel_m49 glue_rel_l1x_437 l1x_compare.py
+	python3 -I l1x_compare.py ./glue_rel_m49 ./glue_rel_l1x_437
 glue_rel_m47_433: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m47_mut: glue_rel_m47 m47_mut.py
@@ -1133,7 +1140,7 @@ start_mask: start_mask_cycles.py m0emu.py
 	  python3 -I start_mask_cycles.py $$e | tail -2; done
 .PHONY: start_race start_race_mut start_mask
 
-test: $(REPO)/diag_variant.h isr_equal start_mask fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench
+test: $(REPO)/diag_variant.h isr_equal start_mask fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench
 	./capret_test
 	./math_test
 	./ped_test

@@ -186,6 +186,15 @@ MUTATIONS = [
      '    uint8_t drive_off = (ui8_motor_enabled == 0);', 'the zero learning on the flag alone'),
     ('count-wrap', "    if (((n >> shift) & 0xFFu) != 0xFFu) start_safe_n", "    if (1) start_safe_n",
      'the counts wrap at 255'),
+    # the review of 477 / 481 (2026-12-10): F1 (a), (b); F2; F5 - each survived the harness before its fix
+    ('end-masked', '\n    __set_PRIMASK(primask);\n}\n', '\n}\n', 'returns with the interrupts masked for ever (F1 a)'),
+    ('end-enabled', '\n    __set_PRIMASK(primask);\n}\n', '\n    __enable_irq();\n}\n',
+     'restores the interrupts ENABLED whatever they were on entry (F1 b)'),
+    ('retest-before-mask', '''        __disable_irq();
+        if (!ui8_motor_enabled || phase_trip_hold) break;           // a cut: the flag is 0 already, the timers stopped''',
+     '''        if (!ui8_motor_enabled || phase_trip_hold) break;
+        __disable_irq();''', 'the flag and the hold read again BEFORE the mask (F2)'),
+    ('no-just-starting', '        motor_just_starting = true;\n', '', 'a try does not set motor_just_starting: a start from the old duty (F5)'),
 ]
 
 

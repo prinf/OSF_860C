@@ -33,6 +33,8 @@ CCU80_CC80_TCST = 0x50000100 + 0x08    # slice 0 (U): the timer status, bit 0 = 
 SCU_CCUCON = 0x40010000 + 0x30
 PWM_COUNTER_MAX = 1680                 # main.h (checked against the repository's main.h in main())
 IRQ0_BUDGET, IRQ1_BUDGET = 21, 18      # us: the hub's interrupt-budget rule (irq0_max at most 21 us, irq1_max at most 18 us)
+BOTH_BUDGET, UNSEEN = 39, 4.5          # us: both handlers' spans together at most 39 us, + entry / exit the spans do not see
+                                       # (the review of 477, 2026-12-10, section 3.3: 43.5 us of the 52.5 us period)
 
 
 class Periph:
@@ -134,6 +136,7 @@ def main():
     print('start_mask_cycles: %s - motor_enable_pwm\'s masked section (CPSID ... MSR PRIMASK), m0emu' %
           os.path.basename(sys.argv[1]))
     worst = (0, 0, '')
+    ordinary = None
     bad = 0
     for name, at, flag, belt in cases:
         cyc, fl, pulses, running, en, st, cnt, nspans = run(elf, name, at, flag, belt)
@@ -154,20 +157,36 @@ def main():
             print('    NOT AS RULED')
         if cyc > worst[0]:
             worst = (cyc, fl, name)
+        if want_on and (ordinary is None or cyc > ordinary):     # the ordinary start: the longest step of any start that succeeds
+            ordinary = cyc
     c, f, n = worst
-    # the budget (the critique of 2026-12-10, finding 6): a masked step delays a PWM handler that falls due inside it by
-    # at most its length. The PWM period from main.h (PWM_CYCLES_SECOND = 64 MHz / (2 x PWM_COUNTER_MAX)); the
-    # handlers' standing budget irq0_max <= 21 us, irq1_max <= 18 us (the hub's interrupt-budget rule). A handler due in
-    # the step ends at most delay + its budget after it fell due: that must stay inside one PWM period, before the same
-    # handler is due again (one late start in a start, not a lost cycle)
+    # the budget (the critique of 2026-12-10, finding 6; the review of 477, F4 and section 3.3). A masked step delays a PWM
+    # handler that falls due inside it by at most its length. The strict bound: every cycle stretched by 3 wait states
+    # (x 4; "1 ... 3 per flash access" is an estimate, not a bound: a taken branch discards fetches). The period from
+    # main.h (PWM_CYCLES_SECOND = 64 MHz / (2 x PWM_COUNTER_MAX)). A handler is LOST only if it is pending twice: a delay
+    # near the period. The chain: both handlers at their budget occupy BOTH_BUDGET + UNSEEN us of the period; a delay
+    # beyond the free rest pushes the NEXT period's handler late too, by the excess, and each period then takes back the
+    # free rest - the periods it takes are printed
     period = 1e6 * 2 * PWM_COUNTER_MAX / 64e6
-    late = (c + 3 * f) / 32.0
-    ends = late + max(IRQ0_BUDGET, IRQ1_BUDGET)
+    strict = c * 4 / 32.0
+    strict_ord = (ordinary if ordinary is not None else c) * 4 / 32.0
+    free = period - (BOTH_BUDGET + UNSEEN)
+    def carry(d):
+        n, x = 0, d - free
+        while x > 0:
+            n += 1
+            x -= free
+        return n
+    ends = strict + max(IRQ0_BUDGET, IRQ1_BUDGET)
     print('start_mask_cycles: the worst masked section: %s, %d cycles = %.2f us (no wait state), [est] %.1f ... %.1f us at '
-          '1 ... 3 wait states' % (n, c, c / 32.0, (c + f) / 32.0, (c + 3 * f) / 32.0))
-    print('start_mask_cycles: against the budget [calc]: a PWM handler due in it starts at most %.1f us late (3 wait states) and,'
-          ' at its budget (irq0_max %d / irq1_max %d us), ends %.1f us after it fell due - the PWM period is %.1f us: %s'
-          % (late, IRQ0_BUDGET, IRQ1_BUDGET, ends, period, 'inside it' if ends < period else 'NOT INSIDE IT'))
+          '1 ... 3 wait states; the strict bound (every cycle at 3 wait states) %.1f us worst, %.1f us ordinary (a start that succeeds, at any pulse)'
+          % (n, c, c / 32.0, (c + f) / 32.0, (c + 3 * f) / 32.0, strict, strict_ord))
+    print('start_mask_cycles: against the budget [calc]: a PWM handler due in it starts at most %.1f us late (the strict bound) and,'
+          ' at its budget (irq0_max %d / irq1_max %d us), ends %.1f us after it fell due; the PWM period is %.1f us: %s'
+          % (strict, IRQ0_BUDGET, IRQ1_BUDGET, ends, period, 'no handler lost' if ends < period else 'A HANDLER CAN BE LOST'))
+    print('start_mask_cycles: the chain [calc]: both handlers at budget use %.1f of %.1f us (%d + %.1f unseen), %.1f us free;'
+          ' a delay of %.1f us (worst) pushes the next %d period(s) late, %.1f us (ordinary) %d - then the backlog is gone'
+          % (BOTH_BUDGET + UNSEEN, period, BOTH_BUDGET, UNSEEN, free, strict, carry(strict), strict_ord, carry(strict_ord)))
     return 1 if (bad or ends >= period) else 0
 
 

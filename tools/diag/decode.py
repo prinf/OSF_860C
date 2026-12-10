@@ -606,11 +606,11 @@ def decode_tq_latch(v, build=None):
     latch runs the law at 373's law instead of mode 0 - by the build when it is known, else both are named"""
     print("  tq_latch = %d" % v)
     if build in LATCH373_BUILDS:
-        then = "AT 373'S LAW (mode 2 at the level setting) for the power-on - build %d, M49" % build
+        then = "AT 373'S LAW (mode 2 at the level setting, start value 30) for the power-on - build %d, M49" % build
     elif build is not None:
         then = "OFF (mode 0 for the power-on)"
     else:
-        then = "OFF (mode 0) for the power-on - in builds 477 / 481 (M49) at 373's law (mode 2) instead; the build is not known here"
+        then = "OFF (mode 0) for the power-on - in builds 477 / 481 (M49) at 373's law (mode 2, start value 30) instead; the build is not known here"
     print("    -> TORQUE LAW LATCH (builds 281 / 285 on): %s" % {
         0: "none - the law kept its mode for the power-on",
         1: "LATCHED %s: the second phase trip within 250 ms of a binding pass while it acted" % then}.get(v, "? (%d is no cause)" % v))

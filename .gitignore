@@ -8,7 +8,9 @@
 # code into a VCS, you can ignore the .gitignore file.
 
 # ModusToolbox library repos or information about library dependencies
-libs/
+# libs/ is TRACKED (2026-12-10, the hub's reproducibility request): 'make getlibs' output, about 6 KB, path-free (mtb.mk
+# names the libraries as ../mtb_shared/<name>/<tag>; tools/images.sh rewrites that to MTB_SHARED in each tree), so a
+# git archive builds with MTB_SHARED alone. Run 'make getlibs' again only on purpose, and commit what it changes
 
 # Eclipse IDE for ModusToolbox files
 .metadata/
