@@ -506,7 +506,7 @@
 #define TQ_LIM_ON               FOC_REL_ON      // M26: the torque law (tq_lim.h), DRY ONLY, in reg-rel only (also in diag_store.h)
 // M37 commit 2: the pedal leg's record (tq_lim.h tq_ped_t), reg-rel-limit-rec only (the same definition in diag_store.h)
 #ifndef TQ_PED_REC
-#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5))     // M41: 409 / 413 carry 405's record
+#if TQ_LIM_ON && ((DIAG_TQ_BOOT == 1) || (DIAG_TQ_BOOT == 4) || (DIAG_TQ_BOOT == 5)) && !TQ_WAVE_REC     // M41: 409 / 413 carry 405's record; not 509 (its room)
 #define TQ_PED_REC              1
 #else
 #define TQ_PED_REC              0

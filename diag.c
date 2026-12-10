@@ -119,7 +119,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #endif
     ;
 #elif DIAG_START_SAFE && TQ_WAVE_REC                           // 509 = 501 plus the recorder: the base NAMED
-    " torque_law=AS-501(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) torque_rec=GUIDED(area form 3; strokes)"
+    " torque_law=AS-501(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) ped_record=NONE torque_rec=GUIDED(area form 3; strokes)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)                    // M44 + M49: 477 = 469's text, the latch to 373's law, the start path
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law, start value 30) ped_record=RECORDING(form 0x36)"

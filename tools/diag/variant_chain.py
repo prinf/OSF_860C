@@ -116,14 +116,18 @@ TABLE = {
     'reg-rel-limit-on-m44':  (505, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
                                                       ' latch keeps mode 2)' + M43_TEXT + SS_TEXT),
     # 485 (the hub's ruling of 2026-12-10): 477 plus 473's recorder, the Save's capture phase out; its law NAMED (REFS)
-    'reg-rel-tqrec-m44': (509, 4, 1, 0, 0x36, 103, ' torque_law=AS-501(excess over demand+60, never above 373\'s law;'
-                                                   ' latch to 373\'s law, start value 30; start_safe M44)' + TQREC_TEXT + M43_TEXT),
+    'reg-rel-tqrec-m44': (509, 4, 0, 0, 0x32, 71, ' torque_law=AS-501(excess over demand+60, never above 373\'s law;'
+                                                   ' latch to 373\'s law, start value 30; start_safe M44) ped_record=NONE' + TQREC_TEXT + M43_TEXT),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as
 # "torque_law=AS-<the base's build id>(...)" instead of repeating it. The reference is checked against the build: the
-# base's row pins the same boot, pedal record, sums, trip form and record bytes, and the image is stamped with the
+# base's row pins the same boot, sums and (but PED_OFF) pedal record, trip form and record bytes, and the image is stamped with the
 # base's DIAG_EXCESS; the checks that read the law's text (RECORDING, the level) read the base's text in its place
 REFS = {'reg-rel-tqrec-m44': 'reg-rel-limit-excess373-m44'}
+# the hub's room ruling of 2026-12-10: its base's image without the pedal leg's record (trip page form 0x32, not 0x36), said in
+# the identity
+PED_OFF = ('reg-rel-tqrec-m44',)
+PED_TEXT = ' ped_record=RECORDING(form 0x36)'
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
 # (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
 MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373']),
@@ -275,9 +279,12 @@ def main():
                 if int(ref.group(1)) != TABLE[base][0]:
                     errors.append('%s: the identity names AS-%s, its base %s is build %d'
                                   % (v, ref.group(1), base, TABLE[base][0]))
-                if TABLE[base][1:6] != TABLE[v][1:6]:
+                same = [0, 2] if v in PED_OFF else range(5)     # (boot, sums; and the pedal record, form, record bytes)
+                if [TABLE[base][1:6][i] for i in same] != [TABLE[v][1:6][i] for i in same]:
                     errors.append('%s: boot / ped / ksum / form / record bytes differ from its base %s' % (v, base))
-                law_text = ident.replace(ref.group(0), TABLE[base][6].replace(M43_TEXT, ''))
+                law_text = ident.replace(ref.group(0), TABLE[base][6].replace(M43_TEXT, '').replace(PED_TEXT, '' if v in PED_OFF else PED_TEXT))
+            if (' ped_record=NONE' in ident) != (v in PED_OFF):
+                errors.append('%s: ped_record=NONE in the identity does not follow PED_OFF' % v)
             head = 'OSF860C-DIAG build=%d variant=%s ' % (build, v)
             if not ident.startswith(head):
                 errors.append('%s: the identity starts %r, not %r' % (v, ident[:60], head))
@@ -326,7 +333,7 @@ def main():
         # M48: an image that names its base's law is stamped as its base (DIAG_EXCESS, the boot) - the reference can
         # not drift from the build
         for v, base in sorted(REFS.items()):
-            for key in ('excess', 'boot', 'ped', 'form'):
+            for key in ('excess', 'boot') + (() if v in PED_OFF else ('ped', 'form')):
                 if (v in stamped) and (base in stamped) and stamped[v].get(key) != stamped[base].get(key):
                     errors.append('%s: stamped %s=%s, its base %s %s' % (v, key, stamped[v].get(key), base,
                                                                          stamped[base].get(key)))
