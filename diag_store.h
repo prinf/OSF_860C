@@ -293,6 +293,16 @@ uint8_t diag_seq_check(diag_seq_t *q, uint8_t is_command, uint8_t seq, uint8_t r
 bool diag_slot_check(uint8_t s);
 
 // ---- the save machine: summary first, then the capture
+// C5 (the hub's rulings of 2026-12-10): no watchdog gap of the ride record's save holds more than one page (256 B) of
+// checksum or compare, and a gap that holds a page operation holds nothing else (diag.c diag_flash_page serves the
+// watchdog after the page). One switch, the next-base generation's: the images before it keep their bytes.
+#ifndef DIAG_SAVE_SLICE
+#if defined(DIAG_START_SAFE) && DIAG_START_SAFE && !(defined(DIAG_FV) && DIAG_FV)   // (the fixed-vector image has no save)
+#define DIAG_SAVE_SLICE         1
+#else
+#define DIAG_SAVE_SLICE         0
+#endif
+#endif
 typedef struct {
     // summary places, from the scan at start-up and kept up to date
     uint8_t  valid[DIAG_SUM_PLACES];

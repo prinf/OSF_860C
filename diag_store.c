@@ -11,6 +11,20 @@
 #include <stddef.h>
 #include <string.h>
 #include "diag_store.h"
+#if DIAG_SAVE_SLICE
+#ifdef DIAG_HOST
+#define BSS_TAIL(nn)
+#else
+#include "diag.h"         // BSS_TAIL
+#endif
+// C5: where inside its step the one running save is. At the end of .bss: no RAM address of the base moves
+typedef struct {
+    uint8_t  sub;           // 0 = at the step's start: the record's page, the pick's place; DIAG_PICKED
+    uint8_t  best;          // the pick so far: its place ...
+    uint32_t best_s;        // ... and that place's session
+} diag_part_t;
+diag_part_t diag_part BSS_TAIL(04);
+#endif
 #ifndef FOC_REL_ON
 #error "FOC_REL_ON must come from diag_store.h"
 #endif
@@ -222,6 +236,9 @@ void diag_save_start(diag_save_t *sv, uint8_t do_summary, uint8_t do_capture, ui
     sv->manual = manual;
     sv->result = 0;
     sv->step = 0;
+#if DIAG_SAVE_SLICE
+    diag_part.sub = 0;
+#endif
 #if DIAG_CAP_PHASE_OUT
     sv->phase = do_summary ? 1u : 0u;                   // 485: never the capture phase
 #else
@@ -273,6 +290,29 @@ static uint16_t diag_trip_crc(const uint8_t *t, const uint8_t *rec)
     return diag_crc(diag_page_crc(t, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u), rec, DIAG_TRIP_REC_BYTES);
 }
 #endif
+#if DIAG_SAVE_SLICE
+// C5: THE caller of the checksum in the save's steps, once a pass. n: the bytes (a page at most: the rest is cut, so a
+// longer one fails its own check); 0: a trip page (its checksum skips its own place)
+typedef char diag_slice_trip_check[(DIAG_TRIP_REC_OFFSET + DIAG_TRIP_REC_BYTES <= DIAG_PAGE_BYTES) ? 1 : -1];
+static uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n)
+{
+    if (n == 0u) return diag_trip_crc(p, p + DIAG_TRIP_REC_OFFSET);
+    return diag_crc(crc, p, (uint16_t) ((n > DIAG_PAGE_BYTES) ? DIAG_PAGE_BYTES : n));
+}
+// C5: diag_page_pick, one place a pass (diag_part.sub), the magic before the checksum; done: the place in diag_part.best and
+// diag_part.sub DIAG_PICKED. The same choice: the same places in the same order
+#define DIAG_PICKED 0xFFu
+static void diag_pick_pass(diag_save_t *sv, const uint32_t *addr, uint32_t n, uint32_t magic, uint32_t session, uint32_t crc_off, uint32_t len)
+{
+    uint32_t a = addr[diag_part.sub], s = 0;
+    if (diag_part.sub == 0u) { diag_part.best = 0; diag_part.best_s = 0xFFFFFFFFu; }
+    if ((rd32(a) == magic) && (diag_slice(0xFFFF, DIAG_FLASH_PTR(a), len) == rd16(a + crc_off))) s = rd32(a + 4u);
+    if (s > session) s = 0;
+    if (s == session) { diag_part.best = diag_part.sub; diag_part.sub = DIAG_PICKED; return; }
+    if (s < diag_part.best_s) { diag_part.best_s = s; diag_part.best = diag_part.sub; }
+    if (++diag_part.sub >= n) diag_part.sub = DIAG_PICKED;
+}
+#else
 static uint8_t diag_page_pick(const uint32_t *addr, uint32_t n, uint32_t magic, uint32_t session, uint32_t crc_off, uint32_t len)
 {
     uint32_t best = 0, best_s = 0xFFFFFFFFu;
@@ -291,6 +331,7 @@ static uint8_t diag_page_pick(const uint32_t *addr, uint32_t n, uint32_t magic, 
     }
     return (uint8_t) best;
 }
+#endif
 #if TQ_KSUM
 // M37 commit 4 (reg-rel-limit-k only; ksum.h FREEZE): the trip page's place. This power-on's own page; else the oldest
 // page that is not frozen (a page that does not check - erased, another form, power lost - counts as session 0, not
@@ -348,6 +389,10 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             sv->regp_checked = 1;
         }
 #endif
+#if DIAG_SAVE_SLICE
+        if ((step >= 2u * DIAG_SUM_PAGES + 2u) && !still) return diag_save_next(sv);     // C5 (m12): the bike moved after
+                                                        // the record: no seal of a page that would not be written
+#endif
         if (step == 0u) {
             sv->target = diag_sum_pick(sv);
             if (sv->target >= DIAG_SUM_PLACES) {
@@ -362,10 +407,27 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             ride->gen = sv->next_gen;
             ride->saves = (uint8_t) ((sv->saves_ok < 255u) ? (sv->saves_ok + 1u) : 255u);  // successful saves, this one included
             ride->store_failed = (uint8_t) (sv->failed | sv->suspect);
+#if DIAG_SAVE_SLICE
+            // C5: a page of it a pass (the fields above are the same at each: nothing they are made from changes meanwhile)
+            uint32_t o = (uint32_t) diag_part.sub * DIAG_PAGE_BYTES;
+            sv->crc = diag_slice(o ? sv->crc : 0xFFFFu, (const uint8_t *) ride + o, DIAG_RIDE_CRC_OFFSET - o);
+            if (++diag_part.sub < DIAG_SUM_PAGES) return 0;
+            diag_part.sub = 0;
+            ride->crc = sv->crc;
+#else
             ride->crc = diag_crc(0xFFFF, (const uint8_t *) ride, DIAG_RIDE_CRC_OFFSET);
+#endif
         } else if (step == 2u * DIAG_SUM_PAGES + 1u) {
             diag_flash_read_begin();
+#if DIAG_SAVE_SLICE
+            uint32_t o = (uint32_t) diag_part.sub * DIAG_PAGE_BYTES;         // C5: a page of it a pass
+            uint32_t bad = memcmp(DIAG_FLASH_PTR(base + o), (const uint8_t *) ride + o, DIAG_PAGE_BYTES) || !diag_flash_read_ok();
+            if (!bad && (++diag_part.sub < DIAG_SUM_PAGES)) return 0;
+            diag_part.sub = 0;
+            if (bad) {
+#else
             if (memcmp(DIAG_FLASH_PTR(base), ride, DIAG_RIDE_BYTES) || !diag_flash_read_ok()) {
+#endif
                 // what was written does not read back: this place failed, the next one is tried
                 sv->failed |= (uint8_t) (1u << sv->target);
                 sv->step = 0;
@@ -399,7 +461,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             extern volatile uint16_t start_safe_n;      // (motor.c)
             x->reserved = start_safe_n;     // M44: the belt's events (bits 0-7) and the failed starts (8-15) of the power-on
 #endif
+#if DIAG_SAVE_SLICE
+            x->crc = diag_slice(0xFFFF, (const uint8_t *) x, DIAG_EXT_CRC_OFFSET);
+#else
             x->crc = diag_crc(0xFFFF, (const uint8_t *) x, DIAG_EXT_CRC_OFFSET);
+#endif
         } else if (step == 2u * DIAG_SUM_PAGES + 3u) {
             // extension page, the one page operation; if the bike moved it is left for the next save
             if (still) {
@@ -412,12 +478,25 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
         } else if (step == 2u * DIAG_SUM_PAGES + 4u) {
             // regulator's page, seal (no page): the place (M19g), the record's session and gen, the checksum
             static const uint32_t regp_addr[DIAG_REGP_PLACES] = { DIAG_REGP_ADDR(0u), DIAG_REGP_ADDR(1u), DIAG_REGP_ADDR(2u) };
+#if DIAG_SAVE_SLICE
+            if (diag_part.sub != DIAG_PICKED) {
+                diag_pick_pass(sv, regp_addr, DIAG_REGP_PLACES, DIAG_REGP_MAGIC, ride->session, DIAG_REGP_CRC_OFFSET, DIAG_REGP_CRC_OFFSET);
+                return 0;
+            }
+            diag_part.sub = 0;
+            sv->regp_place = diag_part.best;
+#else
             sv->regp_place = diag_page_pick(regp_addr, DIAG_REGP_PLACES, DIAG_REGP_MAGIC, ride->session, DIAG_REGP_CRC_OFFSET, DIAG_PAGE_BYTES);
+#endif
             uint32_t *g = sv->regp;
             g[0] = DIAG_REGP_MAGIC;
             g[1] = ride->session;
             g[2] = ride->gen;
+#if DIAG_SAVE_SLICE
+            uint16_t crc = diag_slice(0xFFFF, (const uint8_t *) g, DIAG_REGP_CRC_OFFSET);
+#else
             uint16_t crc = diag_crc(0xFFFF, (const uint8_t *) g, DIAG_REGP_CRC_OFFSET);
+#endif
             ((uint8_t *) g)[DIAG_REGP_CRC_OFFSET] = (uint8_t) (crc & 0xFFu);
             ((uint8_t *) g)[DIAG_REGP_CRC_OFFSET + 1u] = (uint8_t) (crc >> 8);
         } else if (step == 2u * DIAG_SUM_PAGES + 5u) {
@@ -474,7 +553,16 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             if (kp == DIAG_KPICK_NONE) return diag_save_next(sv);
             sv->trip_place = kp;
 #else
+#if DIAG_SAVE_SLICE
+            if (diag_part.sub != DIAG_PICKED) {
+                diag_pick_pass(sv, trip_addr, DIAG_TRIP_PLACES, DIAG_TRIP_MAGIC, ride->session, DIAG_TRIP_CRC_OFFSET, 0u);
+                return 0;
+            }
+            diag_part.sub = 0;
+            sv->trip_place = diag_part.best;
+#else
             sv->trip_place = diag_page_pick(trip_addr, DIAG_TRIP_PLACES, DIAG_TRIP_MAGIC, ride->session, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u);
+#endif
 #endif
             uint8_t *t = (uint8_t *) sv->trip;
             sv->trip[0] = DIAG_TRIP_MAGIC;
@@ -502,7 +590,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             t[DIAG_TRIP_KFROZEN_OFFSET] = z_zz_ksum.frozen ? 1u : 0u;        // M37 commit 4: the freeze, in the checksum
 #endif
 #endif
+#if DIAG_SAVE_SLICE
+            uint16_t crc = diag_slice(0xFFFF, t, 0u);
+#else
             uint16_t crc = diag_trip_crc(t, t + DIAG_TRIP_REC_OFFSET);
+#endif
 #else
             uint16_t crc = diag_page_crc(t, DIAG_TRIP_CRC_OFFSET, DIAG_TRIP_BLOCKS * 16u);
 #endif

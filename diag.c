@@ -721,6 +721,9 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
     int32_t r = (src == 0) ? XMC_FLASH_ErasePage((uint32_t *) addr)
                            : XMC_FLASH_ProgramVerifyPage((uint32_t *) addr, src);
     __set_PRIMASK(primask);
+#if DIAG_START_SAFE
+    diag_wdt_service();             // C5: the gap that holds the page holds nothing else (the window's lower bound is 0)
+#endif
     return r == (int32_t) NVM_PASS;
 }
 
@@ -840,8 +843,13 @@ static void diag_ride_seal(void)
     r->stack_free = diag_stack_free();
     r->reset_reason = diag_reset_reason;
     r->hall_latches = lead_trim_obs.hall_latches;
+#if DIAG_START_SAFE
+    r->irq0_unseen = (uint8_t) diag_wdt.blocks_max;             // C5: 734-735 = the longest gap without a page, u16 LE
+    r->irq1_unseen = (uint8_t) (diag_wdt.blocks_max >> 8);      // (the two constants are known from the build: isr_path.py)
+#else
     r->irq0_unseen = ISR0_UNSEEN_CYCLES;
     r->irq1_unseen = ISR1_UNSEEN_CYCLES;
+#endif
     r->batt_scale_num = BATTERY_SCALE_NUM;
     r->batt_scale_den = BATTERY_SCALE_DEN;
     r->batt_zero_15b = batt_zero.zero_15b;

@@ -33,6 +33,7 @@ TOOLS = {
     'l2_glue_mut':      (HERE, ['make', '-s', 'l2_glue_mut'], ('foc_l2.h', 'diag.c', 'systick.c', 'motor.c', 'ebike_app.c', 'diag_store.c')),
     'glue_rel_m47_mut': (HERE, ['make', '-s', 'glue_rel_m47_mut'], ('tq_lim.h', 'systick.c')),
     'capout_mut':       (HERE, ['make', '-s', 'capout_mut'], ('diag_store.c', 'diag_store.h')),
+    'c5_mut':           (HERE, ['make', '-s', 'c5_mut'], ('diag_store.c', 'diag_store.h')),
     'm48_measure_mut':  (HERE, ['make', '-s', 'm48_measure_mut'], ('ebike_app.c', 'main.c', 'diag_store.c', 'diag_store.h')),
     'hall_cure_mut':    (FEEL, ['make', '-s', 'hall_cure_mut'], ('motor.c',)),
     'hall_shadow_mut':  (FEEL, ['make', '-s', 'hall_shadow_mut'], ('hall_shadow.h',)),

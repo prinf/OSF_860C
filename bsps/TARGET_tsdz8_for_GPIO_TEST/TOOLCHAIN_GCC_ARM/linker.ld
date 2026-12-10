@@ -333,6 +333,8 @@ SECTIONS
            "next base (f): start_safe_seen (BSS_TAIL 02) is not in the tail of .bss")
     ASSERT(DEFINED(start_safe_main) ? (start_safe_main >= __bss_tail_start && start_safe_main < __bss_tail_end) : 1,
            "next base (f): start_safe_main (BSS_TAIL 03) is not in the tail of .bss")
+    ASSERT(DEFINED(diag_part) ? (diag_part >= __bss_tail_start && diag_part < __bss_tail_end) : 1,
+           "next base (f): diag_part (BSS_TAIL 04) is not in the tail of .bss")
 
     /DISCARD/ :
     {

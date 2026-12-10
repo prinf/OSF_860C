@@ -25,6 +25,7 @@ TAIL = (
     ('01', 'start_safe_n', 'START_SAFE'),
     ('02', 'start_safe_seen', 'START_SAFE'),
     ('03', 'start_safe_main', 'START_SAFE'),
+    ('04', 'diag_part', 'SAVE_SLICE'),      # C5; not in 513 (it has no save)
 )
 
 

@@ -643,7 +643,7 @@ typedef struct {
     uint8_t  rom_block;         // 5: builds 209 / 213 / 217 only: the ROM's block write at 0x114 plausible (1) or not (2).
                                 //    From M25 (221 / 225 / 229) not set: reads 0 (the place is kept for the tools' addresses)
     uint16_t blocks_max;        // 6: builds 193 ... 217 only: longest trip-page block write, watchdog clock cycles. From M25
-                                //    not set (no block write): reads 0
+                                //    not set (no block write): reads 0. C5 (DIAG_START_SAFE): the longest gap WITHOUT a page
 } diag_wdt_t;                   // 8 bytes
 extern diag_wdt_t diag_wdt;
 #define DIAG_WDT_BOUND_CYCLES   500u    // window_upper_bound of wdt_0_config (cycfg_peripherals.c)
@@ -656,6 +656,9 @@ static inline void diag_wdt_service(void)
         diag_wdt.after_page = 0;
         if (t > diag_wdt.gap_page_max) diag_wdt.gap_page_max = (uint16_t) t;
     }
+#if DIAG_START_SAFE
+    else if (t > diag_wdt.blocks_max) diag_wdt.blocks_max = (uint16_t) t;      // C5: the longest gap WITHOUT a page
+#endif
     XMC_WDT_Service();
 }
 #endif
