@@ -550,6 +550,9 @@ def main(argv=None):
         return 0
     print("area: epoch %d, build %d, form %d; %d blocks, pages 1 ... %d used, %d free"
           % (ar["epoch"], ar["build"], ar["form"], len(blocks), end - 1, AREA_PAGES - end))
+    # 485 (the hub's ruling of 2026-12-10): a block header has no build field; the area page's is the maker's
+    print("the area was made by build %d; a block does not record its build (if the image was changed without making "
+          "the area ready again, blocks after the change come from the newer build)" % ar["build"])
     for p in probs:
         print("WARNING: " + p)
     fails, notes = account(img, ar["epoch"], blocks, end)

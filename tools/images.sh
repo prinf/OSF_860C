@@ -5,7 +5,8 @@
 #
 #   tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "v[:base[:fault[:m44]]] ..."]
 #
-# m44 = 1: START_SAFE=1 LATCH373=1 (M44 + M49, with fault 1): the image is named <v>-m44 (477 / 481)
+# m44 = 1: START_SAFE=1 LATCH373=1 (M44 + M49, with fault 1): the image is named <v>-m44 (477 / 481); with
+#   v = reg-rel-tqrec also CAP_PHASE_OUT=1 (485: the recorder on 477, the capture phase out)
 #
 # Trees: build/images/LABEL/t<i> (git-ignored), each a git archive of the working tree's state (git stash create;
 # HEAD when clean: new files must be staged), libs/ included (tracked since 2026-12-10), with mtb_shared made absolute in
@@ -42,7 +43,7 @@ SPECS="ride stand trim reg-hold reg-edge reg-rel-limit-off reg-rel-limit-rec reg
 reg-rel-limit-ped reg-rel-limit-ped0 reg-rel-limit-k reg-rel-math reg-rel-l2:409 reg-rel-l2:373 reg-rel-l2h:409
 reg-rel-l2h:373 reg-rel-limit-ped::1 reg-rel-limit-on::1 reg-rel-l2:409:1 reg-rel-l2:373:1 reg-rel-l2h:409:1
 reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1 reg-rel-tqrec::1
-reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1"
+reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1 reg-rel-tqrec::1:1"
 while [ $# -gt 0 ]; do
   case $1 in
     --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; SUBSET=1; shift 2;;
@@ -76,6 +77,7 @@ one() {   # one spec -> one line in $ROOT/res/<i>
   name=$v; extra=""
   [ -n "$b" ] && { name="$name-$b"; extra="L2_BASE=$b"; }
   if [ "$m" = "1" ]; then name="$name-m44"; extra="$extra FAULT_OFF=1 START_SAFE=1 LATCH373=1"
+    [ "$v" = "reg-rel-tqrec" ] && extra="$extra CAP_PHASE_OUT=1"
   elif [ "$f" = "1" ]; then name="$name-m43"; extra="$extra FAULT_OFF=1"; fi
   t=$ROOT/t$i
   mkdir -p "$t" && tar -xf "$ROOT/src.tar" -C "$t" || { echo "$i $name SETUP_FAILED" > "$ROOT/res/$i"; return; }
@@ -91,7 +93,8 @@ one() {   # one spec -> one line in $ROOT/res/<i>
   if [ $? = 0 ]; then
     h=$(ls "$t"/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-*-"$name".hex | head -1)
     echo "$i $name $(md5sum < "$h" | cut -c1-32)" > "$ROOT/res/$i"
-    cp "${h%.hex}.hex" "${h%.hex}.elf" "${h%.hex}.map" "$ROOT.keep/" 2>/dev/null
+    # (the hub's ruling of 2026-12-10: no hidden errors on a file copy) a failed copy is a FAILED line: the run exits 1
+    cp "${h%.hex}.hex" "${h%.hex}.elf" "${h%.hex}.map" "$ROOT.keep/" || echo "$i $name KEEP_COPY_FAILED" >> "$ROOT/res/$i"
   else
     echo "$i $name BUILD_FAILED (log kept: $ROOT.keep/$name.log)" > "$ROOT/res/$i"; cp "$ROOT/$name.log" "$ROOT.keep/"
   fi

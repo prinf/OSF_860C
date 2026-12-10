@@ -104,6 +104,9 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub's token; trip 400 while armed; cap 37)";
+#elif DIAG_START_SAFE && TQ_WAVE_REC                           // 485 = 477 plus 473's recorder: the base NAMED, not repeated
+    " torque_law=AS-477(excess over demand+60, never above 373's law; latch to 373's law; start_safe M44) torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)"
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)                    // M44 + M49: 477 = 469's text, the latch to 373's law, the start path
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law) ped_record=RECORDING(form 0x36)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
@@ -1097,9 +1100,13 @@ static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])
     case 0:
         // M33: no result: P0 is 0 but for its live bits 3-5, as before after a power-on without a capture
         for (i = 0; i < DIAG_PAGE_VALUES; i++) v[i] = 0;
+#if DIAG_CAP_PHASE_OUT
+        v[9] = (int16_t) ((hall_calib_state == HALL_CALIBRATED) ? 0x10 : 0);    // 485: bits 3 / 5 are 0 (contract, hub cbe1472)
+#else
         v[9] = (int16_t) ((diag_sv.slot_valid[0] ? 0x08 : 0)
             | ((hall_calib_state == HALL_CALIBRATED) ? 0x10 : 0)
             | (diag_sv.slot_valid[1] ? 0x20 : 0));
+#endif
         break;
 #else
     case 0:

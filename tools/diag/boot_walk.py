@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """boot_walk.py - M48: the recorder's walk at boot (tq_rec.c tqrec_boot) over a FULL area, in 473's built elf on m0emu (465's before it).
 
-    python3 -I boot_walk.py REPO [ELF]      ELF: default the newest Release reg-rel-tqrec-m43 elf (as isr_equal)
+    python3 -I boot_walk.py REPO [ELF | 485]      ELF: default the newest Release reg-rel-tqrec-m43 elf (as isr_equal);
+                                                  485: the newest Release reg-rel-tqrec-m44 elf (477 plus the recorder)
 
 The area (0x1000C400 ... 0x100101FF) is filled in the emulator's flash with blocks made here as tqrec_decode.py reads
 them (its constants and crc), and tqrec_boot is called. Cases:
@@ -72,12 +73,13 @@ CASES = (('61 one-page blocks', 2, 61, 62),
 
 def main(argv):
     repo = os.path.abspath(argv[1])
-    if len(argv) > 2:
+    if len(argv) > 2 and argv[2] != '485':
         elf = argv[2]
     else:
-        f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-reg-rel-tqrec-m43.elf')))
+        v, b = ('reg-rel-tqrec-m44', 485) if len(argv) > 2 else ('reg-rel-tqrec-m43', 473)
+        f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-%s.elf' % v)))
         if not f:
-            print('boot_walk: no 473 elf in Release (build it first)')
+            print('boot_walk: no %d elf in Release (build it first)' % b)
             return 1
         elf = f[-1]
     print('boot_walk: tqrec_boot in %s on m0emu' % os.path.basename(elf))

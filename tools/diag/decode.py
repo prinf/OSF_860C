@@ -598,7 +598,7 @@ TQ_OVER = (500, 700, 900)
 
 
 
-LATCH373_BUILDS = (477, 481)      # M49: the latch falls back to 373's law (mode 2 at the level setting), not mode 0
+LATCH373_BUILDS = (477, 481, 485)      # M49: the latch falls back to 373's law (mode 2 at the level setting), not mode 0
 
 
 def decode_tq_latch(v, build=None):
@@ -610,7 +610,7 @@ def decode_tq_latch(v, build=None):
     elif build is not None:
         then = "OFF (mode 0 for the power-on)"
     else:
-        then = "OFF (mode 0) for the power-on - in builds 477 / 481 (M49) at 373's law (mode 2, start value 30) instead; the build is not known here"
+        then = "OFF (mode 0) for the power-on - in builds 477 / 481 / 485 (M49) at 373's law (mode 2, start value 30) instead; the build is not known here"
     print("    -> TORQUE LAW LATCH (builds 281 / 285 on): %s" % {
         0: "none - the law kept its mode for the power-on",
         1: "LATCHED %s: the second phase trip within 250 ms of a binding pass while it acted" % then}.get(v, "? (%d is no cause)" % v))
@@ -940,7 +940,7 @@ def decode_ext(xb, title, v_pack=None, raw=False):
     ss = struct.unpack_from("<H", xb, 252)[0]
     print("  ext_start_safe = %d %d" % (ss & 0xFF, ss >> 8))
     if ss:
-        print("    -> builds 477 / 481 (M44, at the record's Save): the belt stopped a bridge running with the drive flag 0"
+        print("    -> builds 477 / 481 / 485 (M44, at the record's Save): the belt stopped a bridge running with the drive flag 0"
               " %d time(s) (the next enable after the 3rd is refused, fatal); %d start(s) failed after 11 pulses (fatal)%s"
               % (ss & 0xFF, ss >> 8, "" if (ss & 0xFF) < 255 and (ss >> 8) < 255 else " - a count AT 255: it stops there"))
     for sp in range(4):
@@ -1260,7 +1260,7 @@ def decode_summary(sb, title="ride summary"):
 
 TQREC_AREA_MAGIC = 0x41525154     # M48: "TQRA", tq_rec.h TQREC_AREA_MAGIC (the area page at 0x1000C400, region offset 0x400)
 TQREC_AREA_OFF = 0x400            # M48: tq_rec.h TQREC_AREA_BASE - 0x1000C000 (465's code pages before it)
-CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409, 413, 433, 437, 461, 469, 465, 473)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
+CAPTURE_RETIRED_BUILDS = (321, 325, 329, 333, 337, 341, 345, 349, 353, 357, 361, 365, 369, 373, 377, 381, 385, 389, 397, 401, 405, 409, 413, 433, 437, 461, 469, 465, 473, 477, 481, 485)    # M33 and the gen commit: reg-rel without captures (motor diag.h DIAG_CAPTURE_RETIRED)
 
 
 def l2_park(h, rec, sin_table, shift_angle=None):
@@ -1448,8 +1448,8 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW, newest_bu
     if h["magic"] != MAGIC:
         print("  no capture header in this slot")
         if s == 0 and len(region) >= TQREC_AREA_OFF + 4 and struct.unpack_from("<I", region, TQREC_AREA_OFF)[0] == TQREC_AREA_MAGIC:
-            # M48 (builds 465 / 473): slot 0's first 4 pages are the recorder's code, its area follows
-            print("  build 465 / 473: 0x1000C000 ... 0x1000C3FF its code pages, the torque recorder's area page at 0x1000C400:"
+            # M48 (builds 465 / 473 / 485): slot 0's first 4 pages are the recorder's code, its area follows
+            print("  builds 465 / 473 / 485: 0x1000C000 ... 0x1000C3FF its code pages, the torque recorder's area page at 0x1000C400:"
                   " read it with tqrec_decode.py (the dump's region file)")
         return None
     if is_l2_slot(sb):

@@ -365,12 +365,23 @@
 #ifndef DIAG_LATCH373
 #define DIAG_LATCH373           0
 #endif
-#if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && !TQ_WAVE_REC && !DIAG_FV \
-        && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2))))
-#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477) and 437 (481) only"
+// M44 / M49's second step (the hub's ruling of 2026-12-10): DIAG_CAP_PHASE_OUT = the Save's capture phase and the two
+// boot slot checks compiled out (diag_store.c), in 485 alone (the recorder on 477). In a recorder image the "capture
+// slots" are no slots any more (the recorder's code pages and area); P0.9 bits 3 / 5 are sent as 0 (contract, hub cbe1472)
+#ifndef DIAG_CAP_PHASE_OUT
+#define DIAG_CAP_PHASE_OUT      0
+#endif
+#if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && !DIAG_FV \
+        && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2) && !TQ_WAVE_REC)))
+#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477), 437 (481) and the recorder (485) only"
+#endif
+#if DIAG_CAP_PHASE_OUT != (DIAG_START_SAFE && TQ_WAVE_REC)
+#error "CAP_PHASE_OUT=1 is 485 alone: the recorder with START_SAFE / LATCH373 (and 485 needs it)"
 #endif
 #if DIAG_FV
 #define DIAG_BUILD_ID           457
+#elif DIAG_START_SAFE && TQ_WAVE_REC
+#define DIAG_BUILD_ID           485     // M44 + M49's second step: 473's recorder on 477, the dead capture phase out
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
 #define DIAG_BUILD_ID           477     // M44 + M49 on 469: the safe start path, the latch to 373's law
 #elif DIAG_START_SAFE
