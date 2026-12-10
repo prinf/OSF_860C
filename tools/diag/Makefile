@@ -805,8 +805,8 @@ tqrec_run: tqrec_test rec_card_test tqrec_reply_gen tqrec_reply_gen473 tqrec_dec
 	./tqrec_fpage_test1
 	./tqrec_fpage_test0
 	./tqrec_test tqrec_test.img
-	./rec_card_test
-	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen
+	./rec_card_test rec_drive.img rec_start.img
+	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img
 	./tqrec_reply_gen473 tqrec473.img kind:1 kind:3 kind:2
 	python3 -I tqrec_decode_test.py tqrec473.img:3
 # M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted
@@ -851,7 +851,7 @@ tqbench_feed: tqrec_reply_gen473 tqbench_gen tqbench_replay tqbench.py tqbench_f
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
 	python3 -I tqrec_decode_test.py tqrec473.img:3 --mutants
-	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen --mutants
+	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img --mutants
 .PHONY: tqrec_run tqrec_mut
 
 # M48, the display contract's D1 / D2 / boot: the not-ready window (ebike_app.c's own lines, main.c's cadence), the
@@ -1110,7 +1110,7 @@ rail_latch: rail_quiet rail_latch.py isr_cycles.py tqrec_cost.py m0emu.py ../rai
 	@set -e; s="motor.c systick.c diag.h diag_isr.h diag_peak.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); \
 	  e=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); f=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
 	  t=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I rail_latch.py $$e --old $$o --quick; python3 -I rail_latch.py $$f --quick; python3 -I rail_latch.py $$t --quick
+	  python3 -I rail_latch.py $$e --old $$o --quick; python3 -I rail_latch.py $$f --quick; python3 -I rail_latch.py $$t --quick --card waiting --card recording --card sampling
 .PHONY: rail_latch
 # no reading at a rail is ever "quiet"; the controls: the window without its clip at each rail must fail
 rail_quiet: rail_quiet_test.c $(REPO)/diag_peak.c $(REPO)/diag_peak.h
@@ -1138,7 +1138,9 @@ rail_latch_mut: rail_latch_mut.py rail_latch.py
 	python3 -I rail_latch_mut.py
 rx_path_mut: rx_path_mut.py rail_latch_mut.py rx_path.py
 	@o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43) || exit 1; python3 -I rx_path_mut.py $$o
-.PHONY: rail_latch_mut rx_path_mut
+tqrec_cost_mut: tqrec_cost_mut.py rail_latch_mut.py tqrec_cost.py
+	python3 -I tqrec_cost_mut.py
+.PHONY: rail_latch_mut rx_path_mut tqrec_cost_mut
 emtb.inc: $(REPO)/ebike_app.c Makefile
 	awk '$$0 == "static void apply_emtb_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
 	@grep -q 'eMTB_ASSIST_DENOMINATOR_MIN' $@ || (echo "ERROR: eMTB mode not found in emtb.inc"; rm -f $@; exit 1)
@@ -1347,8 +1349,8 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x2000181E:38 --shift 0x2000183C:36 --shift 0x2000188E:34 --shift 0x20001928:36 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x2000181E:42 --shift 0x2000183C:40 --shift 0x2000188E:38 --shift 0x20001928:40 \
-	    --shift 0x20001B0C:592 --shift 0x20001E00:-668 --shift 0x20001E38:-564 --shift 0x20001E6C:-536 --shift 0x20001F74:-972 --shift 0x20001FD8:88 --shift 0x20003FDC:0 \
-	    --new rec_card --new rec_gap --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g; \
+	    --shift 0x20001B0C:608 --shift 0x20001E00:-664 --shift 0x20001E38:-548 --shift 0x20001E6C:-520 --shift 0x20001F74:-960 --shift 0x20001FD8:104 --shift 0x20003FDC:0 \
+	    --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x20001932:68 --shift 0x20001982:66 \
 	    --shift 0x20001E63:67 --shift 0x20001E68:64 --shift 0x20002380:72 --shift 0x20003FDC:0 $$g --new fv_hold_exp

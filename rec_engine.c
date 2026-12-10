@@ -7,6 +7,7 @@
 #include "main.h"
 #include "diag.h"
 #endif
+#include <stddef.h>
 #include <string.h>
 #include "rec_catalogue.h"
 #include "rec_engine.h"
@@ -19,16 +20,19 @@
 #else
 #define TQREC_CODE __attribute__((section(".tqrec_code")))
 #endif
+#define REC_WARM __attribute__((noinline))      // in the main flash: the code pages have no room for it
 
 rec_t rec_card;
 uint16_t rec_gap;
 #define R (&rec_card)
 
-static const struct { uint8_t id, source, frame, pmin, pmax; } rec_recipes[] = {
-#define X(id, name, source, frame, bps, pmin, pmax, nsig) { id, source, (frame) ? (frame) : (bps) / 10u, pmin, pmax },
+static const rec_recipe_t rec_recipes[] = {
+#define X(id, name, source, frame, bps, pmin, pmax, nsig) { id, source, (frame) ? (frame) : (bps) / 10u, pmin, pmax, nsig, REC_SIG_LIST_##name },
     REC_RECIPES(X)
 #undef X
 };
+typedef char rec_trig_check[((offsetof(tqrec_hdr_t, trig_mode) == offsetof(tqrec_hdr_t, trig_sig) + 1u) && (offsetof(tqrec_hdr_t, trig_level) == offsetof(tqrec_hdr_t, trig_sig) + 2u)
+                             && (offsetof(tqrec_hdr_t, hold) == offsetof(tqrec_hdr_t, trig_sig) + 4u) && (offsetof(tqrec_hdr_t, arm_t) == offsetof(tqrec_hdr_t, trig_sig) + 5u)) ? 1 : -1];
 #define REC_FORMATTER_MS 100u           // a formatter's frame: the catalogue's bytes a second / 10
 #define REC_PASS_MS     5u              // the 200 Hz pass: a sampled recipe's frame is `period` of them
 typedef char rec_ring_check[((REC_RING_BYTES == TQREC_RING_BYTES) && (REC_HDR_BYTES == TQREC_HDR)) ? 1 : -1];
@@ -44,23 +48,22 @@ TQREC_CODE static uint32_t rec_frames(uint32_t ds, uint32_t tick) { return ds * 
 
 // the window an ARM's parameters ask for, in bytes (the contract's sizing: whole frames, rounded down); 0: not valid.
 // w: the recipe's row, all there is to know of it
-TQREC_CODE static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
+REC_WARM static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
 {
-    uint32_t mode = p[9], cmp = mode & 7u;
-    if (p[15] || !p[7]) return 0;
+    uint32_t mode = p[9], cmp = mode & 7u, minutes = p[2] | ((uint32_t) p[3] << 8);
+    if (p[15] || !p[7] || !p[0] || (p[0] > 250u) || ((minutes > 1439u) && (minutes != 0xFFFFu))) return 0;
     if (p[8]) {                         // a trigger: a comparison, an arming, no end flag
         if (!cmp || (cmp > REC_CMP_AND) || (mode > (REC_ARM_AFTER_STOP << 3 | 7u)) || !rec_sig_known(p[8])) return 0;
+        if (((mode >> 3) == REC_ARM_AFTER_STOP) && p[12]) return 0;     // (with a hold: its first pass is over the cost bound)
     } else if (mode || p[6]) {          // none: no comparison, no arming, no time before it
         return 0;
     }
     for (uint32_t i = 0; i < sizeof rec_recipes / sizeof rec_recipes[0]; i++) {
-        uint32_t src = rec_recipes[i].source;
-        if ((rec_recipes[i].id != p[4]) || (p[5] < rec_recipes[i].pmin) || (p[5] > rec_recipes[i].pmax)) continue;
-        if (src != REC_SRC_FORMATTER) return 0;                         // (the sampled recipes: E5)
-        w->source = (uint8_t) src;
-        w->frame = rec_recipes[i].frame;
-        w->tick = (uint16_t) ((src == REC_SRC_FORMATTER) ? REC_FORMATTER_MS : p[5] * REC_PASS_MS);
-        uint32_t n = (rec_frames(p[6], w->tick) + rec_frames(p[7], w->tick)) * w->frame;
+        const rec_recipe_t *r = &rec_recipes[i];
+        if ((r->id != p[4]) || (p[5] < r->pmin) || (p[5] > r->pmax)) continue;
+        w->recipe = r;
+        w->tick = (r->source == REC_SRC_FORMATTER) ? REC_FORMATTER_MS : p[5] * REC_PASS_MS;
+        uint32_t n = (rec_frames(p[6], w->tick) + rec_frames(p[7], w->tick)) * r->frame;
         return (n <= REC_RING_BYTES) ? n : 0u;
     }
     return 0;
@@ -70,23 +73,22 @@ TQREC_CODE static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
 TQREC_CODE static void rec_record(uint32_t trig, uint32_t at_ms)
 {
     const uint8_t *p = R->arm;
+    const rec_recipe_t *r = R->row.recipe;
     tqrec_hdr_t *h = rec_save_hdr(R->session);
     (void) tqrec_app_values(h);
     h->card = p[0];
     h->minutes = (uint16_t) (p[2] | (p[3] << 8));
     h->recipe = p[4];
-    h->source = R->row.source;
+    h->source = r->source;
     h->period = p[5];
+    h->nsig = r->nsig;
+    if (r->nsig) h->frame = r->frame;
+    memcpy(h->sig, r->sig, sizeof r->sig);
     h->trig_ms = at_ms;
-    if (p[8]) {
-        h->trig_sig = p[8];
-        h->trig_mode = p[9];
-        h->trig_level = (uint16_t) (p[10] | (p[11] << 8));
-        h->hold = p[12];
-        h->arm_t = p[13];
-    }
+    if (p[8]) memcpy(&h->trig_sig, &p[8], 6);       // P8 ... P13: the signal, the mode, the level, the hold, the arming time
     R->trig = trig;
     R->end = trig + rec_frames(p[7], R->row.tick);
+    rec_ring_until(R->end);
     rec_enter(REC_RECORDING, at_ms);
 }
 
@@ -95,7 +97,8 @@ TQREC_CODE static void rec_begin(uint32_t now_ms)
 {
     tqrec_hdr_t *h = rec_save_hdr(R->session);
     (void) tqrec_app_values(h);
-    rec_ring_start(h->off_clamp);
+    rec_frame_set(R->arm[4], R->arm[5]);
+    rec_ring_start(R->row.recipe->nsig ? R->row.recipe->frame : 0u, h->off_clamp);
     if (R->arm[8]) {
         rec_trig_set(R->arm);
         rec_enter(REC_WAITING, now_ms);
@@ -118,7 +121,7 @@ static void rec_freeze(void)
     uint32_t pre = rec_frames(R->arm[6], R->row.tick), trig = R->trig, first = rec_ring_window((trig > pre) ? trig - pre : 0u, R->end);
     uint32_t bytes = rec_ring_bytes(), kept = trig - first;
     h->data_len = (uint16_t) bytes;
-    h->dur = (uint16_t) (bytes / R->row.frame * R->row.tick / 100u);
+    h->dur = (uint16_t) (bytes / R->row.recipe->frame * R->row.tick / 100u);
     h->pre_n = (uint16_t) kept;
     h->flags = (uint8_t) (((kept < pre) ? TQREC_F_CUT : 0u) | (rec_ring_lost(first) ? TQREC_F_LOST : 0u));
 }

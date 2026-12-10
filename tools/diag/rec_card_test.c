@@ -12,12 +12,15 @@
  *   P  PENDING and SAVING: the standstill, another Save, the bike moving and a page failing at every page
  *   D  REC_DROP in every state; L what a recording loses; R the ride record's automatic save after a self-save
  *   T  the trigger: the pass against its rule, whole triggered cards, the window's records, the give-up; the hub's sizing rows
+ *   F  the sampled recipes: whole cards, every frame's bytes, the trigger, the full ring, a main loop that is away
  *   M  in lockstep with the display's stand-in for a card motor (recmodel/, a copy): the same answers, the same page 6
  */
 #define DIAG_HOST 1
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <stdbool.h>
 #define DIAG_REG_VARIANT 1
@@ -68,8 +71,7 @@ static const tqrec_hdr_t *H(uint32_t page) { return (const tqrec_hdr_t *) (const
 
 // the signals the catalogue names (rec_signals_host.h)
 uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10, ui16_battery_voltage_filtered_x1000;
-uint8_t ui8_controller_adc_battery_current_target, ui8_throttle_adc_in, ui8_pedal_cadence_RPM, ui8_motor_enabled, ui8_brake_state, ui8_m_system_state;
-uint8_t ui8_duty_cycle_target, ui8_riding_mode_parameter;
+uint8_t sig8[16] = { [1] = 0xAA, [3] = 0xAA, [5] = 0xAA, [7] = 0xAA, [9] = 0xAA, [11] = 0xAA, [13] = 0xAA, [15] = 0xAA };
 uint16_t motor_isr[4], lead_trim_obs[8];
 int32_t fw_lead_offset_q8_8;
 uint32_t ui32_ms_counter;
@@ -80,13 +82,23 @@ static uint32_t t8_of(uint32_t t) { return (t / 10u) % 250u; }
 static uint32_t reached;            // the passes that went on to the ride record's Save code
 static uint32_t wire_ms;            // the ride record's own Save, in the model's time (0: none)
 static uint32_t own_bad;            // a self-save's pass that did go on, or another's that did not
+static uint32_t world;              // the signals move by themselves (sig_val)
+static void signals(void);
+// SysTick's ms: the trigger's pass in the 5 ms's last tick, a sampled frame in the first of the next (systick.c)
+static void systick(void)
+{
+    if (world) signals();
+    if (((now % 5u) == 1u) && (tqrec.on == REC_RING_FRAMES)) rec_frame();
+    tqrec_tick((uint16_t) ((BASE + t8_of(now)) << 2), 0u);
+    if (tqrec.cap && (tqrec.w + tqrec.f > tqrec.cap)) CHECK(0, "the ring's next slot leaves the ring: %u of %u", tqrec.w, tqrec.cap);
+    ui32_ms_counter = now;
+    if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
+    now++;
+}
 static void ms(uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
-        tqrec_tick((uint16_t) ((BASE + t8_of(now)) << 2), 0u);
-        ui32_ms_counter = now;
-        if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
-        now++;
+        systick();
         M.now = now;
         gap_bytes = 0;
         uint8_t on = new_task(&M);
@@ -99,6 +111,7 @@ static void ms(uint32_t n)
 
 // ---- the wire
 static uint8_t seq, rp[32];
+static const uint8_t *tcard(uint8_t id, uint8_t pre, uint8_t len, uint8_t sig, uint8_t mode, uint16_t level, uint8_t hold, uint8_t arm_t, uint8_t give);
 typedef struct { uint8_t st, an; int16_t v[10]; } rep_t;
 static rep_t frame(const uint8_t *rx, uint32_t n)
 {
@@ -179,8 +192,26 @@ static void block_ok(uint32_t p, uint8_t id, uint32_t t0, uint32_t n, uint8_t fl
 }
 
 // ============================================================================================================== W
+// in a child process: what the sanitizer would stop is a named check's failure here
+static int survives(void (*f)(void))
+{
+    int st = 1;
+    fflush(stdout);
+    pid_t p = fork();
+    if (!p) { f(); _exit(0); }
+    return (p > 0) && (waitpid(p, &st, 0) == p) && !st;
+}
+static void arm_unknown(void)
+{
+    for (uint32_t s = 20; s < 256u; s++) {
+        tcard(6, 5, 10, (uint8_t) s, 1, 100, 0, 0, 0);
+        if (C(7, 0, P, 16).an != 7u) _exit(2);
+    }
+}
 static void t_wire(void)
 {
+    fresh();
+    CHECK(survives(arm_unknown), "an ARM of a signal the catalogue does not have: 7, its kind never read");
     fresh();
     rep_t r = Q();
     CHECK(r.v[0] == 1 && r.v[1] == 0 && r.v[2] == 3 && r.v[3] == 0 && r.v[4] == 0 && r.v[5] == 0 && r.v[6] == 0 && r.v[7] == 56 && r.v[8] == 0x1234 && r.v[9] == 0, "page 6 at rest");
@@ -201,6 +232,7 @@ static void t_wire(void)
     CHECK(frame(lq, 20).v[0] == 1, "a long QUERY");
     // a repeated seq is not run again; the first frame after a reset never
     CHECK(arm(5, 3, 20).an == 0u && rec_card.state == REC_DELAY, "ARM accepted");
+    CHECK(rec_card.row.recipe && (rec_card.row.recipe->id == 1u), "the accepted card's row is kept");
     CHECK(C(8, 0, P, 0).an == 0u && rec_card.state == REC_IDLE, "DROP");
     uint8_t rx[20] = { 7, 0, seq, 6 };
     memcpy(&rx[4], card(5, 3, 20), 16);
@@ -281,22 +313,33 @@ static void t_arm(void)
     M.state = 5u;                               // the display's Save running (its state alone)
     app_ready = 1;
     CHECK(arm(9, 2, 10).an == 2u, "state 5: 2");
-    // the sampled recipes: not yet
+    // the sampled recipes: every period; 2 s
     for (uint32_t rc = 2; rc <= 8u; rc++)
         for (uint32_t x = 0; x < 256u; x++) {
             fresh();
             card(9, 2, 20);
             P[4] = (uint8_t) rc; P[5] = (uint8_t) x;
-            CHECK(C(7, 0, P, 16).an == 7u, "recipe %u, period %u: 7", rc, x);
+            uint32_t ok = ((rc == 2u) || (rc == 4u)) && x, an = C(7, 0, P, 16).an;
+            CHECK(an == (ok ? 0u : 7u), "recipe %u, period %u: %u", rc, x, an);
         }
-    // every value of every parameter byte (E4: STROKES; no trigger)
+    // the minutes' ends
+    static const struct { uint16_t m; uint8_t an; } mins[] = { { 0, 0 }, { 1439, 0 }, { 1440, 7 }, { 0x7FFF, 7 }, { 0xFFFE, 7 }, { 0xFFFF, 0 } };
+    for (uint32_t i = 0; i < sizeof mins / sizeof mins[0]; i++) {
+        fresh();
+        card(9, 2, 20);
+        P[2] = (uint8_t) mins[i].m; P[3] = (uint8_t) (mins[i].m >> 8);
+        CHECK(C(7, 0, P, 16).an == mins[i].an, "minutes %u", mins[i].m);
+    }
+    // every value of every parameter byte (STROKES; no trigger)
     for (uint32_t b = 0; b < 16u; b++)
         for (uint32_t x = 0; x < 256u; x++) {
             fresh();
             card(9, 2, 100);
             P[b] = (uint8_t) x;
             uint32_t ok = 1;
-            if (b == 4u) ok = (x == 1u);                                    // the recipe
+            if (b == 0u) ok = (x >= 1u) && (x <= 250u);                     // the card
+            else if (b == 3u) ok = ((x << 8 | 0x2Cu) <= 1439u);             // the minutes
+            else if (b == 4u) ok = (x == 1u);                               // the recipe (2 and 4: not with period 0)
             else if ((b == 5u) || (b == 6u) || (b == 8u) || (b == 9u) || (b == 15u)) ok = (x == 0u);      // (8: a trigger without a comparison)
             else if (b == 7u) ok = (x != 0u);
             uint32_t an = C(7, 0, P, 16).an;
@@ -674,7 +717,7 @@ static void t_trigger_rule(void)
     // smallest f that is armed and has the condition at every pass f ... f + H
     static uint8_t cond[6000], still[6000];
     for (uint32_t run = 0; run < 3000u; run++) {
-        uint32_t arming = rnd(3), H = rnd(2) ? 0u : rnd(60), T = rnd(3), N = T * 20u, n = 1200u, late = rnd(2) ? 0u : rnd(300);
+        uint32_t arming = rnd(3), H = (rnd(2) || (arming == 2u)) ? 0u : rnd(60), T = rnd(3), N = T * 20u, n = 1200u, late = rnd(2) ? 0u : rnd(300);
         uint32_t pc = 1u + rnd(80), ps = 1u + rnd(120), want = n, v = rnd(2), sv = rnd(2);
         for (uint32_t i = 0; i < n; i++) {
             if (!rnd(pc)) v ^= 1u;
@@ -756,7 +799,6 @@ static void t_trigger(void)
             tcard(1, (uint8_t) rows[i].pre, (uint8_t) rows[i].len, 8, 1, 0, 0, 0, 0);
             P[4] = (uint8_t) rows[i].recipe; P[5] = (uint8_t) rows[i].p5;
             uint32_t an = C(7, 0, P, 16).an, want = rows[i].seven ? 7u : (less ? 5u : 0u);
-            if (rows[i].recipe != 1u) want = 7u;                // (E4: no sampled recipe)
             CHECK(an == want, "the hub's sizing row %u, the pages %u short: answer %u, not %u", i, less, an, want);
         }
     // the model's copy is the catalogue the engine is generated from: its recipes, and its sizing on the hub's rows
@@ -788,7 +830,7 @@ static void t_trigger(void)
     for (uint32_t x = 0; x < 256u; x++)
         for (uint32_t sig = 0; sig < 256u; sig++) {
             fresh();
-            uint32_t c = x & 7u, a = (x >> 3) & 3u, ok = sig ? ((c >= 1u) && (c <= 4u) && (a <= 2u) && !(x >> 5) && (sig <= 19u)) : !x;
+            uint32_t c = x & 7u, a = (x >> 3) & 3u, ok = sig ? ((c >= 1u) && (c <= 4u) && (a <= 1u) && !(x >> 5) && (sig <= 19u)) : !x;        // (arming 2 with a hold: 7)
             uint32_t an = C(7, 0, tcard(1, 0, 5, (uint8_t) sig, (uint8_t) x, 0x1234, 5, 5, 5), 16).an;
             CHECK(an == (ok ? 0u : 7u), "signal %u, mode %02x: answer %u", sig, x, an);
             if (!an) CHECK(rec_card.state == (sig ? REC_WAITING : REC_RECORDING), "state %u", rec_card.state);
@@ -864,29 +906,13 @@ static void t_trigger(void)
     M.still = 0; ui8_motor_enabled = 1; ms(6);
     CHECK(rec_card.state == REC_RECORDING, "a start after 1.1 s: the pass the standstill ends in");
     ui8_motor_enabled = 0;
-    // arming 2 with a hold: the standstill is asked for before the hold's first pass alone; a hold that breaks on the
-    // move: the arming has lapsed, and counts T again at the next standstill
-    for (uint32_t broken = 0; broken < 2u; broken++) {
-        fresh();
-        now = now / 5u * 5u + 1u;
-        (void) C(7, 0, tcard(6, 10, 15, 11, 1u | (REC_ARM_AFTER_STOP << 3), 0, 20, 10, 0), 16);
-        ms(1100);
-        M.still = 0; ui8_motor_enabled = 1;
-        if (broken) {
-            ms(50); ui8_motor_enabled = 0; ms(10); ui8_motor_enabled = 1; ms(300);
-            CHECK(rec_card.state == REC_WAITING, "a hold broken on the move: no trigger without a new standstill");
-            ui8_motor_enabled = 0; M.still = 1; ms(900);
-            M.still = 0; ui8_motor_enabled = 1; ms(300);
-            CHECK(rec_card.state == REC_WAITING, "T counts again from 0");
-            ui8_motor_enabled = 0; M.still = 1; ms(1100);
-            M.still = 0; ui8_motor_enabled = 1;
+    // arming 2: with no hold
+    for (uint32_t h = 0; h < 256u; h++)
+        for (uint32_t c = 1; c <= 4u; c++) {
+            fresh();
+            uint32_t an = C(7, 0, tcard(6, 10, 15, 11, (uint8_t) (c | (REC_ARM_AFTER_STOP << 3)), 0, (uint8_t) h, 10, 0), 16).an;
+            CHECK(an == (h ? 7u : 0u) && rec_card.state == (h ? REC_IDLE : REC_WAITING), "arming 2, hold %u: answer %u", h, an);
         }
-        ms(95);
-        CHECK(rec_card.state == REC_WAITING, "the hold runs, the bike moving");
-        ms(11);
-        CHECK(rec_card.state == REC_RECORDING, "the hold is whole: state %u", rec_card.state);
-        ui8_motor_enabled = 0;
-    }
     // the give-up: 10 s units, 0 = 30; a hold not finished does not save it; the trigger in the last pass does
     for (uint32_t g = 0; g < 4u; g++) {
         fresh();
@@ -914,6 +940,130 @@ static void t_trigger(void)
     (void) C(7, 0, tcard(6, 10, 15, 8, 1, 0, 0, 0, 0), 16);
     M.still = 0; ms(5000); ui8_pedal_cadence_RPM = 9; ms(5000);
     CHECK(rec_card.state == REC_PENDING, "triggered on the move: PENDING");
+}
+
+// ============================================================================================================== F
+static const uint8_t sig_wide[] = { 1, 2, 5, 6, 9, 10, 13, 14, 15 };
+static uint32_t is_wide(uint32_t id) { for (uint32_t i = 0; i < sizeof sig_wide; i++) if (sig_wide[i] == id) return 1; return 0; }
+// the world's signal `id` in the ms t; the trigger's signal (10, the voltage, in no recipe) and the standstill: the test's
+static uint32_t sig_val(uint32_t id, uint32_t t)
+{
+    uint32_t x = (t * 2654435761u) ^ (id * 40503u);
+    x = (x ^ (x >> 13)) * 1274126177u;
+    x = (x >> 11) & 0xFFFFu;
+    return is_wide(id) ? x : (x & 0xFFu);
+}
+static void signals(void) { for (uint32_t id = 1; id <= 18u; id++) if (id != 10u) set_sig(id, (int32_t) sig_val(id, now)); }
+static const uint8_t drive[] = { 1, 2, 3, 4, 5, 7, 8, 9, 11 }, drive_start[] = { 1, 2, 3, 4, 5, 14, 8, 11, 12 };      // the contract's
+
+// a sampled card: the ring from the ms t on; the trigger (NONE: no trigger) in the pass of the ms t + wait; `away`: the
+// main loop stands still that long once RECORDING has begun; a loss at t + hole_at. Saved, and all of it checked
+#define NONE 0xFFFFFFFFu
+static void sampled(uint8_t recipe, uint8_t period, uint8_t pre, uint8_t len, uint32_t wait, uint8_t hold, uint32_t away, uint32_t hole_at, uint32_t flags)
+{
+    fresh();
+    now = now / 5u * 5u + rnd(5);
+    world = 1;
+    ui16_battery_voltage_filtered_x1000 = 0;
+    uint32_t t = now, tick = 5u * period, npre = pre * 100u / tick, nlen = len * 100u / tick, trig = (wait != NONE);
+    tcard(6, pre, len, trig ? 10u : 0u, trig ? 1u : 0u, 100, trig ? hold : 0u, 0, 0);
+    P[4] = recipe; P[5] = period;
+    uint32_t an = C(7, 0, P, 16).an;
+    CHECK(an == 0u && rec_card.state == (trig ? REC_WAITING : REC_RECORDING), "recipe %u period %u pre %u length %u: answer %u", recipe, period, pre, len, an);
+    if (an) { world = 0; return; }
+    uint32_t s0 = t, at_ms = t;
+    while ((s0 % 5u) != 1u) s0++;                                   // the first frame's ms; the k-th: s0 + k * tick
+    uint32_t at = 0;
+    if (trig) {
+        while (now < t + wait) { if (hole_at && (now - t == hole_at)) rec_ring_hole(); ms(1); }
+        at_ms = now;
+        while (at_ms % 5u) at_ms++;
+        ui16_battery_voltage_filtered_x1000 = 200;
+        (void) leave(REC_WAITING, 3000u);
+        at = (at_ms < s0) ? 0u : (at_ms - s0) / tick + 1u;          // the frames sampled before the trigger's pass
+    }
+    CHECK(rec_card.state == REC_RECORDING, "recipe %u: RECORDING, state %u", recipe, rec_card.state);
+    for (uint32_t i = 0; i < away; i++) systick();
+    if (hole_at > wait) { while (now - t < hole_at) ms(1); rec_ring_hole(); }
+    (void) leave(REC_RECORDING, 300000u);
+    uint32_t first = (at > npre) ? at - npre : 0u, n = at + nlen - first;
+    uint32_t done = s0 + (at + nlen - 1u) * tick;                   // the last frame's ms
+    if (!away && (hold * 5u < nlen * tick)) CHECK(now >= done + 1u && now <= done + 2u, "recipe %u period %u: recorded until %u, its last frame at %u", recipe, period, now - t, done - t);
+    world = 0;
+    (void) leave(REC_PENDING, 5000u);
+    (void) leave(REC_SAVING, 60000u);
+    const tqrec_hdr_t *h = H(1);
+    const uint8_t *d = (const uint8_t *) h + 64, *ids = (recipe == 2u) ? drive : drive_start;
+    CHECK(rec_card.state == REC_SAVED && h->form == 3u && h->recipe == recipe && !h->source && h->frame == 13u && h->period == period && h->nsig == 9u, "recipe %u: state %u, source %u, frame %u, period %u, nsig %u", recipe, rec_card.state, h->source, h->frame, h->period, h->nsig);
+    for (uint32_t i = 0; i < 16u; i++) CHECK(h->sig[i] == ((i < 9u) ? ids[i] : 0u), "recipe %u: sig[%u] = %u", recipe, i, h->sig[i]);
+    CHECK(h->data_len == 13u * n && h->pre_n == at - first && h->dur == n * tick / 100u, "recipe %u period %u pre %u length %u at %u: %u B (want %u), pre_n %u (want %u), dur %u", recipe, period, pre, len, wait, h->data_len, 13u * n, h->pre_n, at - first, h->dur);
+    CHECK(h->flags == flags, "recipe %u period %u: flags %02x, not %02x", recipe, period, h->flags, flags);
+    CHECK((h->trig_ms >= at_ms) && (h->trig_ms <= at_ms + (trig ? 0u : 1u)), "recipe %u: trig_ms %u, not %u", recipe, h->trig_ms - t, at_ms - t);
+    CHECK(h->trig_sig == (trig ? 10u : 0u) && h->trig_mode == trig && h->trig_level == (trig ? 100u : 0u) && h->hold == (trig ? hold : 0u), "recipe %u: the header's trigger", recipe);
+    CHECK(diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, 62), d, h->data_len) == h->crc, "recipe %u: the block's crc", recipe);
+    if (h->data_len != 13u * n) return;
+    uint32_t bad = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        uint32_t fm = s0 + (first + k) * tick;
+        for (uint32_t j = 0; j < 9u; j++) {
+            uint32_t x = sig_val(ids[j], fm), got = *d++;
+            if (is_wide(ids[j])) got |= (uint32_t) *d++ << 8;
+            if (got != x) bad++;
+        }
+    }
+    CHECK(!bad, "recipe %u period %u pre %u length %u at %u: %u values wrong", recipe, period, pre, len, wait, bad);
+}
+
+static void t_frames(void)
+{
+    for (uint32_t rc = 2; rc <= 4u; rc += 2u) {
+        uint8_t c = (uint8_t) rc;
+        // no trigger: every period
+        for (uint32_t p = 1; p < 256u; p++) sampled(c, (uint8_t) p, 0, (p < 3u) ? 20u : 60u, NONE, 0, 0, 0, 0);
+        // the trigger in every ms of some frames; none, some, all of the time before it
+        for (uint32_t w = 1; w < 60u; w++) sampled(c, 1, 5, 10, w, 0, 0, 0, TQREC_F_CUT);
+        for (uint32_t w = 505; w < 560u; w++) sampled(c, 3, 5, 10, w, 0, 0, 0, 0);
+        sampled(c, 1, 0, 10, 333, 0, 0, 0, 0);
+        // the ring full to its last whole frame (610 of 13 B, 7,930 of 7,936), round and round; one frame more: refused
+        sampled(c, 2, 20, 41, 20000, 0, 0, 0, 0);
+        sampled(c, 2, 0, 61, NONE, 0, 0, 0, 0);
+        sampled(c, 1, 10, 20, 45003, 0, 0, 0, 0);
+        fresh(); tcard(6, 20, 42, 10, 1, 100, 0, 0, 0); P[4] = c; P[5] = 2;
+        CHECK(C(7, 0, P, 16).an == 7u, "620 frames: 7");
+        // a hold, shorter and longer than the window
+        sampled(c, 1, 5, 10, 7001, 20, 0, 0, 0);
+        sampled(c, 1, 5, 3, 7001, 255, 0, 0, 0);
+        sampled(c, 1, 5, 3, 33333, 255, 0, 0, 0);       // (cut back over the ring's start)
+        // the main loop away while the card records: the window ends by itself
+        sampled(c, 1, 5, 10, 3000, 0, 20000, 0, 0);
+        sampled(c, 2, 20, 41, 20000, 0, 60000, 0, 0);
+        // a page operation (SysTick away): before the window, in it
+        sampled(c, 1, 10, 15, 20050, 0, 0, 3000, 0);
+        sampled(c, 1, 10, 15, 20050, 0, 0, 19900, TQREC_F_LOST);
+        sampled(c, 1, 10, 15, 20050, 0, 0, 21000, TQREC_F_LOST);
+        for (uint32_t i = 0; i < 300u; i++) {           // at random
+            uint32_t p = 1u + rnd(9), all = 1u + rnd(30u * p), pre = rnd(all), len = all - pre;
+            if (len > 255u || pre > 255u || (pre * 100u / (5u * p) + len * 100u / (5u * p)) > 610u || !(len * 100u / (5u * p))) continue;
+            sampled(c, (uint8_t) p, (uint8_t) pre, (uint8_t) len, pre * 100u + 60u + rnd(9000), (uint8_t) rnd(30), 0, 0, 0);
+        }
+    }
+    // STROKES after a sampled card, and a sampled one after STROKES: nothing of the other
+    sampled(2, 1, 5, 10, 3000, 0, 0, 0, 0);
+    (void) leave(REC_SAVED, 60000u);
+    uint32_t t = now, pg = tqrec_a.next;
+    (void) arm(3, 0, 12);
+    (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    block_ok(pg, 3, t, 12, 0, 2);
+    CHECK(!H(pg)->sig[0] && !H(pg)->sig[8], "STROKES: no signal of the card before");
+    // the sampled card's time left, its DROP
+    fresh();
+    card(6, 0, 20); P[4] = 2; P[5] = 1;
+    (void) C(7, 0, P, 16);
+    ms(700);
+    CHECK(Q().v[1] == 3 && Q().v[4] == 2 && C(8, 0, P, 0).an == 0u && !tqrec.on, "a sampled card dropped");
+    uint32_t c0 = tqrec.cnt;
+    ms(50);
+    CHECK(tqrec.cnt == c0, "and nothing more sampled");
 }
 
 // ============================================================================================================== M
@@ -948,7 +1098,7 @@ static void t_model(void)
                 else if (rnd(2)) {                                              // a trigger: the cadence > 0
                     rx[4 + 8] = 8; rx[4 + 9] = (uint8_t) (1u | (rnd(3) << 3));
                     rx[4 + 6] = (uint8_t) rnd(40); rx[4 + 13] = (uint8_t) rnd(4); rx[4 + 14] = (uint8_t) (1u + rnd(2));
-                    rx[4 + 12] = (uint8_t) rnd(30);
+                    rx[4 + 12] = (uint8_t) ((rx[4 + 9] >> 3 == REC_ARM_AFTER_STOP) ? 0u : rnd(30));     // (arming 2 with a hold: refused, the model not yet)
                 }
                 if (rnd(8) == 0u) len = 4u + rnd(16);
             } else if (k == 2u) { rx[0] = 8; rx[1] = (uint8_t) rnd(3); rx[2] = ++seq; }
@@ -972,9 +1122,21 @@ static void t_model(void)
     CHECK(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[6], "the lockstep runs meet the states");
 }
 
-int main(void)
+// a sampled block for rec_decode_test.py: the ring gone round, the trigger in the pass at 20,050 ms
+static int dump(uint8_t recipe, const char *fn)
 {
+    sampled(recipe, 1, 5, 10, 20050, 0, 0, 0, 0);
+    FILE *f = fopen(fn, "wb");
+    if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", fn); return 2; }
+    fclose(f);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);       // (a failed check is out before the sanitizer ends the run)
     now = 1000;
+    if ((argc > 2) && (dump(2, argv[1]) || dump(4, argv[2]))) return 2;
     t_wire();
     t_arm();
     t_states();
@@ -985,6 +1147,7 @@ int main(void)
     t_mailbox();
     t_trigger_rule();
     t_trigger();
+    t_frames();
     t_model();
     CHECK(!gap_bad, "C5: passes over 256 B of checksum, or a page with one: %u", gap_bad);
     CHECK(!still_bad, "page operations while the bike moved: %u", still_bad);

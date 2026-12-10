@@ -181,3 +181,5 @@ cutoff.inc
 emtb_test
 emtb_ctl
 emtb_ctl.txt
+rec_drive.img
+rec_start.img

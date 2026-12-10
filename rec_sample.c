@@ -17,6 +17,7 @@ extern uint16_t ui16_battery_voltage_filtered_x1000;
 extern uint8_t ui8_throttle_adc_in, ui8_pedal_cadence_RPM, ui8_duty_cycle_target, ui8_riding_mode_parameter;
 extern volatile uint32_t ui32_ms_counter;
 #endif
+#define REC_COPY_FRAMES
 #include "rec_catalogue.h"
 #include "rec_ring.h"
 #include "rec_sample.h"
@@ -80,14 +81,36 @@ void rec_pass(void)
         t->arm_n = (uint16_t) (cond ? t->arm_t : left - 1u);
     }
     run = t->run;
-    if (!cond || (!run && left)) {
+    if (!cond || left) {            // (a running hold is armed: after a false for good, and arming 2 has none)
         t->run = 0;
         return;
     }
     if (!run) {
-        t->at = tqrec.ms;
+        t->at = rec_ring_now();
         t->at_ms = ui32_ms_counter;
     }
     if (run >= t->hold) t->on = REC_TRIG_FIRED;
     else t->run = (uint8_t) (run + 1u);
+}
+
+static struct { uint8_t recipe, period, left; } rec_smp;      // left: the passes to the next frame (0, 1: this one)
+
+void rec_frame_set(uint32_t recipe, uint32_t period)
+{
+    rec_smp.recipe = (uint8_t) recipe;
+    rec_smp.period = (uint8_t) period;
+    rec_smp.left = 0;
+}
+
+void rec_frame(void)
+{
+    uint32_t left = rec_smp.left;
+    if (left > 1u) {
+        rec_smp.left = (uint8_t) (left - 1u);
+        return;
+    }
+    rec_smp.left = rec_smp.period;
+    if (!rec_ring_room()) return;
+    rec_copy_frame(rec_smp.recipe, rec_ring_slot());
+    rec_ring_put();
 }

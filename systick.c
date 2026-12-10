@@ -1085,6 +1085,9 @@ static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_
 void update_lead_angle(void)
 {
     tick_5ms++;
+#if DIAG_BUILD && TQ_WAVE_REC
+    if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) rec_frame();     // the recordings: a frame, never in the trigger's ms (below)
+#endif
     if (tick_5ms < 5)
         return; // update à 200 Hz
     tick_5ms = 0;

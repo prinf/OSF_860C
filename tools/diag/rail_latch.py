@@ -3,7 +3,7 @@
 """rail_latch.py - the rail latch (next base, D2) on the built image: no sample with a phase channel at a rail is lost to
 the drive. On m0emu; the interleaved part is the reviewer's model, tools/railmodel/interleaved.py (its hash below).
 
-  rail_latch.py NEW.elf --old OLD.elf [--quick] [--card waiting|recording]
+  rail_latch.py NEW.elf --old OLD.elf [--quick] [--card waiting|recording|sampling]
     NEW: an image with the latch (501 / 505 / 509); OLD: one without (the control: each part must FAIL on it)
   rule      the real ISR1 over all 4,096 readings of each channel, the drive on and off: rail_n counts by the peak-hold's
             own limits (diag_peak.h), with the peak-hold's budget full and used up
@@ -53,7 +53,7 @@ def load_model():
 
 
 def offsets():
-    """the model's field offsets; next-base's recorder is an older one without the cards"""
+    """the model's field offsets"""
     return tc.offsets()
 
 
@@ -84,6 +84,16 @@ class Sim(M.Sim):
             return c
         self.e.call = call
         self.act = act
+
+    def card(self, kind):
+        """(the model's own sets E3's fields) a card as an accepted ARM begins it: WAITING with a hold that runs in every
+        pass, RECORDING a 25 s STROKES card, or SAMPLING recipe 4 every 5 ms"""
+        for what, was in tc.arm(self.I, self.field, self.O, **{'waiting': dict(sig=3, mode=3, hold=255), 'recording': {},
+                                                              'sampling': dict(recipe=4, period=1, length=30)}[kind]):
+            if not was:
+                raise SystemExit('rail_latch: FAIL: not so: ' + what)
+        if kind == 'waiting':
+            self.field('rec_trig.level', 4, 0x1234567)      # (the condition true in every pass)
 
     def start(self, what):
         super().start(what)
@@ -262,7 +272,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('new')
     ap.add_argument('--old')
-    ap.add_argument('--card', action='append', choices=('waiting', 'recording'), default=[])
+    ap.add_argument('--card', action='append', choices=('waiting', 'recording', 'sampling'), default=[])
     ap.add_argument('--first', action='store_true', help='stop at the first failure (the mutants)')
     ap.add_argument('--quick', action='store_true', help='fewer places (make test)')
     a = ap.parse_args()

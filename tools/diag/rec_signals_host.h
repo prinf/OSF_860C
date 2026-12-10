@@ -5,8 +5,16 @@
 #include <stdint.h>
 extern uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10,
                 ui16_battery_voltage_filtered_x1000;
-extern uint8_t ui8_controller_adc_battery_current_target, ui8_throttle_adc_in, ui8_pedal_cadence_RPM, ui8_motor_enabled, ui8_brake_state,
-               ui8_m_system_state, ui8_duty_cycle_target, ui8_riding_mode_parameter;
+// the bytes: each with a neighbour that is not 0, so a byte read as a word is another value
+extern uint8_t sig8[16];
+#define ui8_controller_adc_battery_current_target sig8[0]
+#define ui8_throttle_adc_in sig8[2]
+#define ui8_pedal_cadence_RPM sig8[4]
+#define ui8_motor_enabled sig8[6]
+#define ui8_brake_state sig8[8]
+#define ui8_m_system_state sig8[10]
+#define ui8_duty_cycle_target sig8[12]
+#define ui8_riding_mode_parameter sig8[14]
 extern uint16_t motor_isr[4], lead_trim_obs[8];         // (the firmware's structures: the bytes at the catalogue's offsets)
 extern int32_t fw_lead_offset_q8_8;
 extern uint32_t ui32_ms_counter;

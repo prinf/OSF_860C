@@ -25,7 +25,7 @@ L2_TEXT = ' l2_record=RECORDING(raw ring 2x384 around the worst current jump, fl
 M43_TEXT = ' fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)'
 FV_TEXT = (' fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub\'s'
            ' token; trip 400 while armed; cap 37)')
-TQREC_TEXT = ' torque_rec=GUIDED(area form 3; strokes)'
+TQREC_TEXT = ' torque_rec=GUIDED(area form 3; catalogue 2)'
 SS_TEXT = (' start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning'
            ' with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)')
 TEMP_TEXT = ' temperature_limit=OUT'

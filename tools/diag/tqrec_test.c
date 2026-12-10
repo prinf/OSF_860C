@@ -744,15 +744,15 @@ static void t_small(void)
     rec_ring_hole();
     CHECK(!tqrec.hole && n0 == TQREC_PERIOD && tqrec.n == n0 && tqrec.po == po0, "stopped: the window as it was (%u B), lost %u", tqrec.n, tqrec.hole);
     // a start: empty, whatever the window before left (the half record, the index, the loss, a queued ms)
-    rec_ring_start(241u);
+    rec_ring_start(0, 241u);
     for (uint32_t i = 0; i < 40u; i++) tqrec_tick((uint16_t) ((BASE + 7u) << 2), TQREC_EV_EDGE);
     tqrec.hole = 2u;
-    rec_ring_start(300u);
+    rec_ring_start(0, 300u);
     rec_ring_poll();
     CHECK(!tqrec.n && !tqrec.po && !tqrec.ms10 && !tqrec.eidx && !tqrec.hole && !tqrec.w && tqrec.edge_ms == 15u && tqrec.base == 284u, "a start: an empty window");
     rec_ring_hole();
     CHECK(tqrec.hole != 0u, "a page operation in a window: lost");
-    rec_ring_start(10u);
+    rec_ring_start(0, 10u);
     CHECK(!tqrec.hole && !tqrec.base, "the zero is never below 0");
 }
 
@@ -1054,6 +1054,7 @@ static void t_erase_check_values(void)
 
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);       // (a failed check is out before the sanitizer ends the run)
     now = 1000;
     t_strokes();
     t_wrap();

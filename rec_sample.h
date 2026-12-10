@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
  * The guided recordings: THE 200 HZ PASS'S SIDE OF A CARD (rec_sample.c; TQ_WAVE_REC builds, VARIANT=reg-rel-tqrec,
- * alone). ebike-docs specs/recording-cards-contract.md section 3 is the contract of the trigger.
+ * alone). ebike-docs specs/recording-cards-contract.md section 3 is the contract of the trigger, section 6 of the
+ * sampled recipes.
  *
  * THE BORDER. This unit owns the trigger: which signal, its comparison, the arming and the hold, and the instant it
  * fired. SysTick calls it once per 200 Hz pass while a card WAITS (rec_pass; otherwise SysTick tests one byte). It
- * reads the signals the catalogue names and writes its own variables alone: it knows no state of the card, no ring, no
- * flash, and changes nothing the motor does. The engine (rec_engine.c) sets it (rec_trig_set), reads `on`, stops it.
- * (E5 adds the sampled recipes' frames here.)
+ * reads the signals the catalogue names and writes its own variables and the ring's frames (rec_ring.h) alone: it knows
+ * no state of the card, no flash, and changes nothing the motor does. The engine (rec_engine.c) sets it (rec_trig_set),
+ * reads `on`, stops it.
+ *
+ * THE FRAMES of a sampled recipe: SysTick calls rec_frame() once per 200 Hz pass while the ring takes them
+ * (REC_RING_FRAMES), in ANOTHER ms than the trigger's: the trigger in the ms of the pass, the frame in the next one
+ * (update_lead_angle's early return). So no ms pays for both; tqrec_cost.py holds that.
  *
  * The signal is resolved when the card is armed (address, width, sign), so that the pass itself walks no table.
  */
@@ -46,5 +51,9 @@ void rec_pass(void);                        // SysTick, the 200 Hz pass, while r
 // the main loop: the trigger of an ARM's 16 parameter bytes (P8 a signal), from the next pass on
 void rec_trig_set(const uint8_t *p);
 uint32_t rec_sig_known(uint32_t id);        // the catalogue has the signal
+
+void rec_frame(void);                       // SysTick, while tqrec.on is REC_RING_FRAMES
+// the main loop, before the ring starts: the recipe, a frame every `period` passes
+void rec_frame_set(uint32_t recipe, uint32_t period);
 
 #endif /* REC_SAMPLE_H_ */

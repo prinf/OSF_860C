@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """tqrec_cost.py - the recordings' cost in SysTick, MEASURED (the hub's cost ruling (A): SysTick only queues the ms, and
-only in RECORDING; the main loop's rec_poll formats the queue, its cycles a pass printed apart): the REAL SysTick_Handler
+or samples a frame, only while a card records or waits; the main loop's rec_poll formats the queue, its cycles a pass printed apart): the REAL SysTick_Handler
 of the base (A: 501) and of the recorder's image (B: 509),
 the built elfs on m0emu.py's Cortex-M0, run ms after ms side by side with the same inputs; per ms the cycles of A, of B
 and B - A, per kind and per kind of ms. And B records only: every peripheral write of every ms the same in A and B (value
@@ -14,14 +14,19 @@ that brake, ui32_pwm_ticks at 19,047.6 Hz. B's main loop: rec_poll(now, still, 0
 the main loop's, not SysTick's), the standstill as diag_standstill would give it (no cadence and no wheel: here the
 scenario's). Flash wait states are not counted (m0emu); 32 MHz.
 
-Scenarios: the card IDLE (1 s standing, 2 s at 60 rpm); WAITING, the pass a trigger fires in, and for two that do not: a 16-bit signed signal
-with arming 2, the longest pass (1 s standing, 2 s at 60 rpm), and a hold that runs (1 s at 60 rpm); RECORDING a STROKES card (1 s standing, 6 s at 60 rpm, 1 s with
-the brake in it); PENDING (the bike moving: 0.2 s).
+Scenarios: the card IDLE (1 s standing, 2 s at 60 rpm); a STROKES card WAITING (arming 2 standing and riding; the pass a
+trigger fires in, at each of the five passes of the 25 ms cycle; a hold), RECORDING (1 s standing, 6 s at 60 rpm, 1 s
+with the brake in it) and PENDING; the sampled cards (recipes 2 and 4, a frame every 5 ms) WAITING and RECORDING, the
+ring going round its end: in no ms both the trigger's pass and a frame. Every card is begun by the image's own
+rec_window and rec_begin from its 16 ARM bytes.
+Then the trigger's pass ALONE (rec_pass): every arming x hold x width and sign x comparison an ARM accepts, in each
+state a pass can find it in; the dearest of them in the whole SysTick.
 
     python3 -I tqrec_cost.py A.elf B.elf             the table; exit 1 if the worst ms adds more than BOUND cycles or
                                                      anything but the recorder's own RAM differs
 """
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,24 +40,42 @@ VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cy
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 CCU8_U_TCST = 0x50000108               # XMC1300.h CCU80_CC80->TCST, bit 0: slice U runs
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
-OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig')
-FIELDS = ('tqrec.n', 'tqrec.w', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.end', 'rec_card.row.tick', 'rec_card.row.frame', 'rec_card.t0', 'rec_trig.on', 'rec_trig.level')
+OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig', 'rec_smp')
+FIELDS = ('tqrec.on', 'tqrec.n', 'tqrec.w', 'tqrec.cap', 'tqrec.f', 'tqrec.cnt', 'tqrec.end', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.row', 'rec_card.end', 'rec_card.t0',
+          'rec_trig.on', 'rec_trig.level', 'rec_trig.run', 'rec_trig.arm_n', 'rec_trig.arm_t', 'rec_trig.hold', 'rec_trig.still')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
 def offsets():
-    """FIELDS' offsets and tqrec_t's size, from the headers on the host (the same ILP32-compatible layout: u8 / u16 / u32)"""
-    c = '#include <stdio.h>\n#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\n#include "rec_sample.h"\ntqrec_t tqrec; tqrec_area_t tqrec_a; rec_t rec_card; rec_trig_t rec_trig;\nint main(void){printf("size %u\\n",(unsigned)sizeof(tqrec_t));' + \
-        ''.join('printf("%s %%u\\n",(unsigned)((const char *)&%s-(const char *)&%s));' % (f, f, f.split('.')[0]) for f in FIELDS) + \
-        'printf("ring %u\\n",(unsigned)TQREC_RING_BYTES);return 0;}\n'
+    """FIELDS' offsets and tqrec_t's size, from the headers"""
+    c = '#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\n#include "rec_sample.h"\ntypedef tqrec_t T_tqrec; typedef tqrec_area_t T_tqrec_a; typedef rec_t T_rec_card; typedef rec_trig_t T_rec_trig;\nconst unsigned O[] = { sizeof(tqrec_t), TQREC_RING_BYTES' + \
+        ''.join(', offsetof(T_%s, %s)' % tuple(f.split('.', 1)) for f in FIELDS) + ' };\n'
     # its scratch under ~/.cache/osf-mutate like every tool's (the hub's rule: one place, no exceptions)
     base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
     os.makedirs(base, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base, prefix='tqrec_cost_') as d:
-        open(os.path.join(d, 'o.c'), 'w').write(c)
-        subprocess.run(['gcc', '-O0', '-I', REPO, '-o', os.path.join(d, 'o'), os.path.join(d, 'o.c')], check=True)
-        out = subprocess.run([os.path.join(d, 'o')], capture_output=True, text=True, check=True).stdout
-    return {k: int(v) for k, v in (l.split() for l in out.splitlines())}
+        p = os.path.join(d, 'o')
+        open(p + '.c', 'w').write(c)
+        # the firmware's compiler: a pointer in a struct has the chip's size
+        subprocess.run(['arm-none-eabi-gcc', '-mcpu=cortex-m0', '-mthumb', '-DDIAG_HOST', '-I', REPO, '-c', '-o', p + '.o', p + '.c'], check=True)
+        subprocess.run(['arm-none-eabi-objcopy', '-O', 'binary', '-j', '.rodata', p + '.o', p + '.bin'], check=True)
+        v = [x[0] for x in struct.iter_unpack('<I', open(p + '.bin', 'rb').read())]
+    if len(v) != 2 + len(FIELDS): raise SystemExit('tqrec_cost: %d offsets, not %d' % (len(v), 2 + len(FIELDS)))
+    return dict(zip(('size', 'ring') + FIELDS, v))
+
+
+def arm(I, field, O, **p):
+    """a card begun as an accepted ARM begins it: the image's own rec_window and rec_begin on the 16 bytes.
+    Returns [(what, whether it was so)]"""
+    b = [1, 0, 0xFF, 0xFF, p.get('recipe', 1), p.get('period', 0), p.get('pre', 0), p.get('length', 250), p.get('sig', 0),
+         p.get('mode', 0), p.get('level', 0) & 255, p.get('level', 0) >> 8, p.get('hold', 0), p.get('arm_t', 0), 0, 0]
+    e, card = I.emu, I.addr('rec_card')
+    field('rec_trig.on', 1, 0)
+    for i, v in enumerate(b): field('rec_card.arm', 1, v, i)
+    e.call(I.elf.sym('rec_window'), I.sp - 64, regs={0: card + O['rec_card.arm'], 1: card + O['rec_card.row']})
+    met = [('the ARM %s is accepted' % p, 0 < e.r[0] <= 7936)]
+    e.call(I.elf.sym('rec_begin'), I.sp - 64, regs={0: e.rd(I.addr('ui32_ms_counter'), 4)})
+    return met + [('the card %s begins' % p, field('rec_card.state', 1) == (2 if b[8] else 3))]
 
 
 class Pair:
@@ -73,6 +96,7 @@ class Pair:
         self.diff_w = 0
         self.diff_ram = {}
         self.worst = (0, '')
+        self.met = []                   # (what, whether it was so): the scenarios are what they say
         for I in (self.A, self.B):
             I.p.mem[PORT0_IN] = BRAKE_BIT          # the brake off
             I.w('ui16_motor_speed_erps', 0, 2, 0)
@@ -82,6 +106,9 @@ class Pair:
         if v is None:
             return self.B.emu.rd(a, n)
         self.B.emu.wr(a, n, v)
+
+    def arm(self, **p):
+        self.met += arm(self.B, self.field, self.O, **p)
 
     def one(self, label, raw12, brake, transition, still, main=True):
         self.ticks += PWM_HZ / 1000.0
@@ -94,6 +121,7 @@ class Pair:
         if transition:
             self.trans += 1
         cyc, logs = [], []
+        was = (self.field('tqrec.cnt', 4), self.field('rec_trig.run', 1), self.field('rec_trig.on', 1), self.field('rec_trig.arm_n', 2))
         for k, I in enumerate((self.A, self.B)):
             I.p.log = []
             cyc.append(I.emu.call(self.st[k], I.sp - 64, limit=400000))
@@ -108,7 +136,8 @@ class Pair:
             if sa == sb and self.A.emu.ram[va - 0x20000000:va - 0x20000000 + sa] != self.B.emu.ram[vb - 0x20000000:vb - 0x20000000 + sb]:
                 self.diff_ram[name] = self.diff_ram.get(name, 0) + 1
         d = cyc[1] - cyc[0]
-        kind = label
+        self.did = (self.field('tqrec.cnt', 4) != was[0], (self.field('rec_trig.run', 1), self.field('rec_trig.on', 1), self.field('rec_trig.arm_n', 2)) != was[1:])
+        kind = label + (('; a frame' if self.did[0] else '; the pass' if self.did[1] else '; else') if 'recipe' in label else '')
         r = self.rows.setdefault(kind, [0, 0, 0, 0, 0, 10 ** 9, -10 ** 9])
         r[0] += 1; r[1] += cyc[0]; r[2] = max(r[2], cyc[0]); r[3] += cyc[1]; r[4] = max(r[4], cyc[1])
         r[5] = min(r[5], d); r[6] = max(r[6], d)
@@ -143,59 +172,118 @@ def strokes(a, b, O):
     P = Pair(a, b, O)
     ride(P, 'IDLE standing', 1000, 0, still=True)
     ride(P, 'IDLE 60 rpm', 2000, 60)
-    # WAITING, as rec_begin leaves it: (signal, mode, hold)
-    def waiting(sig, mode, hold):
-        for i, v in ((8, sig), (9, mode), (10, 0), (11, 0), (12, hold), (13, 2), (14, 0)):
-            P.field('rec_card.arm', 1, v, i)
-        P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
-        P.field('rec_card.state', 1, 2)
-        P.B.emu.call(P.B.elf.sym('rec_ring_start'), P.B.sp - 64, regs={0: 241})
-        P.B.emu.call(P.B.elf.sym('rec_trig_set'), P.B.sp - 64, regs={0: P.B.addr('rec_card') + P.O['rec_card.arm']})
     # the drive off in both images, so that DIAG_STANDSTILL walks its whole length (the flag, slice U's TCST, the speeds)
     def drive(on):
         for I in (P.A, P.B):
             I.w('ui8_motor_enabled', 0, 1, on)
             I.p.mem[CCU8_U_TCST] = on
     drive(0)
-    waiting(13, 4 | 2 << 3, 0)                          # (x & 0) != 0: never
+    P.arm(sig=13, mode=4 | 2 << 3, arm_t=2)             # (x & 0) != 0: never
     ride(P, 'WAITING standing, arming 2', 1000, 0, still=True)
     ride(P, 'WAITING 60 rpm, arming 2', 2000, 60)
     drive(0)
     # the pass a trigger fires in, with every other cost in it: a signed value != a level, armed by the standstill; in
     # each of the five 200 Hz passes of the 25 ms cycle (310 ms a turn: 10 ms on in the cycle)
     v = P.B.emu.rd(P.B.addr('lead_trim_obs') + 4, 2)
-    P.fired = []
+    fired = []
     for k in range(5):
-        P.field('rec_trig.on', 1, 0)
-        waiting(13, 3 | 2 << 3, 0)
+        P.arm(sig=13, mode=3 | 2 << 3, arm_t=2)
         P.field('rec_trig.level', 4, v ^ 0x8000)
         ride(P, 'WAITING standing, arming 2, !=', 300, 0, still=True)
         quiet = P.field('rec_trig.on', 1) == 1
         P.field('rec_trig.level', 4, v ^ 0x8001)
         ride(P, 'WAITING standing, the trigger', 10, 0, still=True, main=False)
-        P.fired.append(quiet and P.field('rec_trig.on', 1) == 2)
+        fired.append(quiet and P.field('rec_trig.on', 1) == 2)
     drive(1)
-    P.field('rec_trig.on', 1, 0)
-    waiting(3, 3, 255)                                  # duty cycle target != 0: the pass's count of a hold
+    P.met.append(('the five triggers', fired == [True] * 5))
+    P.arm(sig=13, mode=3, level=0x1234, hold=255)                                  # a value != the level: the pass counts the hold
     ride(P, 'WAITING 60 rpm, a hold', 1000, 60)
-    P.waited = P.field('rec_card.state', 1) == 2 and P.field('rec_trig.on', 1) == 1
-    P.field('rec_trig.on', 1, 0)
-    # RECORDING, as an ARM of a 25 s card with no delay leaves it
-    P.field('rec_card.arm', 1, 1, 0)
-    P.field('rec_card.arm', 1, 250, 7)
-    P.field('rec_card.end', 4, 250)
-    P.field('rec_card.row.tick', 2, 100)                # STROKES' row
-    P.field('rec_card.row.frame', 1, 28)
-    P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
-    P.field('rec_card.state', 1, 3)
-    P.B.emu.call(P.B.elf.sym('rec_ring_start'), P.B.sp - 64, regs={0: 241})
+    P.met.append(('the hold: %d passes' % P.field('rec_trig.run', 1), P.field('rec_card.state', 1) == 2 and P.field('rec_trig.run', 1) >= 190))
+    P.arm(length=250)
     ride(P, 'RECORDING standing', 1000, 0, still=True)
     ride(P, 'RECORDING 60 rpm', 6000, 60)
     ride(P, 'RECORDING 60 rpm, the brake', 1000, 60, brake_every=100)
-    P.recorded = P.field('tqrec.n', 2)
-    P.field('rec_card.end', 4, P.recorded // 28)
+    P.met.append(('80 records', P.field('tqrec.n', 2) == 80 * 28))
+    P.field('rec_card.end', 4, 80)
     ride(P, 'PENDING 60 rpm', 200, 60)
-    P.ended = P.field('rec_card.state', 1)
+    P.met.append(('PENDING', P.field('rec_card.state', 1) == 4))
+    return P
+
+
+def frames(a, b, O):
+    """the sampled cards: the trigger's passes and the frames, never in one ms"""
+    P = Pair(a, b, O)
+    for recipe in (2, 4):
+        # a hold that runs (255 passes: the pass counts in every one of them) while the frames are sampled; then the trigger
+        P.arm(recipe=recipe, period=1, pre=5, length=20, sig=13, mode=3, level=0x1234, hold=255)
+        both = framed = passed = 0
+        for i in range(1300):
+            ride(P, 'WAITING, recipe %d' % recipe, 1, 60, main=False)
+            both += all(P.did); framed += P.did[0]; passed += P.did[1]
+        P.met.append(('recipe %d: the trigger\'s pass and a frame in one ms: %d ms' % (recipe, both), not both))
+        P.met.append(('recipe %d: %d frames, %d passes' % (recipe, framed, passed), framed == 260 and passed >= 255))
+        ride(P, 'the trigger\'s poll, recipe %d' % recipe, 1, 60)
+        P.met.append(('recipe %d: triggered' % recipe, P.field('rec_card.state', 1) == 3))
+        P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
+        ride(P, 'RECORDING, recipe %d' % recipe, 3000, 60)
+        P.met.append(('recipe %d: PENDING, %d B' % (recipe, P.field('tqrec.n', 2)), P.field('rec_card.state', 1) == 4 and P.field('rec_card.end', 4) in (400, 401) and P.field('tqrec.n', 2) == 13 * P.field('rec_card.end', 4)))     # (the hold began at the first pass: all before it, and 20 x 0.1 s)
+        # every phase of the 5 ms, a ring gone round its end: a frame a 5 ms, no window's end
+        P.arm(recipe=recipe, period=1, length=30)
+        P.field('tqrec.end', 4, 0xFFFFFFFF)
+        ride(P, 'RECORDING, recipe %d, round the ring' % recipe, 3500, 60, main=False)
+        P.met.append(('recipe %d: round the ring (%d frames, %d B)' % (recipe, P.field('tqrec.cnt', 4), P.field('tqrec.n', 2)), P.field('tqrec.cnt', 4) == 700 and P.field('tqrec.n', 2) == 610 * 13))
+        P.field('tqrec.on', 1, 0)                       # the ring off with room in it, as a stopped card may leave it: no frame
+        ride(P, 'OFF after recipe %d' % recipe, 20, 60, main=False)
+        P.met.append(('recipe %d: no frame with the ring off' % recipe, P.field('tqrec.cnt', 4) == 700))
+    return P
+
+
+# the signals of each kind: 16 bits, 16 signed, 8 bits, the standstill (computed)
+KINDS = ((1, 'u16'), (13, 's16'), (8, 'u8'), (19, 'standstill'))
+
+
+def passes(a, b, O):
+    """rec_pass alone, over everything an ARM may ask for; then the dearest one in SysTick"""
+    P = Pair(a, b, O)
+    I, e = P.B, P.B.emu
+    pas = I.elf.sym('rec_pass')
+    for J in (P.A, P.B):                                # (the standstill's longest walk)
+        J.w('ui8_motor_enabled', 0, 1, 0)
+        J.p.mem[CCU8_U_TCST] = 0
+    P.combos, dear = 0, (0, None)
+    for arming in (0, 1, 2):
+        for hold in ((0,) if arming == 2 else (0, 9)):
+            for sig, _ in KINDS:
+                for cmp_ in (1, 2, 3, 4):
+                    P.arm(sig=sig, mode=cmp_ | arming << 3, hold=hold, arm_t=2)
+                    P.combos += 1
+                    for left in (0, 1, 7):
+                        for run in ((0, 1, hold) if hold else (0,)):
+                            for still in (0, 1):
+                                for level in (0, 1, 2, 0x7FFF, 0x8000, 0x8001, 0xFFFF):
+                                    I.w('ui16_wheel_speed_x10', 0, 2, 0 if still else 5)
+                                    P.field('rec_trig.on', 1, 1)
+                                    P.field('rec_trig.arm_n', 2, left)
+                                    P.field('rec_trig.run', 1, run)
+                                    P.field('rec_trig.level', 4, level)
+                                    c = e.call(pas, I.sp - 64)
+                                    if c > dear[0]: dear = (c, (sig, cmp_, arming, hold, left, run, still, level, P.field('rec_trig.on', 1)))
+    P.dear = dear
+    # ... as each of the five passes of 25 ms finds it, its state put there before every ms
+    sig, cmp_, arming, hold, left, run, still, level, _ = dear[1]
+    P.arm(sig=sig, mode=cmp_ | arming << 3, hold=hold, arm_t=2)
+    ran = 0
+    for ms in range(200):
+        for J in (P.A, P.B): J.w('ui16_wheel_speed_x10', 0, 2, 0 if still else 5)
+        P.field('rec_trig.on', 1, 1)
+        P.field('rec_trig.arm_n', 2, left)
+        P.field('rec_trig.run', 1, run)
+        P.field('rec_trig.level', 4, level)
+        P.field('rec_trig.arm_t', 2, 40)
+        ride(P, 'the dearest pass', 1, 60, main=False)
+        ran += P.did[1]
+    P.met.append(('the dearest pass ran %d times' % ran, ran >= 35 or dear[1][8] == 1))
+    P.met.append(('%d forms of a trigger' % P.combos, P.combos == 80))
     return P
 
 
@@ -207,15 +295,15 @@ def main(argv):
     from concurrent.futures import ProcessPoolExecutor
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
     import runbudget
-    with ProcessPoolExecutor(runbudget.jobs(1)) as ex:
-        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in (strokes,)]]
+    with ProcessPoolExecutor(runbudget.jobs(2)) as ex:
+        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in (strokes, frames, passes)]]
     print('tqrec_cost: A %s' % os.path.basename(argv[1]))
     print('            B %s' % os.path.basename(argv[2]))
-    print('  SysTick_Handler, cycles a ms         n   A mean  A max   B mean  B max   B-A min  B-A max')
+    print('  SysTick_Handler, cycles a ms                     n   A mean  A max   B mean  B max   B-A min  B-A max')
     worst, wbad, rbad, mm = (0, ''), 0, {}, (0, '')
     for P in got:
         for k, r in P.rows.items():
-            print('    %-34s %5d   %6.0f %5d   %6.0f %5d   %6d %7d' % (k, r[0], r[1] / r[0], r[2], r[3] / r[0], r[4], r[5], r[6]))
+            print('    %-46s %5d   %6.0f %5d   %6.0f %5d   %6d %7d' % (k, r[0], r[1] / r[0], r[2], r[3] / r[0], r[4], r[5], r[6]))
         worst = max(worst, P.worst)
         wbad += P.diff_w
         for n, c in P.diff_ram.items():
@@ -226,9 +314,11 @@ def main(argv):
           % (mm[0], mm[0] / 32.0, mm[1]))
     print('  peripheral writes: %s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad))
     print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d)' % x for x in sorted(rbad.items())) or 'none'))
-    # the scenarios were what they say: 80 records of 100 ms in RECORDING, PENDING at the end, five triggers and no other
-    met = all((P.recorded, P.ended, P.waited, P.fired) == (80 * 28, 4, True, [True] * 5) for P in got)
-    if not met: print('FAIL: the scenarios: %s' % [(P.recorded, P.ended, P.waited, P.fired) for P in got])
+    d = [P for P in got if hasattr(P, 'dear')][0]
+    print('  the trigger\'s pass alone: at most %d cycles over %d forms (signal, comparison, arming, hold, arm_n, run, still, level, on after: %s)' % (d.dear[0], d.combos, d.dear[1]))
+    no = [w for P in got for w, was in P.met if not was]
+    met = not no
+    for w in no: print('FAIL: not so: ' + w)
     ok = met and worst[0] <= BOUND and not wbad and not rbad
     print('tqrec_cost: %s' % ('OK - the recorder adds at most %d cycles to a ms (bound %d) and changes nothing else'
                               % (worst[0], BOUND) if ok else 'FAIL'))

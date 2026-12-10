@@ -2,16 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """rec_decode_test.py - rec_decode.py (the form-3 area) tested.
 
-    python3 -I rec_decode_test.py IMAGE GEN [--mutants]
-        IMAGE: a region written by the real recorder (tqrec_test); GEN: tqrec_reply_gen, rides through the real recorder
+    python3 -I rec_decode_test.py IMAGE GEN DRIVE START [--mutants]
+        IMAGE: a region written by the real recorder (tqrec_test); GEN: tqrec_reply_gen, rides through the real recorder;
+        DRIVE, START: regions with one sampled block each (rec_card_test)
 
 (1) An area built HERE by hand from the contract's section 7 (not from rec_store.c): a STROKES block, a DRIVE block
     with a trigger, an older epoch's; every value of the header's line and of the tables.
 (2) --verify refuses what is wrong, and the single-bit sweep: one flip per byte of every page it vouches for.
 (3) The real recorder's image: verified, decoded, swept; GEN's rides: the reply analysis reads each push.
---mutants: the decoder's mutants, in memory; each must fail (1) to (3).
+(4) The real engine's sampled blocks: every value of every row, against what the test's world gave each ms.
+--mutants: the decoder's mutants, in memory; each must fail (1) to (4).
 """
-import contextlib, csv, io, os, struct, subprocess, sys, tempfile, types
+import contextlib, csv, fractions, io, os, struct, subprocess, sys, tempfile, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -99,6 +101,36 @@ def drive(n):
     return b"".join(struct.pack("<HHBBHhBBB", 1000 + i, 2000 + i, i, 10 + i, 300 + i, -5 - i, 60, 1, 0) for i in range(n))
 
 
+def world(i, t, wide):
+    """rec_card_test.c's sig_val: the raw value of the signal i in the ms t"""
+    x = ((t * 2654435761) ^ (i * 40503)) & 0xFFFFFFFF
+    x = ((x ^ (x >> 13)) * 1274126177) & 0xFFFFFFFF
+    x = (x >> 11) & 0xFFFF
+    return x if wide else x & 0xFF
+
+
+def engine(D, d, img, recipe, ids):
+    """a block of the real engine: the trigger's pass in a ms that 5 divides, a frame in the ms after it"""
+    what = "the engine's recipe %d" % recipe
+    rc, out = run(D, d, img, "--verify")
+    check(rc == 0 and "blocks 1 pages" in out, "%s: %s" % (what, out))
+    h = D.walk(img, D.area(img)[0]["epoch"])[0][0]
+    check((h["recipe"], h["pre_n"], len(h["data"]) // 13) == (recipe, 100, 300), "%s: its header" % what)
+    rows = D.sampled(h)[1]
+    check(len(rows) == 300, "%s: %d rows" % (what, len(rows)))
+    bad = 0
+    for n, row in enumerate(rows):
+        t = (n - 100) * 5
+        for i, got in zip(ids, row[1:]):
+            s = D.SIGNALS[i]
+            x = world(i, h["trig_ms"] + 1 + t, s["width"] == 2)
+            if s["signed"] and x & 0x8000: x -= 65536
+            x *= fractions.Fraction(s["scale"])
+            bad += str(got) != ("%d" % x if x.denominator == 1 else "%.6g" % float(x))
+        bad += row[0] != t or len(row) != 10
+    check(not bad, "%s: %d values wrong" % (what, bad))
+
+
 def sweep(D, d, img, what):
     """one flip per byte of the pages vouched for: each must fail --verify"""
     ar, _ = D.area(img)
@@ -114,7 +146,7 @@ def sweep(D, d, img, what):
     return len(cover)
 
 
-def tests(D, d, image, rides):
+def tests(D, d, image, rides, sampled):
     b1, b2 = block(strokes(3), dur=3), block(drive(25), index=2, recipe=4, card=7, frame=13, source=0, period=2, sig=DRIVE, pre_n=5,
                                              trig=(11, 1, 1, 2, 1), flags=1, dur=2)
     old = block(strokes(2), epoch=7)
@@ -180,6 +212,8 @@ def tests(D, d, image, rides):
     n += sweep(D, d, image, "the real recorder's image")
     rc, out = run(D, d, rides, "--reply")
     check(rc == 0 and out.count("CATCH reads") == 3 and out.count("block 2 STROKES: 2 events") == 1, "the rides' replies: " + out)
+    engine(D, d, sampled[0], 2, (1, 2, 3, 4, 5, 7, 8, 9, 11))
+    engine(D, d, sampled[1], 4, DRIVE)
     return n
 
 
@@ -192,11 +226,12 @@ def load(src):
 
 def main(argv):
     image, gen = open(argv[1], "rb").read()[0x900:][:57 * 256], os.path.abspath(argv[2])
+    sampled = [open(f, "rb").read()[0x900:][:57 * 256] for f in argv[3:5]]
     src = open(os.path.join(HERE, "rec_decode.py")).read()
     os.makedirs(BASE, exist_ok=True)
     root = tempfile.mkdtemp(prefix="recdecode-", dir=BASE)
     try:
-        rc = runs(argv, image, gen, src, root)
+        rc = runs(argv, image, gen, src, root, sampled)
     finally:
         gone = safe_rm.remove_tree(root, BASE)
     if not gone:
@@ -204,14 +239,14 @@ def main(argv):
     return rc if gone else 1
 
 
-def runs(argv, image, gen, src, root):
+def runs(argv, image, gen, src, root, sampled):
     """the tests, and with --mutants the decoder's mutants; the exit code"""
     r = subprocess.run([gen, os.path.join(root, "rides.img"), "start:100:350:0", "repush:40:200:1200:90:300:0"], capture_output=True, text=True)
     if r.returncode:
         print("rec_decode_test: the generator failed: " + r.stdout + r.stderr)
         return 1
     rides = open(os.path.join(root, "rides.img"), "rb").read()[0x900:][:57 * 256]
-    n = tests(load(src), root, image, rides)
+    n = tests(load(src), root, image, rides, sampled)
     print("rec_decode_test: %s (%d bit flips, each refused)" % ("%d FAILED" % len(fails) if fails else "ALL OK", n))
     rc = 1 if fails else 0
     if rc or "--mutants" not in argv:
@@ -226,7 +261,7 @@ def runs(argv, image, gen, src, root):
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                tests(load(src.replace(a, b)), md, image, rides)
+                tests(load(src.replace(a, b)), md, image, rides, sampled)
         except (Exception, SystemExit) as e:
             fails.append("%s: %s" % (type(e).__name__, e))
         print("rec_decode_test: %-36s %s" % (what, "killed (%s)" % fails[0][:90].strip() if fails else "ALIVE"))

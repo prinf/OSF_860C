@@ -114,6 +114,7 @@ def image(elf):
     if 'rec_save_step' in syms:
         O = tqrec_cost.offsets()
         n = 20 * 28
+        R.call('rec_ring_start', r0=0, r1=0)            # (a Save's window is one the ring began)
         for f in ('tqrec.n', 'tqrec.w'): R.I.w('tqrec', O[f], 2, n)
         R.call('rec_save_hdr', r0=7)
         R.I.w('tqrec_a', O['tqrec_a.hdr.data_len'], 2, n)

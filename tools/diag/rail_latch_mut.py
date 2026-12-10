@@ -15,7 +15,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
-SPEC, NAME = 'reg-rel-limit-excess373::1:1', 'reg-rel-limit-excess373-m44'
+NAMES = ('reg-rel-limit-excess373',)          # (each with M44 and M49: -m44)
 CHECK = ['tools/diag/rail_latch.py', '--quick', '--first']
 
 MUTANTS = [
@@ -55,8 +55,8 @@ def mutate(src, name, old, new):
     return src.replace(old, new) if src.count(old) == 1 else None
 
 
-def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK):
-    """check: the tool in the copy, then its arguments after the mutant's elf"""
+def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES):
+    """check: the tool in the copy, then its arguments after the mutant's elfs (names: the images built)"""
     if not os.environ.get('MTB_SHARED'):
         print('%s: MTB_SHARED is not set' % title)
         return 1
@@ -68,12 +68,12 @@ def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK):
 
     def run(label):
         """'pass', 'fail' (the check's own verdict), 'no verdict' (it stopped) or 'no image'"""
-        r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', SPEC],
+        r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', ' '.join('%s::1:1' % x for x in names)],
                            cwd=d, capture_output=True, text=True)
-        e = glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s.elf' % (label, NAME)))
-        if len(e) != 1:
+        e = [x for n in names for x in glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s-m44.elf' % (label, n)))]
+        if len(e) != len(names):
             return 'no image', r.stdout[-300:] + r.stderr[-300:]
-        r = subprocess.run([sys.executable, '-I', os.path.join(d, check[0]), e[0]] + check[1:],
+        r = subprocess.run([sys.executable, '-I', os.path.join(d, check[0])] + e + check[1:],
                            capture_output=True, text=True)
         last = [x for x in r.stdout.splitlines() if 'FAIL' in x or 'OK' in x]
         if r.returncode == 0:

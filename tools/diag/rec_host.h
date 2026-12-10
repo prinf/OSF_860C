@@ -7,7 +7,7 @@
 #include "rec_ring.h"
 #define RH_SESSION 0x1234u
 #define RH_OFF     241u
-static void rh_boot(void) { rec_store_boot(RH_SESSION); rec_ring_start(RH_OFF); }
+static void rh_boot(void) { rec_store_boot(RH_SESSION); rec_ring_start(0, RH_OFF); }
 static void rh_save_start(uint32_t now_ms)
 {
     tqrec_hdr_t *h = rec_save_hdr(RH_SESSION);
@@ -25,7 +25,7 @@ static void rh_save_start(uint32_t now_ms)
 static uint8_t rh_save_step(uint32_t now_ms, uint8_t still)
 {
     uint8_t a = rec_save_step(now_ms, still);
-    if (a == TQREC_DONE_OK) rec_ring_start(RH_OFF);
+    if (a == TQREC_DONE_OK) rec_ring_start(0, RH_OFF);
     return a;
 }
 #endif

@@ -16,12 +16,12 @@
  *   5 SAVING    a page a pass at most, the standstill checked before each page; moved or a page failed -> 4, the third
  *               failed page -> 7
  *   6 SAVED     5 s     7 FAILED 10 s
- * E4: no sampled recipe yet (an ARM that asks for one is refused 7).
  */
 #ifndef REC_ENGINE_H_
 #define REC_ENGINE_H_
 
 #include <stdint.h>
+#include "rec_catalogue.h"
 
 #define REC_CMD_ARM             7u
 #define REC_CMD_DROP            8u
@@ -48,7 +48,8 @@ enum { REC_IDLE, REC_DELAY, REC_WAITING, REC_RECORDING, REC_PENDING, REC_SAVING,
 #define REC_R_NO_TRIGGER        (-2)
 #define REC_R_FLASH             (-3)
 
-typedef struct { uint8_t source, frame; uint16_t tick; } rec_row_t;     // a recipe: its source, a frame's bytes and ms
+typedef struct { uint8_t id, source, frame, pmin, pmax, nsig, sig[REC_NSIG_USED]; } rec_recipe_t;       // the catalogue's
+typedef struct { const rec_recipe_t *recipe; uint32_t tick; } rec_row_t;        // an ARM's recipe, its frame's ms
 
 typedef struct {
     uint8_t  state;

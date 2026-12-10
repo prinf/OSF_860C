@@ -82,7 +82,7 @@ def load(data):
 
 def source(s):
     """the address a signal is read from, as a C expression"""
-    return '((const volatile uint8_t *) &%s + %d)' % (s['symbol'], s['offset']) if s['offset'] else '&%s' % s['symbol']
+    return '((const uint8_t *) &%s + %d)' % (s['symbol'], s['offset']) if s['offset'] else '&%s' % s['symbol']
 
 
 def header(data):
@@ -117,23 +117,34 @@ def header(data):
             r['id'], r['name'].replace('-', '_'), r['source'].upper(), r.get('frame_bytes', 0), r.get('bytes_per_s', 0),
             r['period_min'], r['period_max'], len(r['signals']), ' \\' if r is not rl[-1] else ''))
     o += ['', '#define REC_FRAME_MAX %du' % max([r.get('frame_bytes', 0) for r in rl] + [0])]
-    o += ['', '#ifdef REC_COPY_FRAMES']
-    for r in rl:
-        if r['source'] == 'formatter': continue
-        n = r['name'].replace('-', '_')
-        o += ['', '// %s: the signal ids in frame order (the block header\'s sig[]); one frame copied to f (f: 2-byte aligned)' % r['name'],
-              '#define REC_SIG_LIST_%s { %s }' % (n, ', '.join(map(str, r['signals']))),
-              'static inline void rec_copy_%s(uint8_t *f)' % n.lower(), '{']
-        off = 0
-        for i in r['signals']:
+    sm = [r for r in rl if r['source'] != 'formatter']
+    # the signals every sampled recipe begins with
+    same = 0
+    while sm and all(len(r['signals']) > same and r['signals'][same] == sm[0]['signals'][same] for r in sm): same += 1
+
+    def copies(ids, off):
+        t = []
+        for i in ids:
             s = sig[i]
-            if 'computed' in s: raise SystemExit('rec_catalogue: recipe %s: a computed signal in a frame is not supported' % r['name'])
+            if 'computed' in s: raise SystemExit('rec_catalogue: a computed signal (%d) in a frame is not supported' % i)
             if s['width'] == 2:
-                o.append('    *(uint16_t *) (f + %d) = *(const volatile uint16_t *) %s;      // %d %s' % (off, source(s), i, s['name']))
+                t += ['x = *(const volatile uint16_t *) %s;      // %d %s' % (source(s), i, s['name']), 'f[%d] = (uint8_t) x;' % off,
+                      'f[%d] = (uint8_t) (x >> 8);' % (off + 1)]
             else:
-                o.append('    f[%d] = *(const volatile uint8_t *) %s;      // %d %s' % (off, source(s), i, s['name']))
+                t.append('f[%d] = *(const uint8_t *) %s;      // %d %s' % (off, source(s), i, s['name']))
             off += s['width']
-        o.append('}')
+        return t
+    o += ['', '// each recipe\'s signal ids in frame order (the block header\'s sig[]; a formatter: none)',
+          '#define REC_NSIG_USED %d' % max([len(r['signals']) for r in rl] + [1])]
+    o += ['#define REC_SIG_LIST_%s { %s }' % (r['name'].replace('-', '_'), ', '.join(map(str, r['signals'])) or '0') for r in rl]
+    o += ['', '#ifdef REC_COPY_FRAMES', '// one frame of a sampled recipe copied to f, at any address, each value read once',
+          'static inline void rec_copy_frame(uint32_t recipe, uint8_t *f)', '{', '    uint32_t x;']
+    o += ['    ' + t for t in copies(sm[0]['signals'][:same] if sm else [], 0)]
+    o.append('    switch (recipe) {')
+    for r in sm:
+        o += ['    %s    // %s' % ('default:' if r is sm[-1] else 'case %d:' % r['id'], r['name'])]
+        o += ['        ' + t for t in copies(r['signals'][same:], sum(sig[i]['width'] for i in r['signals'][:same]))] + ['        break;']
+    o += ['    }', '}']
     return '\n'.join(o + ['', '#endif', '', '#endif', ''])
 
 

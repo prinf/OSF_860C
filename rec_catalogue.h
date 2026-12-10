@@ -51,7 +51,7 @@
 #define REC_SIGNALS(X) \
     X(1, &ui16_motor_speed_erps, 2, 0) \
     X(2, &ui16_g_duty_cycle, 2, 0) \
-    X(3, ((const volatile uint8_t *) &motor_isr + 2), 1, 0) \
+    X(3, ((const uint8_t *) &motor_isr + 2), 1, 0) \
     X(4, &ui8_controller_adc_battery_current_target, 1, 0) \
     X(5, &ui16_adc_torque_filtered, 2, 0) \
     X(6, &ui16_adc_pedal_torque_delta, 2, 0) \
@@ -61,8 +61,8 @@
     X(10, &ui16_battery_voltage_filtered_x1000, 2, 0) \
     X(11, &ui8_motor_enabled, 1, 0) \
     X(12, &ui8_brake_state, 1, 0) \
-    X(13, ((const volatile uint8_t *) &lead_trim_obs + 4), 2, 1) \
-    X(14, ((const volatile uint8_t *) &lead_trim_obs + 6), 2, 1) \
+    X(13, ((const uint8_t *) &lead_trim_obs + 4), 2, 1) \
+    X(14, ((const uint8_t *) &lead_trim_obs + 6), 2, 1) \
     X(15, &fw_lead_offset_q8_8, 2, 1) \
     X(16, &ui8_m_system_state, 1, 0) \
     X(17, &ui8_duty_cycle_target, 1, 0) \
@@ -78,36 +78,46 @@
 
 #define REC_FRAME_MAX 13u
 
-#ifdef REC_COPY_FRAMES
-
-// DRIVE: the signal ids in frame order (the block header's sig[]); one frame copied to f (f: 2-byte aligned)
+// each recipe's signal ids in frame order (the block header's sig[]; a formatter: none)
+#define REC_NSIG_USED 9
+#define REC_SIG_LIST_STROKES { 0 }
 #define REC_SIG_LIST_DRIVE { 1, 2, 3, 4, 5, 7, 8, 9, 11 }
-static inline void rec_copy_drive(uint8_t *f)
-{
-    *(uint16_t *) (f + 0) = *(const volatile uint16_t *) &ui16_motor_speed_erps;      // 1 erps
-    *(uint16_t *) (f + 2) = *(const volatile uint16_t *) &ui16_g_duty_cycle;      // 2 duty
-    f[4] = *(const volatile uint8_t *) ((const volatile uint8_t *) &motor_isr + 2);      // 3 battery current, filtered
-    f[5] = *(const volatile uint8_t *) &ui8_controller_adc_battery_current_target;      // 4 current target (controller)
-    *(uint16_t *) (f + 6) = *(const volatile uint16_t *) &ui16_adc_torque_filtered;      // 5 torque ADC, filtered
-    f[8] = *(const volatile uint8_t *) &ui8_throttle_adc_in;      // 7 throttle
-    f[9] = *(const volatile uint8_t *) &ui8_pedal_cadence_RPM;      // 8 cadence
-    *(uint16_t *) (f + 10) = *(const volatile uint16_t *) &ui16_wheel_speed_x10;      // 9 wheel speed
-    f[12] = *(const volatile uint8_t *) &ui8_motor_enabled;      // 11 drive enabled
-}
-
-// DRIVE-START: the signal ids in frame order (the block header's sig[]); one frame copied to f (f: 2-byte aligned)
 #define REC_SIG_LIST_DRIVE_START { 1, 2, 3, 4, 5, 14, 8, 11, 12 }
-static inline void rec_copy_drive_start(uint8_t *f)
+
+#ifdef REC_COPY_FRAMES
+// one frame of a sampled recipe copied to f, at any address, each value read once
+static inline void rec_copy_frame(uint32_t recipe, uint8_t *f)
 {
-    *(uint16_t *) (f + 0) = *(const volatile uint16_t *) &ui16_motor_speed_erps;      // 1 erps
-    *(uint16_t *) (f + 2) = *(const volatile uint16_t *) &ui16_g_duty_cycle;      // 2 duty
-    f[4] = *(const volatile uint8_t *) ((const volatile uint8_t *) &motor_isr + 2);      // 3 battery current, filtered
-    f[5] = *(const volatile uint8_t *) &ui8_controller_adc_battery_current_target;      // 4 current target (controller)
-    *(uint16_t *) (f + 6) = *(const volatile uint16_t *) &ui16_adc_torque_filtered;      // 5 torque ADC, filtered
-    *(uint16_t *) (f + 8) = *(const volatile uint16_t *) ((const volatile uint8_t *) &lead_trim_obs + 6);      // 14 Iq, corrected frame
-    f[10] = *(const volatile uint8_t *) &ui8_pedal_cadence_RPM;      // 8 cadence
-    f[11] = *(const volatile uint8_t *) &ui8_motor_enabled;      // 11 drive enabled
-    f[12] = *(const volatile uint8_t *) &ui8_brake_state;      // 12 brake
+    uint32_t x;
+    x = *(const volatile uint16_t *) &ui16_motor_speed_erps;      // 1 erps
+    f[0] = (uint8_t) x;
+    f[1] = (uint8_t) (x >> 8);
+    x = *(const volatile uint16_t *) &ui16_g_duty_cycle;      // 2 duty
+    f[2] = (uint8_t) x;
+    f[3] = (uint8_t) (x >> 8);
+    f[4] = *(const uint8_t *) ((const uint8_t *) &motor_isr + 2);      // 3 battery current, filtered
+    f[5] = *(const uint8_t *) &ui8_controller_adc_battery_current_target;      // 4 current target (controller)
+    x = *(const volatile uint16_t *) &ui16_adc_torque_filtered;      // 5 torque ADC, filtered
+    f[6] = (uint8_t) x;
+    f[7] = (uint8_t) (x >> 8);
+    switch (recipe) {
+    case 2:    // DRIVE
+        f[8] = *(const uint8_t *) &ui8_throttle_adc_in;      // 7 throttle
+        f[9] = *(const uint8_t *) &ui8_pedal_cadence_RPM;      // 8 cadence
+        x = *(const volatile uint16_t *) &ui16_wheel_speed_x10;      // 9 wheel speed
+        f[10] = (uint8_t) x;
+        f[11] = (uint8_t) (x >> 8);
+        f[12] = *(const uint8_t *) &ui8_motor_enabled;      // 11 drive enabled
+        break;
+    default:    // DRIVE-START
+        x = *(const volatile uint16_t *) ((const uint8_t *) &lead_trim_obs + 6);      // 14 Iq, corrected frame
+        f[8] = (uint8_t) x;
+        f[9] = (uint8_t) (x >> 8);
+        f[10] = *(const uint8_t *) &ui8_pedal_cadence_RPM;      // 8 cadence
+        f[11] = *(const uint8_t *) &ui8_motor_enabled;      // 11 drive enabled
+        f[12] = *(const uint8_t *) &ui8_brake_state;      // 12 brake
+        break;
+    }
 }
 
 #endif
