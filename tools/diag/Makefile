@@ -1206,8 +1206,18 @@ bss_tail: bss_tail.py
 	    l="$$l $$e"; done; \
 	  python3 -I bss_tail.py $$l
 .PHONY: bss_tail
+# next-base C1 (E2): diag_standstill() also asks that slice U is stopped, in the START_SAFE images (the newest elf of each
+# that keeps the function; 497' writes no flash and has none); two plain images as controls (the timer ignored)
+standstill_c1: standstill_c1.py m0emu.py
+	@set -e; R=$(REL); l=""; \
+	  for v in reg-rel-limit-excess373-m44:new reg-rel-limit-on-m44:new reg-rel-tqrec-m44:new reg-rel-limit-excess373-m43:old reg-rel-tqrec-m43:old; do \
+	    e=$$(ls $$R/tsdz8-fw-*_*-$${v%%:*}.elf | sort | tail -1); \
+	    for src in ebike_app.c Makefile; do [ $$e -nt $(REPO)/$$src ] || { echo "standstill_c1: $$e is older than $$src (build it again)"; exit 1; }; done; \
+	    l="$$l $$e:$${v##*:}"; done; \
+	  python3 -I standstill_c1.py $$l
+.PHONY: standstill_c1
 
-test: $(REPO)/diag_variant.h isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
+test: $(REPO)/diag_variant.h isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test

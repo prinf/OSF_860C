@@ -713,7 +713,7 @@ void capture_3_phase_current_offset(){  // called by main
 #if DIAG_BUILD && DIAG_START_SAFE
     // M44 (round 13): "the drive off" for the zero learning is the flag 0 AND slice U stopped - with the bridge running
     // under the flag 0 the zeros would be learnt from live phase currents
-    uint8_t drive_off = (ui8_motor_enabled == 0) && !XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW);
+    uint8_t drive_off = DIAG_DRIVE_OFF();     // (diag.h: the one definition, shared with diag_standstill)
     if (batt_zero_step(&batt_zero, ui32_adc_battery_current_15b, drive_off)) {
         ui16_adc_battery_current_zero_15b = batt_zero.zero_15b;
     }

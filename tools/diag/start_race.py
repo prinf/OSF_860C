@@ -79,7 +79,15 @@ def gen_app(ss):
             raise ExtractError('main.c: start_safe_main = 1u is not the first statement of the main loop (the belt would never count)')
         # the zero-learning guard (capture_3_phase_current_offset): its "drive off" line verbatim, and both its uses
         cap = extract_function(mot, 'void capture_3_phase_current_offset(){', 'motor.c')
-        m = re.findall(r'^\s*uint8_t drive_off = .*;$', cap, re.M)
+        # next-base C1: the line reads diag.h's DIAG_DRIVE_OFF() (the one definition, shared with diag_standstill), taken
+        # verbatim; it must ask the timer
+        dd = re.findall(r'^#define DIAG_DRIVE_OFF\(\)\s+(.+?)$', open(os.path.join(REPO, 'diag.h')).read(), re.M)
+        if len(dd) != 1:
+            raise ExtractError('diag.h: #define DIAG_DRIVE_OFF() not found once')
+        if '!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)' not in dd[0]:
+            raise ExtractError('diag.h: DIAG_DRIVE_OFF() does not ask that slice U is stopped')
+        parts += ['#define DIAG_DRIVE_OFF() ' + dd[0].strip()]
+        m = re.findall(r'^\s*uint8_t drive_off = [^;\n]*;', cap, re.M)
         if len(m) != 1:
             raise ExtractError('motor.c: the zero guard\'s drive_off line not found once')
         if 'batt_zero_step(&batt_zero, ui32_adc_battery_current_15b, drive_off)' not in cap or 'if (drive_off) {' not in cap:
@@ -182,8 +190,8 @@ MUTATIONS = [
      'the belt not counted'),
     ('belt-fatal-4', '(start_safe_n & 0xFFu) >= START_SAFE_BELT_FATAL', '(start_safe_n & 0xFFu) > START_SAFE_BELT_FATAL',
      'the fatal error at the 4th belt event'),
-    ('zero-flag-only', '    uint8_t drive_off = (ui8_motor_enabled == 0) && !XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW);',
-     '    uint8_t drive_off = (ui8_motor_enabled == 0);', 'the zero learning on the flag alone'),
+    ('zero-flag-only', '#define DIAG_DRIVE_OFF() ((ui8_motor_enabled == 0u) && !XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW))',
+     '#define DIAG_DRIVE_OFF() ((ui8_motor_enabled == 0u))', 'the zero learning (and diag_standstill) on the flag alone'),
     ('count-wrap', "    if (((n >> shift) & 0xFFu) != 0xFFu) start_safe_n", "    if (1) start_safe_n",
      'the counts wrap at 255'),
     # the review of 477 / 481 (2026-12-10): F1 (a), (b); F2; F5 - each survived the harness before its fix

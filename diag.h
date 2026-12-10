@@ -669,6 +669,11 @@ void diag_seq_reset(void);          // on a firmware-version request (type 4)
 void diag_ride_tick(uint8_t fresh, uint8_t flags);   // 200 Hz, from update_lead_angle(): ride summary (diag_ride.h)
 bool diag_drive_locked(void);       // a SAVE is running: the drive must not be enabled
 uint8_t diag_standstill(void);      // ebike_app.c: drive off, erps 0, wheel speed 0
+#if DIAG_BUILD && DIAG_START_SAFE
+// M44 / next-base C1: "the drive off" = the flag 0 AND slice U stopped (with the bridge running under the flag 0 it
+// is not off). ONE definition, read by the zero learning (motor.c) and by diag_standstill() (ebike_app.c)
+#define DIAG_DRIVE_OFF()    ((ui8_motor_enabled == 0u) && !XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW))
+#endif
 
 #endif /* DIAG_BUILD */
 
