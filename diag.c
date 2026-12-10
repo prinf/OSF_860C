@@ -117,8 +117,8 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)"
 #endif
     ;
-#elif DIAG_START_SAFE && TQ_WAVE_REC                           // 485 = 477 plus 473's recorder (509 = 501 plus it): the base NAMED
-    " torque_law=AS-501(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)"
+#elif DIAG_START_SAFE && TQ_WAVE_REC                           // 509 = 501 plus the recorder: the base NAMED
+    " torque_law=AS-501(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) torque_rec=GUIDED(area form 3; strokes)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)                    // M44 + M49: 477 = 469's text, the latch to 373's law, the start path
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law, start value 30) ped_record=RECORDING(form 0x36)"
@@ -129,12 +129,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)";
 #elif DIAG_EXCESS >= 2
-#if TQ_WAVE_REC     // M48: 473 = 469 plus the torque recorder; its law NAMED by its base, not repeated (the hub's ruling of
-                    // 2026-12-09: the main image's room; variant_chain checks the reference against the build)
-    " torque_law=AS-469(excess over demand+60, never above 373's law) torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)"
-#else               // M47 F1: 469 = 461's text, never above 373's law
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
-#endif
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_EXCESS                                              // M47: 461 = 433's text, the pedals' law limiting only the excess
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
@@ -749,7 +744,7 @@ void diag_boot(void)
     diag_save_scan(&diag_sv);           // capture slots and ride summary places (before the watchdog runs)
     diag_sv.ext = &diag_ext;
 #if TQ_WAVE_REC
-    tqrec_boot();                       // M48: the recording area's walk (the slots' bytes: before the watchdog runs)
+    tqrec_boot((uint16_t) diag_sv.cur_session);                     // M48: the recording area's walk (the slots' bytes: before the watchdog runs)
 #endif
 #if DIAG_REG_VARIANT
     diag_regp.type = FOC_PAGE_TYPE;
@@ -972,7 +967,7 @@ static bool diag_busy(uint8_t st)
 static uint8_t diag_rec_save(void)
 {
     if (!tqrec_unsaved()) return ANS_NO_CAPTURE;
-    if (!tqrec_fits()) return ANS_FULL;
+    if (!rec_fits()) return ANS_FULL;
     if (!diag_standstill()) return ANS_NOT_STILL;
     tqrec_save_start(ui32_ms_counter, (uint16_t) diag_sv.cur_session);
     diag_sv.phase = DIAG_REC_PHASE;

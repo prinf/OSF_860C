@@ -351,16 +351,20 @@
 #if DIAG_EXCESS > 2
 #error "DIAG_EXCESS is 0, 1 (461) or 2 (469)"
 #endif
-// M48: 473 = 469 plus the torque recorder (TQ_WAVE_REC, tq_rec.h; ebike-docs specs/display-motor-contract.md, "DIAG type 5:
-//   the torque recorder"). Recording only: nothing else differs from 469.
+// The recorder (TQ_WAVE_REC, tq_rec.h, rec_store.h; ebike-docs specs/recording-cards-contract.md): in 509 alone. Recording
+//   only. (M48's, build 473 on 469, is closed: m37.)
 #ifndef TQ_WAVE_REC
 #define TQ_WAVE_REC             0
 #endif
 #if TQ_WAVE_REC && (DIAG_EXCESS != 2)
-#error "TQ_WAVE_REC is reg-rel-tqrec only: 469 plus the torque recorder - build 473"
+#error "TQ_WAVE_REC is reg-rel-tqrec only (build 509)"
 #endif
 #ifndef DIAG_START_SAFE
 #define DIAG_START_SAFE         0
+#endif
+// G1-0's review, H1: the recorder without START_SAFE was build 473, a CLOSED id; this branch's recorder is another one
+#if TQ_WAVE_REC && !DIAG_START_SAFE
+#error "the recorder without START_SAFE is the closed build 473: it is built from m37 (007f3de) alone"
 #endif
 #ifndef DIAG_LATCH373
 #define DIAG_LATCH373           0
@@ -398,8 +402,6 @@
 #define DIAG_BUILD_ID           501     // OPEN (next base): 477 + B1 + B2 (477: M44 + M49 on 469)
 #elif DIAG_START_SAFE
 #define DIAG_BUILD_ID           505     // OPEN (next base): 481 + B1 (481: M44 + M49 on 437; its text has no "373's law")
-#elif TQ_WAVE_REC
-#define DIAG_BUILD_ID           473     // 465 + the review's fixes (465 archived, never flashed)
 #elif DIAG_EXCESS >= 2
 #define DIAG_BUILD_ID           469
 #elif DIAG_EXCESS

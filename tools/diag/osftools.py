@@ -30,11 +30,11 @@ REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
 TOOLCHAIN = '/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin'
 LINKER_LD = os.path.join(REPO, 'bsps', 'TARGET_tsdz8_for_GPIO_TEST', 'TOOLCHAIN_GCC_ARM', 'linker.ld')     # the one script
 Sym = collections.namedtuple('Sym', 'addr size kind')
-# variant -> (its stamped elf under hub_dir(), its closed id = the hex's md5). 473: built from m37 (007f3de) only; this
+# variant -> (its stamped elf under hub_dir(), its closed id = the hex's md5, the elf's md5). 473: built from m37 (007f3de) only; this
 # branch's recorder is STROKES-only (G1-0)
 ARCHIVED = {
     'reg-rel-tqrec-m43': ('research/m48-tqrec-2026-12-09/image-473/tsdz8-fw-20261209_2304-reg-rel-tqrec-m43.elf',
-                          '39e314861170d67aefd9092b1b5de71d'),
+                          '39e314861170d67aefd9092b1b5de71d', 'c65b004de7f92a9e0bedd8c0265e3608'),
 }
 
 
@@ -43,15 +43,16 @@ def hub_dir():
 
 
 def archived_elf(variant):
-    """the archived elf of an ARCHIVED variant, after its hex's md5 is checked; SystemExit when missing or different"""
-    rel, md5 = ARCHIVED[variant]
+    """the archived elf of an ARCHIVED variant, after its hex's and its own md5 are checked; SystemExit when missing or different"""
+    rel, md5, emd5 = ARCHIVED[variant]
     e = os.path.join(hub_dir(), rel)
     h = e[:-4] + '.hex'
     if not (os.path.isfile(e) and os.path.isfile(h)):
         raise SystemExit('osftools: the archived %s is missing: %s (and its .hex) - HUB_DIR %s' % (variant, e, hub_dir()))
-    got = hashlib.md5(open(h, 'rb').read()).hexdigest()
-    if got != md5:
-        raise SystemExit('osftools: the archived %s is not its closed id: %s md5 %s, expected %s' % (variant, h, got, md5))
+    for f, want in ((h, md5), (e, emd5)):
+        got = hashlib.md5(open(f, 'rb').read()).hexdigest()
+        if got != want:
+            raise SystemExit('osftools: the archived %s is not its closed id: %s md5 %s, expected %s' % (variant, f, got, want))
     return e
 
 

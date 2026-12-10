@@ -294,7 +294,7 @@ static uint16_t diag_trip_crc(const uint8_t *t, const uint8_t *rec)
 // C5: THE caller of the checksum in the save's steps, once a pass. n: the bytes (a page at most: the rest is cut, so a
 // longer one fails its own check); 0: a trip page (its checksum skips its own place)
 typedef char diag_slice_trip_check[(DIAG_TRIP_REC_OFFSET + DIAG_TRIP_REC_BYTES <= DIAG_PAGE_BYTES) ? 1 : -1];
-static uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n)
+uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n)
 {
     if (n == 0u) return diag_trip_crc(p, p + DIAG_TRIP_REC_OFFSET);
     return diag_crc(crc, p, (uint16_t) ((n > DIAG_PAGE_BYTES) ? DIAG_PAGE_BYTES : n));

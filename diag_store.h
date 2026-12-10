@@ -303,6 +303,7 @@ bool diag_slot_check(uint8_t s);
 #define DIAG_SAVE_SLICE         0
 #endif
 #endif
+uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n);      // at most a page of checksum a pass (diag_store.c)
 typedef struct {
     // summary places, from the scan at start-up and kept up to date
     uint8_t  valid[DIAG_SUM_PLACES];

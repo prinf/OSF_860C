@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""rec_decode_test.py - rec_decode.py (the form-3 area) tested.
+
+    python3 -I rec_decode_test.py IMAGE GEN [--mutants]
+        IMAGE: a region written by the real recorder (tqrec_test); GEN: tqrec_reply_gen, rides through the real recorder
+
+(1) An area built HERE by hand from the contract's section 7 (not from rec_store.c): a STROKES block, a DRIVE block
+    with a trigger, an older epoch's; every value of the header's line and of the tables.
+(2) --verify refuses what is wrong, and the single-bit sweep: one flip per byte of every page it vouches for.
+(3) The real recorder's image: verified, decoded, swept; GEN's rides: the reply analysis reads each push.
+--mutants: the decoder's mutants, in memory; each must fail (1) to (3).
+"""
+import contextlib, csv, io, os, struct, subprocess, sys, tempfile, types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import safe_rm      # noqa: E402
+import tqrec_decode as T    # noqa: E402
+
+BASE = os.path.join(os.path.expanduser("~"), ".cache", "osf-mutate")
+MUTANTS = [
+    ("the crc not checked", 'if T.crc16(h["data"], T.crc16(', 'if 0 and T.crc16(h["data"], T.crc16('),
+    ("any epoch counts", 'if h["epoch"] != epoch:', 'if 0:'),
+    ("form not checked", 'if h["form"] != FORM or h["hdr_len"] != HDR:', 'if 0:'),
+    ("the area page's form not checked", 'if form != FORM:', 'if 0:'),
+    ("the area page's crc not checked", 'if T.crc16(ap[:AREA_CRC]) !=', 'if 0 and T.crc16(ap[:AREA_CRC]) !='),
+    ("the padding not checked", 'if pad.strip(b"\\xff"):', 'if 0:'),
+    ("a damaged header passes", 'elif h["magic"] != BLOCK_MAGIC and T.near_magic(', 'elif 0 and T.near_magic('),
+    ("a header that does not count passes", 'if h["magic"] == BLOCK_MAGIC and h["epoch"] >= epoch:', 'if 0:'),
+    ("written pages not listed", 'elif pg != ERASED:', 'elif 0:'),
+    ("a signed signal read unsigned", 'signed=s["signed"])', 'signed=False)'),
+    ("the scale left out", ' * fractions.Fraction(s["scale"])', ' * fractions.Fraction(1)'),
+    ("the time from the block's start", 'row = i * h["frame"], [(i - h["pre_n"]) * dt]', 'row = i * h["frame"], [i * dt]'),
+    ("the period left out", 'dt = FRAME_MS[h["source"]] * h["period"]', 'dt = FRAME_MS[h["source"]]'),
+    ("the 1 ms source as 5 ms", '{0: 5, 1: 1}', '{0: 5, 1: 5}'),
+    ("the width left out", 'o += s["width"]', 'o += 1'),
+    ("the signal order not compared", 'elif r["signals"] != h["sig"]:', 'elif 0:'),
+    ("the frame not compared", 'elif h["nsig"] and h["frame"] !=', 'elif 0 and h["frame"] !='),
+    ("a broken record passes", 'if unit and h["data_len"] % unit:', 'if 0:'),
+    ("lost not said", 'if h["flags"] & F_LOST:', 'if 0:'),
+    ("cut and lost swapped", 'F_CUT, F_LOST, F_RETRIED = 1, 2, 4', 'F_CUT, F_LOST, F_RETRIED = 2, 1, 4'),
+    ("a v1 base", 'AREA_BASE, AREA_END = 0x1000C900', 'AREA_BASE, AREA_END = 0x1000C400'),
+]
+fails = []
+
+
+def check(c, msg):
+    if not c:
+        fails.append(msg)
+        print("FAIL " + msg[:400])
+
+
+def run(D, d, img, *args):
+    p = os.path.join(d, "img.bin")
+    with open(p, "wb") as f:
+        f.write(img)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = D.main([p] + list(args))
+    return rc, out.getvalue()
+
+
+def area_page(epoch, form=3, magic=0x41525154):
+    b = struct.pack("<IHHB", magic, epoch, 509, form) + b"\xff" * 245
+    return b + struct.pack("<H", T.crc16(b))
+
+
+def block(data, epoch=8, recipe=1, flags=0, index=1, card=0, frame=0, source=2, period=0, sig=(), pre_n=0, trig=(0, 0, 0, 0, 0),
+          trig_ms=123456, dur=0, form=3, hdr_len=64, magic=0x33525154):
+    """the contract's table, byte offset by byte offset"""
+    h = bytearray(64)
+    for fmt, o, v in (("I", 0, magic), ("B", 4, form), ("B", 5, hdr_len), ("B", 6, recipe), ("B", 7, flags), ("H", 8, 77), ("B", 10, index),
+                      ("B", 11, card), ("H", 12, epoch), ("H", 14, len(data)), ("B", 16, frame), ("B", 17, source), ("B", 18, period),
+                      ("B", 19, len(sig)), ("H", 36, pre_n), ("B", 38, trig[0]), ("B", 39, trig[1]), ("H", 40, trig[2]), ("B", 42, trig[3]),
+                      ("B", 43, trig[4]), ("I", 44, trig_ms), ("H", 48, dur), ("H", 50, 3), ("H", 52, 3652), ("B", 54, 9), ("B", 55, 2),
+                      ("H", 56, 239), ("H", 58, 241), ("H", 60, 509)):
+        struct.pack_into("<" + fmt, h, o, v)
+    h[20:20 + len(sig)] = bytes(sig)
+    struct.pack_into("<H", h, 62, T.crc16(bytes(data), T.crc16(bytes(h[:62]))))
+    b = bytes(h) + bytes(data)
+    return b + b"\xff" * (-len(b) % 256)
+
+
+def area(*blocks):
+    b = area_page(8) + b"".join(blocks)
+    return b + b"\xff" * (57 * 256 - len(b))
+
+
+def strokes(n):
+    return b"".join(bytes([16 + p, 15] * 9 + [16 + p, 3]) + bytes([p | 2 << 5, 50, 60, 70, 11, 22, 255, 255]) for p in range(n))
+
+
+DRIVE = (1, 2, 3, 4, 5, 14, 8, 11, 12)
+
+
+def drive(n):
+    """n frames of DRIVE-START: erps 1000 + i, duty 2000 + i, battery i, target 10 + i, torque 300 + i, Iq -5 - i, cadence 60, 1, 0"""
+    return b"".join(struct.pack("<HHBBHhBBB", 1000 + i, 2000 + i, i, 10 + i, 300 + i, -5 - i, 60, 1, 0) for i in range(n))
+
+
+def sweep(D, d, img, what):
+    """one flip per byte of the pages vouched for: each must fail --verify"""
+    ar, _ = D.area(img)
+    bl = D.walk(img, ar["epoch"])[0]
+    cover = list(range(256)) + [i for h in bl for i in range(h["page"] * 256, (h["page"] + h["pages"]) * 256)]
+    missed = []
+    for i in cover:
+        b = bytearray(img)
+        b[i] ^= 1 << (i % 8)
+        if run(D, d, bytes(b), "--verify")[0] != 1:
+            missed.append(i)
+    check(not missed, "%s: %d of %d flips missed, first %s" % (what, len(missed), len(cover), missed[:5]))
+    return len(cover)
+
+
+def tests(D, d, image, rides):
+    b1, b2 = block(strokes(3), dur=3), block(drive(25), index=2, recipe=4, card=7, frame=13, source=0, period=2, sig=DRIVE, pre_n=5,
+                                             trig=(11, 1, 1, 2, 1), flags=1, dur=2)
+    old = block(strokes(2), epoch=7)
+    img = area(b1, b2, old)
+    rc, out = run(D, d, img, "--out", os.path.join(d, "csv"))
+    check(rc == 0 and "area: epoch 8, made by build 509; 2 blocks" in out, "the area line: " + out)
+    check("block session 77 index 1: card 0, STROKES, page 1, 84 B, 0.3 s, started at 123456 ms, 36.52 V, level 9, mode 2, offset_init 239"
+          " (clamped 241), build 509\n" in out, "the STROKES line: " + out)
+    check("block session 77 index 2: card 7, DRIVE-START, page 2, 325 B, 0.2 s, trigger: drive enabled mode 1 level 1 at 123456 ms, 5 records"
+          " before it, 36.52 V" in out and "build 509, CUT\n" in out, "the DRIVE line: " + out)
+    check("note: pages 4 ... 4: an older epoch's block (epoch 7): checks" in out, "the older block listed: " + out)
+    rows = {}
+    for n in ("s77_i1_strokes.csv", "s77_i2_drive-start.csv"):
+        p = os.path.join(d, "csv", n)
+        rows[n] = list(csv.reader(open(p))) if os.path.exists(p) else []
+    s = rows["s77_i1_strokes.csv"]
+    check(len(s) == 31 and s[1][:4] == ["0", "16", "241", "0"] and s[10][7] == "3" and s[20][11:17] == ["1", "50", "60", "70", "11", "22"]
+          and s[21][0] == "200", "the STROKES table: %s" % s[:2])
+    s = rows["s77_i2_drive-start.csv"]
+    check(len(s) == 26 and s[0] == "t_ms|erps|duty|battery current, filtered|current target (controller)|torque ADC, filtered|Iq, corrected frame|cadence [rpm]|drive enabled|brake".split("|") and s[1] == ["-50", "1000", "2000", "0", "10", "300", "-0.625", "60", "1", "0"]
+          and s[6] == ["0", "1005", "2005", "5", "15", "305", "-1.25", "60", "1", "0"] and s[25][0] == "190", "the DRIVE table: %s" % s[:2])
+    # a scale and a unit (none in the catalogue yet), the 1 ms source, the lost flag
+    keep = dict(D.SIGNALS[1])
+    D.SIGNALS[1].update(scale="1/4", unit="Hz")
+    c, r = D.sampled(dict(h := D.walk(img, 8)[0][1], source=1))
+    check(c[1] == "erps [Hz]" and r[1][1] == "250.25" and r[4][1] == 251 and r[0][0] == -10, "a scale, a unit, the 1 ms source: %s %s" % (c[:2], r[:2]))
+    D.SIGNALS[1].clear()
+    D.SIGNALS[1].update(keep)
+    rc, out = run(D, d, area(block(strokes(1), flags=2)), "--verify")
+    check(rc == 0 and out.startswith("WARNING: block session 77 index 1: LOST"), "the lost flag: " + out)
+    # --verify
+    rc, out = run(D, d, img, "--verify")
+    check(rc == 0 and out.endswith("verify: OK epoch 8 blocks 2 pages 3\n"), "verify OK: " + out)
+    rc, out = run(D, d, b"\xaa" * 0x900 + img + b"\xff" * (0x5000 - 0x900 - len(img)), "--verify")
+    check(rc == 0 and out.endswith("verify: OK epoch 8 blocks 2 pages 3\n"), "the region file: " + out)
+    check(run(D, d, img[:-1], "--verify")[0] == 2, "a short dump")
+
+    def refused(im, text):
+        rc, out = run(D, d, im, "--verify")
+        check(rc == 1 and text in out and "verify: FAILED" in out, "to be refused (%s): %d %s" % (text, rc, out))
+    tail = b"\xff" * (56 * 256)
+    refused(b"\xff" * (57 * 256), "the area page is erased")
+    refused(area_page(8, form=1) + tail, "form is 1")
+    refused(area_page(8, magic=5) + tail, "magic is 00000005")
+    refused(area_page(8)[:-1] + b"\x00" + tail, "area page's crc")
+    refused(area(b1, block(strokes(1), form=2)), "page 2: a block header that does not count: form 2")
+    refused(area(b1, block(strokes(1), hdr_len=32)), "a header of 32 B")
+    refused(area(b1, block(strokes(1), epoch=9)), "page 2: a block header that does not count: epoch 9")
+    refused(area(b1, block(strokes(1), magic=0x33525155)), "page 2: its first word")
+    refused(area(*([b1] * 55 + [block(strokes(10))])), "2 pages from page 56 leave the area")
+    refused(area(b1[:-1] + b"\x00"), "padding is not erased")
+    refused(area(block(strokes(2)[:-1])), "are not whole records of 28 B")
+    refused(area(block(drive(3)[:-1], recipe=4, frame=13, source=0, period=1, sig=DRIVE)), "are not whole records of 13 B")
+    refused(area(block(drive(3), recipe=4, frame=13, source=0, period=1, sig=DRIVE[::-1])), "are not recipe 4's")
+    refused(area(block(drive(3), recipe=4, frame=39, source=0, period=1, sig=DRIVE)), "its signals take 13")
+    refused(area(block(strokes(1), recipe=200)), "recipe 200 is not in the catalogue")
+    rc, out = run(D, d, area(b1, b"\x12" * 256), "--verify")
+    check(rc == 0 and "note: written, no block: pages 2 " in out, "a written page: listed, not failed: " + out)
+    n = sweep(D, d, area(b1, b2), "the hand-built area")
+    # the real recorder
+    rc, out = run(D, d, image, "--verify")
+    check(rc == 0 and out.endswith("verify: OK epoch 1 blocks 1 pages 5\n"), "the real recorder's image: " + out)
+    n += sweep(D, d, image, "the real recorder's image")
+    rc, out = run(D, d, rides, "--reply")
+    check(rc == 0 and out.count("CATCH reads") == 3 and out.count("block 2 STROKES: 2 events") == 1, "the rides' replies: " + out)
+    return n
+
+
+def load(src):
+    m = types.ModuleType("rec_decode")
+    m.__file__ = os.path.join(HERE, "rec_decode.py")
+    exec(compile(src, "rec_decode.py", "exec"), m.__dict__)
+    return m
+
+
+def main(argv):
+    image, gen = open(argv[1], "rb").read()[0x900:][:57 * 256], os.path.abspath(argv[2])
+    src = open(os.path.join(HERE, "rec_decode.py")).read()
+    os.makedirs(BASE, exist_ok=True)
+    root = tempfile.mkdtemp(prefix="recdecode-", dir=BASE)
+    try:
+        rc = runs(argv, image, gen, src, root)
+    finally:
+        gone = safe_rm.remove_tree(root, BASE)
+    if not gone:
+        print("rec_decode_test: the removal of %s was REFUSED or failed (above)" % root)
+    return rc if gone else 1
+
+
+def runs(argv, image, gen, src, root):
+    """the tests, and with --mutants the decoder's mutants; the exit code"""
+    r = subprocess.run([gen, os.path.join(root, "rides.img"), "start:100:350:0", "repush:40:200:1200:90:300:0"], capture_output=True, text=True)
+    if r.returncode:
+        print("rec_decode_test: the generator failed: " + r.stdout + r.stderr)
+        return 1
+    rides = open(os.path.join(root, "rides.img"), "rb").read()[0x900:][:57 * 256]
+    n = tests(load(src), root, image, rides)
+    print("rec_decode_test: %s (%d bit flips, each refused)" % ("%d FAILED" % len(fails) if fails else "ALL OK", n))
+    rc = 1 if fails else 0
+    if rc or "--mutants" not in argv:
+        return rc
+    alive = []
+    for what, a, b in MUTANTS:
+        if src.count(a) != 1:
+            print("rec_decode_test: '%s': its text is found %d times - the list is stale" % (what, src.count(a)))
+            return 2
+        del fails[:]
+        md = tempfile.mkdtemp(dir=root)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                tests(load(src.replace(a, b)), md, image, rides)
+        except (Exception, SystemExit) as e:
+            fails.append("%s: %s" % (type(e).__name__, e))
+        print("rec_decode_test: %-36s %s" % (what, "killed (%s)" % fails[0][:90].strip() if fails else "ALIVE"))
+        if not fails:
+            alive.append(what)
+    print("rec_decode_test: %d mutants, %d killed%s" % (len(MUTANTS), len(MUTANTS) - len(alive), ", ALIVE: " + "; ".join(alive) if alive else ""))
+    rc = 1 if alive else 0
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

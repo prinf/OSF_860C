@@ -26,7 +26,23 @@ uint8_t ui8_riding_mode_parameter = 10, ui8_riding_mode = 1;    // the recorder'
 
 #include "m47w_statics_extract.inc"
 #include "m47w_common_extract.inc"
+// the bench's blocks are 473's (tqrec473/): the firmware's tqrec_app_values fills 509's header (rec_store.h), so it is
+// taken under another name, with the fields it writes, and 473's header is filled from them
+typedef struct { uint16_t off_raw, off_clamp, vbat; uint8_t level, mode; } tqb_app_t;
+static uint16_t ui16_battery_voltage_filtered_x1000 = 36000u;
+#define tqrec_hdr_t tqb_app_t
+#define tqrec_app_values tqb_app_values
 #include "m47w_torque_extract.inc"
+#undef tqrec_hdr_t
+#undef tqrec_app_values
+uint32_t tqrec_app_values(tqrec_hdr_t *h)
+{
+    tqb_app_t a;
+    uint32_t r = tqb_app_values(&a);
+    h->off_raw = a.off_raw; h->off_clamp = a.off_clamp; h->off_set = ui16_adc_pedal_torque_offset_set; h->range = ui16_adc_pedal_torque_range;
+    h->assist = a.level; h->mode = a.mode;
+    return r;
+}
 static void tqb_adc_ms(uint16_t ui16_adc_torque_raw)
 {
 #include "m47w_adcf_extract.inc"

@@ -3,7 +3,7 @@
 """images_tree_test.py - which tree tools/images.sh builds: its own lines (from "# the tree to build" to "C=${C:-HEAD}"),
 run in a small git repository. A tree that differs from HEAD is built or the run stops; HEAD is built only when nothing
 differs (2026-12-10: a file added with git add -N made git stash create fail, and HEAD was built and reported equal).
-The control: the line before the fix must build HEAD for that case."""
+A source that is not staged stops the run (G1-0's review, H4), but for tools/. The control: the line before the fix must build HEAD for that case."""
 import os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -35,6 +35,8 @@ def case(code, kind, d):
     if kind != 'clean': w('a', 'two')
     if kind == 'staged': w('b', 'new'); g('add', 'b')
     if kind == 'intent': w('c', 'x'); g('add', '-N', 'c')
+    if kind == 'untracked': w('new.c', 'x')
+    if kind == 'tool': os.makedirs(os.path.join(d, 'tools')); w('tools/new.c', 'x')
     return tree(code, d)
 
 
@@ -43,11 +45,12 @@ os.makedirs(base, exist_ok=True)
 root = tempfile.mkdtemp(prefix='imgtree-', dir=base)
 bad = []
 try:
-    for kind, want in (('clean', ('HEAD',)), ('changed', ('two one',)), ('staged', ('two new',)), ('intent', ('stop', 'two one'))):
+    for kind, want in (('clean', ('HEAD',)), ('changed', ('two one',)), ('staged', ('two new',)), ('intent', ('stop', 'two one')),
+                       ('untracked', ('stop',)), ('tool', ('two one',))):
         got = case(lines(), kind, os.path.join(root, kind))
         if got not in want: bad.append('%s: builds %r, want %r' % (kind, got, want))
     if case(OLD, 'intent', os.path.join(root, 'old')) != 'HEAD': bad.append('the control: the old line does not build HEAD')
 finally:
     safe_rm.remove_tree(root, base)
-print('images_tree_test: ' + ('FAIL: ' + '; '.join(bad) if bad else 'ALL OK - the tree or a stop, never HEAD in its place; the old line caught'))
+print('images_tree_test: ' + ('FAIL: ' + '; '.join(bad) if bad else 'ALL OK - the tree or a stop, never HEAD in its place, never without a new source; the old line caught'))
 sys.exit(1 if bad else 0)

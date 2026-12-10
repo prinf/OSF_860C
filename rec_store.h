@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/*
+ * The guided recordings: THE AREA AND ITS BLOCKS (rec_store.c; TQ_WAVE_REC builds alone). ebike-docs
+ * specs/recording-cards-contract.md section 7 is the contract; research/g1-engine-design-2026-12-10.md the design.
+ *
+ * THE BORDER. This unit owns the recording area: its area page, the boot scan, the free pages, the 64 B block header
+ * and the block write. It is the only one that writes the recorder's flash, and only through tqrec_flash (the guard).
+ * It reads the data to save through tqrec_seg() (the ring's unit, tq_rec.c) and the checksum through diag_slice()
+ * (at most 256 B a watchdog gap). It knows no state, no recipe, no command. Called by the main loop alone.
+ *
+ * THE AREA, form 3: TQREC_AREA_BASE ... 0x100101FF, 57 pages behind the 9 code pages (linker.ld's TQCODE). Page 0 =
+ * the area page: magic u32 at 0, epoch u16 at 4, build id u16 at 6, the form u8 at 8, 0xFF to 253, crc16 at 254.
+ *   erased            EMPTY: the first block writes the area page (epoch = one above every epoch in the headers)
+ *   form 3, its crc   VALID
+ *   anything else     NOT READY (another form's area page, an old block where the base moved to): nothing is written
+ *                     or erased; only the probe's erase step (tq_rec.h's mailbox) empties it
+ * Blocks from page 1: the 64 B header, its data, padded to whole pages with 0xFF. The header's page is written LAST,
+ * each page after DIAG_SAVE_PAGE_GAP_MS, at a standstill, and read back. A page operation has its watchdog gap to
+ * itself (diag_flash_page serves the watchdog before and after the page).
+ * THE BOOT SCAN goes over EVERY page: a block counts with its magic, form, this epoch, its length inside the area and
+ * its crc; the next block goes behind the LAST one that counts, so never over a page of a block that counts.
+ */
+#ifndef REC_STORE_H_
+#define REC_STORE_H_
+
+#include <stdint.h>
+
+#define TQREC_CODE_BASE         0x1000C000u                                     // linker.ld's TQCODE (9 pages)
+#define TQREC_AREA_BASE         0x1000C900u                                     // THE one place of the area's start
+#define TQREC_AREA_END          0x10010200u                                     // exclusive: the ride summary's page
+#define TQREC_AREA_PAGES        ((TQREC_AREA_END - TQREC_AREA_BASE) / 256u)     // 57 (page 0 the area page)
+#define TQREC_AREA_MAGIC        0x41525154u     // "TQRA"
+#define TQREC_BLOCK_MAGIC       0x33525154u     // "TQR3" (forms 1 and 2: "TQRB")
+#define TQREC_FORM              3u
+#define TQREC_HDR               64u
+#define TQREC_AREA_CRC          254u
+#define TQREC_A_EPOCH           4u
+#define TQREC_A_FORM            8u
+
+// the header's flags
+#define TQREC_F_CUT             1u
+#define TQREC_F_LOST            2u
+#define TQREC_F_RETRIED         4u
+
+// the header's source
+#define TQREC_SRC_200HZ         0u
+#define TQREC_SRC_1MS           1u
+#define TQREC_SRC_STROKES       2u
+
+// the block header (64 B, little-endian; every field at its own alignment)
+typedef struct {
+    uint32_t magic;             //  0
+    uint8_t  form;              //  4: TQREC_FORM
+    uint8_t  hdr_len;           //  5: TQREC_HDR
+    uint8_t  recipe;            //  6
+    uint8_t  flags;             //  7: TQREC_F_*
+    uint16_t session;           //  8: the ride record's power-on session (low 16 bits)
+    uint8_t  index;             // 10: 1 ... 255 in this session
+    uint8_t  card;              // 11
+    uint16_t epoch;             // 12
+    uint16_t data_len;          // 14: data bytes after the header
+    uint8_t  frame;             // 16: bytes a frame (0: a formatter recipe)
+    uint8_t  source;            // 17: TQREC_SRC_*
+    uint8_t  period;            // 18
+    uint8_t  nsig;              // 19
+    uint8_t  sig[16];           // 20
+    uint16_t pre_n;             // 36: frames before the trigger
+    uint8_t  trig_sig;          // 38
+    uint8_t  trig_mode;         // 39
+    uint16_t trig_level;        // 40
+    uint8_t  hold;              // 42
+    uint8_t  arm_t;             // 43
+    uint32_t trig_ms;           // 44
+    uint16_t dur;               // 48: 0.1 s
+    uint16_t minutes;           // 50
+    uint16_t vbat;              // 52: 0.01 V
+    uint8_t  level;             // 54: the assist level
+    uint8_t  mode;              // 55: the riding mode
+    uint16_t off_raw;           // 56: offset_init
+    uint16_t off_clamp;         // 58: offset_init clamped to offset_set +- 60
+    uint16_t build;             // 60
+    uint16_t crc;               // 62: crc16 (0xFFFF start) over bytes 0-61 and the data (not the padding)
+} tqrec_hdr_t;
+#define TQREC_H_CRC             62u
+typedef char tqrec_hdr_check[(sizeof(tqrec_hdr_t) == TQREC_HDR) ? 1 : -1];
+
+// area states
+#define TQREC_NOT_READY         0u
+#define TQREC_EMPTY             1u
+#define TQREC_VALID             2u
+
+// rec_save_step
+#define TQREC_RUNNING           0u
+#define TQREC_DONE_OK           1u
+#define TQREC_DONE_FAIL         2u
+
+typedef struct {
+    uint8_t  area;              // TQREC_NOT_READY / EMPTY / VALID
+    uint8_t  next;              // the append page (1 ... TQREC_AREA_PAGES)
+    uint8_t  blocks;            // that count since the area was made ready
+    uint8_t  index;             // the highest index saved in this session (0: none)
+    uint8_t  sv_step, sv_np;
+    uint16_t epoch;
+    uint16_t sv_crc;
+    uint8_t  sv_sub, er;        // where inside the step (REC_SV_...); the mailbox's erase (REC_ER_...)
+    uint32_t sv_last_ms;
+    tqrec_hdr_t hdr;            // the block being saved: its caller fills it between rec_save_hdr and rec_save_start
+} tqrec_area_t;
+extern tqrec_area_t tqrec_a;
+
+void rec_store_boot(uint16_t session);      // the boot scan
+uint32_t rec_free(void);                    // pages free for blocks (0: not ready)
+uint8_t rec_fits(void);                     // a block can be saved: a free page, an index left in this session
+uint32_t rec_pages(uint32_t len);           // the pages of a block of len data bytes
+tqrec_hdr_t *rec_save_hdr(uint16_t session);            // the header of the next block, cleared, this unit's fields in it
+void rec_save_start(uint32_t now_ms);                   // (hdr.data_len > 0 and it fits)
+uint8_t rec_save_step(uint32_t now_ms, uint8_t still);  // one pass: TQREC_RUNNING / DONE_OK / DONE_FAIL
+uint8_t tqrec_flash(uint32_t addr, const uint32_t *src);    // every page operation of the recorder: the area only
+void tqrec_erase_poll(uint8_t still, uint8_t saving);       // the erase mailbox (tq_rec.h), every main-loop pass
+
+// provided by the ring's unit: the saved segment's byte at o (0 = its oldest)
+uint32_t tqrec_seg(uint32_t o);
+
+// the erase mailbox
+typedef struct {
+    uint32_t key;           // +0 TQREC_ERASE_KEY: the trigger, written last
+    uint16_t crc;           // +4 the area page's check value (tq_rec.h) as the hub's dump holds it
+    uint16_t answer;        // +6 TQREC_ERASE_ANS | reason after a use; 0 = none since the request
+} tqrec_mbox_t;
+extern volatile tqrec_mbox_t tqrec_mbox;
+#define TQREC_ERASE_MAGIC       0x5EA7u
+#define TQREC_ERASE_KEY         ((TQREC_ERASE_MAGIC << 16) | (~TQREC_ERASE_MAGIC & 0xFFFFu))   // 0x5EA7A158
+#define TQREC_ERASE_ANS         0xE500u
+#define TQREC_ERASE_DONE        1u      // the area page erased and read back erased: an empty area
+#define TQREC_ERASE_BAD         2u      // the key wrong (the magic or its complement): nothing done
+#define TQREC_ERASE_NOT_STILL   3u      // the bike moves, or the drive is on
+#define TQREC_ERASE_SAVING      4u      // a Save runs (the block Save or the ride record's)
+#define TQREC_ERASE_CHANGED     5u      // the area page in flash is not the one the request names
+#define TQREC_ERASE_FAILED      6u      // the page operation failed, or the page does not read back erased
+
+#endif /* REC_STORE_H_ */

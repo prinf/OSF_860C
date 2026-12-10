@@ -9,9 +9,8 @@ folder.
 retired), but the bike still runs 473's recorder until G1 is flashed. The host tools that MODEL THE BIKE link this copy:
 the bench's block generator (`tqbench_gen`, EDGES), the reply generator's 473 build (`tqrec_reply_gen473`, which also
 writes the decoder test's three-kind image), and the outing calculator (`tqrec_outing`). The tests of the firmware's
-recorder (`tqrec_test`, `tqrec_reply_gen`) link the repo's `tq_rec.c`; `make tqrec_continue` proves both write
-byte-identical STROKES blocks (steps 6 and 7: the exact fill differs in the wrapped flag, the crc and the dropped
-period 0 alone).
+recorder (`tqrec_test`, `tqrec_reply_gen`) link the repo's `tq_rec.c` and `rec_store.c`; `make tqrec_continue` proves
+both write the same STROKES data, byte for byte (past the ring's size: 473's newest 283 periods).
 
 **Never in the firmware.** Nothing of the image build includes or compiles these files.
 

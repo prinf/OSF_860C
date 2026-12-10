@@ -1454,7 +1454,7 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW, newest_bu
         print("  no capture header in this slot")
         if s == 0 and len(region) >= TQREC_AREA_OFF + 4 and struct.unpack_from("<I", region, TQREC_AREA_OFF)[0] == TQREC_AREA_MAGIC:
             # M48 (builds 465 / 473 / 485): slot 0's first 4 pages are the recorder's code, its area follows
-            print("  builds 465 / 473 / 485: 0x1000C000 ... 0x1000C3FF its code pages, the torque recorder's area page at 0x1000C400:"
+            print("  builds 465 / 473 / 485 (not 509: its area is at 0x1000C900, rec_decode.py): 0x1000C000 ... 0x1000C3FF its code pages, the torque recorder's area page at 0x1000C400:"
                   " read it with tqrec_decode.py (the dump's region file)")
         return None
     if is_l2_slot(sb):

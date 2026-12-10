@@ -70,6 +70,9 @@ if [ -e "$REPO/.git" ]; then
   # stash that fails (an intent-to-add file) must never build HEAD and report "every id equal" (2026-12-10)
   C=$(git stash create) || { echo "images.sh: STOP: git stash create failed (a file added with git add -N? stage it): nothing built"; exit 1; }
   [ -n "$C" ] || git diff --quiet HEAD || { echo "images.sh: STOP: the tree differs from HEAD and git stash create gave nothing: nothing built"; exit 1; }
+  # (G1-0's review, H4) a source file git does not know would be left out of the build without a word
+  U=$(git ls-files --others --exclude-standard -- '*.c' '*.h' '*.S' '*.s' '*.ld' '*.mk' ':(exclude)tools/') || { echo "images.sh: STOP: git ls-files failed: nothing built"; exit 1; }
+  [ -z "$U" ] || { echo "images.sh: STOP: sources that are not staged would be left out: $U: nothing built"; exit 1; }
   C=${C:-HEAD}
   git archive --format=tar "$C" > "$ROOT/src.tar"
 else

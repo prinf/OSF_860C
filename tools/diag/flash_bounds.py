@@ -15,9 +15,9 @@ THE BOUNDS
 - the identity inside 0x10008600 ... 0x1000AA00, REAL (fails): the hub's pitstop.sh reads `savebin ident.bin
   0x10008600 0x2400` (~/tzdz8test/new-controller-2026-12-03/live/pitstop.sh, 2026-12-06) to tell which build is on the
   bike. An identity string outside that window is not found by it.
-- 0x1000C000 ... 0x1000C3FF, REAL (fails), build 465 alone (M48): linker.ld's TQCODE region (read from linker.ld
+- 0x1000C000 ... 0x1000C8FF, REAL (fails), the recorder's image alone: linker.ld's TQCODE region (read from linker.ld
   here), the torque recorder's cold code (tq_rec.c TQREC_CODE). A load segment inside it is checked against its end,
-  not against 0x1000BC00; one that starts in it and runs past it fails. The recorder's area follows at 0x1000C400.
+  not against 0x1000BC00; one that starts in it and runs past it fails. The recorder's area follows at 0x1000C900.
 - 0x1000B000, NOT A LIMIT (printed only): the start of the 4 KB block that also holds the saved pages. It would matter
   only for a flasher that erases 4 KB sectors; the hub's J-Link log of 2026-12-03 shows erase units of 1 KB or less,
   and the saved pages are read out before every flash anyway (diag_store.h, linker.ld comment).
@@ -164,8 +164,8 @@ def self_test():
         print('flash_bounds self-test: FAIL - linker.ld\'s FLASH ends 0x%08X, not 0x1000BC00 (diag_store.h DIAG_LOW_BASE)' % lend)
         fails += 1
     tq = tqcode_region()
-    if tq != (0x1000C000, 0x1000C400):
-        print('flash_bounds self-test: FAIL - linker.ld\'s TQCODE is %s, not 0x1000C000 ... 0x1000C3FF (tq_rec.h)' % (tq,))
+    if tq != (0x1000C000, 0x1000C900):
+        print('flash_bounds self-test: FAIL - linker.ld\'s TQCODE is %s, not 0x1000C000 ... 0x1000C8FF (rec_store.h)' % (tq,))
         fails += 1
     cases = [  # (load end, ident, exit, text)
         (0x1000AFE4, (0x10009D78, 0x154), 0, '28 B below 0x1000B000'),
@@ -176,9 +176,9 @@ def self_test():
         (0x1000A000, (0x10008500, 0x10), 1, 'is outside pitstop\'s read'),
         (0x1000A000, None, 1, 'no diag_ident symbol'),
         # M48: 465's code pages
-        (0x1000BA00, (0x1000A000, 0x100), 0, 'code pages 0x1000C000 ... 0x1000C388, 120 B below 0x1000C400', (0x1000C000, 0x1000C388)),
-        (0x1000BA00, (0x1000A000, 0x100), 0, '0 B below 0x1000C400', (0x1000C000, 0x1000C400)),
-        (0x1000BA00, (0x1000A000, 0x100), 1, 'the code pages end 1 B past TQCODE\'s end', (0x1000C000, 0x1000C401)),
+        (0x1000BA00, (0x1000A000, 0x100), 0, 'code pages 0x1000C000 ... 0x1000C888, 120 B below 0x1000C900', (0x1000C000, 0x1000C888)),
+        (0x1000BA00, (0x1000A000, 0x100), 0, '0 B below 0x1000C900', (0x1000C000, 0x1000C900)),
+        (0x1000BA00, (0x1000A000, 0x100), 1, 'the code pages end 1 B past TQCODE\'s end', (0x1000C000, 0x1000C901)),
         (0x1000BA00, (0x1000A000, 0x100), 1, 'ERROR - the image ends 528 B past the linker\'s limit', (0x1000BE00, 0x1000BE00 + 0x10)),
     ]
     with tempfile.TemporaryDirectory(prefix='flash_bounds.') as d:

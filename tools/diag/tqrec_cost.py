@@ -34,7 +34,7 @@ VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cy
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
 OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev')
-FIELDS = ('go', 'hold', 'still', 'base', 'n', 'w', 'wrapped', 'rot', 'paused')
+FIELDS = ('go', 'hold', 'base')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 

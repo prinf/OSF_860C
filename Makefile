@@ -91,8 +91,6 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1   (M47 F1: build 469 = 461 with the drive
 #                                              obeying the lower of 373's law at the level setting and the excess
 #                                              ceiling (TQ_LIM_EXCESS_373, tq_lim.h); FAULT_OFF=1 required)
-#   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1   (M48: build 473 = 469 plus the torque recorder
-#                                              (TQ_WAVE_REC, tq_rec.c): cmd 6, SAVE arg 2 block-only, page 5; FAULT_OFF=1 required)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1 START_SAFE=1 LATCH373=1   (M44 + M49: build 477
 #                                              = 469 with the safe start path and the latch to 373's law; with
 #                                              VARIANT=reg-rel-limit-on: build 481 = 437 with the same)
@@ -248,7 +246,7 @@ DIAG_VARIANT_REG := 1
 DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_SWITCH := 0
 ifneq ($(FAULT_OFF),1)
-$(error VARIANT=reg-rel-tqrec (473) is built on 469: FAULT_OFF=1 is required)
+$(error VARIANT=reg-rel-tqrec (509) is built on 501: FAULT_OFF=1 is required)
 endif
 else ifeq ($(VARIANT),reg-rel-limit-ped0)
 DIAG_VARIANT_SWITCH := 0
@@ -265,7 +263,7 @@ endif
 FAULT_OFF ?= 0
 ifeq ($(FAULT_OFF),1)
 ifneq ($(filter $(VARIANT),reg-rel-limit-ped reg-rel-limit-on reg-rel-l2 reg-rel-l2h reg-rel-fv reg-rel-limit-excess reg-rel-limit-excess373 reg-rel-tqrec),$(VARIANT))
-$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457), reg-rel-limit-excess (461), reg-rel-limit-excess373 (469) and reg-rel-tqrec (473) only, not "$(VARIANT)")
+$(error FAULT_OFF=1 has ids for VARIANT=reg-rel-limit-ped (433), reg-rel-limit-on (437), reg-rel-l2 (441 / 445 by L2_BASE), reg-rel-l2h (449 / 453), reg-rel-fv (457), reg-rel-limit-excess (461), reg-rel-limit-excess373 (469) and reg-rel-tqrec (509) only, not "$(VARIANT)")
 endif
 else ifeq ($(FAULT_OFF),0)
 CY_IGNORE += fault_off.S
@@ -290,7 +288,7 @@ $(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (nex
 endif
 endif
 # 485 (the hub's ruling of 2026-12-10): CAP_PHASE_OUT=1 = the Save's capture phase and the two boot slot checks compiled
-# out; for VARIANT=reg-rel-tqrec START_SAFE=1 LATCH373=1 alone, and that build needs it (473 rebuilds without either)
+# out; for VARIANT=reg-rel-tqrec START_SAFE=1 LATCH373=1 alone, and that build needs it
 CAP_PHASE_OUT ?= 0
 ifeq ($(VARIANT)$(START_SAFE),reg-rel-tqrec1)
 ifneq ($(CAP_PHASE_OUT),1)
@@ -298,6 +296,12 @@ $(error VARIANT=reg-rel-tqrec START_SAFE=1 LATCH373=1 is build 485: CAP_PHASE_OU
 endif
 else ifneq ($(CAP_PHASE_OUT),0)
 $(error CAP_PHASE_OUT=1 is build 485 alone: VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1 LATCH373=1)
+endif
+# G1-0's review, H1: the recorder without START_SAFE was build 473, a closed id of another recorder
+ifneq ($(filter reg-rel-tqrec,$(VARIANT)),)
+ifneq ($(START_SAFE),1)
+$(error VARIANT=reg-rel-tqrec without START_SAFE=1 is the closed build 473: it is built from m37 (007f3de) alone)
+endif
 endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id
@@ -308,9 +312,9 @@ endif
 ifneq ($(DIAG_VARIANT_FV),1)
 CY_IGNORE += foc_fv.c
 endif
-# M48: the torque recorder (tq_rec.c) is linked into 473 alone (465, its first build, archived: a3bf6a2)
+# the recorder (tq_rec.c, rec_store.c) is linked into reg-rel-tqrec alone (509)
 ifneq ($(DIAG_VARIANT_TQREC),1)
-CY_IGNORE += tq_rec.c
+CY_IGNORE += tq_rec.c rec_store.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
 # M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well

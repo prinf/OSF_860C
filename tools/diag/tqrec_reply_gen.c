@@ -32,6 +32,14 @@
 #include "tq_rec.h"
 #include "crc16_extract.inc"
 #include "diag_crc_extract.inc"
+#ifdef REC_STORE_H_                 // the repo's recorder (form 3); without it 473's (tqrec473/)
+#define TQREC_BOOT() tqrec_boot(0x1234u)
+#define TQREC_FITS() rec_fits()
+uint16_t diag_slice(uint16_t crc, const uint8_t *p, uint32_t n) { return diag_crc(crc, p, (uint16_t) n); }
+#else
+#define TQREC_BOOT() tqrec_boot()
+#define TQREC_FITS() tqrec_fits()
+#endif
 #ifndef DIAG_BUILD_ID
 #define DIAG_BUILD_ID 473           // as tq_rec.c's own default (tqrec_reply_gen is built with -DDIAG_BUILD_ID=509)
 #endif
@@ -52,7 +60,12 @@ static uint32_t q4, erps2, target;
 uint32_t tqrec_status_vals(void) { return q4 | (erps2 << 8) | (target << 16); }
 uint32_t tqrec_app_values(tqrec_hdr_t *h)
 {
-    h->off_raw = 241; h->off_clamp = 241; h->off_set = 230; h->range = 160; h->assist = 7; h->mode = 1;
+    h->off_raw = 241; h->off_clamp = 241; h->mode = 1;
+#ifdef REC_STORE_H_
+    h->vbat = 3650; h->level = 7;
+#else
+    h->off_set = 230; h->range = 160; h->assist = 7;
+#endif
     return 1;
 }
 #define REST10 241u         // the torque at rest (raw 10 bits: the boot zero)
@@ -92,7 +105,7 @@ static void push(uint32_t lag, uint32_t rise, uint32_t hold)
 }
 static int save(void)
 {
-    if (!tqrec_unsaved() || !tqrec_fits()) return 0;
+    if (!tqrec_unsaved() || !TQREC_FITS()) return 0;
     tqrec_save_start(now, 0x1234u);
     for (uint32_t i = 0; i < 100000u; i++) {
         now++;
@@ -115,7 +128,7 @@ int main(int argc, char **argv)
     if (argc < 3) { printf("usage: tqrec_reply_gen [--from IN.img] OUT.img SPEC ...\n"); return 2; }
     memset(&tqrec, 0, sizeof tqrec);
     memset(&tqrec_a, 0, sizeof tqrec_a);
-    tqrec_boot();
+    TQREC_BOOT();
     tqrec_main(1);
     for (int a = 2; a < argc; a++) {
         unsigned lag, rise, coast = 0, lag2 = 0, rise2 = 0, phase, hold = 3000u, drop = 0;

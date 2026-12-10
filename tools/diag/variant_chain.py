@@ -25,7 +25,7 @@ L2_TEXT = ' l2_record=RECORDING(raw ring 2x384 around the worst current jump, fl
 M43_TEXT = ' fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)'
 FV_TEXT = (' fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub\'s'
            ' token; trip 400 while armed; cap 37)')
-TQREC_TEXT = ' torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)'
+TQREC_TEXT = ' torque_rec=GUIDED(area form 3; strokes)'
 SS_TEXT = (' start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning'
            ' with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)')
 HOLD_TEXT = ' fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)'
@@ -106,9 +106,6 @@ TABLE = {
                                                              ' the level setting, start 30, cap 500+7erps, raise off;'
                                                              ' lever: plain ceiling, level 900; latch)'
                                                              ' ped_record=RECORDING(form 0x36)' + M43_TEXT),
-    # M48 (the hub, 2026-12-09): 473 = 469 plus the torque recorder (TQ_WAVE_REC); its law NAMED by its base (REFS)
-    'reg-rel-tqrec-m43': (473, 4, 1, 0, 0x36, 103, ' torque_law=AS-469(excess over demand+60, never above 373\'s law)'
-                                                   + TQREC_TEXT + M43_TEXT),
     # M44 + M49 (the hub's dispatch of 2026-12-10): 477 = 469 / 481 = 437, the latch to 373's law and the start path
     'reg-rel-limit-excess373-m44': (501, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
                                                              ' excess over demand+60 limited, never above 373\'s law at'
@@ -126,7 +123,7 @@ TABLE = {
 # "torque_law=AS-<the base's build id>(...)" instead of repeating it. The reference is checked against the build: the
 # base's row pins the same boot, pedal record, sums, trip form and record bytes, and the image is stamped with the
 # base's DIAG_EXCESS; the checks that read the law's text (RECORDING, the level) read the base's text in its place
-REFS = {'reg-rel-tqrec-m43': 'reg-rel-limit-excess373-m43', 'reg-rel-tqrec-m44': 'reg-rel-limit-excess373-m44'}
+REFS = {'reg-rel-tqrec-m44': 'reg-rel-limit-excess373-m44'}
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
 # (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
 MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373']),
@@ -140,13 +137,12 @@ MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': 
            'reg-rel-fv-m43': ('reg-rel-fv', ['FAULT_OFF=1']),
            'reg-rel-limit-excess-m43': ('reg-rel-limit-excess', ['FAULT_OFF=1']),
            'reg-rel-limit-excess373-m43': ('reg-rel-limit-excess373', ['FAULT_OFF=1']),
-           'reg-rel-tqrec-m43': ('reg-rel-tqrec', ['FAULT_OFF=1']),
            'reg-rel-limit-excess373-m44': ('reg-rel-limit-excess373', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
            'reg-rel-limit-on-m44': ('reg-rel-limit-on', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
            'reg-rel-tqrec-m44': ('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=1']),
            'reg-rel-fv-m44': ('reg-rel-fv', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1'])}
-EXCESS_ON = ('reg-rel-limit-excess', 'reg-rel-tqrec-')      # the images with DIAG_EXCESS 1 or 2 (473 is 469 plus the recorder)
-EXCESS_2 = ('reg-rel-limit-excess373-', 'reg-rel-tqrec-')   # DIAG_EXCESS 2: 469 and 473
+EXCESS_ON = ('reg-rel-limit-excess', 'reg-rel-tqrec-')      # the images with DIAG_EXCESS 1 or 2 (509 is 501 plus the recorder)
+EXCESS_2 = ('reg-rel-limit-excess373-', 'reg-rel-tqrec-')   # DIAG_EXCESS 2: 469, 501 and 509
 L2_ON = ('reg-rel-l2-', 'reg-rel-fv-')     # the images with DIAG_L2_REC 1 (457 is 441 plus the fixed-vector step)
 
 CHAIN_C = r'''
@@ -353,7 +349,7 @@ def main():
                       ('reg-rel-fv', 'FAULT_OFF=0'),       # M46: 457 is built on 441 only
                       ('reg-rel-limit-excess', 'FAULT_OFF=0'),      # M47: 461 is built on 433 only
                       ('reg-rel-limit-excess373', 'FAULT_OFF=0'),   # M47 F1: 469 is built on 461 only
-                      ('reg-rel-tqrec', 'FAULT_OFF=0')]:            # M48: 473 is built on 469 only
+                      ('reg-rel-tqrec', 'FAULT_OFF=0')]:            # 509 is built on 501 only
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v, arg], cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'FAULT_OFF' not in r.stderr:
                 errors.append('%s %s: make accepts it (or stops for another reason)' % (v, arg))
@@ -375,6 +371,21 @@ def main():
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v] + args, cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'CAP_PHASE_OUT' not in r.stderr:
                 errors.append('%s %s: make accepts CAP_PHASE_OUT there' % (v, ' '.join(args)))
+        # G1-0's review, H1: the closed id 473 (the recorder without START_SAFE) is refused by make, and by diag.h when
+        # the make's stamp is got round
+        r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=reg-rel-tqrec', 'FAULT_OFF=1'], cwd=d, capture_output=True, text=True)
+        if r.returncode == 0 or 'closed build 473' not in r.stderr:
+            errors.append('reg-rel-tqrec FAULT_OFF=1: make accepts the closed id 473')
+        subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=reg-rel-tqrec'] + MAKE_AS['reg-rel-tqrec-m44'][1], cwd=d, capture_output=True, text=True)
+        vh = os.path.join(d, 'diag_variant.h')
+        txt, n = re.subn(r'(#define DIAG_(?:START_SAFE|LATCH373|CAP_PHASE_OUT) )1', r'\g<1>0', open(vh).read())
+        for want, body in ((True, txt), (False, txt.replace('#define TQ_WAVE_REC 1', '#define TQ_WAVE_REC 0'))):    # (the control builds)
+            open(vh, 'w').write(body)
+            r = subprocess.run([cc] + inc + ['-o', exe, os.path.join(d, 'chain.c')], capture_output=True, text=True)
+            if n != 3 or (r.returncode != 0 and 'closed build 473' in r.stderr) != want or (not want and r.returncode):
+                errors.append('diag.h: the closed id 473 %s (%d defines, exit %d)' % ('compiles' if want else 'control fails', n, r.returncode))
+        print('  the closed id 473 (the recorder without START_SAFE) refused by make and by diag.h: %s'
+              % ('ok' if not [e for e in errors if 'closed id 473' in e] else 'WRONG'))
         print('  CAP_PHASE_OUT=1 for 485 alone, and 485 needs it: %s'
               % ('ok' if not [e for e in errors if 'CAP_PHASE_OUT there' in e] else 'WRONG'))
         print('  START_SAFE / LATCH373 refused apart, without FAULT_OFF=1 and on any other variant: %s'

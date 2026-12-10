@@ -91,8 +91,8 @@ MEMORY
     FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0xAC00
     SRAM(!RX) : ORIGIN = 0x20000000, LENGTH = 0x4000
     /* M48 (build 473 alone; nothing else puts anything in .tqrec_code, so no other image changes): the torque
-       recorder's cold code in the first 4 pages of the old capture region; its area follows at 0x1000C400 (tq_rec.h) */
-    TQCODE(RX) : ORIGIN = 0x1000C000, LENGTH = 0x400
+       recorder's cold code in the first 9 pages of the old capture region; its area follows at 0x1000C900 (rec_store.h) */
+    TQCODE(RX) : ORIGIN = 0x1000C000, LENGTH = 0x900
 }
 
 stack_size = DEFINED(stack_size) ? stack_size : 1024;
@@ -315,8 +315,8 @@ SECTIONS
            "M48 (a): the main image reaches past 0x1000BC00 (the trip / regulator pages)")
     ASSERT(diag_ident >= 0x10008600 && diag_ident_end > diag_ident && diag_ident_end <= 0x1000AA00,
            "M48 (b): the identity string is not inside pitstop.sh's ident read 0x10008600 ... 0x1000A9FF")
-    ASSERT(ORIGIN(TQCODE) == 0x1000C000 && ORIGIN(TQCODE) + LENGTH(TQCODE) <= 0x1000C400 && __tqrec_code_lc <= 0x1000C400,
-           "M48 (c): the code pages reach past 0x1000C400 (the recorder's area)")
+    ASSERT(ORIGIN(TQCODE) == 0x1000C000 && ORIGIN(TQCODE) + LENGTH(TQCODE) <= 0x1000C900 && __tqrec_code_lc <= 0x1000C900,
+           "M48 (c): the code pages reach past 0x1000C900 (the recorder's area)")
     /* (d), (e): only where .fault_mark exists (FAULT_OFF=1); without it .bss may run up to .no_init (the ASSERT above) */
     ASSERT(SIZEOF(.fault_mark) == 0 || __bss_end <= ADDR(.fault_mark),
            "M48 (d): .bss reaches into .fault_mark (0x20003FDC)")

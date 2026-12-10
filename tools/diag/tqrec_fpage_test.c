@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
  * M48 / 473 (the review of 465, F6): diag.c's diag_flash_page, extracted verbatim (tqrec_fpage.inc), refuses every page
- * of the recorder's code pages 0x1000C000 ... 0x1000C3FF when TQ_WAVE_REC is on, and still takes every page of the
+ * of the recorder's code pages 0x1000C000 ... 0x1000C8FF when TQ_WAVE_REC is on, and still takes every page of the
  * area and the rest of the region; with TQ_WAVE_REC off (every other image) its range is the region's, unchanged.
  * Every page of the flash from DIAG_LOW_BASE - 0x400 to the end, both edges, unaligned addresses; the flash routines
  * are stand-ins that count the operations that got through.
@@ -40,7 +40,7 @@ int main(void)
         for (uint32_t w = 0; w < 2u; w++) {
             uint32_t want = (a >= DIAG_WRITE_LOW) && (a <= DIAG_FLASH_END - DIAG_PAGE_BYTES) && !(a & 255u);
 #if TQ_WAVE_REC
-            if ((a >= 0x1000C000u) && (a < 0x1000C400u)) want = 0;
+            if ((a >= 0x1000C000u) && (a < 0x1000C900u)) want = 0;
 #endif
             uint32_t p0 = passed;
             bool r = diag_flash_page(a, w ? src : 0);
@@ -49,8 +49,8 @@ int main(void)
             if (want) taken++; else refused++;
         }
 #if TQ_WAVE_REC
-    // the four code pages one by one, and the area's first page and the region's last
-    for (uint32_t a = 0x1000C000u; a < 0x1000C400u; a += 256u) { checks++; if (diag_flash_page(a, 0)) { fails++; printf("FAIL: code page 0x%08X erased\n", a); } }
+    // the nine code pages one by one, and the area's first page and the region's last
+    for (uint32_t a = 0x1000C000u; a < 0x1000C900u; a += 256u) { checks++; if (diag_flash_page(a, 0)) { fails++; printf("FAIL: code page 0x%08X erased\n", a); } }
     checks++; if (!diag_flash_page(TQREC_AREA_BASE, 0) || (last_addr != TQREC_AREA_BASE)) { fails++; printf("FAIL: the area page refused\n"); }
     checks++; if (!diag_flash_page(DIAG_FLASH_END - 256u, src)) { fails++; printf("FAIL: the region's last page refused\n"); }
 #endif

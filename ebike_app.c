@@ -2330,9 +2330,8 @@ uint32_t tqrec_app_values(tqrec_hdr_t *h)
 	}
 	h->off_raw = ui16_adc_pedal_torque_offset_init;
 	h->off_clamp = c;
-	h->off_set = ui16_adc_pedal_torque_offset_set;
-	h->range = ui16_adc_pedal_torque_range;
-	h->assist = ui8_riding_mode_parameter;
+	h->vbat = (uint16_t) (ui16_battery_voltage_filtered_x1000 / 10u);
+	h->level = ui8_riding_mode_parameter;
 	h->mode = ui8_riding_mode;
 	return toffset_cycle_counter >= TOFFSET_CYCLES;
 }
