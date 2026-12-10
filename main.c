@@ -31,6 +31,9 @@
 #include "diag.h"
 #include <xmc_math.h>
 //#include "eeprom.h"
+#if DIAG_BUILD && DIAG_START_SAFE
+extern volatile uint8_t start_safe_main;    // M44 (motor.c): here, since motor.h is included before diag.h
+#endif
 
 /*******************************************************************************
 * Macros
@@ -375,6 +378,9 @@ int main(void)
 //***************************** while ************************************
     while (1) // main loop
     {     
+        #if DIAG_BUILD && DIAG_START_SAFE
+        start_safe_main = 1u;   // M44: the main loop ran (the belt counts its 2nd tick only after it - motor.c)
+        #endif
 	    // avoid a reset
         #if DIAG_BUILD
         diag_wdt_service(); // the service, and the longest gap between services is kept (diag.h, M13)

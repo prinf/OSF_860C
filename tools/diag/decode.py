@@ -512,7 +512,7 @@ def decode_trip(tb, title, ram=False, build=None):
         if m29:
             decode_grade(tb, 191, len(tb) >= 191 and tb[190] in (0x31, 0x32, 0x33, 0x35, 0x36, 0x37, 0x38), m31b)
         if m30:
-            decode_tq_latch(tb[200])
+            decode_tq_latch(tb[200], b)
         if m37 or m37p:
             decode_ped(tb, 203, m37p)
         if m37k:
@@ -598,12 +598,22 @@ TQ_OVER = (500, 700, 900)
 
 
 
-def decode_tq_latch(v):
-    """M30 (T3): the torque law's latch for the power-on (tq_lim.h TQ_LIM_LATCH_*), page byte 200."""
+LATCH373_BUILDS = (477, 481)      # M49: the latch falls back to 373's law (mode 2 at the level setting), not mode 0
+
+
+def decode_tq_latch(v, build=None):
+    """M30 (T3): the torque law's latch for the power-on (tq_lim.h TQ_LIM_LATCH_*), page byte 200. M49 (477 / 481): the
+    latch runs the law at 373's law instead of mode 0 - by the build when it is known, else both are named"""
     print("  tq_latch = %d" % v)
+    if build in LATCH373_BUILDS:
+        then = "AT 373'S LAW (mode 2 at the level setting) for the power-on - build %d, M49" % build
+    elif build is not None:
+        then = "OFF (mode 0 for the power-on)"
+    else:
+        then = "OFF (mode 0) for the power-on - in builds 477 / 481 (M49) at 373's law (mode 2) instead; the build is not known here"
     print("    -> TORQUE LAW LATCH (builds 281 / 285 on): %s" % {
         0: "none - the law kept its mode for the power-on",
-        1: "LATCHED OFF (mode 0 for the power-on): the second phase trip within 250 ms of a binding pass while it acted"}.get(v, "? (%d is no cause)" % v))
+        1: "LATCHED %s: the second phase trip within 250 ms of a binding pass while it acted" % then}.get(v, "? (%d is no cause)" % v))
 
 
 def decode_grade(b, off, acts=False, above=False):
@@ -927,6 +937,12 @@ def decode_ext(xb, title, v_pack=None, raw=False):
                 id_vl = (math.sqrt(x) / w - PSI) / LD
                 print("       Id the voltage limit asks at full duty (0.55 x pack = %.1f V): %.1f A = %.0f counts; the drive ran %.0f"
                       % (vmax, id_vl, id_vl * COUNTS_PER_AMP, i_d))
+    ss = struct.unpack_from("<H", xb, 252)[0]
+    print("  ext_start_safe = %d %d" % (ss & 0xFF, ss >> 8))
+    if ss:
+        print("    -> builds 477 / 481 (M44, at the record's Save): the belt stopped a bridge running with the drive flag 0"
+              " %d time(s) (the next enable after the 3rd is refused, fatal); %d start(s) failed after 11 pulses (fatal)%s"
+              % (ss & 0xFF, ss >> 8, "" if (ss & 0xFF) < 255 and (ss >> 8) < 255 else " - a count AT 255: it stops there"))
     for sp in range(4):
         print("  ext_duty_ms[%d] = %d %d" % (sp, duty[2 * sp], duty[2 * sp + 1]))
         if duty[2 * sp]:

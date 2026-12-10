@@ -12,7 +12,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from decode import crc16, SUM_MAGIC, TRIP_MAGIC  # noqa: E402
+from decode import crc16, SUM_MAGIC, TRIP_MAGIC, EXT_MAGIC, EXT_OFFSET  # noqa: E402
 
 FAILS = []
 
@@ -71,7 +71,16 @@ def trip_page(session, gen, form, trips=(), tq=None, ped=None, ksum=None, latch=
     return bytes(b)
 
 
-def dump(d, ident, records, pages, slots=()):
+def ext_page(session, gen, start_safe=0):
+    """an extension page (diag_ext_t) with no cells, the start path's counts at 252 (M44: belt low byte, failed high)"""
+    b = bytearray(256)
+    struct.pack_into('<III', b, 0, EXT_MAGIC, session, gen)
+    struct.pack_into('<H', b, 252, start_safe)
+    struct.pack_into('<H', b, 254, crc16(bytes(b[:254])))
+    return b
+
+
+def dump(d, ident, records, pages, slots=(), ext=None):
     os.makedirs(d, exist_ok=True)
     i = bytearray(b'\xff' * 0x2400)
     s = ident.encode() + b'\0'
@@ -82,6 +91,8 @@ def dump(d, ident, records, pages, slots=()):
         r[0x4200 + 768 * place:0x4200 + 768 * (place + 1)] = rec
     for n, sb in slots:                     # M42: capture slots (33 pages each from 0x1000C000)
         r[n * 33 * 256:n * 33 * 256 + len(sb)] = sb
+    if ext is not None:                     # extension place 0 (a reg image's)
+        r[EXT_OFFSET:EXT_OFFSET + 256] = ext
     open(os.path.join(d, 'flash_region.bin'), 'wb').write(r)
     low = bytearray(b'\xff' * 0x400)
     for place, pg in enumerate(pages):
@@ -257,6 +268,48 @@ def t_m48(base):
     expect("473 with 469's identity", mk('m473i', idt=ident(469, 'reg-rel-limit-excess373-m43')), ['--ride', '473'], 1,
            ['FAIL  identity on the controller'])
     expect('473 form 0x32', mk('m473f', form=0x32), ['--ride', '473'], 1, ['FAIL  trip page form, session 11: 0x32'])
+
+
+def t_m44(base):
+    """M44 + M49: 477 = 469 / 481 = 437 with the safe start path - the base's rows, and the start path's counts from the
+    extension page (READ at 0, LOOK above 0, READ when the session has no extension page)"""
+    good = dict(in_force=40000, bind=3000, down=50, acted=4000, level=700, q_max=880 * 8, q_erps=120)
+
+    def mk(name, build=477, idt=None, form=None, ss=0, ext=True, ext_gen=40):
+        d = os.path.join(base, name)
+        var = {477: 'reg-rel-limit-excess373-m44', 481: 'reg-rel-limit-on-m44'}[build]
+        form = form or (0x36 if build == 477 else 0x32)
+        tq = dict(good) if build == 477 else dict(good, level=900)
+        dump(d, idt or ident(build, var), [record(11, 40, build, reset=1)],
+             [trip_page(11, 40, form, tq=tq, ped=dict() if form == 0x36 else None)],
+             ext=ext_page(11, ext_gen, ss) if ext else None)
+        return d
+    expect('477 good, counts 0', mk('m477'), ['--ride', '477'], 0, [
+        'ride 477 (reg-rel-limit-excess373-m44)', 'READ  reset reason, session 11: 0x0001: power-on',
+        'PASS  path, level in force: path 2, level 700', 'the kerb / a firm push felt as on 373',
+        'READ  start path (M44), session 11: the belt stopped the bridge 0 time(s), 0 start(s) failed, at record 40',
+        'ride_check 477: the record items PASS'], ['LOOK  start path', 'up to about 15 %'])
+    expect('477 a belt event', mk('m477b', ss=0x0001), ['--ride', '477'], 0, [
+        'LOOK  start path (M44), session 11: the belt stopped the bridge 1 time(s), 0 start(s) failed',
+        'ride_check 477: the record items PASS'])
+    expect('477 a failed start', mk('m477f', ss=0x0100), ['--ride', '477'], 0, [
+        'LOOK  start path (M44), session 11: the belt stopped the bridge 0 time(s), 1 start(s) failed'])
+    expect('477 an older Save', mk('m477o', ext_gen=39), ['--ride', '477'], 0, [
+        'at record 39 (an older Save than the newest record 40)'])
+    expect('477 no extension page', mk('m477n', ext=False), ['--ride', '477'], 0, [
+        'READ  start path (M44), session 11: no extension page of this session'])
+    expect("477 with 469's identity", mk('m477i', idt=ident(469, 'reg-rel-limit-excess373-m43')), ['--ride', '477'], 1,
+           ['FAIL  identity on the controller'])
+    expect('477 form 0x32', mk('m477x', form=0x32), ['--ride', '477'], 1, ['FAIL  trip page form, session 11: 0x32'])
+    expect('481 good', mk('m481', build=481), ['--ride', '481'], 0, [
+        'ride 481 (reg-rel-limit-on-m44)', 'PASS  path, level in force: path 2, level 900',
+        'READ  start path (M44), session 11: the belt stopped the bridge 0 time(s)', 'ride_check 481: the record items PASS'])
+    expect('481 belt 3, failed 2', mk('m481b', build=481, ss=0x0203), ['--ride', '481'], 0, [
+        'LOOK  start path (M44), session 11: the belt stopped the bridge 3 time(s), 2 start(s) failed'])
+    expect("481 with 437's identity", mk('m481i', build=481, idt=ident(437, 'reg-rel-limit-on-m43')), ['--ride', '481'], 1,
+           ['FAIL  identity on the controller'])
+    expect('469 shows no start path row', mk('m469s', idt=ident(469, 'reg-rel-limit-excess373-m43')), ['--ride', '469'], 1,
+           [], ['start path (M44)'])
 
 
 def t409(base):
@@ -526,6 +579,7 @@ def main():
         t_m43(base)
         t_m47(base)
         t_m48(base)
+        t_m44(base)
         t_l2_m43(base)
         expect('missing file', os.path.join(base, 'nothing'), ['--ride', '385'], 1, ['ERROR - not in the dump'])
     print('ride_check_test: %s' % ('ALL OK' if not FAILS else '%d FAILED: %s' % (len(FAILS), '; '.join(FAILS))))

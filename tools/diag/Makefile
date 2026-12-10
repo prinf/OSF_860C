@@ -291,6 +291,13 @@ glue_rel_test_ex373: glue_rel_test.c glue_test frame_extract.inc crc_extract.inc
 # above the 373-step, the peaks never more than +10 above 373's up to the level setting, the kerb at demand 900 equal
 glue_rel_m47_373: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+# M49 (469's delta review G1 and D4 (c); build 477): DIAG_LATCH373 - the latched law = 373's ms by ms, the latch's path writes
+# mode 2, the kept 373-step = 373's own with passes that are not fresh; then 469's whole sweep unchanged (glue_m47.h,
+# GLUE_M49). glue_rel_m49_469 (469's code) is the CONTROL: each M49 check must break there
+glue_rel_m49: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DGLUE_M49 -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -DDIAG_LATCH373=1 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
+glue_rel_m49_469: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DGLUE_M49 -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -DDIAG_LATCH373=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m47_433: glue_rel_test.c glue_m47.h glue_test frame_extract.inc crc_extract.inc crc16_extract.inc $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/diag.h $(GLUE_REL_BOOT_HDRS) Makefile
 	$(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DTQ_LIM_EXCESS=0 -I ../lead_sim/stubs -I $(REPO) -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m47_mut: glue_rel_m47 m47_mut.py
@@ -1106,7 +1113,27 @@ fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
 .PHONY: fv_race fv_race_fw fv_race_mut
 
-test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench
+# M44 (the hub's dispatch of 2026-12-10; host only): the start path's race harness - ebike_app.c's real enable clause and
+# motor.c's real START_SAFE motor_enable_pwm / motor_disable_pwm / start_safe_belt and zero-learning line, the VADC
+# overcurrent handler, ISR1's phase-trip cut and fast Idc trip, every access a preemption point (pending while masked).
+# start_race: 477's code must show no window, no false belt event, no hang; --base: 469's code must SHOW the window (the
+# control). start_race_mut: its mutations (not in test). start_mask: the masked sections measured in the built 477 / 481
+# elfs (the newest in Release, as isr_equal; build them first)
+STARTRACE_DEPS := start_race.py start_race_test.c startrace/sr_env.h $(REPO)/ebike_app.c $(REPO)/motor.c $(REPO)/motor.h \
+  $(REPO)/main.h
+start_race: $(STARTRACE_DEPS)
+	STARTRACE_OUT=$(CURDIR)/startrace_build/m44 python3 -I start_race.py run
+	STARTRACE_OUT=$(CURDIR)/startrace_build/base python3 -I start_race.py run --base
+start_race_mut: $(STARTRACE_DEPS)
+	STARTRACE_OUT=$(CURDIR)/startrace_build/mut python3 -I start_race.py mut
+start_mask: start_mask_cycles.py m0emu.py
+	@set -e; R=$(REPO)/build/tsdz8_for_GPIO_TEST/Release; for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44; do \
+	  e=$$(ls $$R/tsdz8-fw-*_*-$$v.elf | sort | tail -1); \
+	  for src in motor.c motor.h main.c ebike_app.c; do [ $$e -nt $(REPO)/$$src ] || { echo "start_mask: $$e is older than $$src (build it again)"; exit 1; }; done; \
+	  python3 -I start_mask_cycles.py $$e | tail -2; done
+.PHONY: start_race start_race_mut start_mask
+
+test: $(REPO)/diag_variant.h isr_equal start_mask fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench
 	./capret_test
 	./math_test
 	./ped_test
@@ -1130,6 +1157,8 @@ test: $(REPO)/diag_variant.h isr_equal fv_noflash fv_isr fv_ring fv_m43 fv_cost 
 	./glue_rel_m47_433 m47_433.txt
 	./glue_rel_m47 m47_cure3.txt
 	./glue_rel_m47_373 m47_373.txt
+	./glue_rel_m49 m49
+	./glue_rel_m49_469
 	./tq_thr_fixed_test
 	@if ./tq_thr_fixed_test_m28 >/dev/null; then echo "tq_thr_fixed_test: FAIL: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence holds"; exit 1; fi
 	@echo "tq_thr_fixed_test: with TQ_LIM_THR_FIXED 0 (M28's lever) the equivalence fails, as it must"

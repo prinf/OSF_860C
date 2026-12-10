@@ -492,11 +492,11 @@ M = [
     ('M30 boot (m30a m8): limit-on acts after any reset', 'systick.c',
      [('    if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;', '    tq_lim.mode = TQ_LIM_MODE_ACT;')]),
     ('M30 latch: a link write used after it', 'systick.c',
-     [('    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_OFF;', '')]),
+     [('    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_LATCHED;', '')]),     # (M49: the mode the latch writes, 0 without LATCH373)
     ('M30 latch: not kept for the power-on', 'systick.c',
      [('        z_tq_grade.tq_latch = (uint8_t) latch;', '        (void) 0;')]),
     ('M30 latch: mode 0 only from the next pass', 'systick.c',
-     [('        z_tq_grade.tq_latch = (uint8_t) latch;\n        tq_lim.mode = TQ_LIM_MODE_OFF;', '        z_tq_grade.tq_latch = (uint8_t) latch;')]),
+     [('        z_tq_grade.tq_latch = (uint8_t) latch;\n        tq_lim.mode = TQ_LIM_MODE_LATCHED;', '        z_tq_grade.tq_latch = (uint8_t) latch;')]),
     ('M30 boot: limit-on starts in mode 1', 'systick.c',
      [('== FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT;', '== FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_DRY;')]),
     ('M30 boot: limit-on on path 1', 'systick.c',

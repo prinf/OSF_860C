@@ -132,6 +132,12 @@ def defines(path, names):
 def gen_app(skip=()):
     app = open(os.path.join(REPO, 'ebike_app.c')).read()
     mot = open(os.path.join(REPO, 'motor.c')).read()
+    # M44: motor.c's START_SAFE blocks resolved to the base's branch (457 is built without START_SAFE; its next build for
+    # a flash carries it - the hub's ruling (a) of 2026-12-10 - and is then raced by start_race.py)
+    if os.path.dirname(os.path.abspath(__file__)) not in sys.path:      # python3 -I: the tool's own folder
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from start_race import resolve_ss
+    mot = resolve_ss(mot, 0)
     # 457's own text; for the N2 / X1 kill checks, the base's text with the page's form applied but the skipped term
     clauses, how = page_form(extract_clauses(resolve_fv(app, not skip)), skip)
     en = extract_function(mot, 'void motor_enable_pwm(void) {', 'motor.c')

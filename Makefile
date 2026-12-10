@@ -93,6 +93,9 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #                                              ceiling (TQ_LIM_EXCESS_373, tq_lim.h); FAULT_OFF=1 required)
 #   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1   (M48: build 473 = 469 plus the torque recorder
 #                                              (TQ_WAVE_REC, tq_rec.c): cmd 6, SAVE arg 2 block-only, page 5; FAULT_OFF=1 required)
+#   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1 START_SAFE=1 LATCH373=1   (M44 + M49: build 477
+#                                              = 469 with the safe start path and the latch to 373's law; with
+#                                              VARIANT=reg-rel-limit-on: build 481 = 437 with the same)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -264,6 +267,23 @@ CY_IGNORE += fault_off.S
 else
 $(error FAULT_OFF must be 0 or 1, not "$(FAULT_OFF)")
 endif
+# M44 + M49 (the hub's dispatch of 2026-12-10, one generation of bases): START_SAFE=1 = the start path (the flag
+# re-tested under a mask in motor_enable_pwm, the counted retry, the zero-learning guard, the 1 ms belt); LATCH373=1 = the
+# law's latch falls back to 373's law (mode 2 at the level setting) and the kept 373-step is reset out of force. Both 0
+# by default (every earlier id unchanged); for now together, on 469 (477) and 437 (481), FAULT_OFF=1
+START_SAFE ?= 0
+LATCH373 ?= 0
+ifneq ($(START_SAFE)$(LATCH373),00)
+ifneq ($(START_SAFE)$(LATCH373),11)
+$(error START_SAFE and LATCH373 are one generation (M44 + M49): both 1 or both 0, not $(START_SAFE) / $(LATCH373))
+endif
+ifneq ($(FAULT_OFF),1)
+$(error START_SAFE=1 LATCH373=1 is built on the M43 bases: FAULT_OFF=1 is required)
+endif
+ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on),$(VARIANT))
+$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477) and reg-rel-limit-on (481) only, not "$(VARIANT)")
+endif
+endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id
 ifneq ($(DIAG_VARIANT_MATH),1)
@@ -289,6 +309,8 @@ else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),10)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
 else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),01)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
+else ifeq ($(START_SAFE),1)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m44
 else ifeq ($(FAULT_OFF),1)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m43
 else
@@ -319,6 +341,8 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_FV $(DIAG_VARIANT_FV)' \
     '\043define DIAG_EXCESS $(DIAG_VARIANT_EXCESS)' \
     '\043define TQ_WAVE_REC $(DIAG_VARIANT_TQREC)' \
+    '\043define DIAG_START_SAFE $(START_SAFE)' \
+    '\043define DIAG_LATCH373 $(LATCH373)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \
@@ -335,6 +359,8 @@ APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)-m43
 else
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)
 endif
+else ifeq ($(START_SAFE),1)
+APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m44
 else ifeq ($(FAULT_OFF),1)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m43
 else

@@ -380,6 +380,10 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             x->magic = DIAG_EXT_MAGIC;
             x->session = ride->session;
             x->gen = ride->gen;
+#if DIAG_START_SAFE
+            extern volatile uint16_t start_safe_n;      // (motor.c)
+            x->reserved = start_safe_n;     // M44: the belt's events (bits 0-7) and the failed starts (8-15) of the power-on
+#endif
             x->crc = diag_crc(0xFFFF, (const uint8_t *) x, DIAG_EXT_CRC_OFFSET);
         } else if (step == 2u * DIAG_SUM_PAGES + 3u) {
             // extension page, the one page operation; if the bike moved it is left for the next save

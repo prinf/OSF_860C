@@ -42,6 +42,15 @@ MUTANTS = [
     ('f4-no-ff-for-pedals', 'tq_lim.h', 'if (tq_lim_excess(s, in->thr_cmd, in->ped_dem) && (s->q < (int32_t) (level * 8u))',
      'if (tq_lim_excess(s, in->thr_cmd, in->ped_dem) && (s->q < (int32_t) 0x7FFFFFFF)', ['m47', 'm47_373']),
     ('f4-margin-120', 'tq_lim.h', '#define TQ_LIM_EXCESS_MARGIN    60u', '#define TQ_LIM_EXCESS_MARGIN    120u', ['m47', 'm47_373']),
+    # M49 (build 477; glue_rel_m49): the latch to 373's law, the kept 373-step's reset
+    ('m49-latch-mode0', 'tq_lim.h', '#define TQ_LIM_MODE_LATCHED     TQ_LIM_MODE_ACT', '#define TQ_LIM_MODE_LATCHED     TQ_LIM_MODE_OFF', ['m49']),
+    ('m49-latch-mode3', 'tq_lim.h', '#define TQ_LIM_MODE_LATCHED     TQ_LIM_MODE_ACT', '#define TQ_LIM_MODE_LATCHED     TQ_LIM_MODE_ACT_SCALED', ['m49']),
+    ('m49-latch-site1-only', 'systick.c', '        tq_lim.mode = TQ_LIM_MODE_LATCHED;', '        tq_lim.mode = TQ_LIM_MODE_OFF;     // MUTANT', ['m49']),
+    ('m49-latch-site2-only', 'systick.c', '    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_LATCHED;', '    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_OFF;', ['m49']),
+    ('m49-reset-gone', 'tq_lim.h', "        tq_lim_step373 = (int16_t) TQ_LIM_NO_LIMIT; // M49 (469's delta review G1)",
+     '        (void) 0; // MUTANT', ['m49']),
+    ('m49-reset-mode0-gone', 'tq_lim.h', '        tq_lim_step373 = (int16_t) TQ_LIM_NO_LIMIT; // M49 (G1): as', '        (void) 0; // MUTANT: as', ['m49']),
+    ('g1-updated-unfresh', 'tq_lim.h', '            if (in->fresh) {\n                int32_t s3', '            if (1) {\n                int32_t s3', ['m49']),
 ]
 # the harnesses (M47 F1 / F4): m47 = glue_rel_m47 (cure 3), m47_373 = the composition, test_ex(373) = glue_rel_test with the
 # switch(es) on. A mutant names its suites (default m47); it is killed when one of them fails - a compile stopped by the
@@ -50,7 +59,8 @@ T = ['glue_rel_off.trace', 'glue_rel_305.trace']
 SUITES = {'m47': (['-DDIAG_TQ_BOOT=4', '-DGLUE_M47', '-DTQ_LIM_EXCESS=1'], ['out.txt']),
           'm47_373': (['-DDIAG_TQ_BOOT=4', '-DGLUE_M47', '-DTQ_LIM_EXCESS=1', '-DTQ_LIM_EXCESS_373=1'], ['out.txt']),
           'test_ex': (['-DTQ_LIM_EXCESS=1'], T),
-          'test_ex373': (['-DTQ_LIM_EXCESS=1', '-DTQ_LIM_EXCESS_373=1'], T)}
+          'test_ex373': (['-DTQ_LIM_EXCESS=1', '-DTQ_LIM_EXCESS_373=1'], T),
+          'm49': (['-DDIAG_TQ_BOOT=4', '-DGLUE_M47', '-DGLUE_M49', '-DTQ_LIM_EXCESS=1', '-DTQ_LIM_EXCESS_373=1', '-DDIAG_LATCH373=1'], ['m49'])}
 def main():
     keep = '--keep' in sys.argv
     if not os.path.exists('glue_ride.o'):

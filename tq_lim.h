@@ -331,6 +331,14 @@ static inline uint32_t tq_stall_tick(tq_stall_t *st, uint32_t e04, uint32_t slow
 // systick.c writes mode 0 before every pass from then on, so a link write of 1, 2 or 3 is never used. Kept in
 // z_tq_grade.tq_latch (saved in the trip page; the page is written for it). Not a regulator state: REG / R_ON do not
 // show it. A link write of 0 to tq_latch clears it: a hub-only action (the stand plan says so).
+// M49 (469's delta review D4 (c), the hub's dispatch of 2026-12-10): with DIAG_LATCH373 the latched state is MODE 2 at the
+// level setting - 373's law - instead of mode 0, so "never less protective than 373" holds after the latch as well.
+// tq_latch keeps its byte and its value 1; it now reads "the law at 373's". (In 481, on 373's law, the latch keeps mode 2.)
+#if defined(DIAG_LATCH373) && DIAG_LATCH373
+#define TQ_LIM_MODE_LATCHED     TQ_LIM_MODE_ACT
+#else
+#define TQ_LIM_MODE_LATCHED     TQ_LIM_MODE_OFF
+#endif
 #define TQ_LIM_LATCH_TRIP       1u      // the second phase trip within 250 ms of a binding pass
 #define TQ_LIM_LATCH_TRIPS      2u      // ... counted in trips_bind
 static inline uint32_t tq_lim_latch(uint32_t latch, uint32_t mode, uint32_t bind_trip, uint32_t trips_bind)
@@ -585,6 +593,9 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
     s->trips_seen = in->trips;
     int32_t step = TQ_LIM_NO_LIMIT;
     if (mode == TQ_LIM_MODE_OFF) {              // nothing computed, nothing counted
+#if TQ_LIM_EXCESS_373 && defined(DIAG_LATCH373) && DIAG_LATCH373
+        tq_lim_step373 = (int16_t) TQ_LIM_NO_LIMIT; // M49 (G1): as 373's s->step in mode 0
+#endif
         s->since_bind = 255u;
         s->ff_due = 0;
         s->step = (int16_t) step;
@@ -713,6 +724,11 @@ static int32_t tq_lim_step(tq_lim_t *s, const tq_lim_in_t *in)
         s->level_used = (uint16_t) level;
         if (trip && (s->trips_in < 255u)) s->trips_in++;
     }
+#if TQ_LIM_EXCESS_373 && defined(DIAG_LATCH373) && DIAG_LATCH373
+    else {
+        tq_lim_step373 = (int16_t) TQ_LIM_NO_LIMIT; // M49 (469's delta review G1): out of force 373's own kept step is
+    }                                               // NO_LIMIT again (its s->step below): so is its copy here
+#endif
     since = (f & TQ_LIM_F_BIND) ? 0u : ((since < 255u) ? since + 1u : 255u);
     if (trip && (since <= TQ_LIM_TRIP_PASSES) && (s->trips_bind < 255u)) s->trips_bind++;
     s->since_bind = (uint8_t) since;

@@ -359,8 +359,22 @@
 #if TQ_WAVE_REC && (DIAG_EXCESS != 2)
 #error "TQ_WAVE_REC is reg-rel-tqrec only: 469 plus the torque recorder - build 473"
 #endif
+#ifndef DIAG_START_SAFE
+#define DIAG_START_SAFE         0
+#endif
+#ifndef DIAG_LATCH373
+#define DIAG_LATCH373           0
+#endif
+#if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && !TQ_WAVE_REC && !DIAG_FV \
+        && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2))))
+#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477) and 437 (481) only"
+#endif
 #if DIAG_FV
 #define DIAG_BUILD_ID           457
+#elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
+#define DIAG_BUILD_ID           477     // M44 + M49 on 469: the safe start path, the latch to 373's law
+#elif DIAG_START_SAFE
+#define DIAG_BUILD_ID           481     // M44 + M49 on 437 (373 + M43)
 #elif TQ_WAVE_REC
 #define DIAG_BUILD_ID           473     // 465 + the review's fixes (465 archived, never flashed)
 #elif DIAG_EXCESS >= 2

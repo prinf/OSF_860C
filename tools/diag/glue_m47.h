@@ -212,12 +212,29 @@ static void m47_pass_check(uint32_t sp0)
 #endif
 }
 #endif
+#ifdef GLUE_M49
+// M49 (469's delta review: G1 and D4 (c); the hub's dispatch of 2026-12-10). Hooks of m47_run, used by m49_main only:
+//   m49_latch_at - the ms from which z_tq_grade.tq_latch is 1 (the latched law in every pass from then on);
+//   m49_nonfresh - passes that are NOT fresh: the first pass after every enable, and every 3rd pass;
+// and per pass the SHADOW of 373's own kept step (tq_lim_step's s->step in mode 2: NO_LIMIT out of force and in mode 0,
+// kept in a pass that is not fresh, the formula at the level setting in a fresh pass in force), compared with
+// tq_lim_step373 after every pass; with the latch on, the mode in force after every pass
+static uint32_t m49_latch_at = 0xFFFFFFFFu;
+static int m49_nonfresh;
+static uint32_t m49_off_from = 0xFFFFFFFFu, m49_off_to;    // the link writes mode 0 in [from, to), then mode 3 again
+static long m49_s_n, m49_s_bad, m49_stale_n, m49_mode_n, m49_mode_bad;
+static int32_t m49_shadow;
+#endif
 static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, const m47_plant_t *pl, uint32_t phase, uint32_t lag)
 {
     memset(o, 0, sizeof(*o));
     tq_on();
     m47_rng = 1u + phase * 7u + lag;
     memset(&z_tq_grade, 0, sizeof(z_tq_grade)); memset(&z_tq_stall, 0, sizeof(z_tq_stall));
+#ifdef GLUE_M49
+    tq_lim_step373 = (int16_t) TQ_LIM_NO_LIMIT; m49_shadow = TQ_LIM_NO_LIMIT;  // (the power-on value)
+    uint32_t m49_k = 0, m49_was_on = 0;
+#endif
     tq_lim.mode = (b == B369) ? TQ_LIM_MODE_OFF : ((b == B373) ? TQ_LIM_MODE_ACT : TQ_LIM_MODE_ACT_SCALED);
     tq_lim.path = TQ_LIM_PATH_FF; tq_lim.level = (b == BM3) ? m47_level_set : TQ_LIM_LEVEL_MAX; tq_lim.start2 = TQ_LIM_START_TODAY;
     z_tq_start3 = 18; tq_lim_thr_cmd = 0; tq_ped_dem = 0; ui16_adc_throttle = 0;
@@ -298,9 +315,32 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
 #if TQ_LIM_EXCESS
             uint32_t sp0 = tq_lim_spd_prev;
 #endif
+#ifdef GLUE_M49
+            uint32_t fr = 1u, back = 0u;
+            if (b == BM3 && t >= m49_off_from) {
+                if (t < m49_off_to) tq_lim.mode = TQ_LIM_MODE_OFF;
+                else if (tq_lim.mode == TQ_LIM_MODE_OFF) { tq_lim.mode = TQ_LIM_MODE_ACT_SCALED; back = 1u; }
+            }
+            if (m49_nonfresh) fr = !(((m49_k % 3u) == 1u) || (ui8_motor_enabled && !m49_was_on) || back);
+            m49_was_on = ui8_motor_enabled; m49_k++;
+            if (t >= m49_latch_at) z_tq_grade.tq_latch = 1u;
+            tq_pass(fr, (uint32_t) (erps_f + 0.5));
+            if (b == BM3) {
+                if (!(tq_lim.flags & TQ_LIM_F_IN_FORCE) || (tq_lim_mode(&tq_lim) == TQ_LIM_MODE_OFF)) m49_shadow = TQ_LIM_NO_LIMIT;
+                else if (fr) {
+                    int32_t L = (int32_t) tq_lim_level(&tq_lim);
+                    int32_t s3 = ((L * 8 - tq_lim.q) * (int32_t) tq_lim_gain(&tq_lim)) / 512;
+                    m49_shadow = (s3 > TQ_LIM_NO_LIMIT) ? TQ_LIM_NO_LIMIT : ((s3 < -TQ_LIM_NO_LIMIT) ? -TQ_LIM_NO_LIMIT : s3);
+                } else m49_stale_n++;
+                m49_s_n++; if (tq_lim_step373 != m49_shadow) m49_s_bad++;
+                if (z_tq_grade.tq_latch) { m49_mode_n++; if (tq_lim.mode != TQ_LIM_MODE_ACT) m49_mode_bad++; }
+            }
+            if (!m49_nonfresh && (m49_latch_at == 0xFFFFFFFFu) && (b == BM3)) m47_pass_check(sp0);
+#else
             tq_pass(1, (uint32_t) (erps_f + 0.5));
 #if TQ_LIM_EXCESS
             if (b == BM3) m47_pass_check(sp0);
+#endif
 #endif
             uint32_t lev = tq_lim.level_used;
             if (lev > o->dem_max) o->dem_max = lev;
@@ -669,6 +709,78 @@ static void m47_over(void)
         }
 }
 
+#ifdef GLUE_M49
+// M49's checks. With DIAG_LATCH373 1 (477's code) each must hold; with 0 (469's code: the control) each must BREAK.
+//   L1 the latched law = 373's law ms by ms: the composition with tq_latch 1 from power-on against mode 2 at the level
+//      setting, the same state and inputs - every scenario, level, Nm, plant, phase, lag of the M47 sweep;
+//   L2 the latch's own path (systick.c, tq_lim_latch): the second trip within 250 ms of a binding pass, mode 3 -> the
+//      mode written is 373's (2), tq_latch 1; and every pass after a latch mid-ride runs in mode 2;
+//   G1 the kept 373-step equals 373's own kept step after every pass, with passes that are not fresh (the first after
+//      every enable and every 3rd) - over the sweep's scenarios.
+static int m49_main(void)
+{
+    long l1_runs = 0, l1_bad = 0, l1_ms = 0;
+    for (int sc = 0; sc < SC_N; sc++) for (int li = 0; li < 3; li++) for (int ni = 0; ni < 3; ni++)
+        for (unsigned p = 0; p < M47_NPLANT; p++) for (uint32_t ph = 0; ph < 5u; ph++) for (uint32_t lag = 1; lag <= 2u; lag++) {
+            m49_latch_at = 0xFFFFFFFFu;
+            m47_run(&m47_tr[B373], B373, sc, m47_levels[li], m47_nms[ni], &m47_plants[p], ph, lag);
+            m49_latch_at = 0u;
+            m47_run(&m47_tr[BM3], BM3, sc, m47_levels[li], m47_nms[ni], &m47_plants[p], ph, lag);
+            m49_latch_at = 0xFFFFFFFFu;
+            l1_runs++;
+            for (uint32_t t = 0; t < m47_tr[BM3].n; t++) {
+                l1_ms++;
+                if (m47_tr[BM3].duty[t] != m47_tr[B373].duty[t]) { l1_bad++; break; }
+            }
+        }
+    printf("  L1 the latched law = 373's (mode 2 at the level setting) ms by ms: %ld runs, %ld ms, %ld runs differ\n",
+           l1_runs, l1_ms, l1_bad);
+    // L2: the latch's path. One pass in mode 3 after a binding pass with one trip counted already: the second trip latches
+    tq_on(); memset(&z_tq_grade, 0, sizeof(z_tq_grade));
+    tq_lim.mode = TQ_LIM_MODE_ACT_SCALED; tq_lim.since_bind = 0; tq_lim.trips_bind = 1; phase_trip.count++;
+    tq_pass(1, 120);
+    uint32_t l2_latch = z_tq_grade.tq_latch, l2_mode = tq_lim.mode;
+    printf("  L2 the second trip after a binding pass, mode 3: tq_latch %u, the mode written %u (373's: 2)\n", l2_latch, l2_mode);
+    long l2b_runs = 0;
+    m49_mode_n = m49_mode_bad = 0;
+    for (int sc = 0; sc < SC_N; sc++) for (unsigned p = 0; p < M47_NPLANT; p++) {
+        m49_latch_at = 1500u;              // mid-ride
+        m47_run(&m47_tr[BM3], BM3, sc, 35u, 40.0, &m47_plants[p], 0u, 1u);
+        l2b_runs++;
+    }
+    m49_latch_at = 0xFFFFFFFFu;
+    printf("  L2 a latch mid-ride (at 1.5 s; %ld runs): %ld passes latched, %ld not in mode 2\n", l2b_runs, m49_mode_n, m49_mode_bad);
+    // G1: passes that are not fresh
+    m49_nonfresh = 1; m49_s_n = m49_s_bad = m49_stale_n = 0;
+    long g1_runs = 0;
+    for (int sc = 0; sc < SC_N; sc++) for (int li = 0; li < 3; li++) for (int ni = 0; ni < 3; ni++)
+        for (unsigned p = 0; p < M47_NPLANT; p++) for (uint32_t ph = 0; ph < 5u; ph += 2u) {
+            m47_run(&m47_tr[BM3], BM3, sc, m47_levels[li], m47_nms[ni], &m47_plants[p], ph, 1u);
+            g1_runs++;
+            m49_off_from = 1000u + 5u * ph; m49_off_to = m49_off_from + 200u;     // the link: mode 0 for 200 ms, then 3
+            m47_run(&m47_tr[BM3], BM3, sc, m47_levels[li], m47_nms[ni], &m47_plants[p], ph, 1u);
+            m49_off_from = 0xFFFFFFFFu;
+            g1_runs++;
+        }
+    m49_nonfresh = 0;
+    printf("  G1 the kept 373-step against 373's own kept step, passes not fresh (the first after each enable or after the link's mode 0, every 3rd): "
+           "%ld runs, %ld passes (%ld not fresh), %ld unequal\n", g1_runs, m49_s_n, m49_stale_n, m49_s_bad);
+#if DIAG_LATCH373
+    CHECK(l1_runs > 1000 && l1_bad == 0, "M49 L1: the latched law differs from 373's in %ld of %ld runs", l1_bad, l1_runs);
+    CHECK(l2_latch == 1u && l2_mode == TQ_LIM_MODE_ACT, "M49 L2: the latch wrote mode %u (want 2), tq_latch %u", l2_mode, l2_latch);
+    CHECK(m49_mode_n > 1000 && m49_mode_bad == 0, "M49 L2: %ld of %ld latched passes not in mode 2", m49_mode_bad, m49_mode_n);
+    CHECK(m49_s_n > 10000 && m49_stale_n > 1000 && m49_s_bad == 0, "M49 G1: the kept 373-step unequal in %ld of %ld passes (%ld stale)",
+          m49_s_bad, m49_s_n, m49_stale_n);
+    printf("glue_rel_m49 (477's latch and 373-step, DIAG_LATCH373 1): %s\n", fails ? "FAILED" : "ok");
+    return fails ? 1 : 0;
+#else
+    int shows = (l1_bad > 100) && (l2_mode == TQ_LIM_MODE_OFF) && (m49_mode_bad > 0) && (m49_s_bad > 0);
+    printf("glue_rel_m49_469 (the control, 469's code): L1 broken in %ld runs, the latch writes mode %u, G1 unequal in %ld passes: %s\n",
+           l1_bad, l2_mode, m49_s_bad, shows ? "every check BREAKS, as it must" : "A CHECK DID NOT BREAK");
+    return shows ? 0 : 1;
+#endif
+}
+#endif
 static int m47_main(int argc, char **argv)
 {
 #ifdef GLUE_M47W
@@ -691,6 +803,13 @@ static int m47_main(int argc, char **argv)
                    m47_tr[1].duty[t] / 256.0, m47_tr[1].q[t], m47_tr[1].m[t], m47_tr[2].duty[t] / 256.0, m47_tr[2].q[t], m47_tr[2].m[t]);
         return 0;
     }
+#ifdef GLUE_M49
+    if (argc >= 2 && !strcmp(argv[1], "m49")) return m49_main();       // M49's checks alone
+#if !DIAG_LATCH373
+    return m49_main();                                                  // the control: M49's checks only
+#endif
+    if (m49_main()) return 1;                                           // 477: M49's checks, then 469's whole sweep
+#endif
 #if TQ_LIM_EXCESS
 #if TQ_LIM_EXCESS_373
     m47_near = fopen("m47_373_near.txt", "w");

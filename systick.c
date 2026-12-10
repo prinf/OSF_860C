@@ -142,6 +142,10 @@ void SysTick_Handler(void) {
     ui32_ms_counter++;  // used to detect timeout
     #if defined(__arm__)
     phase_trip_service(i32_pll_velocity_filt_q8_8X1024);  // phase-current trip: count, block, latch, class (phase_trip.h)
+    #if DIAG_BUILD && DIAG_START_SAFE
+    extern void start_safe_belt(void);      // (motor.c; declared here: motor.h is included before diag.h in this file)
+    start_safe_belt();                      // M44: slice U running with the flag 0 on two consecutive ticks -> stopped, counted
+    #endif
     #endif
     #if DIAG_FOC_ACT
     foc_rec_tick();                         // the duty's "why down" flags; stand variant: a trip just counted goes into the regulator's record. Observe only
@@ -807,7 +811,7 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     in.ped_dem = tq_ped_dem;                    // M34
     tq_lim_spd_prev = (uint8_t) ((erps_f > 255u) ? 255u : erps_f);
     // M30 (T3): the latch (tq_lim.h) - once set, mode 0 for the power-on whatever the link writes
-    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_OFF;
+    if (z_tq_grade.tq_latch) tq_lim.mode = TQ_LIM_MODE_LATCHED;   // (M49: 373's law with LATCH373, else mode 0)
     uint32_t mode = tq_lim_mode(&tq_lim);
     uint8_t bind_trips = tq_lim.trips_bind;
     tq_lim_step(&tq_lim, &in);
@@ -855,7 +859,7 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     uint32_t latch = tq_lim_latch(z_tq_grade.tq_latch, mode, tq_lim.trips_bind != bind_trips, tq_lim.trips_bind);
     if (latch) {
         z_tq_grade.tq_latch = (uint8_t) latch;
-        tq_lim.mode = TQ_LIM_MODE_OFF;
+        tq_lim.mode = TQ_LIM_MODE_LATCHED;
     }
 }
 #endif

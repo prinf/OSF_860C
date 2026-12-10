@@ -710,11 +710,21 @@ void capture_3_phase_current_offset(){  // called by main
     static uint32_t ui32_ADC_Bias_Iw = 1<<(11+ADC_BIAS_SHIFT);
     // battery-current channel: its zero level, once per power-on (battery_zero.h). While it
     // is being measured the zero in use is 0, so ui32_adc_battery_current_15b is the raw reading.
+#if DIAG_BUILD && DIAG_START_SAFE
+    // M44 (round 13): "the drive off" for the zero learning is the flag 0 AND slice U stopped - with the bridge running
+    // under the flag 0 the zeros would be learnt from live phase currents
+    uint8_t drive_off = (ui8_motor_enabled == 0) && !XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW);
+    if (batt_zero_step(&batt_zero, ui32_adc_battery_current_15b, drive_off)) {
+        ui16_adc_battery_current_zero_15b = batt_zero.zero_15b;
+    }
+    if (drive_off) {
+#else
     if (batt_zero_step(&batt_zero, ui32_adc_battery_current_15b, ui8_motor_enabled == 0)) {
         ui16_adc_battery_current_zero_15b = batt_zero.zero_15b;
     }
     // first when motor is not running, update adc bias
     if (ui8_motor_enabled == 0) {
+#endif
             //ADC sequences - Iw -> Iv -> Iu  = default sequence set in ISR0
             //    VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
             //    VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL); 
@@ -1391,8 +1401,84 @@ void pmsm_foc_disable_inverter(void){
   }
 */  
 
+#if DIAG_BUILD && DIAG_START_SAFE
+// M44 (research/foc/enable-clause-trip-window-2026-12-09.md, critique round 13, the hub's dispatch of 2026-12-10): the
+// counts of the start path for the power-on (0 at power-on): bits 0-7 the belt's events, bits 8-15 the starts that failed (each stops at 255).
+// Copied into the extension page's spare word (diag_ext_t.reserved, offset 252) when a ride record is saved
+// (diag_store.c), and read by the hub's status line from RAM
+volatile uint16_t start_safe_n;
+#define START_SAFE_TRIES        10u     // the retry's tries after the first start, as its author meant (motor.c before M44)
+#define START_SAFE_BELT_FATAL   3u      // the 3rd belt event of a power-on: the sticky fatal error (the hub's condition)
+static void start_safe_count(uint32_t shift)
+{
+    uint32_t n = start_safe_n;
+    if (((n >> shift) & 0xFFu) != 0xFFu) start_safe_n = (uint16_t) (n + (1u << shift));
+}
+// The enable. The caller (ebike_app.c's enable clause) has written ui8_motor_enabled = 1 just before. Each try is ONE
+// short step with every interrupt masked: the flag, the trip hold and the clause's refusals (the latched trip flags,
+// the error bits) are read again, the global start is pulsed, slice U is read. A cut between two tries or after the
+// flag write (ISR1's phase trip or fast battery trip, the VADC overcurrent interrupt) wrote the flag 0; one between the
+// clause's tests and its flag write left its latched flag or error bit: either way no pulse follows it - and once the
+// timers run with the flag 1,
+// every later cut finds them running. No moment exists in which a cut can be followed by a start: the window of the
+// 2026-12-09 trace is gone. Between the tries the interrupts run, so the masked time is one try's, not eleven
+// (start_mask_cycles.py measures it). The start is retried at most 10 times; if slice U still does not run, the drive
+// is left off with the sticky fatal error (no reset loop, no endless spin). After the belt's 3rd event of a power-on
+// every enable ends the same way.
+void motor_enable_pwm(void) {
+    uint32_t primask = __get_PRIMASK();
+    uint32_t tries = 1u + START_SAFE_TRIES;             // the first start and at most 10 retries
+    uint32_t ok = 0, fatal = 0;
+    for (;;) {
+        __disable_irq();
+        if (!ui8_motor_enabled || phase_trip_hold) break;           // a cut: the flag is 0 already, the timers stopped
+        // a trip that landed between the clause's tests and its flag write (the flag written 1 over the trip's 0):
+        // the clause's own refusals read again here, under the mask (the critique of 2026-12-10, finding 1)
+        if (fault_idc_fast || fault_phase_current_peak
+            || (ui8_m_system_state & (ERROR_MOTOR_BLOCKED | ERROR_BATTERY_OVERCURRENT | ERROR_THROTTLE | ERROR_FATAL))) break;
+        if ((start_safe_n & 0xFFu) >= START_SAFE_BELT_FATAL) { fatal = 1; break; }
+        motor_just_starting = true;
+        XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
+        XMC_SCU_SetCcuTriggerLow(SCU_GENERAL_CCUCON_GSC80_Msk);
+        if ((ok = XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW))) break;
+        if (!--tries) { start_safe_count(8u); fatal = 1; break; }
+        __set_PRIMASK(primask);                         // between two tries: the interrupts run
+    }
+    if (!ok) {                                          // (still masked)
+        motor_disable_pwm();
+        ui8_motor_enabled = 0;
+        if (fatal) ui8_m_system_state |= ERROR_FATAL;   // the tries failed, or the belt's 3rd event: no assist to power-off
+    }
+    __set_PRIMASK(primask);
+}
+
+// The belt, once per ms from SysTick (lowest priority: it never interrupts ISR0 / ISR1 / the VADC interrupt). Slice U
+// running while the flag is 0 at a tick, and still at a later tick AFTER the main loop has passed its top in between:
+// the bridge is stopped and the event counted. One tick is not enough: the main loop's disable clause writes the flag
+// before it stops the timers - and a second tick that comes before the main loop ran again (a SysTick longer than
+// 1 ms, the next one tail-chained: the critique of 2026-12-10, finding 2) would find the same gap; once the main loop
+// has passed its top, a disable clause it was in has stopped the timers. No trip hold (the hub's ruling (b) of
+// 2026-12-10): the hold would be read as a new phase trip with stale samples.
+volatile uint8_t start_safe_main;
+void start_safe_belt(void)
+{
+    static uint8_t seen;
+    if (!ui8_motor_enabled && XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) {
+        if (!seen) {
+            seen = 1;
+            start_safe_main = 0;                // armed: the main loop must pass its top before the event counts
+        } else if (start_safe_main) {
+            motor_disable_pwm();
+            start_safe_count(0u);
+            seen = 0;
+        }
+    } else {
+        seen = 0;
+    }
+}
+#else
 void motor_enable_pwm(void) { //set posif with current position & restart the timers
-    motor_just_starting = true;   
+    motor_just_starting = true;
     // one solution to activate is to generate an event that starts all timers in a synchronized way
     // Enable Global Start Control CCU80  in a synchronized way
     XMC_SCU_SetCcuTriggerHigh(SCU_GENERAL_CCUCON_GSC80_Msk);
@@ -1404,6 +1490,7 @@ void motor_enable_pwm(void) { //set posif with current position & restart the ti
     }
     // Note if we want to use one slice U, V or W to trigger VADC, we should activate the GPIO; see note for disable
 }
+#endif
 
 
 void motor_disable_pwm(void) {

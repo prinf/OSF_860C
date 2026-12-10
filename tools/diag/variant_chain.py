@@ -26,6 +26,8 @@ M43_TEXT = ' fault_off=M43(any fault: the six gate pins released, mark at 0x2000
 FV_TEXT = (' fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub\'s'
            ' token; trip 400 while armed; cap 37)')
 TQREC_TEXT = ' torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)'
+SS_TEXT = (' start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning'
+           ' with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)')
 L2H_TEXT = ' l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x%02x)'
 
 # variant: (build id, DIAG_TQ_BOOT, TQ_PED_REC, TQ_KSUM, trip page form (0: no torque-law page), its checksummed
@@ -97,6 +99,14 @@ TABLE = {
     # M48 (the hub, 2026-12-09): 473 = 469 plus the torque recorder (TQ_WAVE_REC); its law NAMED by its base (REFS)
     'reg-rel-tqrec-m43': (473, 4, 1, 0, 0x36, 103, ' torque_law=AS-469(excess over demand+60, never above 373\'s law)'
                                                    + TQREC_TEXT + M43_TEXT),
+    # M44 + M49 (the hub's dispatch of 2026-12-10): 477 = 469 / 481 = 437, the latch to 373's law and the start path
+    'reg-rel-limit-excess373-m44': (477, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
+                                                             ' excess over demand+60 limited, never above 373\'s law at'
+                                                             ' the level setting, start 30, cap 500+7erps, raise off;'
+                                                             ' lever: plain ceiling, level 900; latch to 373\'s law)'
+                                                             ' ped_record=RECORDING(form 0x36)' + M43_TEXT + SS_TEXT),
+    'reg-rel-limit-on-m44':  (481, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
+                                                      ' latch keeps mode 2)' + M43_TEXT + SS_TEXT),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as
 # "torque_law=AS-<the base's build id>(...)" instead of repeating it. The reference is checked against the build: the
@@ -116,7 +126,9 @@ MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': 
            'reg-rel-fv-m43': ('reg-rel-fv', ['FAULT_OFF=1']),
            'reg-rel-limit-excess-m43': ('reg-rel-limit-excess', ['FAULT_OFF=1']),
            'reg-rel-limit-excess373-m43': ('reg-rel-limit-excess373', ['FAULT_OFF=1']),
-           'reg-rel-tqrec-m43': ('reg-rel-tqrec', ['FAULT_OFF=1'])}
+           'reg-rel-tqrec-m43': ('reg-rel-tqrec', ['FAULT_OFF=1']),
+           'reg-rel-limit-excess373-m44': ('reg-rel-limit-excess373', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
+           'reg-rel-limit-on-m44': ('reg-rel-limit-on', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1'])}
 EXCESS_ON = ('reg-rel-limit-excess', 'reg-rel-tqrec-')      # the images with DIAG_EXCESS 1 or 2 (473 is 469 plus the recorder)
 EXCESS_2 = ('reg-rel-limit-excess373-', 'reg-rel-tqrec-')   # DIAG_EXCESS 2: 469 and 473
 L2_ON = ('reg-rel-l2-', 'reg-rel-fv-')     # the images with DIAG_L2_REC 1 (457 is 441 plus the fixed-vector step)
@@ -127,9 +139,9 @@ CHAIN_C = r'''
 #include "ident.inc"
 int main(void)
 {
-    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\nfault_off=%d\nfv=%d\nexcess=%d\ntqrec=%d\n", (int) DIAG_BUILD_ID,
-           (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H, (int) DIAG_FAULT_OFF,
-           (int) DIAG_FV, (int) DIAG_EXCESS, (int) TQ_WAVE_REC);
+    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\nfault_off=%d\nfv=%d\nexcess=%d\ntqrec=%d\nss=%d\nl373=%d\n",
+           (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H,
+           (int) DIAG_FAULT_OFF, (int) DIAG_FV, (int) DIAG_EXCESS, (int) TQ_WAVE_REC, (int) DIAG_START_SAFE, (int) DIAG_LATCH373);
     printf("ident=%s\n", diag_ident);
     return 0;
 }
@@ -231,7 +243,8 @@ def main():
             want = {'build': str(build), 'boot': str(boot), 'ped': str(ped), 'ksum': str(ksum),
                     's_ped': str(ped), 's_ksum': str(ksum), 'form': str(form), 'rec': str(rec),
                     'l2': '1' if v.startswith(L2_ON) else '0', 'l2h': '1' if v.startswith('reg-rel-l2h-') else '0',
-                    'fault_off': '1' if v.endswith('-m43') else '0', 'fv': '1' if v.startswith('reg-rel-fv-') else '0',
+                    'fault_off': '1' if v.endswith(('-m43', '-m44')) else '0',
+                    'ss': '1' if v.endswith('-m44') else '0', 'l373': '1' if v.endswith('-m44') else '0', 'fv': '1' if v.startswith('reg-rel-fv-') else '0',
                     'excess': '2' if v.startswith(EXCESS_2) else ('1' if v.startswith('reg-rel-limit-excess-') else '0'),
                     'tqrec': '1' if v.startswith('reg-rel-tqrec-') else '0'}
             for key, val in want.items():
@@ -267,7 +280,11 @@ def main():
                 errors.append('%s: l2h_record in the identity does not follow DIAG_L2H' % v)
             if (' fixed_vector=STAND ONLY(' in ident) != v.startswith('reg-rel-fv-'):
                 errors.append('%s: fixed_vector in the identity does not follow DIAG_FV' % v)
-            if (' fault_off=' in ident) != v.endswith('-m43'):
+            if (' start_safe=M44(' in ident) != v.endswith('-m44'):
+                errors.append('%s: start_safe in the identity does not follow DIAG_START_SAFE' % v)
+            if ('latch to 373' in ident or 'latch keeps mode 2' in ident) != v.endswith('-m44'):
+                errors.append('%s: the latch in the identity does not follow DIAG_LATCH373' % v)
+            if (' fault_off=' in ident) != v.endswith(('-m43', '-m44')):
                 errors.append('%s: fault_off in the identity does not follow DIAG_FAULT_OFF' % v)
             if ('RECORDING' in re.sub(r' l2h?_record=RECORDING\(.*?\)(?=$| )', '', law_text.replace(L2_TEXT, ''))) != bool(ped):
                 errors.append('%s: RECORDING in the identity does not follow TQ_PED_REC' % v)
@@ -322,6 +339,17 @@ def main():
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v, arg], cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'FAULT_OFF' not in r.stderr:
                 errors.append('%s %s: make accepts it (or stops for another reason)' % (v, arg))
+        # M44 + M49: START_SAFE / LATCH373 together, on FAULT_OFF=1, for 469's and 437's variants only
+        for v, args in [('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
+                        ('reg-rel-limit-ped', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
+                        ('reg-rel-limit-excess373', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=0']),
+                        ('reg-rel-limit-excess373', ['FAULT_OFF=1', 'START_SAFE=0', 'LATCH373=1']),
+                        ('reg-rel-limit-on', ['START_SAFE=1', 'LATCH373=1'])]:
+            r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v] + args, cwd=d, capture_output=True, text=True)
+            if r.returncode == 0 or 'START_SAFE' not in r.stderr:
+                errors.append('%s %s: make accepts START_SAFE / LATCH373 there' % (v, ' '.join(args)))
+        print('  START_SAFE / LATCH373 refused apart, without FAULT_OFF=1 and on any other variant: %s'
+              % ('ok' if not [e for e in errors if 'START_SAFE / LATCH373 there' in e] else 'WRONG'))
         print('  FAULT_OFF=1 refused for every other variant, FAULT_OFF=2 refused: %s'
               % ('ok' if not [e for e in errors if 'make accepts it' in e] else 'WRONG'))
     if errors:

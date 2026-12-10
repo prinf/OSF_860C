@@ -3,7 +3,9 @@
 # tools/images.sh - every image id built IN PARALLEL, one fresh tree per image, and their hex md5s compared with a
 # stored list: the "every image id rebuilds bit-identical" check (from M45's scratch script, now kept here).
 #
-#   tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "v[:base[:fault]] ..."]
+#   tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "v[:base[:fault[:m44]]] ..."]
+#
+# m44 = 1: START_SAFE=1 LATCH373=1 (M44 + M49, with fault 1): the image is named <v>-m44 (477 / 481)
 #
 # Trees: build/images/LABEL/t<i> (git-ignored), each a git archive of the working tree's state (git stash create;
 # HEAD when clean: new files must be staged) and a COPY of libs/ with mtb_shared made absolute (no links). Each tree is
@@ -37,7 +39,8 @@ AGAINST=""; CACHE=1; J=""
 SPECS="ride stand trim reg-hold reg-edge reg-rel-limit-off reg-rel-limit-rec reg-rel-limit-on reg-rel-limit-650
 reg-rel-limit-ped reg-rel-limit-ped0 reg-rel-limit-k reg-rel-math reg-rel-l2:409 reg-rel-l2:373 reg-rel-l2h:409
 reg-rel-l2h:373 reg-rel-limit-ped::1 reg-rel-limit-on::1 reg-rel-l2:409:1 reg-rel-l2:373:1 reg-rel-l2h:409:1
-reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1 reg-rel-tqrec::1"
+reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1 reg-rel-tqrec::1
+reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1"
 while [ $# -gt 0 ]; do
   case $1 in
     --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; shift 2;;
@@ -59,11 +62,12 @@ C=$(git stash create); C=${C:-HEAD}
 git archive --format=tar "$C" > "$ROOT/src.tar"
 
 one() {   # one spec -> one line in $ROOT/res/<i>
-  local spec=$1 i=$2 v b f name extra t cc
-  IFS=: read -r v b f <<< "$spec"
+  local spec=$1 i=$2 v b f m name extra t cc
+  IFS=: read -r v b f m <<< "$spec"
   name=$v; extra=""
   [ -n "$b" ] && { name="$name-$b"; extra="L2_BASE=$b"; }
-  [ "$f" = "1" ] && { name="$name-m43"; extra="$extra FAULT_OFF=1"; }
+  if [ "$m" = "1" ]; then name="$name-m44"; extra="$extra FAULT_OFF=1 START_SAFE=1 LATCH373=1"
+  elif [ "$f" = "1" ]; then name="$name-m43"; extra="$extra FAULT_OFF=1"; fi
   t=$ROOT/t$i
   mkdir -p "$t" && tar -xf "$ROOT/src.tar" -C "$t" && cp -r "$REPO/libs" "$t/libs" || { echo "$i $name SETUP_FAILED" > "$ROOT/res/$i"; return; }
   sed -i "s#=\.\./mtb_shared/#=$SHARED/#" "$t/libs/mtb.mk"
