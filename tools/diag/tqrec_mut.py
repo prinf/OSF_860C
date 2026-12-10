@@ -16,23 +16,7 @@ OUT = os.path.join(BASE, 'tqrecmut-%s-%d' % (time.strftime('%Y%m%d-%H%M%S'), os.
 DIAG_FILES = ('Makefile', 'tqrec_test.c', 'tqrec_frame_tu.c', 'tqrec_frame.h', 'tqrec_decode.py', 'tqrec_decode_test.py',
               'tqrec_fpage_test.c')
 MUTANTS = [
-    # diag.c: cmd 6
-    ('kind-busy-after-unsaved', 'diag.c',
-     '    if (diag_busy(diag_state)) return ANS_BUSY;\n    // a key never',
-     '    if ((arg != tqrec.kind) && tqrec_unsaved()) return ANS_UNSAVED;\n    if (diag_busy(diag_state)) return ANS_BUSY;\n    // a key never'),
-    ('kind-throws-segment', 'diag.c', 'if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', '(void) 0;'),
-    ('kind-still-before-unsaved', 'diag.c',
-     '    if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;\n    if (!diag_standstill()) return ANS_NOT_STILL;',
-     '    if (!diag_standstill()) return ANS_NOT_STILL;\n    if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;'),
-    # 473, review F1: RAW's standing half alone does not hold the kind; a pedalling half and every other segment do
-    ('f1-no-exception', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ') return ANS_UNSAVED;'),
-    ('f1-raw-any-half', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !(tqrec.kind == TQREC_RAW)) return ANS_UNSAVED;'),
-    ('f1-any-kind-no-half-b', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !(tqrec.n[1] == 0u)) return ANS_UNSAVED;'),
-    ('f1-half-a-not-b', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[0] == 0u))) return ANS_UNSAVED;'),
-    ('f1-strokes-not-raw', 'diag.c', ' && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;', ' && !((tqrec.kind == TQREC_STROKES) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;'),
-    ('f1-arm-keeps-ring', 'tq_rec.c', '    if (kind == tqrec.kind) return;         // the armed kind again: nothing\n',
-     '    if (kind == tqrec.kind) return;         // the armed kind again: nothing\n    if (tqrec_unsaved()) { tqrec.kind = (uint8_t) kind; return; }\n'),
-    ('kind-arg-4', 'diag.c', '(arg > TQREC_EDGES)) return ANS_UNKNOWN;', '(arg > 4u)) return ANS_UNKNOWN;'),
+    # (G1-0: cmd 6 REC_KIND, RAW, EDGES and page 5 are retired - their 25 mutants went with them)
     # diag.c: SAVE arg 2
     ('save2-before-busy', 'diag.c',
      '        if (diag_busy(diag_state)) return ANS_BUSY;\n#if TQ_WAVE_REC\n        if (arg == 2u) return diag_rec_save();',
@@ -40,29 +24,25 @@ MUTANTS = [
     ('save2-arg-3', 'diag.c', 'if (arg == 2u) return diag_rec_save();', 'if (arg == 3u) return diag_rec_save();'),
     ('save2-empty-accepted', 'diag.c', 'if (!tqrec_unsaved()) return ANS_NO_CAPTURE;', '(void) 0;'),
     ('save2-still-before-full', 'diag.c',
-     '    if (!tqrec_fits()) {\n        tqrec_a.last_res = TQREC_RES_FULL;\n        return ANS_FULL;\n    }\n    if (!diag_standstill()) return ANS_NOT_STILL;',
-     '    if (!diag_standstill()) return ANS_NOT_STILL;\n    if (!tqrec_fits()) {\n        tqrec_a.last_res = TQREC_RES_FULL;\n        return ANS_FULL;\n    }'),
-    ('save2-full-not-shown', 'diag.c', 'tqrec_a.last_res = TQREC_RES_FULL;', '(void) 0;'),
+     '    if (!tqrec_fits()) return ANS_FULL;\n    if (!diag_standstill()) return ANS_NOT_STILL;',
+     '    if (!diag_standstill()) return ANS_NOT_STILL;\n    if (!tqrec_fits()) return ANS_FULL;'),
     ('save2-also-ride-record', 'diag.c', '    diag_sv.phase = DIAG_REC_PHASE;\n',
      '    diag_sv.phase = DIAG_REC_PHASE;\n    diag_ride_seal();\n'),
     ('poll-failed-as-saved', 'diag.c', '(r == TQREC_DONE_OK) ? ST_SAVED : ST_SAVE_FAILED', 'ST_SAVED'),
     ('poll-phase-kept', 'diag.c', '    diag_sv.phase = 0u;\n    diag_state = (r == TQREC_DONE_OK)', '    diag_state = (r == TQREC_DONE_OK)'),
     ('task-falls-through', 'diag.c', '        diag_rec_poll();\n        return;\n', '        diag_rec_poll();\n'),
     # tq_rec.c
-    ('arm-same-kind-empties', 'tq_rec.c', '    if (kind == tqrec.kind) return;         // the armed kind again: nothing\n', ''),
-    ('done-no-block-count', 'tq_rec.c', '        A->blocks++;\n        A->last_len = A->hdr.dur;', '        A->last_len = A->hdr.dur;'),
-    ('done-no-result', 'tq_rec.c', '        A->last_res = (uint8_t) (TQREC_RES_WRITTEN + A->sv_cut);', '        (void) 0;'),
-    ('done-no-length', 'tq_rec.c', '        A->last_len = A->hdr.dur;\n        A->last_res', '        A->last_res'),
+    ('done-no-block-count', 'tq_rec.c', '        A->blocks++;\n        tqrec_empty();', '        tqrec_empty();'),
     ('cut-not-flagged', 'tq_rec.c', '{ tqrec_drop(); cut = 1u; }', '{ tqrec_drop(); }'),
     ('epoch-not-above', 'tq_rec.c', '        e = (e + 1u) & 0xFFFFu;', '        e = e & 0xFFFFu;'),
     # 473, review F9: above 0xFFFF the new epoch is 1, never 0
     ('f9-epoch-wraps-to-0', 'tq_rec.c', '        e = (e + 1u) & 0xFFFFu;', '        e = e + 1u;'),
     # 473, review F2: a FAILED STROKES Save gives the segment back as it was
     ('f2-no-undo', 'tq_rec.c', '    if (!ok && u) {', '    if (0) {'),
-    ('f2-undo-no-n0', 'tq_rec.c', '        r->n[0] = A->sv_n0;', '        (void) 0;'),
+    ('f2-undo-no-n0', 'tq_rec.c', '        r->n = A->sv_n0;', '        (void) 0;'),
     ('f2-undo-no-window', 'tq_rec.c', '        if (u & 2u) r->pwin = TQREC_WINDOW - 1u;\n', ''),
     ('f2-undo-not-full-window', 'tq_rec.c', '((r->paused & r->pfull) << 1)', '(r->paused << 1)'),
-    ('f2-window-reset-instead', 'tq_rec.c', '    if (!ok && u) {', '    if (!ok && u) {\n        r->pw = r->w[0]; r->pwin = 0; r->pfull = 0;\n    }\n    if (0) {'),
+    ('f2-window-reset-instead', 'tq_rec.c', '    if (!ok && u) {', '    if (!ok && u) {\n        r->pw = r->w; r->pwin = 0; r->pfull = 0;\n    }\n    if (0) {'),
     # 473, review F6: diag_flash_page refuses the recorder's code pages (tqrec_fpage_test, diag.c's text)
     ('f6-no-guard', 'diag.c', '    if ((addr >= TQREC_CODE_BASE) && (addr < TQREC_AREA_BASE)) return false;', ''),
     ('f6-one-page-short', 'diag.c', '(addr < TQREC_AREA_BASE)) return false;', '(addr < TQREC_AREA_BASE - 256u)) return false;'),
@@ -84,16 +64,9 @@ MUTANTS = [
     ('walk-ignores-the-sequence', 'tq_rec.c', ' || (h->seq != A->blocks + 1u)\n', '\n'),
     ('walk-no-crc', 'tq_rec.c', '                || !tqrec_crc_ok((const uint8_t *) h, TQREC_H_CRC, (const uint8_t *) h + TQREC_HDR, h->len, h->crc)) return;',
      '                ) return;'),
-    ('page5-not-ready-0', 'tq_rec.c', '{ b = (uint32_t) -1; v[4] = 100; }', '{ v[4] = 100; }'),
-    ('page5-segment-0', 'tq_rec.c', '    else if (!d) d = 1u;', '    else if (0) d = 1u;'),
-    ('page5-present-0', 'tq_rec.c', '    v[0] = 1;\n', '    v[0] = (int16_t) (A->sv_step == 0u);\n'),
     ('strokes-pause-late', 'tq_rec.c', '(r->still_per >= TQREC_PAUSE_AFTER)', '(r->still_per >= TQREC_PAUSE_AFTER + 5u)'),
     ('strokes-no-wrap-flag', 'tq_rec.c', '{ n = TQREC_STROKES_CAP; tqrec.wrapped = 1u; }', '{ n = TQREC_STROKES_CAP; }'),
     ('strokes-window-unrotated', 'tq_rec.c', '    if (r->rot) tqrec_rotate();\n}', '}'),
-    ('raw-one-half', 'tq_rec.c', 'uint32_t h = (ev & TQREC_EV_CAD) ? 1u : 0u;', 'uint32_t h = 0u;'),
-    ('edges-partial-drop', 'tq_rec.c', 'r->n[0] = (uint16_t) (r->n[0] - tqrec_rsz(c));', 'r->n[0] = (uint16_t) (r->n[0] - 4u);'),
-    ('edges-held-not-dropped', 'tq_rec.c', '        if ((c != 0u) && (c != 0xFFu)) r->held_ms -= c;\n', ''),
-    ('edges-mean-off', 'tq_rec.c', 'for (int32_t i = 7; i >= 0; i--) {', 'for (int32_t i = 7; i >= 1; i--) {'),
     ('queue-lost-not-marked', 'tq_rec.c', '        if (r->go && !r->hold) r->lost = 1u;', '        (void) 0;'),
     ('queue-lost-in-freeze', 'tq_rec.c', '        if (r->go && !r->hold) r->lost = 1u;', '        if (r->go) r->lost = 1u;'),
     ('queue-overwrites', 'tq_rec.c', 'if ((uint8_t) (w - tqrec_qr) >= TQREC_Q) { tqrec_qlost = 1u; return; }', 'if (0) { tqrec_qlost = 1u; return; }'),
@@ -101,11 +74,6 @@ MUTANTS = [
     ('queue-one-a-pass', 'tq_rec.c', '    while (tqrec_qr != tqrec_qw) {', '    if (tqrec_qr != tqrec_qw) {'),
     ('lost-not-in-header', 'tq_rec.c', ' | (r->lost << 2)', ''),
     ('gap-not-waited', 'tq_rec.c', '(uint32_t) (now_ms - A->sv_last_ms) < DIAG_SAVE_PAGE_GAP_MS)', '(uint32_t) (now_ms - A->sv_last_ms) < 1u)'),
-    # guarantee (d): page 5 during a block Save
-    ('p5-free-shows-the-save', 'tq_rec.c', 'v[3] = (int16_t) tqrec_free();', 'v[3] = (int16_t) (tqrec_free() - (r->hold ? A->sv_np : 0u));'),
-    ('p5-free-per-kind', 'tq_rec.c', 'v[3] = (int16_t) tqrec_free();', 'v[3] = (int16_t) (tqrec_free() / tqrec_pages(tqrec_cap()));'),
-    ('p5-free-one-less', 'tq_rec.c', 'v[3] = (int16_t) tqrec_free();', 'v[3] = (int16_t) (tqrec_free() ? tqrec_free() - 1u : 0u);'),
-    ('p5-fill-shows-the-save', 'tq_rec.c', '(a == TQREC_VALID) ? A->next - 1u : 0u)', '(a == TQREC_VALID) ? A->next - 1u + (r->hold ? A->sv_step : 0u) : 0u)'),
     # the erase mailbox (the hub's ruling of 2026-12-09, condition 4: the magic, the complement, the check value)
     ('erase-magic-not-checked', 'tq_rec.c', 'if (key == TQREC_ERASE_KEY) {', 'if ((key & 0xFFFFu) == (TQREC_ERASE_KEY & 0xFFFFu)) {'),
     ('erase-magic-low-byte', 'tq_rec.c', 'if (key == TQREC_ERASE_KEY) {', 'if ((key & 0x00FFFFFFu) == (TQREC_ERASE_KEY & 0x00FFFFFFu)) {'),
@@ -243,7 +211,7 @@ def run_mutants(keep, TIMEOUT, killed, alive):
             why = ['killed by timeout (%.0f s): tqrec_test did not end' % TIMEOUT]
             if os.path.exists(img): os.remove(img)
         if rc == 0 and os.path.exists(img):
-            rc, out2, to2 = run_pg([sys.executable, '-I', os.path.join(td, 'tqrec_decode_test.py'), img], TIMEOUT)
+            rc, out2, to2 = run_pg([sys.executable, '-I', os.path.join(td, 'tqrec_decode_test.py'), img + ':1'], TIMEOUT)
             why = ['killed by timeout (%.0f s): tqrec_decode_test did not end' % TIMEOUT] if to2 else \
                   ['tqrec_decode_test: ' + l for l in out2.splitlines() if l.startswith('FAIL')]
         if rc:

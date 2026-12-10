@@ -3,7 +3,10 @@
 The shared pieces of tools/diag (the review of next-base B1 + B2, F5): ONE place for
 
   - where the built images are: rel_dir() = $OSF_REL (the Makefile's REL, exported), else the repo's Release folder;
-  - the newest stamped elf of a variant: newest_elf(variant);
+  - the newest stamped elf of a variant: newest_elf(variant); for a variant this branch no longer builds (ARCHIVED: 473
+    on guided-rec, the hub's ruling of 2026-12-10) the hub's archived image instead, its hex's md5 checked against its
+    closed id first - a missing file or a wrong md5 FAILS (SystemExit), never skips;
+  - the hub repository: hub_dir() = $HUB_DIR, else ../ebike-docs beside the repo;
   - an elf older than its sources: stale(elf, sources);
   - the linker script: LINKER_LD;
   - the toolchain: tool(name) = the build's own toolchain (the one images.sh links with), else the PATH;
@@ -14,6 +17,7 @@ Owns nothing else. Called by the python tools in tools/diag; calls nothing of th
 """
 import collections
 import glob
+import hashlib
 import os
 import re
 import shutil
@@ -26,6 +30,29 @@ REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
 TOOLCHAIN = '/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin'
 LINKER_LD = os.path.join(REPO, 'bsps', 'TARGET_tsdz8_for_GPIO_TEST', 'TOOLCHAIN_GCC_ARM', 'linker.ld')     # the one script
 Sym = collections.namedtuple('Sym', 'addr size kind')
+# variant -> (its stamped elf under hub_dir(), its closed id = the hex's md5). 473: built from m37 (007f3de) only; this
+# branch's recorder is STROKES-only (G1-0)
+ARCHIVED = {
+    'reg-rel-tqrec-m43': ('research/m48-tqrec-2026-12-09/image-473/tsdz8-fw-20261209_2304-reg-rel-tqrec-m43.elf',
+                          '39e314861170d67aefd9092b1b5de71d'),
+}
+
+
+def hub_dir():
+    return os.environ.get('HUB_DIR') or os.path.normpath(os.path.join(REPO, '..', 'ebike-docs'))
+
+
+def archived_elf(variant):
+    """the archived elf of an ARCHIVED variant, after its hex's md5 is checked; SystemExit when missing or different"""
+    rel, md5 = ARCHIVED[variant]
+    e = os.path.join(hub_dir(), rel)
+    h = e[:-4] + '.hex'
+    if not (os.path.isfile(e) and os.path.isfile(h)):
+        raise SystemExit('osftools: the archived %s is missing: %s (and its .hex) - HUB_DIR %s' % (variant, e, hub_dir()))
+    got = hashlib.md5(open(h, 'rb').read()).hexdigest()
+    if got != md5:
+        raise SystemExit('osftools: the archived %s is not its closed id: %s md5 %s, expected %s' % (variant, h, got, md5))
+    return e
 
 
 def rel_dir():
@@ -33,7 +60,10 @@ def rel_dir():
 
 
 def newest_elf(variant, rel=None):
-    """the newest stamped elf of the variant (exactly that name: tsdz8-fw-YYYYMMDD_HHMM-<variant>.elf), else None"""
+    """the newest stamped elf of the variant (exactly that name: tsdz8-fw-YYYYMMDD_HHMM-<variant>.elf), else None; an
+    ARCHIVED variant: its archived elf (checked)"""
+    if variant in ARCHIVED:
+        return archived_elf(variant)
     d = rel or rel_dir()
     pat = re.compile(r'tsdz8-fw-\d{8}_\d{4}-%s\.elf$' % re.escape(variant))
     c = sorted(f for f in glob.glob(os.path.join(d, 'tsdz8-fw-*-%s.elf' % variant)) if pat.search(os.path.basename(f)))
@@ -87,7 +117,7 @@ def main(argv):
     if not e:
         print('osftools: no tsdz8-fw-<stamp>-%s.elf in %s (build it)' % (argv[1], rel_dir()), file=sys.stderr)
         return 1
-    old = stale(e, argv[2:])
+    old = [] if argv[1] in ARCHIVED else stale(e, argv[2:])     # (an archived image is not built from these sources)
     if old:
         print('osftools: %s is older than %s (build it again)' % (e, ', '.join(old)), file=sys.stderr)
         return 1

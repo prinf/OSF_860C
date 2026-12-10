@@ -103,7 +103,11 @@ static void one_ms(double rpm, double nm, double kmh, int still, int log_ms)
     // the main loop
     if (ui8_pas_new_transition) {
         uint8_t was = ui8_pas_new_transition;
+        uint8_t pos = ui8_TSamplesPos;
         new_torque_sample();
+        // 473 stages the edge's sample for EDGES inside new_torque_sample (the call left the firmware with G1-0): the
+        // bench's recorder is 473's (tqrec473/), so the sample just stored is handed to it here
+        if (!(was & 0x80u)) tqrec_stage_sample(ui16_TSamples[pos]);
         if ((was == 1u) && log_ms) fprintf(tf, "R %u %u %u\n", now, (unsigned) ui16_TSum, (unsigned) ui8_TSamplesNum);
     }
     if ((now - last_ctrl) > 25u) {

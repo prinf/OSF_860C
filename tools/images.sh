@@ -9,6 +9,8 @@
 #   m37: 477 / 481); with v = reg-rel-tqrec also CAP_PHASE_OUT=1 (OPEN 509; m37 485: the recorder, the capture phase out);
 #   v = reg-rel-fv: OPEN 513 (m37 497: 457 + M44 + M49 + the hold count, never silent). An OPEN id's line in images.ref
 #   carries a third word "open": its bytes may change from commit to commit until the generation's freeze
+# guided-rec (G1-0, the hub's ruling (a) of 2026-12-10): 473 (reg-rel-tqrec-m43) is NOT built here - its recorder is
+#   retired in this tree; it is built from m37 (007f3de) only, and the tools read the hub's archived image (osftools)
 #
 # Trees: build/images/LABEL/t<i> (git-ignored), each a git archive of the working tree's state (git stash create;
 # HEAD when clean: new files must be staged), libs/ included (tracked since 2026-12-10), with mtb_shared made absolute in
@@ -44,7 +46,7 @@ AGAINST=""; CACHE=1; J=""
 SPECS="ride stand trim reg-hold reg-edge reg-rel-limit-off reg-rel-limit-rec reg-rel-limit-on reg-rel-limit-650
 reg-rel-limit-ped reg-rel-limit-ped0 reg-rel-limit-k reg-rel-math reg-rel-l2:409 reg-rel-l2:373 reg-rel-l2h:409
 reg-rel-l2h:373 reg-rel-limit-ped::1 reg-rel-limit-on::1 reg-rel-l2:409:1 reg-rel-l2:373:1 reg-rel-l2h:409:1
-reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1 reg-rel-tqrec::1
+reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1
 reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1 reg-rel-tqrec::1:1 reg-rel-fv::1:1"
 while [ $# -gt 0 ]; do
   case $1 in
@@ -118,8 +120,9 @@ rc=0
 grep -q "FAILED\|LINK_FOUND" "$OUT" && rc=1
 if [ -n "$AGAINST" ]; then
   # --specs: the ids built are compared with their lines in FILE (a name not in FILE differs); else the whole list
-  if [ "${SUBSET:-0}" = 1 ]; then ref() { cut -d' ' -f1,2 "$AGAINST" | grep -F -x -f <(cut -d' ' -f1,2 "$OUT") | sort; }
-  else ref() { cut -d' ' -f1,2 "$AGAINST" | sort; }; fi
+  # (FILE's "#" lines are its header: not ids)
+  if [ "${SUBSET:-0}" = 1 ]; then ref() { grep -v '^#' "$AGAINST" | cut -d' ' -f1,2 | grep -F -x -f <(cut -d' ' -f1,2 "$OUT") | sort; }
+  else ref() { grep -v '^#' "$AGAINST" | cut -d' ' -f1,2 | sort; }; fi
   if diff <(ref) <(cut -d' ' -f1,2 "$OUT" | sort) > "$ROOT.diff"; then
     echo "images.sh: every id equal to $(basename "$AGAINST") ($(wc -l < "$OUT") images)"; rm -f "$ROOT.diff"
   else

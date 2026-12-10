@@ -30,7 +30,7 @@ def main():
     bad, n = [], 0
     for line in open(sys.argv[1] if len(sys.argv) > 1 else REF):
         f = line.split()
-        if len(f) < 2:
+        if len(f) < 2 or f[0].startswith('#'):        # the list's header
             continue
         n += 1
         e = osftools.newest_elf(f[0])

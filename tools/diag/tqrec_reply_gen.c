@@ -4,13 +4,16 @@
 //   tqrec_reply_gen OUT.img SPEC ...       one block per SPEC, into an empty area; OUT.img = the region (as tqrec_test's)
 //   tqrec_reply_gen --from IN.img OUT.img SPEC ...   485 (the hub's ruling of 2026-12-10): the flash at power-on is IN.img
 //                                          (an area another build wrote); the boot walks it and the blocks are appended
-//   Built as tqrec_reply_gen (tq_rec.c's DIAG_BUILD_ID: 473) and as tqrec_reply_gen485 (-DDIAG_BUILD_ID=485)
+//   Built as tqrec_reply_gen (the repo's recorder, -DDIAG_BUILD_ID=509) and as tqrec_reply_gen473 (tqrec473/: the bike's)
 //   SPEC  start:LAG:RISE:PHASE[:HOLD]             stand 3 s (+ PHASE ms), a start from rest, ride HOLD ms (3000), stop
 //         repush:LAG:RISE:COAST:LAG2:RISE2:PHASE[:DROP]  as start, then coast COAST ms (cranks still, no target) and
 //                                                 re-push; DROP (2026-12-10, outing 2's 2 s coasts): the target and the
 //                                                 reply stay up for the coast's first DROP ms (the firmware's drop when
 //                                                 pedalling stops, Part A: 149-285 ms), then 0
 //         none:HOLD                               stand 3 s, pedal HOLD ms with the target never leaving 0, stop
+//         kind:K                                  (473's recorder only, tqrec473/: G1-0's has no kinds) the kind K armed
+//                                                 (1 STROKES, 2 RAW, 3 EDGES), stand 3 s, a start held 2 s, stop: the
+//                                                 decoder test's three-kind image (G1-0, the hub's ruling (a) of 2026-12-10)
 //         inpush:HOLD1:COAST:LAG2:RISE2           the delta review's D1: stand 3 s, a start (LAG 20, RISE 190) held HOLD1
 //                                                 ms, a coast of COAST ms, a re-push held 3 s: with HOLD1 over the ring
 //                                                 (29.1 s) the block is a wrapped ring that STARTS inside the first push
@@ -30,7 +33,7 @@
 #include "crc16_extract.inc"
 #include "diag_crc_extract.inc"
 #ifndef DIAG_BUILD_ID
-#define DIAG_BUILD_ID 473           // as tq_rec.c's own default (the 485 generator is built with -DDIAG_BUILD_ID=485)
+#define DIAG_BUILD_ID 473           // as tq_rec.c's own default (tqrec_reply_gen is built with -DDIAG_BUILD_ID=509)
 #endif
 
 uint8_t diag_host_flash[DIAG_FLASH_END - DIAG_FLASH_START] __attribute__((aligned(256)));
@@ -69,6 +72,9 @@ static void stand(uint32_t n, uint32_t still)
 }
 // a push: 150 ms of pedalling before t0, then the reply, held 3 s after t0
 static uint32_t no_target;
+#ifndef TQREC_EV_CAD
+#define TQREC_EV_CAD 0u             // G1-0's recorder has no cadence bit (473's, tqrec473/, has: STROKES ignores it)
+#endif
 static void push(uint32_t lag, uint32_t rise, uint32_t hold)
 {
     for (uint32_t i = 0; i < 150u + hold; i++) {
@@ -119,6 +125,12 @@ int main(int argc, char **argv)
         else if (sscanf(argv[a], "none:%u", &hold) == 1) { lag = rise = phase = 0; no_target = 1; }
         else if (((n = sscanf(argv[a], "repush:%u:%u:%u:%u:%u:%u:%u", &lag, &rise, &coast, &lag2, &rise2, &phase, &drop)) == 6) || (n == 7)) rp = 1;
         else if (sscanf(argv[a], "inpush:%u:%u:%u:%u", &hold, &coast, &lag2, &rise2) == 4) { lag = 20u; rise = 190u; phase = 0; rp = 1; }
+#ifdef TQREC_EDGES
+        else if ((sscanf(argv[a], "kind:%u", &phase) == 1) && (phase >= TQREC_STROKES) && (phase <= TQREC_EDGES)) {
+            tqrec_arm((uint8_t) phase);
+            lag = 20u; rise = 190u; phase = 0; hold = 2000u;
+        }
+#endif
         else { printf("tqrec_reply_gen: bad spec %s\n", argv[a]); return 2; }
         stand(3000u + phase, 1);                // at rest: the ring pauses after 2 s and keeps the last second
         push(lag, rise, hold);

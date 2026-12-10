@@ -16,7 +16,6 @@ worst, 1,936,703 on build 20261209_2059, plus 3 %). m0emu counts no flash wait s
 ESTIMATE from the flash accesses counted (instruction fetches from flash and the area's loads) at 1 ... 3 wait states.
 The walk runs before the main loop, so a configuration frame after boot starts the not-ready window after it.
 """
-import glob
 import os
 import struct
 import sys
@@ -24,6 +23,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import isr_cycles                   # noqa: E402
+import osftools                     # noqa: E402
 import tqrec_decode as T            # noqa: E402
 
 BOUND = 2000000                     # cycles at 32 MHz (62.5 ms)
@@ -77,11 +77,10 @@ def main(argv):
         elf = argv[2]
     else:
         v, b = ('reg-rel-tqrec-m44', 485) if len(argv) > 2 else ('reg-rel-tqrec-m43', 473)
-        f = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'), 'tsdz8-fw-*_*-%s.elf' % v)))
-        if not f:
-            print('boot_walk: no %d elf in Release (build it first)' % b)
+        elf = osftools.newest_elf(v)       # 473 on guided-rec: the hub's archived image, md5 checked (osftools)
+        if not elf:
+            print('boot_walk: no %d elf in %s (build it first)' % (b, osftools.rel_dir()))
             return 1
-        elf = f[-1]
     print('boot_walk: tqrec_boot in %s on m0emu' % os.path.basename(elf))
     bad, worst = [], 0
     for name, w_area, w_blocks, w_next in CASES:

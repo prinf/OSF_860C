@@ -192,7 +192,7 @@ void SysTick_Handler(void) {
                 i8_last_fwd_cadence_index = -1;
                 ui8_pas_new_transition = 0x80; // used in mspider logic for torque sensor // to do
 #if DIAG_BUILD && TQ_WAVE_REC
-                tqrec_ev |= TQREC_EV_RESET | TQREC_EV_BACK;     // M48: a back-pedal reset
+                tqrec_ev |= TQREC_EV_RESET;                     // M48: a back-pedal reset
 #endif
             }
             // else: ignore this isolated reverse - keep cadence and the torque buffer intact
@@ -386,8 +386,8 @@ void SysTick_Handler(void) {
     ui8_brake_state = XMC_GPIO_GetInput(IN_BRAKE_PORT, IN_BRAKE_PIN) == 0; // Low level means that brake is on
 #if DIAG_BUILD && TQ_WAVE_REC
     // M48: the recorder's ms (recording only: it reads, and writes its own ring)
-    tqrec_tick(ui16_tqrec_raw12, (uint8_t) (tqrec_ev | (ui8_brake_state << 2) | ((ui16_cadence_sensor_ticks != 0u) << 3)));
-                                            // TQREC_EV_BRAKE 0x04 (ui8_brake_state is 0 / 1), TQREC_EV_CAD 0x08
+    tqrec_tick(ui16_tqrec_raw12, (uint8_t) (tqrec_ev | (ui8_brake_state << 2)));
+                                            // TQREC_EV_BRAKE 0x04 (ui8_brake_state is 0 / 1)
     tqrec_ev = 0;
 #endif
         

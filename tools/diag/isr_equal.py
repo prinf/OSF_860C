@@ -12,10 +12,12 @@ fails the check, and so does a base or image elf older than motor.c / foc_l2.h /
 
 usage: isr_equal.py <repo> [--cycles N]       exit 1 on any failure
 """
-import glob
 import os
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import osftools                     # noqa: E402
 from concurrent.futures import ThreadPoolExecutor
 
 PAIRS = [('reg-rel-limit-ped', 'reg-rel-l2-409'), ('reg-rel-limit-on', 'reg-rel-l2-373'),
@@ -35,8 +37,7 @@ SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h', 'fault_off.S', '
 
 
 def newest(rel, name):
-    f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % name)))
-    return f[-1] if f else None
+    return osftools.newest_elf(name, rel)       # an ARCHIVED variant (473 on guided-rec): the hub's image, md5 checked
 
 
 def main():
@@ -52,7 +53,7 @@ def main():
         for n, f in ((base, a), (img, b)):
             if f is None:
                 bad.append('%s: no elf (build it first)' % n)
-            elif os.path.getmtime(f) < src_t:
+            elif n not in osftools.ARCHIVED and os.path.getmtime(f) < src_t:
                 bad.append('%s: %s is older than the sources (build it again)' % (n, os.path.basename(f)))
         if a and b:
             extra = ['--freeze-every', '211'] if '-l2-' in img else []

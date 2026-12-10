@@ -2170,9 +2170,6 @@ void new_torque_sample() {
 			ui16_TorqueDeltaADC_norm = ADC_TORQUE_SENSOR_RANGE_TARGET;
 		}
 	}
-#if DIAG_BUILD && TQ_WAVE_REC
-	tqrec_stage_sample(ui16_TorqueDeltaADC_norm);   // M48: the ring's own sample of this edge
-#endif
     #if ((USE_SPIDER_LOGIC_FOR_TORQUE == (1)) || (USE_SPIDER_LOGIC_FOR_TORQUE == (2)))
 	// when define == 3, we do not reset the buffer
 	if (ui16_TorqueDeltaADC_norm == 0) {   // perhaps this could be omitted

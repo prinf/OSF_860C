@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""tqcode_equal.py - 485 (the hub's ruling of 2026-12-10): the recorder's code pages (.tqrec_code, 0x1000C000 ...
-0x1000C3FF) of two built images are the same code once every address in them is read as its symbol.
+"""tqcode_equal.py - the recorder's code pages (.tqrec_code, 0x1000C000 ... 0x1000C3FF) of the bike's 473 (archived, the
+hub's research/m48-tqrec-2026-12-09/image-473/, its md5 checked: osftools) and of this tree's 509 (G1-0, guided-rec),
+every address in them read as its symbol (485, the hub's ruling of 2026-12-10; re-based on G1-0 by the hub's ruling of
+the same day: it proves G1-0 removed from these pages what it says, and nothing else).
 
-  python3 -I tqcode_equal.py A.elf B.elf        (473 and 485; default: the newest Release elfs of each)
+  python3 -I tqcode_equal.py [A.elf B.elf]      (default: the archived 473 and the newest 509 in OSF_REL)
 
-The section's instructions are compared one by one (arm-none-eabi-objdump -d): a branch / call target is replaced by its
-symbol name and offset; every 32-bit literal word that lies in a symbol (flash or RAM) by that symbol and offset, any
-other word kept as it is. The section's size must be equal. The one difference the source makes: tq_rec.c:532 writes
-DIAG_BUILD_ID into a new area page (473 / 485): an instruction that differs only in an immediate by exactly 485 - 473
-(the same operation, the same register) is the build id, counted and printed apart; any other difference fails. Prints the instructions compared and the addresses that
-moved (the main image's and RAM's: 485's main image is laid out anew, so its calls relocate); exit 0 and "EQUAL" when
-nothing else differs. The selftest: one instruction changed in B's listing is found.
+The section's instructions are listed per function (arm-none-eabi-objdump -d): a branch / call target as its symbol
+name and offset; every 32-bit literal word that lies in a symbol (flash or RAM) as that symbol and offset.
+  1. The functions: B's are A's without REMOVED (tqrec_arm: REC_KIND; tqrec_page5: page 5) - none added, none else gone.
+  2. SAME_SHAPE (tqrec_save_step: its source unchanged by G1-0): as many rows in B as in A, and every row that differs
+     differs in its immediates alone (the same mnemonic and registers) - tqrec_t / tqrec_area_t lost fields, so their
+     offsets moved; the build id (DIAG_BUILD_ID 473 / 509, the area page's field) is one of these.
+  3. CHANGED (their source changed in G1-0, each named with why): listed with A's and B's row counts, not compared.
+  4. The selftest: one instruction changed in B's tqrec_save_step must fail 2.
+Exit 0 and "AS G1-0 SAYS" when 1, 2 and 4 hold.
 """
-import glob, os, re, subprocess, sys
+import os, re, subprocess, sys
 
 OBJDUMP = "/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/arm-none-eabi-objdump"
 NM = "/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/arm-none-eabi-nm"
@@ -68,64 +72,80 @@ def listing(elf):
     return rows, moved, size
 
 
-def build_id(elf):
-    """the image's DIAG_BUILD_ID, as its identity string carries it"""
-    m = re.search(rb"OSF860C-DIAG build=(\d+) ", open(elf, "rb").read())
-    return int(m.group(1)) if m else None
+REMOVED = ("tqrec_arm", "tqrec_page5")
+SAME_SHAPE = ("tqrec_save_step",)
+CHANGED = {
+    "tqrec_done": "the page-5 results (last_res, last_len) and n[0] -> n gone",
+    "tqrec_unsaved": "n[0] | n[1] -> n",
+    "tqrec_fits": "tqrec_cap() (a table by kind) -> the constant TQREC_STROKES_CAP",
+    "tqrec_save_start": "the kind's branches gone (STROKES only), n / w scalars, sv_cut gone",
+}
 
 
-def newest(v):
-    here = os.path.dirname(os.path.abspath(__file__))
-    f = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(here, "..", "..", 'build', 'tsdz8_for_GPIO_TEST', 'Release'), "tsdz8-fw-*_*-%s.elf" % v)))
-    return f[-1] if f else None
+def funcs(rows):
+    d, cur = {}, None
+    for k, v in rows:
+        if k == "FUNC":
+            cur = v
+            d[cur] = []
+        else:
+            d[cur].append(v)
+    return d
+
+
+def shape(x, y):
+    """x and y the same instruction but for their immediates (#n)"""
+    return re.sub(r"#-?\d+", "#", x) == re.sub(r"#-?\d+", "#", y)
+
+
+def same_shape(fa, fb, f):
+    if len(fa[f]) != len(fb[f]):
+        return None
+    return [(x, y) for x, y in zip(fa[f], fb[f]) if x != y]
 
 
 def main(argv):
-    a = argv[1] if len(argv) > 2 else newest("reg-rel-tqrec-m43")
-    b = argv[2] if len(argv) > 2 else newest("reg-rel-tqrec-m44")
-    if not (a and b):
-        print("tqcode_equal: the 473 / 485 elfs are not in Release (build them first)")
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import osftools
+    a = argv[1] if len(argv) > 2 else osftools.newest_elf("reg-rel-tqrec-m43")      # archived: checked or SystemExit
+    b = argv[2] if len(argv) > 2 else osftools.newest_elf("reg-rel-tqrec-m44")
+    if not b:
+        print("tqcode_equal: no 509 elf in %s (build it first)" % osftools.rel_dir())
         return 1
-    ra, ma, sa = listing(a)
-    rb, mb, sb = listing(b)
+    fa, fb = funcs(listing(a)[0]), funcs(listing(b)[0])
     print("tqcode_equal: .tqrec_code of %s (A) and %s (B)" % (os.path.basename(a), os.path.basename(b)))
     bad = []
-    if sa != sb:
-        bad.append("the section's size: A %d B %d" % (sa, sb))
-    if len(ra) != len(rb):
-        bad.append("A has %d rows, B %d" % (len(ra), len(rb)))
-    ida, idb = build_id(a), build_id(b)     # 473 / 485 on m37; 473 / 509 (the open id) on next-base
-    if ida is None or idb is None:
-        print("tqcode_equal: no identity (OSF860C-DIAG build=N) in an elf")
-        return 1
-    bid = []
-    for i, (x, y) in enumerate(zip(ra, rb)):
-        qa = re.match(r"^(movs|adds|subs) (r\d), #(\d+)$", x[1])
-        qb = re.match(r"^(movs|adds|subs) (r\d), #(\d+)$", y[1])
-        if (x != y) and qa and qb and qa.group(1, 2) == qb.group(1, 2) and int(qb.group(3)) - int(qa.group(3)) == idb - ida:
-            bid.append("row %d: A %s | B %s" % (i, x[1], y[1]))
+    want = [f for f in fa if f not in REMOVED]
+    if sorted(fb) != sorted(want):
+        bad.append("the functions: B has %s, expected %s" % (sorted(fb), sorted(want)))
+    print("  1. removed: %s; kept: %s" % (", ".join(f for f in REMOVED if f in fa and f not in fb), ", ".join(sorted(fb))))
+    for f in SAME_SHAPE:
+        d = same_shape(fa, fb, f) if f in fa and f in fb else None
+        if d is None:
+            bad.append("%s: not the same length (A %d rows, B %d)" % (f, len(fa.get(f, [])), len(fb.get(f, []))))
             continue
-        if x != y:
-            bad.append("row %d: A %s | B %s" % (i, x[1], y[1]))
-            if len(bad) > 8:
-                break
-    # the selftest: the comparison finds one changed instruction
-    ins = [i for i, r in enumerate(rb) if r[0] == "I"]
-    t = list(rb)
-    t[ins[len(ins) // 2]] = ("I", t[ins[len(ins) // 2]][1] + " X")
-    if t == ra:
-        bad.append("the selftest: a changed instruction is not found")
-    n = sum(1 for r in ra if r[0] == "I")
-    mv = sorted(k for k in set(ma) & set(mb) if ma[k] != mb[k])
-    print("  %d instructions and literal words in %d functions, %d B; addresses that moved (read as symbols): %d (%s)"
-          % (n, sum(1 for r in ra if r[0] == "FUNC"), sa, len(mv), ", ".join(mv[:12]) + (" ..." if len(mv) > 12 else "")))
-    print("  the build id (DIAG_BUILD_ID %d / %d, tq_rec.c:532, the area page's field): %d instruction(s)%s"
-          % (ida, idb, len(bid), (": " + "; ".join(bid)) if bid else ""))
-    if len(bid) > 4:
-        bad.append("more than 4 instructions read as the build id")
+        odd = [(x, y) for x, y in d if not shape(x, y)]
+        print("  2. %s: %d rows, %d differ in immediates alone (field offsets, the build id)%s"
+              % (f, len(fa[f]), len(d) - len(odd), "" if not odd else "; %d DIFFER otherwise" % len(odd)))
+        bad += ["%s: A %s | B %s" % (f, x, y) for x, y in odd[:8]]
+    for f, why in CHANGED.items():
+        print("  3. %-18s A %3d rows, B %3d (G1-0: %s)" % (f, len(fa.get(f, [])), len(fb.get(f, [])), why))
+        if f not in fb:
+            bad.append("%s: named as changed but not in B" % f)
+    # the selftest: a changed instruction in a SAME_SHAPE function is found
+    f = SAME_SHAPE[0]
+    if f in fb and f in fa and len(fa[f]) == len(fb[f]):
+        t = dict(fb)
+        t[f] = list(fb[f])
+        k = len(t[f]) // 2
+        t[f][k] = "nop" if t[f][k] != "nop" else "bkpt"
+        if all(shape(x, y) for x, y in same_shape(fa, t, f)):
+            bad.append("the selftest: a changed instruction is not found")
+        else:
+            print("  4. the selftest: one instruction of B's %s changed is found" % f)
     for x in bad:
         print("  DIFFERS: " + x)
-    print("tqcode_equal: %s" % ("EQUAL - the same code, its call targets and literals read as symbols" if not bad else "NOT EQUAL"))
+    print("tqcode_equal: %s" % ("AS G1-0 SAYS - two functions removed, the rest as named" if not bad else "NOT AS G1-0 SAYS"))
     return 1 if bad else 0
 
 

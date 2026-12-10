@@ -146,6 +146,8 @@ fv_ring_test
 fv_ring_adapter.inc
 tqrec_test
 tqrec_test.img
+tqrec473.img
+tqrec_gt_build/
 tqrec_frame.inc
 tqrec_fpage.inc
 tqrec_fpage_test1
@@ -160,5 +162,7 @@ notinit_test
 autosave_test
 tqrec_reply_gen
 tqrec_reply_gen485
+tqrec_reply_gen473
+tqrec_reply_gen_gt
 tqbench_gen
 tqbench_replay

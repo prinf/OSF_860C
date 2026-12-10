@@ -270,8 +270,7 @@ void PendSV_Handler(void)
 #define CMD_CANCEL      5u
 #if TQ_WAVE_REC
 #define ANS_FULL        5u      // M48: the recording area is full, or not ready (SAVE arg 2)
-#define ANS_UNSAVED     6u      // M48: a segment is unsaved (REC_KIND to another kind)
-#define CMD_REC_KIND    6u      // M48: arm the recorder's kind, arg 1 STROKES / 2 RAW / 3 EDGES
+// (G1-0: cmd 6 REC_KIND and its answer 6 are retired - STROKES is the recorder's only kind; cmd 6 is answered 4)
 #define DIAG_REC_PHASE  3u      // M48: diag_sv.phase while a block Save runs (every "a Save runs" test sees it)
 #endif
 
@@ -961,27 +960,11 @@ static bool diag_busy(uint8_t st)
 }
 
 #if TQ_WAVE_REC
-// M48 (contract, "DIAG type 5: the torque recorder"): cmd 6, refused 4 -> 2 -> 6 -> 1; the armed kind again: no effect
-static uint8_t diag_rec_kind(uint8_t arg)
-{
-    if ((arg < TQREC_STROKES) || (arg > TQREC_EDGES)) return ANS_UNKNOWN;
-    if (diag_busy(diag_state)) return ANS_BUSY;
-    // a key never throws a segment away - except RAW's standing half alone (review F1: a standstill refills it, so the
-    // kind could never leave RAW); a pedalling half (n[1]) is never thrown away
-    if ((arg != tqrec.kind) && tqrec_unsaved() && !((tqrec.kind == TQREC_RAW) && (tqrec.n[1] == 0u))) return ANS_UNSAVED;
-    if (!diag_standstill()) return ANS_NOT_STILL;
-    tqrec_arm(arg);
-    return ANS_ACCEPTED;
-}
-
 // M48: SAVE arg 2, BLOCK-ONLY (2 busy is tested by the caller): 3 -> 5 -> 1. Nothing of the ride record; byte 3 unchanged
 static uint8_t diag_rec_save(void)
 {
     if (!tqrec_unsaved()) return ANS_NO_CAPTURE;
-    if (!tqrec_fits()) {
-        tqrec_a.last_res = TQREC_RES_FULL;
-        return ANS_FULL;
-    }
+    if (!tqrec_fits()) return ANS_FULL;
     if (!diag_standstill()) return ANS_NOT_STILL;
     tqrec_save_start(ui32_ms_counter, (uint16_t) diag_sv.cur_session);
     diag_sv.phase = DIAG_REC_PHASE;
@@ -1072,11 +1055,6 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
         return ANS_ACCEPTED;
     }
 
-#if TQ_WAVE_REC
-    case CMD_REC_KIND:
-        return diag_rec_kind(arg);
-#endif
-
 #if !DIAG_CAPTURE_RETIRED
     case CMD_CANCEL:
         if (diag_state == ST_ARMED) {
@@ -1139,11 +1117,8 @@ static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])
     case 2:
         diag_page_p2(v);
         break;
-#if TQ_WAVE_REC
-    case 5:
-        tqrec_page5(v);         // M48: the recorder's page, in every state (P5.0 = 1)
-        break;
-#endif
+    // page 5 (G1-0, the contract's rule for a card image): ten zeros, as every unknown page - P5.0 = 0 tells an old
+    // display "no recorder" (its click then sends SAVE arg 0, the ride record's Save)
     default:
         for (i = 0; i < DIAG_PAGE_VALUES; i++) v[i] = 0;
         break;

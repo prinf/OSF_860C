@@ -14,9 +14,8 @@ the main loop's, not SysTick's), the standstill as diag_standstill would give it
 scenario's). Flash wait states are not counted (m0emu); 32 MHz.
 
 Scenarios: STROKES (3 s standing: the pause; 6 s at 60 rpm; 3.5 s standing: the window goes round; 1 s riding: the
-resume, the rotation in the main loop); EDGES with the ring FULL from the start (every record drops the oldest, the
-20th edge a 5-byte status: the worst put) and the brake toggled every 230 ms; RAW standing then pedalling (half A,
-half B, both wrapped); a block Save running (frozen).
+resume, the rotation in the main loop); a block Save running (frozen). (G1-0: RAW and EDGES are retired, their
+scenarios with them.)
 
     python3 -I tqrec_cost.py A.elf B.elf             the table; exit 1 if the worst ms adds more than BOUND cycles or
                                                      anything but the recorder's own RAM differs
@@ -35,7 +34,7 @@ VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cy
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
 OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev')
-FIELDS = ('kind', 'go', 'hold', 'still', 'base', 'n', 'w', 'held_ms', 'wrapped', 'rot', 'paused')
+FIELDS = ('go', 'hold', 'still', 'base', 'n', 'w', 'wrapped', 'rot', 'paused')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
@@ -43,7 +42,7 @@ def offsets():
     """tqrec_t's field offsets and size, from tq_rec.h on the host (the same ILP32-compatible layout: u8 / u16 / u32)"""
     c = '#include <stdio.h>\n#include <stddef.h>\n#include "tq_rec.h"\nint main(void){printf("size %u\\n",(unsigned)sizeof(tqrec_t));' + \
         ''.join('printf("%s %%u\\n",(unsigned)offsetof(tqrec_t,%s));' % (f, f) for f in FIELDS) + \
-        'printf("ring %u\\n",(unsigned)TQREC_RING_BYTES);printf("cap %u\\n",(unsigned)TQREC_EDGES_CAP);return 0;}\n'
+        'printf("ring %u\\n",(unsigned)TQREC_RING_BYTES);return 0;}\n'
     # its scratch under ~/.cache/osf-mutate like every tool's (the hub's rule: one place, no exceptions)
     base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
     os.makedirs(base, exist_ok=True)
@@ -125,11 +124,9 @@ class Pair:
         return 960 + int(600 * (1 - abs(2 * x - 1)))
 
 
-def setup(P, kind):
+def setup(P):
     P.tq('go', 1, 1)
     P.tq('base', 2, 225)
-    if kind != 1:
-        P.B.emu.call(P.B.elf.sym('tqrec_arm'), P.B.sp - 64, regs={0: kind})
 
 
 def ride(P, label, ms, rpm, brake_every=0, still=False):
@@ -147,36 +144,13 @@ def ride(P, label, ms, rpm, brake_every=0, still=False):
 
 def strokes(a, b, O):
     P = Pair(a, b, O)
-    setup(P, 1)
+    setup(P)
     ride(P, 'STROKES standing (pause)', 3000, 0, still=True)
     ride(P, 'STROKES 60 rpm', 6000, 60)
     ride(P, 'STROKES standing (window round)', 3500, 0, still=True)
     ride(P, 'STROKES resume 60 rpm', 1000, 60)
     P.tq('hold', 1, 1)
     ride(P, 'a block Save running (frozen)', 200, 60)
-    return P
-
-
-def edges(a, b, O):
-    P = Pair(a, b, O)
-    setup(P, 3)
-    ring = P.B.addr('tqrec_ring')
-    for i in range(0, O['cap'], 4):                     # the ring full of 4-byte edge records (10 ms each)
-        P.B.emu.wr(ring + i, 4, 0x0A10FF0A)
-    P.tq('n', 2, O['cap'], 0)
-    P.tq('w', 2, 0, 0)
-    P.tq('held_ms', 4, 10 * (O['cap'] // 4))
-    ride(P, 'EDGES full, 90 rpm, brake 230 ms', 6000, 90, brake_every=230)
-    ride(P, 'EDGES full, 120 rpm', 3000, 120)
-    ride(P, 'EDGES stop (timeout reset)', 4500, 0, still=True)
-    return P
-
-
-def raw(a, b, O):
-    P = Pair(a, b, O)
-    setup(P, 2)
-    ride(P, 'RAW standing (half A)', 2500, 0, still=True)
-    ride(P, 'RAW 60 rpm (half B)', 3000, 60)
     return P
 
 
@@ -188,8 +162,8 @@ def main(argv):
     from concurrent.futures import ProcessPoolExecutor
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
     import runbudget
-    with ProcessPoolExecutor(runbudget.jobs(3)) as ex:
-        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in (strokes, edges, raw)]]
+    with ProcessPoolExecutor(runbudget.jobs(1)) as ex:
+        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in (strokes,)]]
     print('tqrec_cost: A %s' % os.path.basename(argv[1]))
     print('            B %s' % os.path.basename(argv[2]))
     print('  SysTick_Handler, cycles a ms         n   A mean  A max   B mean  B max   B-A min  B-A max')

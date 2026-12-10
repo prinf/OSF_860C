@@ -17,8 +17,9 @@ the true catch T = LAG + 0.95 RISE. On the statuses' 100 ms grid a catch T must 
   image 2: the phase sweep;
   image 3 (the delta review's D1): a wrapped ring that STARTS inside a 35 s push, then a 1 s coast and a re-push with a
            true catch of 300.25 ms: the start is "not an event", the mean is the re-push's alone (300, not 150);
-  image 4 (the delta review's D3): a start held 27.3 s: the ring's first fill, exactly 8,148 B and NOT flagged
-           wrapped by the recorder - its period 0 is dropped (p0 = 1);
+  image 4 (the delta review's D3; the bike's 473 recorder, GEN473 - the decoder's length rule is for it alone): a start
+           held 27.3 s: the ring's first fill, exactly 8,148 B and NOT flagged wrapped by the recorder - its period 0
+           is dropped (p0 = 1). (G1-0's recorder flags an exact fill: tqrec_continue's step 7)
   by hand (statuses built here): a push after 3 statuses at 0 from the block's start: not an event; after 5: one.
 The copies of the mutants live under ~/.cache/osf-mutate and are removed through safe_rm (the one way).
 """
@@ -94,7 +95,7 @@ def run_checks(mod, img1, img2, img3, quiet=False):
     raw4 = open(img3[:-5] + "4.img", "rb").read()[mod.AREA_BASE - mod.REGION_BASE:][:mod.AREA_PAGES * mod.PAGE]
     bl4, _, _ = mod.walk(raw4, mod.area(raw4)[0]["epoch"])
     if len(bl4) != 1 or not (bl4[0]["len"] == 8148 and (bl4[0]["flags"] & 3) == 0 and bl4[0].get("p0") == 1):
-        bad.append("D3: the ring's first fill by the real recorder: %s" % ([(b["len"], b["flags"] & 3, b.get("p0")) for b in bl4],))
+        bad.append("D3: the ring's first fill by 473's recorder: %s" % ([(b["len"], b["flags"] & 3, b.get("p0")) for b in bl4],))
     if len(ev3) != 1 or len(ev3[0]) != 1:
         bad.append("D1: the block starting inside a push: %s events, not 1 (the re-push)" % ([len(e) for e in ev3],))
     else:
@@ -158,7 +159,11 @@ def run_checks(mod, img1, img2, img3, quiet=False):
 
 
 def main(argv):
-    gen = os.path.abspath(argv[1])
+    gens = [os.path.abspath(a) for a in argv[1:] if not a.startswith("--")]
+    if len(gens) != 2:
+        print("usage: tqrec_reply_test.py GEN GEN473 [--mutants]")
+        return 2
+    gen, gen473 = gens
     base = os.path.join(os.path.expanduser("~"), ".cache", "osf-mutate")
     os.makedirs(base, exist_ok=True)
     root = tempfile.mkdtemp(prefix="tqrecreply-%s-" % time.strftime("%Y%m%d-%H%M%S"), dir=base)
@@ -166,8 +171,8 @@ def main(argv):
     try:
         img1, img2, img3 = os.path.join(root, "r1.img"), os.path.join(root, "r2.img"), os.path.join(root, "r3.img")
         img4 = os.path.join(root, "r4.img")         # read by run_checks beside img3
-        for img, sp in ((img1, SPECS1), (img2, SPECS2), (img3, SPECS3), (img4, SPECS4)):
-            r = subprocess.run([gen, img] + sp, capture_output=True, text=True, timeout=120)
+        for g, img, sp in ((gen, img1, SPECS1), (gen, img2, SPECS2), (gen, img3, SPECS3), (gen473, img4, SPECS4)):
+            r = subprocess.run([g, img] + sp, capture_output=True, text=True, timeout=120)
             if r.returncode:
                 print("tqrec_reply_test: the generator failed:\n" + r.stdout + r.stderr)
                 return 1

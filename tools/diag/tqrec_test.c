@@ -6,17 +6,22 @@
  *
  *   ./tqrec_test [IMAGE]    ALL OK, exit 0; IMAGE: the region after the last test, for tqrec_decode.py --verify
  *
+ * G1-0 (guided-rec, the hub's ruling of 2026-12-10): STROKES is the only kind; RAW, EDGES, REC_KIND (cmd 6) and page 5
+ * are retired. Page 5 answers ten zeros and cmd 6 answers 4 (unknown) with nothing changed; what page 5 showed is read
+ * here from the recorder's own state (tqrec.n / wrapped / paused, tqrec_a.area / blocks / next, the headers in flash,
+ * tqrec_unsaved(), tqrec_save_step's return) and, on the wire, from diag.c's state nibble.
+ *
  * What is checked (ebike-docs specs/display-motor-contract.md, "DIAG type 5: the torque recorder"; the design note
  * research/foc/m48-torque-recorder-note-2026-12-09.md; tq_rec.h):
- *   F  the ring and the three kinds' formats, byte by byte against an independent model of the input;
+ *   F  the ring and STROKES' format, byte by byte against an independent model of the input;
  *   P  STROKES' pause after 2 s at a standstill, the 1 s window before the first edge, in time order;
- *   W  each kind's wrap: the newest data kept, EDGES from a whole record, the flag;
- *   C  the cut (an accepted Save with P5.8 = 2: the newest part that fits), then full;
- *   B  guarantee (b): page 5 in every state; while saving P5.7 - P5.9 show the previous block;
- *   N  not ready at the first boot (an old capture header in page 0): P5.2 = -1, P5.4 = 100, nothing written;
+ *   W  the wrap: the newest data kept, the flag;
+ *   C  the cut (an accepted Save whose block carries the cut flag: the newest part that fits), then full;
+ *   B  guarantee (b): while saving, the block count and the append point stay the previous block's;
+ *   N  not ready at the first boot (an old capture header in page 0): no free page, nothing written;
  *   E  the area page and the epoch: an erased page 0 = empty, epoch one above every old header; the boot walk;
  *   X  failures: a page that does not program, the bike moving between pages, a torn block (power lost before
- *      the header): the segment kept, P5.8 = 4, the next Save writes over the torn pages;
+ *      the header): the segment kept, DONE_FAIL, the next Save writes over the torn pages;
  *   A  no page operation outside the area [0x1000C400, 0x10010200) (every one the recorder makes, and tqrec_flash's
  *      guard - hub condition (i): 0x1000C3xx and 0x10010200 refused); the code pages 0x1000C000 ... 0x1000C3FF never
  *      written (the simulated flash holds code bytes there in every test, as 465's flash does);
@@ -28,20 +33,20 @@
  *      which the watchdog would reset first): lost, and the block marked;
  *   K  the boot reading with the code pages present (hub condition (iii)): the area page erased = empty and ready, torn
  *      (part written) = not ready, whole = valid;
- *   R  diag.c's command code itself (tqrec_frame_tu.c: 465's text and 469's): cmd 6's answers 4 -> 2 -> 6 -> 1, SAVE
- *      arg 2's 2 -> 3 -> 5 -> 1, an accepted block Save through diag_task's block to state 6 / 7 with guarantee (a)
- *      (page 5 new in the very pass that sets the state) and (b), nothing of the ride record; and every other command
- *      and argument (SAVE arg 0 and all but 2 among them) answered and acting exactly as 469's text, the recorder and
- *      the area untouched.
+ *   R  diag.c's command code itself (tqrec_frame_tu.c: the guided-rec text and 469's): cmd 6 answered 4 in every state
+ *      and argument with nothing changed, SAVE arg 2's 2 -> 3 -> 5 -> 1, an accepted block Save through diag_task's
+ *      block to state 6 / 7 with guarantee (a) (the recorder's block count and append point new in the very pass that
+ *      sets the state) and (b), nothing of the ride record; and every other command and argument (cmd 6, SAVE arg 0
+ *      and all but 2 among them) answered and acting exactly as 469's text, the recorder and the area untouched.
  *   L  the reply level (the hub's ten stand-in assumptions, 2026-12-09): diag.c's diag_frame / diag_page /
  *      diag_seq_check between the display's frames (one every 200 ms) and the main loop's passes: (1) the reply
- *      accepting a Save carries 5; (2) the values change in the reply that first carries 6 / 7; (3) cmd 6's reply
- *      carries the new P5.1 and P5.3 (the pages still free); (4) P5.0 = 1 in every reply, not initialised,
- *      during a block Save, the automatic save and the mailbox; (5) the frames after a reset; (6) the Saves' durations
- *      and a failed one on the wire; (7) the standstill refusals; (8) a cut and the area filling, frame by frame; (9)
- *      SAVE 0 with nothing to record; (10) every reply formed in its own call, no page operation in it.
- *   Z  what p free pages hold, per kind, for every p (P5.3 = the pages still free): the contract's conversion is never
- *      an over-estimate; one page free always takes a Save (cut to fit), none is answered 5.
+ *      accepting a Save carries 5; (2) the recorder's state changes by the reply that first carries 6 / 7; (3) cmd 6
+ *      answered 4 on the wire, nothing changed; (4) page 5 ten zeros in every reply, not initialised, during a block
+ *      Save, the automatic save and the mailbox; (5) the frames after a reset; (6) the Saves' durations and a failed
+ *      one on the wire; (7) the standstill refusals; (8) a cut and the area filling, frame by frame; (9) SAVE 0 with
+ *      nothing to record; (10) every reply formed in its own call, no page operation in it.
+ *   Z  what p free pages hold for every p: the contract's conversion is never an over-estimate; one page free always
+ *      takes a Save (cut to fit), none is answered 5.
  */
 #define DIAG_HOST 1
 #include <stdio.h>
@@ -147,12 +152,12 @@ static uint32_t crc_of(const uint8_t *h, const uint8_t *d, uint32_t n)
     return diag_crc(diag_crc(0xFFFF, h, TQREC_H_CRC), d, (uint16_t) n);
 }
 
-// the block at page p: its header checks, its data copied out (n bytes)
-static uint32_t block(uint32_t p, uint8_t *out, uint32_t kind)
+// the block at page p: its header checks (STROKES, the only kind), its data copied out (n bytes)
+static uint32_t block(uint32_t p, uint8_t *out)
 {
     const tqrec_hdr_t *h = H(p);
     CHECK(h->magic == TQREC_BLOCK_MAGIC, "block magic at page %u", p);
-    CHECK(h->kind == kind, "block kind %u, not %u", h->kind, kind);
+    CHECK(h->kind == TQREC_STROKES, "block kind %u, not STROKES", h->kind);
     CHECK((h->flags >> 4) == TQREC_FORM, "form");
     CHECK(h->off_raw == 241 && h->off_clamp == 241 && h->off_set == 230 && h->range == 160 && h->assist == 7 && h->mode == 1, "app values");
     CHECK(h->session == 0x1234u, "session");
@@ -163,7 +168,12 @@ static uint32_t block(uint32_t p, uint8_t *out, uint32_t kind)
     return h->len;
 }
 
-static void page5(int16_t *v) { tqrec_page5(v); CHECK(v[0] == 1, "P5.0"); }
+// G1-0: page 5 is retired (ten zeros); the pages still free, as its P5.3 showed them, from the area's state
+static uint32_t pfree(void)
+{
+    return (tqrec_a.area == TQREC_VALID) ? TQREC_AREA_PAGES - tqrec_a.next : ((tqrec_a.area == TQREC_EMPTY) ? TQREC_AREA_PAGES - 1u : 0u);
+}
+#define NPER (TQREC_STROKES_CAP / TQREC_PERIOD)     // the ring's periods (283)
 
 static uint8_t blk[16384];
 
@@ -172,15 +182,11 @@ static void t_strokes(void)
 {
     erase_all();
     power_on();
-    CHECK(tqrec.kind == TQREC_STROKES, "STROKES armed at power-on");
-    int16_t v[10];
-    page5(v);
-    CHECK(v[1] == 1 && v[5] == 0 && v[6] == 0, "empty STROKES: kind %d seg %d ring %d", v[1], v[5], v[6]);
+    CHECK(!tqrec_unsaved() && tqrec.n == 0u && tqrec.paused == 1u && !tqrec.wrapped, "empty at power-on: n %u paused %u wrapped %u", tqrec.n, tqrec.paused, tqrec.wrapped);
     // 3 s at a standstill: the ring pauses after 2 s, the window keeps the last second; nothing is a segment yet
     uint32_t t = 0;
     for (; t < 3000u; t++) ms((uint16_t) ((BASE + 10u + (t / 100u) % 50u) << 2), 0, 1);
-    page5(v);
-    CHECK(tqrec.paused == 1 && v[5] == 0 && v[6] == 0, "a standing start is no segment: paused %u seg %d", tqrec.paused, v[5]);
+    CHECK(tqrec.paused == 1 && tqrec.n == 0u && !tqrec.wrapped, "a standing start is no segment: paused %u n %u", tqrec.paused, tqrec.n);
     // the ride: 25 edges at a period of 47 ms (one reset at edge 22), each 10 ms window's torque from its time
     uint32_t edge_at[64], ne = 0, reset_at = 0;
     for (uint32_t k = 0; k < 25u; k++) edge_at[ne++] = 3005u + k * 47u;
@@ -195,15 +201,14 @@ static void t_strokes(void)
         if ((t % 25u) == 0u) tqrec_stage_live((uint16_t) (t % 151u));
         ms((uint16_t) ((BASE + (t % 200u)) << 2), ev, 0);
     }
-    page5(v);
-    CHECK(v[6] == 1, "riding: P5.6 = 1, not %d", v[6]);
+    CHECK(!tqrec.paused && !tqrec.wrapped && tqrec_unsaved(), "riding: paused %u wrapped %u", tqrec.paused, tqrec.wrapped);
     // the segment: the 1 s window before the ride (time order), then the ride; the last partial period not
     uint32_t first = 2100u;             // the window: the 10 periods up to the one with the first edge (2100 ... 3099)
     uint32_t periods = (t_end - first) / 100u;
-    CHECK(v[5] == (int16_t) periods, "P5.5 %d, not %u", v[5], periods);
+    CHECK(tqrec.n == periods * TQREC_PERIOD, "the segment %u B, not %u periods", tqrec.n, periods);
     uint32_t pre_blocks = tqrec_a.blocks;
     CHECK(save(0) == TQREC_DONE_OK, "STROKES save");
-    uint32_t len = block(1, blk, TQREC_STROKES);
+    uint32_t len = block(1, blk);
     CHECK(len == periods * 28u, "STROKES length %u, not %u periods", len, periods);
     CHECK(H(1)->dur == periods && H(1)->seq == pre_blocks + 1u && H(1)->flags == (TQREC_FORM << 4), "dur %u seq %u flags %02x", H(1)->dur, H(1)->seq, H(1)->flags);
     // every word against the input
@@ -242,9 +247,9 @@ static void t_strokes(void)
     // the 25 ms live norms: 4 per 100 ms while riding (none were staged before 3005 but the one at power-on... the
     // staging runs whatever the ring does: the first status after the window carries them)
     CHECK(live_seen >= 4u * ((t_end - 3005u) / 100u) - 4u, "live norms: %u", live_seen);
-    page5(v);
-    CHECK(v[5] == 0 && v[6] == 0 && v[7] == (int16_t) (pre_blocks + 1u) && v[8] == 1 && v[9] == (int16_t) periods,
-          "after the Save: seg %d ring %d block %d res %d len %d", v[5], v[6], v[7], v[8], v[9]);
+    CHECK(!tqrec_unsaved() && tqrec.paused && !tqrec.wrapped && tqrec_a.blocks == pre_blocks + 1u && tqrec_a.area == TQREC_VALID
+          && tqrec_a.next == 1u + (len + TQREC_HDR + 255u) / 256u,
+          "after the Save: n %u paused %u, blocks %u next %u", tqrec.n, tqrec.paused, tqrec_a.blocks, tqrec_a.next);
 }
 
 // the pause window when it went round (more than 1 s at a stop), the rotation in the main loop, a Save while paused
@@ -263,7 +268,7 @@ static void t_strokes_pause(void)
     // periods before 5550 (45 ... 54: 5500 is the resume period, it completes at 5599 with the edge) + 56 ... 60
     // (riding to 6050, 60 completes at 6099 standing) + standing 61 ... 72 (pause after 2 s at 80: not yet)
     CHECK(save(0) == TQREC_DONE_OK, "save");
-    uint32_t len = block(1, blk, TQREC_STROKES), np = len / 28u, bad = 0;
+    uint32_t len = block(1, blk), np = len / 28u, bad = 0;
     uint32_t last = 999;
     for (uint32_t i = 0; i < np; i++) {
         uint32_t per = blk[i * 28u] - 1u;       // the 10 ms mean = 1 + the period number
@@ -308,7 +313,7 @@ static uint32_t f2_ride(uint32_t stop, uint32_t ride_on, uint32_t fail, uint32_t
     for (uint32_t i = 0; i < ride_on; i++, t++) ms((uint16_t) ((BASE + 1u + (t / 100u) % 200u) << 2), ((t % 50u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
     for (uint32_t i = 0; i < 300u; i++, t++) ms((uint16_t) ((BASE + 1u + (t / 100u) % 200u) << 2), 0u, 1u);
     CHECK(save(0) == TQREC_DONE_OK, "F2: the Save");
-    len = block(p, out, TQREC_STROKES);
+    len = block(p, out);
     f2_hdr = *H(p);
     CHECK(!full || (H(p)->flags & 2u), "F2: the Save is cut");
     *np_out = len / TQREC_PERIOD;
@@ -341,125 +346,24 @@ static void t_f2_failed_paused_save(void)
                 }
 }
 
-// EDGES: the records against the input
-static void t_edges(void)
-{
-    erase_all();
-    power_on();
-    tqrec_arm(TQREC_EDGES);
-    CHECK(tqrec.kind == TQREC_EDGES && !tqrec_unsaved(), "EDGES armed, empty");
-    uint32_t t = 0, k = 0, last_edge = 0, sum = 0, mn = 255, dt = 0, open = 0, rec = 0, bad = 0, eidx = 0, turns = 0, brk = 0;
-    uint8_t want[2048];
-    uint32_t nw = 0;
-    int16_t v[10];
-    for (; t < 6000u; t++) {
-        uint32_t ev = 0, raw10 = BASE + 20u + (t * 7u) % 90u;
-        uint32_t period = 40u + (k % 7u) * 9u;
-        if ((t >= 100u) && (t < 4000u) && (t - last_edge >= period)) { ev |= TQREC_EV_EDGE; }
-        if ((t >= 1500u) && (t < 1530u)) ev |= TQREC_EV_BRAKE;
-        if (t == 2222u) ev |= TQREC_EV_RESET | TQREC_EV_BACK;
-        if (t == 4300u) ev |= TQREC_EV_RESET;           // the stop timeout: no interval open
-        uint32_t t8 = raw10 - BASE, b = (ev & TQREC_EV_BRAKE) ? 1u : 0u;
-        // the model
-        if (open) {
-            if (dt < 254u) { dt++; sum += t8; }
-            if (t8 < mn) mn = t8;
-            if (b != brk) { brk = b; uint8_t r[4] = { 0xFF, (uint8_t) (b ? 3 : 4), (uint8_t) t8, (uint8_t) (dt >> 2) }; memcpy(&want[nw], r, 4); nw += 4; }
-            if (ev & TQREC_EV_RESET) { uint8_t r[4] = { 0xFF, (uint8_t) ((ev & TQREC_EV_BACK) ? 1 : 2), (uint8_t) t8, (uint8_t) (dt >> 2) }; memcpy(&want[nw], r, 4); nw += 4; open = 0; }
-        }
-        if (ev & TQREC_EV_RESET) { eidx = 0; turns = 0; }
-        else if (ev & TQREC_EV_EDGE) {
-            if (open) {
-                uint8_t r[4] = { (uint8_t) dt, (uint8_t) (rec ? (k % 150u) : 0xFF), (uint8_t) (sum / dt), (uint8_t) mn };
-                memcpy(&want[nw], r, 4); nw += 4;
-                if (++eidx >= 20u) { eidx = 0; turns++; uint8_t s[5] = { 0, (uint8_t) ((turns & 31u) | (b << 5)), 0x0C, 0x0B, 0x0A }; memcpy(&want[nw], s, 5); nw += 5; }
-            }
-            open = 1; sum = 0; dt = 0; mn = 255; brk = b;
-            rec = 0;
-        }
-        ms((uint16_t) (raw10 << 2), ev, 0);
-        if (ev & TQREC_EV_EDGE) {
-            last_edge = t; k++;
-            if (k % 3u) { tqrec_stage_sample((uint16_t) (k % 150u)); rec = 1; }     // the main loop's sample of this edge
-            else rec = 0;
-            // (the model's rec is the sample staged for the edge that opens the interval)
-        }
-        if (t == 3000u) { page5(v); CHECK(v[6] == 1, "EDGES riding: P5.6 %d", v[6]); }
-    }
-    page5(v);
-    CHECK(v[6] == 2, "EDGES between intervals: P5.6 %d", v[6]);
-    CHECK(save(0) == TQREC_DONE_OK, "EDGES save");
-    uint32_t len = block(1, blk, TQREC_EDGES);
-    CHECK(len == nw, "EDGES length %u, model %u", len, nw);
-    for (uint32_t i = 0; i < len && i < nw; i++) if (blk[i] != want[i]) { if (bad++ < 6) printf("  EDGES byte %u: %02x, not %02x\n", i, blk[i], want[i]); }
-    CHECK(bad == 0, "EDGES records: %u bytes wrong", bad);
-}
-
-// RAW: half A at a standstill, half B while the cadence is above 0; the last second of each; A then B
-static void t_raw(void)
-{
-    erase_all();
-    power_on();
-    tqrec_arm(TQREC_RAW);
-    uint32_t t;
-    for (t = 0; t < 1500u; t++) ms((uint16_t) (0x100u + t), (t == 700u) ? TQREC_EV_EDGE : 0u, 1);        // A: 1.5 s
-    for (t = 0; t < 300u; t++) ms((uint16_t) (0x800u + t), TQREC_EV_CAD | ((t == 5u) ? TQREC_EV_BRAKE : 0u), 0);   // B
-    for (t = 0; t < 50u; t++) ms(0x7FF, 0, 0);      // neither: nothing
-    int16_t v[10];
-    page5(v);
-    CHECK(v[5] == 13 && v[6] == 3, "RAW: seg %d (1.3 s), ring %d (half A went round)", v[5], v[6]);
-    CHECK(save(0) == TQREC_DONE_OK, "RAW save");
-    uint32_t len = block(1, blk, TQREC_RAW), bad = 0;
-    CHECK(len == 2600u, "RAW length %u", len);
-    CHECK(H(1)->dur == 13u && (H(1)->flags & 1u), "RAW dur %u flags %02x", H(1)->dur, H(1)->flags);
-    for (uint32_t i = 0; i < 1000u; i++) {
-        uint32_t w = blk[2 * i] | (blk[2 * i + 1] << 8), tt = 500u + i;
-        uint32_t want = ((0x100u + tt) & 0xFFFu) | ((tt == 700u) ? 0x1000u : 0u);
-        if (w != want) { if (bad++ < 4) printf("  RAW A %u: %04x not %04x\n", i, w, want); }
-    }
-    for (uint32_t i = 0; i < 300u; i++) {
-        uint32_t w = blk[2000 + 2 * i] | (blk[2000 + 2 * i + 1] << 8);
-        uint32_t want = 0x8000u | ((0x800u + i) & 0xFFFu) | ((i == 5u) ? 0x4000u : 0u);
-        if (w != want) { if (bad++ < 4) printf("  RAW B %u: %04x not %04x\n", i, w, want); }
-    }
-    CHECK(bad == 0, "RAW words: %u wrong", bad);
-}
-
 // ============================================================================================================ W
 static void t_wrap(void)
 {
-    int16_t v[10];
-    // STROKES: 40 s of riding into a 29.1 s ring
+    // STROKES: 40 s of riding into a 28.3 s ring
     erase_all();
     power_on();
     for (uint32_t t = 0; t < 40000u; t++) ms((uint16_t) ((BASE + 1u + (t / 100u) % 200u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
-    page5(v);
-    CHECK(v[6] == 3 && v[5] == 291, "STROKES wrapped: ring %d seg %d", v[6], v[5]);
+    CHECK(tqrec.wrapped && tqrec.n == TQREC_STROKES_CAP, "STROKES wrapped: wrapped %u, the segment %u B", tqrec.wrapped, tqrec.n);
     CHECK(save(0) == TQREC_DONE_OK, "save");
-    uint32_t len = block(1, blk, TQREC_STROKES);
-    CHECK(len == TQREC_STROKES_CAP && (H(1)->flags & 1u), "STROKES full ring: %u flags %02x", len, H(1)->flags);
-    CHECK(blk[len - 28u] == 1u + 399u % 200u && blk[0] == 1u + (399u - 290u) % 200u, "STROKES: the newest 291 periods (%u ... %u)", blk[0], blk[len - 28u]);
+    uint32_t len = block(1, blk);
+    CHECK(len == TQREC_STROKES_CAP && (H(1)->flags & 1u) && H(1)->dur == NPER, "STROKES full ring: %u flags %02x dur %u", len, H(1)->flags, H(1)->dur);
+    CHECK(blk[len - 28u] == 1u + 399u % 200u && blk[0] == 1u + (399u - (NPER - 1u)) % 200u, "STROKES: the newest %u periods (%u ... %u)", NPER, blk[0], blk[len - 28u]);
     CHECK((tqrec_a.next - 1u) == 32u, "a full STROKES ring is 32 pages: %u", tqrec_a.next - 1u);
-    // EDGES: 150 turns into 96
-    erase_all();
-    power_on();
-    tqrec_arm(TQREC_EDGES);
-    for (uint32_t t = 0; t < 150u * 20u * 40u + 50u; t++) ms((uint16_t) ((BASE + 1u + (t / 800u) % 200u) << 2), ((t % 40u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
-    page5(v);
-    CHECK(v[6] == 3, "EDGES wrapped: %d", v[6]);
-    CHECK(save(0) == TQREC_DONE_OK, "save");
-    len = block(1, blk, TQREC_EDGES);
-    // a whole record first, then whole records to the end
-    uint32_t o = 0, ms_sum = 0;
-    while (o < len) { uint32_t c = blk[o]; if (c && (c != 0xFF)) ms_sum += c; o += c ? 4u : 5u; }
-    CHECK(o == len && len <= TQREC_EDGES_CAP && len > TQREC_EDGES_CAP - 5u, "EDGES wrapped: whole records (%u of %u), %u B", o, len, len);
-    CHECK(H(1)->dur == (ms_sum + 50u) / 100u, "EDGES dur %u (%u ms)", H(1)->dur, ms_sum);
 }
 
 // ============================================================================================================ C/B
 static void t_cut_and_full(void)
 {
-    int16_t v[10];
     erase_all();
     power_on();
     // full STROKES rings of 32 pages while they fit (62 pages: one, 29 pages left), then one more: cut to what is left
@@ -467,17 +371,15 @@ static void t_cut_and_full(void)
     const uint32_t CUT_LEN = ((REST * 256u - TQREC_HDR) / TQREC_PERIOD) * TQREC_PERIOD;
     for (uint32_t b = 0; b <= K; b++) {
         for (uint32_t t = 0; t < 30000u; t++) ms((uint16_t) ((BASE + 1u + b) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
-        page5(v);
-        uint32_t prev7 = (uint32_t) v[7], prev9 = (uint32_t) v[9], prev8 = (uint32_t) v[8];
-        CHECK(v[3] == (int16_t) (D - b * FULL), "P5.3 (pages free) before Save %u: %d", b, v[3]);
+        uint32_t blocks0 = tqrec_a.blocks, next0 = tqrec_a.next;
+        CHECK(pfree() == D - b * FULL, "pages free before Save %u: %u", b, pfree());
         uint32_t t0 = now, o0 = ops;
         tqrec_save_start(now, 0x1234u);
-        // guarantee (b): page 5 answered during the Save, P5.7 - P5.9 the previous block's
+        // guarantee (b): during the Save the block count and the append point stay the previous block's
         uint32_t r = TQREC_RUNNING, during = 0;
         while (r == TQREC_RUNNING) {
             now++;
-            tqrec_page5(v);
-            if ((v[0] != 1) || ((uint32_t) v[7] != prev7) || ((uint32_t) v[8] != prev8) || ((uint32_t) v[9] != prev9)) during++;
+            if ((tqrec_a.blocks != blocks0) || (tqrec_a.next != next0)) during++;
             r = tqrec_save_step(now, 1);
         }
         CHECK(during == 0, "guarantee (b): %u passes showed the block being written", during);
@@ -487,32 +389,28 @@ static void t_cut_and_full(void)
                (b < K) ? "a full" : "the cut", b ? "behind a block" : "an empty area", ops - o0, now - t0,
                (now - t0 + 7.0 * (ops - o0)) / 1000.0, (now - t0 + 10.0 * (ops - o0)) / 1000.0);
         CHECK(r == TQREC_DONE_OK, "Save %u", b);
-        page5(v);
-        CHECK(v[8] == (int16_t) ((b < K) ? TQREC_RES_WRITTEN : TQREC_RES_CUT), "P5.8 after Save %u: %d", b, v[8]);
+        CHECK(tqrec_a.blocks == blocks0 + 1u && ((H(next0)->flags >> 1) & 1u) == (b == K), "after Save %u: blocks %u, the cut flag %u", b, tqrec_a.blocks, (H(next0)->flags >> 1) & 1u);
     }
     const uint32_t cp = 1u + K * FULL;          // the cut block's page
-    uint32_t len = block(cp, blk, TQREC_STROKES);
+    uint32_t len = block(cp, blk);
     CHECK(len == CUT_LEN && (H(cp)->flags & 2u) && (H(cp)->dur == CUT_LEN / TQREC_PERIOD), "the cut block: %u B, flags %02x, dur %u", len, H(cp)->flags, H(cp)->dur);
     CHECK(blk[0] == K + 1u && H(cp)->seq == K + 1u, "the cut keeps the newest part, seq %u", H(cp)->seq);
-    page5(v);
-    CHECK(v[2] == (int16_t) (K + 1u) && v[3] == 0 && v[4] == 100 && !tqrec_fits(), "full: blocks %d fits %d used %d", v[2], v[3], v[4]);
+    CHECK(tqrec_a.blocks == K + 1u && pfree() == 0u && tqrec_a.next == TQREC_AREA_PAGES && !tqrec_fits(), "full: blocks %u, %u pages free, next %u", tqrec_a.blocks, pfree(), tqrec_a.next);
     // a power-on finds the blocks
     power_on();
-    CHECK(tqrec_a.area == TQREC_VALID && tqrec_a.blocks == K + 1u && tqrec_a.next == TQREC_AREA_PAGES && tqrec_a.last_len == CUT_LEN / TQREC_PERIOD,
+    CHECK(tqrec_a.area == TQREC_VALID && tqrec_a.blocks == K + 1u && tqrec_a.next == TQREC_AREA_PAGES,
           "boot walk: %u blocks, next %u", tqrec_a.blocks, tqrec_a.next);
 }
 
 // ============================================================================================================ N/E
 static void t_not_ready_and_epoch(void)
 {
-    int16_t v[10];
     // N: the first boot of 465 on a bike whose slot 0 holds the 2026-12-04 capture header
     erase_all();
     memset(AREA, 0, 64);
     AREA[0] = 0x43; AREA[1] = 0x41;
     power_on();
-    page5(v);
-    CHECK(tqrec_a.area == TQREC_NOT_READY && v[2] == -1 && v[4] == 100 && v[3] == 0 && !tqrec_fits(), "not ready: P5.2 %d P5.4 %d", v[2], v[4]);
+    CHECK(tqrec_a.area == TQREC_NOT_READY && pfree() == 0u && tqrec_a.blocks == 0u && !tqrec_fits(), "not ready: area %u, %u pages free", tqrec_a.area, pfree());
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
     CHECK(tqrec_unsaved() && !tqrec_fits(), "not ready: records, but nothing fits");
     // E: the probe erased page 0 (the verified dump); old blocks of epoch 7 stay in pages 1 ...
@@ -525,8 +423,7 @@ static void t_not_ready_and_epoch(void)
     memcpy(&AREA[256 * 9], &old, sizeof old);
     power_on();
     CHECK(tqrec_a.area == TQREC_EMPTY && tqrec_a.epoch == 8u && tqrec_a.blocks == 0u, "empty: epoch %u (one above 7)", tqrec_a.epoch);
-    page5(v);
-    CHECK(v[2] == 0 && v[3] == (int16_t) (TQREC_AREA_PAGES - 1u) && v[4] == 0, "empty: P5.2 %d P5.3 %d (61 pages free) P5.4 %d", v[2], v[3], v[4]);
+    CHECK(tqrec_a.blocks == 0u && pfree() == TQREC_AREA_PAGES - 1u && tqrec_a.next == 1u, "empty: blocks %u, %u pages free (61), next %u", tqrec_a.blocks, pfree(), tqrec_a.next);
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
     uint32_t ops0 = ops;
     CHECK(save(0) == TQREC_DONE_OK, "the first block Save");
@@ -609,22 +506,18 @@ static void t_not_ready_and_epoch(void)
 // ============================================================================================================ X
 static void t_failures(void)
 {
-    int16_t v[10];
     erase_all();
     power_on();
     for (uint32_t t = 0; t < 5000u; t++) ms((uint16_t) ((BASE + 9u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
-    page5(v);
-    uint32_t seg = (uint32_t) v[5];
+    uint32_t seg = tqrec.n;
     // a page that does not program (the 3rd page operation)
     fail_op = ops + 3u;
     CHECK(save(0) == TQREC_DONE_FAIL, "a failed page: DONE_FAIL");
     fail_op = 0;
-    page5(v);
-    CHECK(v[8] == TQREC_RES_FAILED && (uint32_t) v[5] == seg && v[7] == 0 && tqrec_unsaved(), "failed: res %d, the segment kept (%d)", v[8], v[5]);
+    CHECK(tqrec.n == seg && seg && tqrec_a.blocks == 0u && !tqrec.hold && tqrec_unsaved(), "failed: the segment kept (%u B of %u), blocks %u", tqrec.n, seg, tqrec_a.blocks);
     // the bike moves between pages
     CHECK(save(4) == TQREC_DONE_FAIL, "moving: DONE_FAIL");
-    page5(v);
-    CHECK(v[8] == TQREC_RES_FAILED && (uint32_t) v[5] == seg, "moving: kept");
+    CHECK(tqrec.n == seg && tqrec_a.blocks == 0u && !tqrec.hold, "moving: kept (%u B)", tqrec.n);
     // a double-bit error at the read-back
     ecc_once = 1;
     CHECK(save(0) == TQREC_DONE_FAIL, "ecc: DONE_FAIL");
@@ -636,14 +529,8 @@ static void t_failures(void)
     CHECK(tqrec_a.blocks == 0u && tqrec_a.next == 1u, "a block without its header is not walked");
     for (uint32_t t = 0; t < 5000u; t++) ms((uint16_t) ((BASE + 9u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
     CHECK(save(0) == TQREC_DONE_OK, "the next Save writes over the torn pages");
-    page5(v);
-    CHECK(v[7] == 1 && v[8] == TQREC_RES_WRITTEN, "written: block %d res %d", v[7], v[8]);
-    block(1, blk, TQREC_STROKES);
-    // the kind: arm another kind only when nothing is unsaved (cmd 6's answer 6 is diag.c's); the same kind: nothing
-    for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 9u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
-    uint32_t n0 = tqrec.n[0];
-    tqrec_arm(TQREC_STROKES);
-    CHECK(tqrec.n[0] == n0 && n0, "the armed kind again changes nothing");
+    CHECK(tqrec_a.blocks == 1u && H(1)->seq == 1u && !tqrec_unsaved(), "written: blocks %u, seq %u", tqrec_a.blocks, H(1)->seq);
+    block(1, blk);
 }
 
 // ============================================================================================================ A
@@ -691,13 +578,11 @@ static void t_queue_depth(void)
     // every 25 ms; 5 diag_store's checksum pass (code-review-m18, 4 to 5 ms); 1 + 10 masked a page (diag_store.h: 7 erase,
     // 10 program); 11 the longest pass diag_store.h names; 31 the drain-to-drain bound without a page (two watchdog gaps,
     // 30.5 ms: 31 ticks); with a page the service before it shortens the open part (15.26 - 7 + 15.26 at most: 9 + 15)
-    static const struct { const char *name; uint32_t kind; uint32_t still; uint32_t edge; } scenes[] = {
-        { "outing 1 STROKES riding", TQREC_STROKES, 0, 60 }, { "outing 1 EDGES riding", TQREC_EDGES, 0, 60 },
-        { "outing 2 RAW at the stand", TQREC_RAW, 1, 0 }, { "STROKES stopped (paused)", TQREC_STROKES, 1, 0 } };
-    for (uint32_t s = 0; s < 4u; s++) {
+    static const struct { const char *name; uint32_t still; uint32_t edge; } scenes[] = {
+        { "outing 1 STROKES riding", 0, 60 }, { "STROKES stopped (paused)", 1, 0 } };
+    for (uint32_t s = 0; s < sizeof scenes / sizeof scenes[0]; s++) {
         erase_all();
         power_on();
-        tqrec_arm((uint8_t) scenes[s].kind);
         qmax = 0;
         for (uint32_t t = 0; t < 4000u; t++) {
             uint32_t k = t % 100u;
@@ -715,13 +600,13 @@ static void t_queue_depth(void)
             CHECK(save(0) == TQREC_DONE_OK && !(H(1)->flags & 4u), "%s: the block unmarked (flags %02x)", scenes[s].name, H(1)->flags);
         }
     }
-    // forced: one 33 ms pass (the watchdog would reset the controller first): lost, the block marked
+    // forced: one 33 ms pass (the watchdog would reset the controller first): lost, the block marked (riding: STROKES
+    // keeps no segment at a standstill)
     erase_all();
     power_on();
-    tqrec_arm(TQREC_RAW);
-    for (uint32_t t = 0; t < 500u; t++) pass_ms(1, 0, 1, 0);
-    pass_ms(33, 0, 1, 0);
-    for (uint32_t t = 0; t < 500u; t++) pass_ms(1, 0, 1, 0);
+    for (uint32_t t = 0; t < 500u; t++) pass_ms(1, 0, 0, 60);
+    pass_ms(33, 0, 0, 60);
+    for (uint32_t t = 0; t < 500u; t++) pass_ms(1, 0, 0, 60);
     CHECK(tqrec.lost == 1u, "a 33 ms pass: lost");
     CHECK(save(0) == TQREC_DONE_OK && (H(1)->flags & 4u), "a 33 ms pass: the block marked (flags %02x)", H(1)->flags);
 }
@@ -730,27 +615,23 @@ static void t_queue_depth(void)
 // the boot reading with the code pages present: the area page erased (ready: empty), torn (not ready), whole (valid)
 static void t_boot_code(void)
 {
-    int16_t v[10];
     erase_all();
     power_on();
-    page5(v);
-    CHECK(code_intact() && tqrec_a.area == TQREC_EMPTY && v[2] == 0 && tqrec_a.epoch == 1u, "code present, area page erased: empty (P5.2 %d)", v[2]);
+    CHECK(code_intact() && tqrec_a.area == TQREC_EMPTY && tqrec_a.blocks == 0u && tqrec_a.epoch == 1u, "code present, area page erased: empty (%u blocks)", tqrec_a.blocks);
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
     CHECK(tqrec_unsaved() && tqrec_fits(), "empty: ready, the block fits");
     CHECK(save(0) == TQREC_DONE_OK && code_intact(), "the first Save after the code pages: written, the code untouched");
     uint8_t whole[256];
     memcpy(whole, AREA, 256);
     power_on();
-    page5(v);
-    CHECK(tqrec_a.area == TQREC_VALID && tqrec_a.blocks == 1u && v[2] == 1, "whole area page: valid (P5.2 %d)", v[2]);
+    CHECK(tqrec_a.area == TQREC_VALID && tqrec_a.blocks == 1u && tqrec_a.next > 1u, "whole area page: valid (%u blocks)", tqrec_a.blocks);
     // torn: the area page's programming cut short - its first 16, 100, 253 bytes written, the rest still erased
     static const uint32_t cut[] = { 16u, 100u, 253u };
     for (uint32_t k = 0; k < 3u; k++) {
         memset(AREA, 0xFF, 256);
         memcpy(AREA, whole, cut[k]);
         power_on();
-        page5(v);
-        CHECK(tqrec_a.area == TQREC_NOT_READY && v[2] == -1 && !tqrec_fits() && code_intact(), "torn area page (%u B): not ready (P5.2 %d)", cut[k], v[2]);
+        CHECK(tqrec_a.area == TQREC_NOT_READY && pfree() == 0u && !tqrec_fits() && code_intact(), "torn area page (%u B): not ready (area %u)", cut[k], tqrec_a.area);
     }
     // a single programmed byte at its end only (the rest erased): not ready either
     memset(AREA, 0xFF, 256);
@@ -763,19 +644,10 @@ static void t_boot_code(void)
 }
 
 // ============================================================================================================ S
-// small rules: page 5's segment for EDGES' first marks; two pause windows before one Save, each in time order (the
-// main loop's rotation of the first before the second resumes); the gap between page operations
+// small rules: two pause windows before one Save, each in time order (the main loop's rotation of the first before
+// the second resumes); the gap between page operations; the queue
 static void t_small(void)
 {
-    int16_t v[10];
-    erase_all();
-    power_on();
-    tqrec_arm(TQREC_EDGES);
-    ms((uint16_t) ((BASE + 3u) << 2), TQREC_EV_EDGE, 0);
-    for (uint32_t t = 0; t < 20u; t++) ms((uint16_t) ((BASE + 3u) << 2), 0, 0);
-    ms((uint16_t) ((BASE + 3u) << 2), TQREC_EV_BRAKE, 0);
-    page5(v);
-    CHECK(tqrec_unsaved() && tqrec.held_ms == 0u && v[5] == 1, "EDGES with a mark only: P5.5 %d (0 would read 'nothing to save')", v[5]);
     erase_all();
     power_on();
     uint32_t t = 0;
@@ -786,7 +658,7 @@ static void t_small(void)
     }
     uint32_t ops0 = ops;
     CHECK(save(0) == TQREC_DONE_OK, "save");
-    uint32_t len = block(1, blk, TQREC_STROKES), np = len / 28u, down = 0, last = 0;
+    uint32_t len = block(1, blk), np = len / 28u, down = 0, last = 0;
     for (uint32_t i = 0; i < np; i++) {
         uint32_t per = blk[i * 28u] - 1u;
         if (i && (per <= last)) { if (down++ < 3) printf("  two pauses: period %u after %u\n", per, last); }
@@ -798,30 +670,40 @@ static void t_small(void)
     CHECK(ops - ops0 >= 3u && gap >= DIAG_SAVE_PAGE_GAP_MS, "the gap between page operations: %u ms (at least %u)", gap, DIAG_SAVE_PAGE_GAP_MS);
     // Q: the queue (the cost ruling (A)): 32 ms queued between two passes are formatted in order, nothing lost; the 33rd
     // and later are not kept and the segment is marked lost (the block's flags bit 2); the next segment starts unmarked
+    // (G1-0: STROKES, riding; the ms g carries t8 = g + 1, so the 10 ms word w holds the mean 10 w + 5 when every ms
+    // came in order; the ms the full queue drops carry 250, which would show in a word)
     erase_all();
     power_on();
-    tqrec_arm(TQREC_RAW);
-    for (uint32_t i = 0; i < TQREC_Q; i++) tqrec_tick((uint16_t) (0x500u + i), 0);
-    tqrec_main(1);
-    CHECK(tqrec.n[0] == 2u * TQREC_Q && !tqrec.lost, "32 ms between passes: %u B, lost %u", tqrec.n[0], tqrec.lost);
+#define QRAW(g) ((uint16_t) ((BASE + (g) + 1u) << 2))
+    for (uint32_t i = 0; i < TQREC_Q; i++) tqrec_tick(QRAW(i), 0);
+    tqrec_main(0);
+    CHECK(tqrec_qr == tqrec_qw && tqrec.po == 6u && tqrec.ms10 == 2u && !tqrec.lost, "32 ms between passes: all formatted (word %u, ms %u), lost %u",
+          tqrec.po / 2u, tqrec.ms10, tqrec.lost);
     uint32_t bad = 0;
-    for (uint32_t i = 0; i < TQREC_Q; i++) if ((tqrec_ring[2u * i] | ((tqrec_ring[2u * i + 1u] & 15u) << 8)) != 0x500u + i) bad++;
-    CHECK(bad == 0, "the queue in order: %u wrong", bad);
-    for (uint32_t i = 0; i < TQREC_Q + 8u; i++) tqrec_tick((uint16_t) (0x600u + i), 0);
-    tqrec_main(1);
-    CHECK(tqrec.n[0] == 4u * TQREC_Q && tqrec.lost == 1u, "40 ms between passes: 32 kept (%u B), lost %u", tqrec.n[0], tqrec.lost);
-    for (uint32_t i = 0; i < 100u; i++) ms(0x700u, 0, 1);
-    CHECK(save(0) == TQREC_DONE_OK && (H(1)->flags & 4u) && block(1, blk, TQREC_RAW) == 2u * (2u * TQREC_Q + 100u), "the block marked lost: flags %02x", H(1)->flags);
-    for (uint32_t i = 0; i < 100u; i++) ms(0x700u, 0, 1);
+    for (uint32_t i = 0; i < 3u; i++) if (tqrec_ring[tqrec.w + 2u * i] != 10u * i + 5u) bad++;
+    CHECK(bad == 0, "the queue in order: %u words wrong", bad);
+    for (uint32_t i = 0; i < TQREC_Q + 8u; i++) tqrec_tick((i < TQREC_Q) ? QRAW(TQREC_Q + i) : (uint16_t) ((BASE + 250u) << 2), 0);
+    tqrec_main(0);
+    CHECK(tqrec_qr == tqrec_qw && tqrec.po == 12u && tqrec.ms10 == 4u && tqrec.lost == 1u, "40 ms between passes: 32 kept (word %u, ms %u), lost %u",
+          tqrec.po / 2u, tqrec.ms10, tqrec.lost);
+    for (uint32_t g = 2u * TQREC_Q; g < 2u * TQREC_Q + 100u; g++) ms(QRAW(g), 0, 0);
+    CHECK(save(0) == TQREC_DONE_OK && (H(1)->flags & 4u) && block(1, blk) == TQREC_PERIOD, "the block marked lost: flags %02x, %u B", H(1)->flags, H(1)->len);
+    bad = 0;
+    for (uint32_t i = 0; i < 10u; i++) if ((blk[2u * i] != 10u * i + 5u) || (blk[2u * i + 1u] != 15u)) bad++;
+    CHECK(bad == 0, "the block: the ms in order, the 8 dropped not in it (%u words wrong)", bad);
+#undef QRAW
+    for (uint32_t i = 0; i < 100u; i++) ms((uint16_t) ((BASE + 7u) << 2), 0, 0);
     uint32_t p2 = tqrec_a.next;
     CHECK(save(0) == TQREC_DONE_OK && !(H(p2)->flags & 4u) && !tqrec.lost, "the next block unmarked: flags %02x", H(p2)->flags);
     // a full queue while a block Save holds the segment, or before the boot zero: not this segment's loss
-    for (uint32_t i = 0; i < 100u; i++) ms(0x700u, 0, 1);
+    for (uint32_t i = 0; i < 100u; i++) ms((uint16_t) ((BASE + 7u) << 2), 0, 0);
+    uint32_t n0 = tqrec.n, po0 = tqrec.po, m0 = tqrec.ms10;
     tqrec.hold = 1u;
-    for (uint32_t i = 0; i < 40u; i++) tqrec_tick(0x700u, 0);
-    tqrec_main(1);
+    for (uint32_t i = 0; i < 40u; i++) tqrec_tick((uint16_t) ((BASE + 7u) << 2), 0);
+    tqrec_main(0);
     tqrec.hold = 0;
-    CHECK(!tqrec.lost && tqrec.n[0] == 200u, "a full queue during the freeze: not lost (%u), nothing added (%u B)", tqrec.lost, tqrec.n[0]);
+    CHECK(!tqrec.lost && n0 == TQREC_PERIOD && tqrec.n == n0 && tqrec.po == po0 && tqrec.ms10 == m0 && tqrec_qr == tqrec_qw,
+          "a full queue during the freeze: not lost (%u), nothing added (%u B)", tqrec.lost, tqrec.n);
 }
 
 // ============================================================================================================== R
@@ -847,9 +729,24 @@ static int same(void)
         && !memcmp(snap_ring, tqrec_ring, sizeof snap_ring) && !memcmp(snap_flash, diag_host_flash, sizeof snap_flash);
 }
 
+// cmd 6 (G1-0: REC_KIND retired) in every state, phase, standstill and argument: answered 4, nothing changed - the
+// recorder, the ring, the flash, diag.c's state and phase, no Save, no seal
+static uint32_t cmd6_bad(void)
+{
+    static const uint8_t phases[] = { 0, 1, 2, 3 };
+    uint32_t bad = 0;
+    snap();
+    for (uint32_t a = 0; a < 256u; a++)
+        for (uint32_t s = 0; s < 8u; s++)
+            for (uint32_t p = 0; p < sizeof phases; p++) {
+                frame_world_t w = fw((uint8_t) s, phases[p], (uint8_t) (a & 1u));
+                if ((new_exec(&w, 6, (uint8_t) a) != 4u) || (w.state != s) || (w.phase != phases[p]) || w.save_calls || w.seal_calls) bad++;
+            }
+    return bad + (same() ? 0u : 1u);
+}
+
 static void t_frame(void)
 {
-    int16_t v[10];
     erase_all();
     power_on();
     // ---- 469's text: cmd 6 unknown, always
@@ -860,70 +757,66 @@ static void t_frame(void)
             if ((ref_exec(&w, 6, (uint8_t) a) != 4u) || (w.state != s) || w.save_calls || w.seal_calls) bad++;
         }
     CHECK(bad == 0, "469: cmd 6 answered other than 4 in %u cases", bad);
-    // ---- cmd 6 (465): 4 -> 2 -> 6 -> 1
-    CHECK(tqrec.kind == TQREC_STROKES && !tqrec_unsaved(), "armed STROKES, empty");
+    // ---- cmd 6 (G1-0): 4 as 469, the ring empty and with a segment held
+    CHECK(!tqrec_unsaved(), "empty");
     snap();
-    CHECK(X(5, 0, 0, 6, 0) == 4 && X(5, 1, 0, 6, 4) == 4 && X(0, 0, 1, 6, 255) == 4 && same(), "cmd 6 arg 0 / 4 / 255: 4 before busy, nothing changed");
-    CHECK(X(5, 0, 0, 6, 3) == 2 && X(0, 1, 1, 6, 3) == 2 && X(0, 2, 1, 6, 3) == 2 && X(6, 3, 1, 6, 3) == 2 && same(), "cmd 6 busy (state 5, phase 1 / 2 / 3): 2");
+    bad = cmd6_bad();
+    CHECK(bad == 0, "cmd 6, the ring empty: %u cases not answered 4 or changing something", bad);
     pedal(3000);
     CHECK(tqrec_unsaved(), "a segment after pedalling");
     snap();
-    CHECK(X(0, 0, 0, 6, 3) == 6 && X(6, 0, 1, 6, 2) == 6 && same(), "cmd 6 to another kind with a segment unsaved: 6 (moving or still), nothing thrown away");
-    CHECK(X(0, 0, 0, 6, 1) == 1 && same(), "cmd 6 the armed kind again, moving: 1");
-    CHECK(X(7, 0, 1, 6, 1) == 0 && same() && tqrec_unsaved(), "cmd 6 the armed kind again, still: accepted, no effect");
-    CHECK(X(5, 0, 0, 6, 9) == 4 && X(5, 0, 0, 6, 3) == 2 && X(0, 0, 0, 6, 3) == 6, "cmd 6 order with every condition failing: 4, then 2, then 6");
+    bad = cmd6_bad();
+    CHECK(bad == 0 && tqrec_unsaved(), "cmd 6, a segment held: %u cases not answered 4 or changing something, the segment kept", bad);
     // ---- SAVE arg 2: 2 -> 3 -> 5 -> 1
     CHECK(X(5, 0, 0, 4, 2) == 2 && X(0, 1, 0, 4, 2) == 2 && X(0, 3, 0, 4, 2) == 2 && same(), "SAVE 2 busy: 2 first");
     CHECK(X(0, 0, 0, 4, 2) == 1 && same(), "SAVE 2 moving, a segment held, the area ready: 1, nothing written");
     // ---- an accepted block Save through diag_task's block; guarantees (a) and (b)
     {
         frame_world_t w = fw(6, 0, 1);
-        tqrec_page5(v);
-        int16_t p7 = v[7], p8 = v[8], p9 = v[9], p2 = v[2];
+        uint32_t b0 = tqrec_a.blocks, nx0 = tqrec_a.next, n0 = tqrec.n;
         uint32_t ops0 = ops;
         CHECK(new_exec(&w, 4, 2) == 0 && w.state == 5 && w.phase == new_rec_phase() && w.save_calls == 0 && w.seal_calls == 0,
               "SAVE 2 accepted: state 5, the block phase, no ride-record Save, no seal");
         uint32_t passes = 0, b_bad = 0, a_ok = 0, busy_bad = 0, reached_bad = 0;
         while ((w.state == 5) && (passes < 2000u)) {
             frame_world_t q = w;
-            if ((new_exec(&q, 4, 0) != 2) || (new_exec(&q, 4, 2) != 2) || (new_exec(&q, 6, 3) != 2) || q.save_calls) busy_bad++;
+            if ((new_exec(&q, 4, 0) != 2) || (new_exec(&q, 4, 2) != 2) || (new_exec(&q, 6, 3) != 4) || q.save_calls) busy_bad++;
             w.now = ++now;
             if (new_task(&w) != 0u) reached_bad++;      // the record's Save code waits
             passes++;
-            tqrec_page5(v);
-            if (w.state == 5) { if ((v[0] != 1) || (v[7] != p7) || (v[8] != p8) || (v[9] != p9)) b_bad++; }
-            else a_ok = (w.state == 6) && (v[7] == p7 + 1) && (v[8] == TQREC_RES_WRITTEN) && (v[9] > 0) && (v[2] == p2 + 1) && (w.phase == 0u);
+            if (w.state == 5) { if ((tqrec_a.blocks != b0) || (tqrec_a.next != nx0) || !tqrec_unsaved()) b_bad++; }
+            else a_ok = (w.state == 6) && (tqrec_a.blocks == b0 + 1u) && (tqrec_a.next > nx0) && !tqrec_unsaved() && (H(nx0)->len == n0)
+                        && (H(nx0)->seq == b0 + 1u) && (w.phase == 0u);
         }
-        CHECK(a_ok, "guarantee (a): in the pass that set state %u: P5.7 %d (was %d) P5.8 %d P5.9 %d P5.2 %d", w.state, v[7], p7, v[8], v[9], v[2]);
-        CHECK(b_bad == 0 && passes > 3u, "guarantee (b): %u of %u passes in state 5 showed other P5.7 - P5.9", b_bad, passes);
-        CHECK(busy_bad == 0 && reached_bad == 0, "during the block Save: every Save and cmd 6 busy (%u), the record's Save code not reached (%u)", busy_bad, reached_bad);
+        CHECK(a_ok, "guarantee (a): in the pass that set state %u: blocks %u (was %u), next %u (was %u), the block %u B (the segment %u)",
+              w.state, tqrec_a.blocks, b0, tqrec_a.next, nx0, H(nx0)->len, n0);
+        CHECK(b_bad == 0 && passes > 3u, "guarantee (b): %u of %u passes in state 5 showed the block count or the append point moved", b_bad, passes);
+        CHECK(busy_bad == 0 && reached_bad == 0, "during the block Save: every Save busy and cmd 6 unknown (%u), the record's Save code not reached (%u)", busy_bad, reached_bad);
         CHECK(w.save_calls == 0 && w.seal_calls == 0 && ops > ops0, "a block Save: nothing of the ride record (%d Save calls, %d seals)", w.save_calls, w.seal_calls);
         CHECK(new_task(&w) == 1u, "after the block Save: diag_task goes on to the record's code");
         snap();
         CHECK(X(0, 0, 0, 4, 2) == 3 && X(0, 0, 1, 4, 2) == 3 && same(), "SAVE 2 with the ring empty after a block: 3 (moving or still)");
-        CHECK(X(0, 0, 0, 6, 3) == 1 && X(0, 0, 1, 6, 3) == 0 && tqrec.kind == TQREC_EDGES, "cmd 6 with nothing unsaved: 1 moving, 0 still (EDGES armed)");
-        CHECK(X(0, 0, 1, 6, 1) == 0 && tqrec.kind == TQREC_STROKES, "STROKES again");
+        CHECK(X(0, 0, 0, 6, 3) == 4 && X(0, 0, 1, 6, 3) == 4 && same(), "cmd 6 with nothing unsaved: 4 (moving or still), nothing changed");
     }
-    // ---- a block Save that fails (the bike moves): state 7 and P5.8 = 4 in the same pass
+    // ---- a block Save that fails (the bike moves): state 7 in the same pass, the segment kept
     {
         pedal(3000);
         frame_world_t w = fw(0, 0, 1);
-        tqrec_page5(v);
-        int16_t p7 = v[7];
+        uint32_t b0 = tqrec_a.blocks, nx0 = tqrec_a.next;
         CHECK(new_exec(&w, 4, 2) == 0, "SAVE 2 accepted");
         uint32_t passes = 0;
         while ((w.state == 5) && (passes < 2000u)) { w.now = ++now; w.still = (passes < 70u); new_task(&w); passes++; }
-        tqrec_page5(v);
-        CHECK(w.state == 7 && w.phase == 0 && v[8] == TQREC_RES_FAILED && v[7] == p7 && tqrec_unsaved(), "failed: state %u P5.8 %d, the segment kept", w.state, v[8]);
+        CHECK(w.state == 7 && w.phase == 0 && tqrec_a.blocks == b0 && tqrec_a.next == nx0 && !tqrec.hold && tqrec_unsaved(),
+              "failed: state %u, blocks %u (was %u), the segment kept", w.state, tqrec_a.blocks, b0);
     }
     // ---- 5: the area not ready (the first boot over an old capture header), then full
     erase_all();
     memset(AREA, 0, 64);
     power_on();
     pedal(3000);
-    tqrec_a.last_res = 0;
     uint32_t ops0 = ops;
-    CHECK(X(0, 0, 0, 4, 2) == 5 && tqrec_a.last_res == TQREC_RES_FULL && ops == ops0, "SAVE 2 on a not-ready area: 5 before 1, P5.8 = 3, nothing written");
+    snap();
+    CHECK(X(0, 0, 0, 4, 2) == 5 && ops == ops0 && same(), "SAVE 2 on a not-ready area: 5 before 1, nothing written, nothing changed");
     CHECK(X(0, 1, 0, 4, 2) == 2, "SAVE 2 busy before 5");
     // ---- every other command and argument: 469's answer and action, the recorder untouched
     erase_all();
@@ -935,7 +828,7 @@ static void t_frame(void)
     snap();
     for (uint32_t c = 0; c < 256u; c++)
         for (uint32_t a = 0; a < 256u; a++) {
-            if ((c == 6u) || ((c == 4u) && (a == 2u))) continue;
+            if ((c == 4u) && (a == 2u)) continue;
             if ((c > 8u) && (a > 3u)) continue;
             for (uint32_t s = 0; s < sizeof states; s++)
                 for (uint32_t p = 0; p < sizeof phases; p++)
@@ -947,71 +840,67 @@ static void t_frame(void)
                             uint8_t ar = ref_exec(&r, (uint8_t) c, (uint8_t) a), an = new_exec(&n, (uint8_t) c, (uint8_t) a);
                             cases++;
                             if ((ar != an) || memcmp(&r, &n, sizeof r)) {
-                                if (diffs++ < 5u) printf("  differs: cmd %u arg %u state %u phase %u still %u passes %u: 469 %u, 465 %u\n", c, a, states[s], phases[p], st, pass[k], ar, an);
+                                if (diffs++ < 5u) printf("  differs: cmd %u arg %u state %u phase %u still %u passes %u: 469 %u, guided-rec %u\n", c, a, states[s], phases[p], st, pass[k], ar, an);
                             }
                         }
         }
-    CHECK(diffs == 0 && same(), "every command but 6 and SAVE 2 (%u cases, SAVE arg 0 among them): 465 answers and acts as 469 (%u differ), the recorder and the area untouched", cases, diffs);
+    CHECK(diffs == 0 && same(), "every command but SAVE 2 (%u cases, cmd 6 and SAVE arg 0 among them): guided-rec answers and acts as 469 (%u differ), the recorder and the area untouched", cases, diffs);
 }
 
-// ---- guarantee (d), tq_rec.c's side (the reply-level test of diag_frame's order waits for the Makefile ruling):
-// page 5 read after REC_KIND shows the new kind (P5.3: the pages still free, any kind); during a block Save P5.2 / P5.3 / P5.4 keep their
-// pre-Save values in every step, from an EMPTY area (the step that writes the area page: EMPTY -> VALID) and from a
-// VALID one, through a multi-page block, and change only in the step that ends the Save
-static void t_page5_timing(void)
+// ---- guarantee (d), tq_rec.c's side (G1-0: on the recorder's state, page 5 retired): during a block Save the block
+// count, the append point and the pages free keep their pre-Save values in every step, from an EMPTY area (the step
+// that writes the area page: EMPTY -> VALID) and from a VALID one, through a multi-page block, and change only in the
+// step that ends the Save
+typedef struct { uint32_t blocks, next, pfree; } area_view_t;
+static area_view_t area_view(void) { area_view_t a = { tqrec_a.blocks, tqrec_a.next, pfree() }; return a; }
+static void t_save_timing(void)
 {
-    int16_t v[10], w[10];
+    area_view_t v, w;
     erase_all();
     power_on();
     for (uint32_t pass = 0; pass < 2u; pass++) {
         for (uint32_t t = 0; t < 9000u; t++) ms((uint16_t) ((BASE + 1u + (t % 200u)) << 2), ((t % 47u) == 0u) ? TQREC_EV_EDGE : 0u, t >= 8800u);
         CHECK(tqrec_unsaved(), "(d) a segment");
-        page5(v);
+        v = area_view();
         uint8_t was = tqrec_a.area;
         tqrec_save_start(now, 0x1234u);
         CHECK(tqrec_a.sv_np > 2u, "(d) a multi-page block (%u pages)", tqrec_a.sv_np);
         uint32_t steps = 0, moved = 0, r = TQREC_RUNNING, area_changed_at = 0;
+        w = v;
         while ((r == TQREC_RUNNING) && (steps < 100000u)) {
             now++;
             uint8_t a0 = tqrec_a.area;
             r = tqrec_save_step(now, 1);
             steps++;
             if ((a0 != tqrec_a.area) && !area_changed_at) area_changed_at = steps;
-            page5(w);
-            if ((r == TQREC_RUNNING) && ((w[2] != v[2]) || (w[3] != v[3]) || (w[4] != v[4]))) moved++;
+            w = area_view();
+            if ((r == TQREC_RUNNING) && ((w.blocks != v.blocks) || (w.next != v.next) || (w.pfree != v.pfree))) moved++;
         }
         CHECK(r == TQREC_DONE_OK, "(d) the Save ended written (%u)", r);
-        CHECK(moved == 0, "(d) %s area: P5.2 / P5.3 / P5.4 changed in %u of %u running steps", was == TQREC_EMPTY ? "an EMPTY" : "a VALID", moved, steps);
+        CHECK(moved == 0, "(d) %s area: the blocks / the append point / the pages free changed in %u of %u running steps", was == TQREC_EMPTY ? "an EMPTY" : "a VALID", moved, steps);
         if (was == TQREC_EMPTY) CHECK(area_changed_at > 0u && tqrec_a.area == TQREC_VALID, "(d) the area went EMPTY -> VALID during the Save (step %u)", area_changed_at);
-        CHECK(w[2] == v[2] + 1 && w[4] > v[4] && w[3] <= v[3], "(d) in the ending step: P5.2 %d -> %d, P5.3 %d -> %d, P5.4 %d -> %d", v[2], w[2], v[3], w[3], v[4], w[4]);
+        CHECK(w.blocks == v.blocks + 1u && w.next == v.next + tqrec_a.sv_np && w.pfree == v.pfree - tqrec_a.sv_np,
+              "(d) in the ending step: blocks %u -> %u, next %u -> %u, pages free %u -> %u", v.blocks, w.blocks, v.next, w.next, v.pfree, w.pfree);
     }
-    // P5.3 = the pages still free (the hub's ruling on D4): RAW with 32 pages free, a block of 16 pages
+    // the pages still free at a boundary (the hub's ruling on D4): 32 pages free, a block of a few pages
     {
-        tqrec_arm(TQREC_RAW);
-        for (uint32_t t = 0; t < 1500u; t++) ms((uint16_t) (0x400u + t), (t > 1000u) ? TQREC_EV_CAD : 0u, t <= 1000u);
-        CHECK(tqrec_unsaved() && tqrec_a.next <= 30u, "(d) a RAW segment, the append point %u", tqrec_a.next);
+        for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 1u + (t % 200u)) << 2), ((t % 47u) == 0u) ? TQREC_EV_EDGE : 0u, t >= 2800u);
+        CHECK(tqrec_unsaved() && tqrec_a.next <= 30u, "(d) a segment, the append point %u", tqrec_a.next);
         tqrec_a.next = 30u;                 // pages up to 29 taken (those skipped stay erased): 62 - 30 = 32 free
-        page5(v);
-        CHECK(v[3] == 32, "(d) RAW with 32 pages free: P5.3 %d", v[3]);
+        v = area_view();
+        CHECK(v.pfree == 32u, "(d) 32 pages free: %u", v.pfree);
         tqrec_save_start(now, 0x1234u);
         uint32_t r = TQREC_RUNNING, moved = 0, steps = 0;
+        w = v;
         while ((r == TQREC_RUNNING) && (steps < 100000u)) {
             now++;
             r = tqrec_save_step(now, 1);
             steps++;
-            page5(w);
-            if ((r == TQREC_RUNNING) && ((w[2] != v[2]) || (w[3] != v[3]) || (w[4] != v[4]))) moved++;
+            w = area_view();
+            if ((r == TQREC_RUNNING) && ((w.blocks != v.blocks) || (w.next != v.next) || (w.pfree != v.pfree))) moved++;
         }
-        CHECK(r == TQREC_DONE_OK && moved == 0, "(d) RAW at the boundary: P5.2 / P5.3 / P5.4 changed in %u of %u running steps", moved, steps);
-        CHECK(w[3] == (int16_t) (32u - tqrec_a.sv_np), "(d) RAW: P5.3 %d after the block of %u pages", w[3], tqrec_a.sv_np);
-    }
-    // REC_KIND: the reply's page is read after tqrec_arm: the new kind in P5.1; P5.3 the pages still free
-    static const uint8_t kinds[] = { TQREC_EDGES, TQREC_RAW, TQREC_STROKES };
-    for (uint32_t i = 0; i < 3u; i++) {
-        tqrec_arm(kinds[i]);
-        page5(v);
-        uint32_t want = TQREC_AREA_PAGES - tqrec_a.next;       // the pages still free, whatever the kind
-        CHECK(v[1] == kinds[i] && v[3] == (int16_t) want, "(d) after REC_KIND %u: P5.1 %d, P5.3 %d (want %u)", kinds[i], v[1], v[3], want);
+        CHECK(r == TQREC_DONE_OK && moved == 0, "(d) at the boundary: the blocks / the append point / the pages free changed in %u of %u running steps", moved, steps);
+        CHECK(w.pfree == 32u - tqrec_a.sv_np && tqrec_a.sv_np > 1u, "(d) %u pages free after the block of %u pages", w.pfree, tqrec_a.sv_np);
     }
 }
 
@@ -1229,11 +1118,13 @@ static void t_erase_check_values(void)
 // every second 100 ms tick = every 200 ms, page 5 in every frame while Record is open; a QUERY carries the last
 // command's number, a command the next. The motor: one main-loop pass a ms (tqrec_tick, then diag_task's recorder
 // block: the erase mailbox, tqrec_main, a block Save's step), the frame formed in the controller's pass.
+// G1-0: page 5 is ten zeros in every reply (counted in rep_p5_bad); each reply also takes the recorder's state at the
+// moment it is formed (area / blocks / next / the segment), which is what page 5 used to show
 static frame_world_t M;
 static uint8_t dseq;
-static uint32_t replies, rep_p50_bad, rep_len_bad, rep_echo_bad, rep_ops_bad;
+static uint32_t replies, rep_p5_bad, rep_len_bad, rep_echo_bad, rep_ops_bad;
 static uint32_t st_change_ms;               // the ms the state last left 5 (a Save's end)
-typedef struct { uint8_t st, an, pg, seq, gen; int16_t v[10]; } rep_t;
+typedef struct { uint8_t st, an, pg, seq, gen; int16_t v[10]; uint8_t area, blocks, next, pfree; uint16_t n; } rep_t;
 
 static rep_t frame(uint8_t cmd, uint8_t arg, uint8_t seq)
 {
@@ -1245,22 +1136,23 @@ static rep_t frame(uint8_t cmd, uint8_t arg, uint8_t seq)
     rep_t r;
     r.seq = tx[0]; r.st = tx[1] & 15u; r.an = tx[1] >> 4; r.pg = tx[2]; r.gen = tx[3];
     for (uint32_t i = 0; i < 10u; i++) r.v[i] = (int16_t) (uint16_t) (tx[4u + 2u * i] | (tx[5u + 2u * i] << 8));
+    r.area = tqrec_a.area; r.blocks = tqrec_a.blocks; r.next = tqrec_a.next; r.pfree = (uint8_t) pfree(); r.n = tqrec.n;
     replies++;
     if (n != 24u) rep_len_bad++;
     if ((r.pg != 5u) || (r.seq != seq)) rep_echo_bad++;
-    if (r.v[0] != 1) rep_p50_bad++;
+    for (uint32_t i = 0; i < 10u; i++) if (r.v[i] != 0) { rep_p5_bad++; break; }
     if (ops != o) rep_ops_bad++;            // (10): no page operation inside a reply
     return r;
 }
 static rep_t Q(void) { return frame(0u, 0u, dseq); }
 static rep_t C(uint8_t cmd, uint8_t arg) { return frame(cmd, arg, ++dseq); }
 
-// n ms of the motor; pedalling: the cranks turn (an edge every 60 ms, the cadence above 0, not at a standstill)
+// n ms of the motor; pedalling: the cranks turn (an edge every 60 ms, not at a standstill)
 static void mms(uint32_t n, uint32_t pedalling)
 {
     for (uint32_t i = 0; i < n; i++) {
         if (pedalling) {
-            tqrec_tick((uint16_t) ((BASE + 5u + (now % 40u)) << 2), (uint8_t) ((((now % 60u) == 0u) ? TQREC_EV_EDGE : 0u) | TQREC_EV_CAD));
+            tqrec_tick((uint16_t) ((BASE + 5u + (now % 40u)) << 2), (uint8_t) (((now % 60u) == 0u) ? TQREC_EV_EDGE : 0u));
             M.still = 0;
         } else {
             tqrec_tick((uint16_t) ((BASE + 3u) << 2), 0u);
@@ -1286,19 +1178,16 @@ static void motor_boot(uint8_t ready)
 
 static void prn(const char *what, const rep_t *r)
 {
-    printf("    %-34s state %u answer %u | P5.1 %d P5.2 %d P5.3 %d P5.4 %d P5.5 %d P5.6 %d P5.7 %d P5.8 %d P5.9 %d\n",
-           what, r->st, r->an, r->v[1], r->v[2], r->v[3], r->v[4], r->v[5], r->v[6], r->v[7], r->v[8], r->v[9]);
+    printf("    %-34s state %u answer %u | area %u blocks %u next %u segment %u periods\n",
+           what, r->st, r->an, r->area, r->blocks, r->next, r->n / TQREC_PERIOD);
 }
-static int six_same(const rep_t *a, const rep_t *b)
-{
-    static const uint8_t k[] = { 2, 3, 4, 7, 8, 9 };
-    for (uint32_t i = 0; i < sizeof k; i++) if (a->v[k[i]] != b->v[k[i]]) return 0;
-    return 1;
-}
+// the area as page 5 showed it (P5.2 - P5.4, P5.7): the blocks, the append point, the pages free (an EMPTY area turns
+// VALID at a Save's first page, the area page, with the same blocks, append point and pages free)
+static int area_same(const rep_t *a, const rep_t *b) { return (a->pfree == b->pfree) && (a->blocks == b->blocks) && (a->next == b->next); }
 
 // a block Save from the display at a standstill: the accepting reply, then a QUERY every 200 ms until the state leaves
-// 5. (c): the accepting reply carries 5; (b) / (d): P5.2-P5.4 and P5.7-P5.9 in it and in every reply in 5 as in the
-// reply before. move_ms: the bike moves from that ms after the acceptance (0: never). Returns the replies in 5 after
+// 5. (c): the accepting reply carries 5; (b) / (d): the area's state (blocks, the append point, the pages free) in it
+// and in every reply in 5 as in the reply before. move_ms: the bike moves from that ms after the acceptance (0: never). Returns the replies in 5 after
 // the accepting one; *end: the first reply past 5; *ms: the ms from the acceptance to the state's change; *nops: pages
 static uint32_t wire_save(rep_t *pre, rep_t *acc, rep_t *end, uint32_t move_ms, uint32_t *ms, uint32_t *nops, int verbose)
 {
@@ -1308,7 +1197,7 @@ static uint32_t wire_save(rep_t *pre, rep_t *acc, rep_t *end, uint32_t move_ms, 
     if (verbose) { prn("the reply before", pre); prn("SAVE 2 (accepting)", acc); }
     if (acc->an != 0u) return 0;
     CHECK(acc->st == 5u, "(c) the reply accepting a Save carries state %u, not 5", acc->st);
-    if (!six_same(acc, pre)) bad++;
+    if (!area_same(acc, pre)) bad++;
     st_change_ms = 0;
     for (;;) {
         for (uint32_t i = 0; i < 200u; i++) mms(1, move_ms && (now - t0 >= move_ms));
@@ -1316,116 +1205,57 @@ static uint32_t wire_save(rep_t *pre, rep_t *acc, rep_t *end, uint32_t move_ms, 
         if (r.st != 5u) { *end = r; break; }
         if (verbose) prn("QUERY", &r);
         n5++;
-        if (!six_same(&r, pre)) bad++;
+        if (!area_same(&r, pre)) bad++;
         if (n5 > 200u) { CHECK(0, "a Save that never ends"); break; }
     }
     if (verbose) prn("QUERY (the first past 5)", end);
-    CHECK(bad == 0, "(b)/(d) during the Save: P5.2-P5.4 / P5.7-P5.9 changed in %u replies in state 5", bad);
+    CHECK(bad == 0, "(b)/(d) during the Save: the area's state changed in %u replies in state 5", bad);
     *ms = st_change_ms - t0;
     *nops = ops - o0;
     return n5;
 }
 
-// F1 (the review of 465): cmd 6 through diag_frame with the motor's ms between the commands. RAW's standing half
-// alone does not hold the kind (a standstill refills it); a pedalling half, and any other kind's segment, does.
+// F1 (the review of 465) in G1-0's form: cmd 6 through diag_frame with the motor's ms between the asks. REC_KIND is
+// retired: every ask, whatever is held, is answered 4 and changes no byte (the ring, the segment, the state); a segment
+// held is never thrown away - it is saved whole after the asks.
 static uint8_t f1_ring[TQREC_RING_BYTES];
-static void t_f1_outing(void)
-{
-    rep_t pre, acc, end, r;
-    uint32_t ms_, nops;
-    printf("tqrec_test: F1 the outing's sequence through diag_frame (the motor's ms between the commands):\n");
-    erase_all();
-    motor_boot(1);
-    mms(3000, 1); mms(300, 0);
-    (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-    CHECK(acc.an == 0u && end.st == 6u && end.v[7] == 1, "F1 (a): the STROKES block: answer %u, state %u", acc.an, end.st);
-    mms(400, 0);
-    r = C(6u, TQREC_RAW);
-    prn("cmd 6 RAW", &r);
-    CHECK(r.an == 0u && r.v[1] == TQREC_RAW && r.v[5] == 0, "F1 (a): cmd 6 RAW after the Save: answer %u, P5.1 %d, P5.5 %d", r.an, r.v[1], r.v[5]);
-    mms(1000, 0); mms(1500, 1); mms(300, 0);
-    r = Q();
-    prn("RAW: 1 s standing, 1.5 s pedalling", &r);
-    rep_t e = C(6u, TQREC_EDGES);
-    prn("cmd 6 EDGES (a pedalling half held)", &e);
-    CHECK(e.an == 6u && e.v[1] == TQREC_RAW && e.v[5] == r.v[5] && tqrec.n[1] != 0u,
-          "F1 (a): cmd 6 EDGES with RAW's pedalling half: answer %u (want 6), P5.1 %d, P5.5 %d -> %d", e.an, e.v[1], r.v[5], e.v[5]);
-    mms(200, 0);
-    (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-    CHECK(acc.an == 0u && end.st == 6u && end.v[7] == 2 && nops == 16u, "F1 (a): the RAW block: answer %u, state %u, %u pages", acc.an, end.st, nops);
-    mms(2000, 0);
-    r = Q();
-    prn("2 s standing after the RAW Save", &r);
-    CHECK(r.v[5] > 0 && tqrec.n[1] == 0u, "F1 (a): RAW's standing half refilled (P5.5 %d)", r.v[5]);
-    e = C(6u, TQREC_EDGES);
-    prn("cmd 6 EDGES (the standing half only)", &e);
-    CHECK(e.an == 0u && e.v[1] == TQREC_EDGES && e.v[5] == 0 && !tqrec_unsaved(),
-          "F1 (a): cmd 6 EDGES with RAW's standing half only: answer %u (want 0), P5.1 %d, P5.5 %d (want 0)", e.an, e.v[1], e.v[5]);
-    mms(2000, 0);
-    r = Q();
-    CHECK(r.v[1] == TQREC_EDGES && r.v[5] == 0, "F1 (a): EDGES standing 2 s: P5.5 %d", r.v[5]);
-    mms(5000, 1); mms(300, 0);
-    r = Q();
-    e = C(6u, TQREC_STROKES);       // the display's cycle goes on (EDGES -> STROKES) before the Save: refused
-    prn("EDGES 5 s pedalled: cmd 6 STROKES", &e);
-    CHECK(e.an == 6u && e.v[1] == TQREC_EDGES && e.v[5] == r.v[5] && r.v[5] > 0,
-          "F1 (a): cmd 6 STROKES with EDGES' segment: answer %u (want 6), P5.5 %d -> %d", e.an, r.v[5], e.v[5]);
-    mms(26, 0);
-    (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-    CHECK(acc.an == 0u && end.st == 6u && end.v[7] == 3, "F1 (a): an EDGES block after it: answer %u, block %d", acc.an, end.v[7]);
-}
-
-// (b) the matrix: armed kind x what is held x the kind asked for, every order of the asks. Refused (6) unless nothing
-// is held or RAW holds its standing half alone; a refusal changes no byte (the ring, n, the kind); an acceptance
-// empties. A RAW pedalling half is never thrown away.
 static void t_f1_matrix(void)
 {
     static const char *const held_name[] = { "nothing", "standing 2 s", "pedalling 1.5 s + standing 0.3 s", "standing 1 s, pedalling 1.5 s, standing 2 s" };
-    uint32_t cases = 0, refused = 0, accepted = 0;
-    for (uint32_t k = TQREC_STROKES; k <= TQREC_EDGES; k++)
-        for (uint32_t held = 0; held < 4u; held++)
-            for (uint32_t ord = 0; ord < 2u; ord++) {
-                erase_all();
-                motor_boot(1);
-                mms(300, 0);
-                if (k != TQREC_STROKES) { rep_t a = C(6u, (uint8_t) k); CHECK(a.an == 0u, "F1 (b): arming %u", k); }
-                if (held == 1u) mms(2000, 0);
-                if (held >= 2u) { if (held == 3u) mms(1000, 0); mms(1500, 1); mms(held == 3u ? 2000u : 300u, 0); }
-                uint32_t pedal_half = (k == TQREC_RAW) && (tqrec.n[1] != 0u);
-                uint32_t keep = tqrec_unsaved() && !((k == TQREC_RAW) && !pedal_half);
-                uint8_t asks[2];
-                asks[0] = (uint8_t) (ord ? ((k % 3u) + 1u) : (((k + 1u) % 3u) + 1u));
-                asks[1] = (uint8_t) (ord ? (((k + 1u) % 3u) + 1u) : ((k % 3u) + 1u));
-                for (uint32_t i = 0; i < 2u; i++) {
-                    uint16_t n0 = tqrec.n[0], n1 = tqrec.n[1];
-                    uint8_t kind0 = tqrec.kind;
-                    memcpy(f1_ring, tqrec_ring, sizeof f1_ring);
-                    rep_t a = C(6u, asks[i]);
-                    cases++;
-                    if (keep) {
-                        refused++;
-                        CHECK(a.an == 6u && tqrec.kind == kind0 && tqrec.n[0] == n0 && tqrec.n[1] == n1 && !memcmp(f1_ring, tqrec_ring, sizeof f1_ring),
-                              "F1 (b): kind %u, %s, cmd 6 %u: answer %u (want 6), the segment %s", k, held_name[held], asks[i], a.an,
-                              (tqrec.n[0] == n0 && tqrec.n[1] == n1) ? "kept" : "CHANGED");
-                    } else {
-                        accepted++;
-                        CHECK(a.an == 0u && tqrec.kind == asks[i] && a.v[5] == 0 && !tqrec_unsaved(),
-                              "F1 (b): kind %u, %s, cmd 6 %u: answer %u (want 0), P5.5 %d", k, held_name[held], asks[i], a.an, a.v[5]);
-                        break;
-                    }
-                    mms(26, 0);
-                }
-                if (keep && pedal_half) {       // the pedalling half is still there: it is saved whole
-                    rep_t pre, acc, end;
-                    uint32_t ms_, nops;
-                    uint16_t n1 = tqrec.n[1];
-                    (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-                    CHECK(acc.an == 0u && end.st == 6u && H(1)->kind == TQREC_RAW && H(1)->len >= n1,
-                          "F1 (b): the pedalling half saved after the refusals: answer %u, state %u, %u B (half B %u)", acc.an, end.st, H(1)->len, n1);
-                }
+    static const uint8_t asks[] = { 0u, 1u, 2u, 3u, 4u, 255u };
+    uint32_t cases = 0, bad = 0;
+    for (uint32_t held = 0; held < 4u; held++) {
+        erase_all();
+        motor_boot(1);
+        mms(300, 0);
+        if (held == 1u) mms(2000, 0);
+        if (held >= 2u) { if (held == 3u) mms(1000, 0); mms(1500, 1); mms(held == 3u ? 2000u : 300u, 0); }
+        uint32_t keep = tqrec_unsaved();
+        CHECK(keep == (held >= 2u), "F1: %s: a segment held %u", held_name[held], keep);
+        for (uint32_t i = 0; i < sizeof asks; i++) {
+            uint16_t n0 = tqrec.n;
+            uint8_t st0 = M.state;
+            memcpy(f1_ring, tqrec_ring, sizeof f1_ring);
+            rep_t a = C(6u, asks[i]);
+            cases++;
+            if ((a.an != 4u) || (a.st != st0) || (M.state != st0) || (tqrec.n != n0) || memcmp(f1_ring, tqrec_ring, sizeof f1_ring)) {
+                if (bad++ < 5u) printf("  F1: %s, cmd 6 %u: answer %u state %u, the segment %s\n", held_name[held], asks[i], a.an, a.st,
+                                       (tqrec.n == n0) ? "kept" : "CHANGED");
             }
-    printf("tqrec_test: F1 the matrix (3 armed kinds x 4 held x 2 orders, the motor's ms between the asks): %u asks, %u refused (6), %u accepted\n",
-           cases, refused, accepted);
+            mms(26, 0);
+        }
+        if (keep) {                         // the segment is still there: it is saved whole
+            rep_t pre, acc, end;
+            uint32_t ms_, nops;
+            uint16_t n1 = tqrec.n;
+            (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
+            CHECK(acc.an == 0u && end.st == 6u && H(1)->len >= n1 && n1, "F1: %s: the segment saved after the asks: answer %u, state %u, %u B (held %u)",
+                  held_name[held], acc.an, end.st, H(1)->len, n1);
+        }
+    }
+    CHECK(bad == 0, "F1: %u of %u cmd 6 asks not answered 4 or changing something", bad, cases);
+    printf("tqrec_test: F1 cmd 6 on the wire (4 held states x %u arguments, the motor's ms between the asks): %u asks, each answered 4, nothing changed\n",
+           (uint32_t) sizeof asks, cases);
 }
 
 static void t_reply(void)
@@ -1434,35 +1264,30 @@ static void t_reply(void)
     uint32_t ms_, nops, n5;
     // ---------------------------------------------------------------- (1) (2) (6): Saves on the wire, the durations
     printf("tqrec_test: (6) a block Save on the wire (a QUERY every 200 ms; the page operations' masked 7 ... 10 ms each not on the ms clock):\n");
-    static const struct { uint8_t kind; uint32_t ride, stand; const char *name; } full[] = {
-        { TQREC_STROKES, 30000u, 500u, "STROKES full (29.1 s)" }, { TQREC_RAW, 1500u, 1500u, "RAW full (1 s + 1 s)" },
-        { TQREC_EDGES, 120000u, 300u, "EDGES full (96 turns)" } };
+    const char *full_name = "STROKES full (28.3 s)";
     uint32_t worst_ms = 0;
-    for (uint32_t k = 0; k < 3u; k++)
-        for (uint32_t valid = 0; valid < 2u; valid++) {
-            erase_all();
-            motor_boot(1);
-            if (valid) {                    // a valid area: a small STROKES block first
-                mms(400, 1); mms(300, 0);
-                n5 = wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-                CHECK(end.st == 6u && nops == 2u, "the small block on an empty area: state %u, %u pages", end.st, nops);
-            }
-            if (full[k].kind != TQREC_STROKES) { r = C(6u, full[k].kind); CHECK(r.an == 0u && r.v[1] == full[k].kind, "cmd 6 %u", full[k].kind); }
-            if (full[k].kind == TQREC_RAW) { mms(full[k].stand, 0); mms(full[k].ride, 1); mms(5, 0); }
-            else { mms(full[k].ride, 1); mms(full[k].stand, 0); }
+    for (uint32_t valid = 0; valid < 2u; valid++) {
+        erase_all();
+        motor_boot(1);
+        if (valid) {                    // a valid area: a small STROKES block first
+            mms(400, 1); mms(300, 0);
             n5 = wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-            uint32_t want_ops = ((full[k].kind == TQREC_RAW) ? 16u : 32u) + (valid ? 0u : 1u);
-            CHECK(acc.an == 0u && end.st == 6u && end.v[8] == TQREC_RES_WRITTEN && nops == want_ops,
-                  "%s: answer %u, state %u, P5.8 %d, %u pages (want %u)", full[k].name, acc.an, end.st, end.v[8], nops, want_ops);
-            // (2): the reply that first carries 6 carries the new values
-            CHECK(end.v[7] == pre.v[7] + 1 && end.v[2] == pre.v[2] + 1 && end.v[4] > pre.v[4] && end.v[3] <= pre.v[3] && end.v[9] > 0
-                  && end.v[9] != pre.v[9], "(a) %s: the first reply in 6: P5.7 %d (was %d) P5.2 %d P5.4 %d P5.9 %d", full[k].name, end.v[7], pre.v[7], end.v[2], end.v[4], end.v[9]);
-            double lo = (ms_ + 7.0 * nops) / 1000.0, hi = (ms_ + 10.0 * nops) / 1000.0;
-            if (ms_ + 10u * nops > worst_ms) worst_ms = ms_ + 10u * nops;
-            printf("    %-22s %-13s %2u pages, %2u replies in state 5 after the accepting one, %4u ms on the ms clock, %.2f ... %.2f s\n",
-                   full[k].name, valid ? "valid area" : "empty area", nops, n5, ms_, lo, hi);
-            CHECK(hi < 10.0, "(6) %s: %.2f s, not under the display's 10 s", full[k].name, hi);
+            CHECK(end.st == 6u && nops == 2u, "the small block on an empty area: state %u, %u pages", end.st, nops);
         }
+        mms(30000u, 1); mms(500u, 0);
+        n5 = wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
+        uint32_t want_ops = 32u + (valid ? 0u : 1u);
+        CHECK(acc.an == 0u && end.st == 6u && nops == want_ops && (H(pre.next)->flags & 1u),
+              "%s: answer %u, state %u, %u pages (want %u), flags %02x", full_name, acc.an, end.st, nops, want_ops, H(pre.next)->flags);
+        // (2): by the reply that first carries 6 the recorder holds the new block
+        CHECK(end.blocks == pre.blocks + 1u && end.next == pre.next + 32u && end.area == TQREC_VALID && end.n == 0u && H(pre.next)->len == TQREC_STROKES_CAP,
+              "(a) %s: the first reply in 6: blocks %u (was %u), next %u (was %u), the segment %u B", full_name, end.blocks, pre.blocks, end.next, pre.next, end.n);
+        double lo = (ms_ + 7.0 * nops) / 1000.0, hi = (ms_ + 10.0 * nops) / 1000.0;
+        if (ms_ + 10u * nops > worst_ms) worst_ms = ms_ + 10u * nops;
+        printf("    %-22s %-13s %2u pages, %2u replies in state 5 after the accepting one, %4u ms on the ms clock, %.2f ... %.2f s\n",
+               full_name, valid ? "valid area" : "empty area", nops, n5, ms_, lo, hi);
+        CHECK(hi < 10.0, "(6) %s: %.2f s, not under the display's 10 s", full_name, hi);
+    }
     // the shortest: one page on a valid area - the Save ends in the 2nd pass after the acceptance (the checksum step,
     // then the page: the first page waits for no gap), before the next reply
     erase_all();
@@ -1480,15 +1305,13 @@ static void t_reply(void)
     printf("tqrec_test: (6) a FAILED block Save on the wire (the bike moves 300 ms after the acceptance), frame by frame:\n");
     n5 = wire_save(&pre, &acc, &end, 300u, &ms_, &nops, 1);
     CHECK(pre.st == 6u && acc.st == 5u, "(c) from state 6: the accepting reply carries %u", acc.st);
-    CHECK(end.st == 7u && end.v[8] == TQREC_RES_FAILED && end.v[7] == pre.v[7] && end.v[9] == pre.v[9] && end.v[2] == pre.v[2]
-          && end.v[3] == pre.v[3] && end.v[4] == pre.v[4] && end.v[5] >= acc.v[5] && tqrec_unsaved(),
-          "(2) the failed Save: state %u P5.8 %d, P5.2-P5.4 / P5.7 / P5.9 unchanged, the segment kept (P5.5 %d -> %d)", end.st, end.v[8], acc.v[5], end.v[5]);
+    CHECK(end.st == 7u && area_same(&end, &pre) && end.n >= acc.n && acc.n && tqrec_unsaved() && !tqrec.hold,
+          "(2) the failed Save: state %u, the area's state unchanged (blocks %u next %u), the segment kept (%u -> %u B)", end.st, end.blocks, end.next, acc.n, end.n);
     mms(300, 0);
     n5 = wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-    CHECK(pre.st == 7u && acc.st == 5u && end.st == 6u && end.v[8] == TQREC_RES_WRITTEN, "(c) from state 7: accepting %u, then %u", acc.st, end.st);
+    CHECK(pre.st == 7u && acc.st == 5u && end.st == 6u && end.blocks == pre.blocks + 1u, "(c) from state 7: accepting %u, then %u", acc.st, end.st);
     // the area page itself failing (an empty area): what the page then holds decides, in the same reply as state 7 -
-    // not programmed at all (still erased): the area stays empty, P5.2 0; torn (part written): not ready, P5.2 -1,
-    // P5.4 100, P5.3 0
+    // not programmed at all (still erased): the area stays empty; torn (part written): not ready, no page free
     for (uint32_t torn = 0; torn < 2u; torn++) {
         erase_all();
         motor_boot(1);
@@ -1497,52 +1320,51 @@ static void t_reply(void)
         n5 = wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
         fail_op = torn_op = 0;
         prn(torn ? "area page torn: first past 5" : "area page not written: first past 5", &end);
-        CHECK(end.st == 7u && end.v[8] == TQREC_RES_FAILED && nops == 1u && pre.v[2] == 0
-              && (torn ? ((end.v[2] == -1) && (end.v[4] == 100) && (end.v[3] == 0)) : ((end.v[2] == 0) && (end.v[4] == 0) && (end.v[3] == pre.v[3]))),
-              "(2) the area page %s: state %u P5.2 %d P5.4 %d P5.3 %d", torn ? "torn" : "not written", end.st, end.v[2], end.v[4], end.v[3]);
+        CHECK(end.st == 7u && nops == 1u && pre.area == TQREC_EMPTY && pre.blocks == 0u
+              && (torn ? ((end.area == TQREC_NOT_READY) && (pfree() == 0u) && !tqrec_fits()) : ((end.area == TQREC_EMPTY) && (end.next == pre.next) && (pfree() == TQREC_AREA_PAGES - 1u))),
+              "(2) the area page %s: state %u area %u blocks %u, %u pages free", torn ? "torn" : "not written", end.st, end.area, end.blocks, pfree());
     }
 
-    // ---------------------------------------------------------------- (3) cmd 6: the reply carries the new P5.1 and P5.3
-    printf("tqrec_test: (3) P5.3 in the reply accepting cmd 6 (the area's pages still free, the same for every kind):\n");
-    static const int16_t want3[2][4] = { { 0, 61, 61, 61 }, { 0, 29, 29, 29 } };     // [empty / 32 pages used][kind]
+    // ---------------------------------------------------------------- (3) cmd 6 on the wire: 4, nothing changed
+    static const uint8_t args6[] = { 1u, 2u, 3u, 0u, 255u };
     for (uint32_t used = 0; used < 2u; used++) {
         erase_all();
         motor_boot(1);
         if (used) {
             mms(30000, 1); mms(500, 0);
             (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
-            CHECK(nops == 33u && end.v[4] == 52, "a full STROKES block: %u pages, P5.4 %d", nops, end.v[4]);
+            CHECK(nops == 33u && end.next == 33u, "a full STROKES block: %u pages, next %u", nops, end.next);
         }
-        static const uint8_t order[] = { TQREC_RAW, TQREC_EDGES, TQREC_STROKES };
-        for (uint32_t i = 0; i < 3u; i++) {
+        mms(1500, 1); mms(300, 0);         // a segment held
+        for (uint32_t i = 0; i < sizeof args6; i++) {
             rep_t before = Q();
-            r = C(6u, order[i]);
-            CHECK(r.an == 0u && before.v[1] != order[i] && r.v[1] == order[i] && r.v[3] == want3[used][order[i]],
-                  "(3)/(d) cmd 6 %u: answer %u, P5.1 %d -> %d, P5.3 %d (want %d)", order[i], r.an, before.v[1], r.v[1], r.v[3], want3[used][order[i]]);
-            printf("    %-26s kind %u: P5.3 %d, P5.2 %d, P5.4 %d\n", used ? "32 of 61 pages used" : "an empty area", order[i], r.v[3], r.v[2], r.v[4]);
+            snap();
+            r = C(6u, args6[i]);
+            CHECK(r.an == 4u && r.st == before.st && area_same(&r, &before) && r.n == before.n && same(),
+                  "(3) cmd 6 %u (%s): answer %u (want 4), state %u -> %u, nothing changed", args6[i], used ? "32 of 61 pages used" : "an empty area", r.an, before.st, r.st);
         }
     }
 
-    // ---------------------------------------------------------------- (4) P5.0 = 1 in every state (and in every reply)
+    // ---------------------------------------------------------------- (4) page 5 ten zeros in every state (and in every reply)
     erase_all();
     motor_boot(0);
     for (uint32_t i = 0; i < 5u; i++) { mms(200, 0); r = Q(); }
-    CHECK(r.v[0] == 1 && r.st == 0u, "(4) not initialised: P5.0 %d", r.v[0]);
+    CHECK(r.st == 0u && rep_p5_bad == 0u, "(4) not initialised: state %u, page 5 not zeros in %u replies", r.st, rep_p5_bad);
     M.sys_state = 0;
     mms(3000, 1); mms(300, 0);
-    // the automatic ride-record save (diag_sv.phase 1, the state left alone): busy, the state nibble NOT 5
+    // the automatic ride-record save (diag_sv.phase 1, the state left alone): busy (cmd 6: unknown), the state nibble NOT 5
     M.state = 6u; M.phase = 1u;
     snap();
     rep_t a1 = C(4u, 2u), a2 = C(6u, 2u), a3 = C(4u, 0u), a4 = Q();
-    CHECK(same() && a1.an == 2u && a2.an == 2u && a3.an == 2u && a4.an == 2u && a1.st == 6u && a4.st == 6u && a4.v[0] == 1 && M.save_calls == 0,
-          "(4)/(5) during the automatic save: answers %u %u %u, state %u (not 5), P5.0 %d", a1.an, a2.an, a3.an, a1.st, a4.v[0]);
+    CHECK(same() && a1.an == 2u && a2.an == 4u && a3.an == 2u && a4.an == 2u && a1.st == 6u && a4.st == 6u && M.save_calls == 0,
+          "(4)/(5) during the automatic save: answers %u %u %u, state %u (not 5)", a1.an, a2.an, a3.an, a1.st);
     prn("the automatic save, SAVE 2:", &a1);
     // the erase mailbox: refused while the automatic save runs, served at rest
     uint16_t cv = diag_crc(diag_crc(0xFFFF, AREA + 128, 128u), AREA, 128u);
     tqrec_mbox.crc = cv; tqrec_mbox.answer = 0; tqrec_mbox.key = TQREC_ERASE_KEY;
     mms(1, 0);
     r = Q();
-    CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_SAVING) && r.v[0] == 1, "(4) the mailbox while the automatic save runs: %04x", tqrec_mbox.answer);
+    CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_SAVING), "(4) the mailbox while the automatic save runs: %04x", tqrec_mbox.answer);
     M.phase = 0u;
     (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);           // a block, so that the erase has something to empty
     cv = diag_crc(diag_crc(0xFFFF, AREA + 128, 128u), AREA, 128u);
@@ -1550,9 +1372,9 @@ static void t_reply(void)
     rep_t b4 = Q();
     mms(1, 0);
     r = Q();
-    CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_DONE) && b4.v[2] == 1 && r.v[0] == 1 && r.v[2] == 0 && r.v[4] == 0 && r.v[7] == 0,
-          "(4) the mailbox served: %04x, P5.0 %d, P5.2 %d -> %d", tqrec_mbox.answer, r.v[0], b4.v[2], r.v[2]);
-    CHECK(rep_p50_bad == 0u, "(4) P5.0 = 1 in every reply so far: %u of %u replies not", rep_p50_bad, replies);
+    CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_DONE) && b4.blocks == 1u && b4.area == TQREC_VALID && r.area == TQREC_EMPTY && r.blocks == 0u && r.next == 1u,
+          "(4) the mailbox served: %04x, blocks %u -> %u, area %u -> %u", tqrec_mbox.answer, b4.blocks, r.blocks, b4.area, r.area);
+    CHECK(rep_p5_bad == 0u, "(4) page 5 ten zeros in every reply so far: %u of %u replies not", rep_p5_bad, replies);
 
     // ---------------------------------------------------------------- (5) the first DIAG frames after a reset
     printf("tqrec_test: (5) after a reset (the configuration at 0 ms; ERROR_NOT_INIT clears 40 control cycles of 26 ms later, ebike_app.c; the boot zero at 3 s), frame by frame:\n");
@@ -1572,22 +1394,22 @@ static void t_reply(void)
         char lab[64];
         snprintf(lab, sizeof lab, "%4u ms %s%s", now - t0, M.sys_state ? "not init " : "", what);
         prn(lab, &r);
-        if (f == 0u) CHECK(r.st == 0u && r.an == 0u && r.v[1] == 1 && r.v[5] == 0, "(5) the first reply: state %u answer %u", r.st, r.an);
+        if (f == 0u) CHECK(r.st == 0u && r.an == 0u && r.n == 0u, "(5) the first reply: state %u answer %u", r.st, r.an);
         if (f == 3u) CHECK(r.an == 2u && r.st == 0u && !M.save_calls && !tqrec_a.sv_np, "(5) a command before ready: answer %u, not run", r.an);
         if (f == 4u) CHECK(r.an == 2u, "(5) a QUERY after it keeps answer %u", r.an);
         if (f == 4u) CHECK(M.sys_state != 0u, "(5) 1000 ms: still not initialised");
-        if (f == 5u) CHECK(!M.sys_state && r.an == 2u && r.v[1] == 1, "(5) the first frame since ready, a new command: answer %u, not run (P5.1 %d)", r.an, r.v[1]);
+        if (f == 5u) CHECK(!M.sys_state && r.an == 2u, "(5) the first frame since ready, a new command: answer %u, not run", r.an);
         if (f == 8u) CHECK(r.an == 3u && r.st == 0u, "(5) the next new command runs: SAVE 2 before the boot zero answered %u (3: nothing recorded)", r.an);
-        if ((now - t0 < 3000u) && ((r.v[5] != 0) || tqrec_unsaved())) n_before++;
+        if ((now - t0 < 3000u) && ((r.n != 0u) || tqrec_unsaved())) n_before++;
     }
-    CHECK(n_before == 0u, "(5) nothing recorded before the boot zero (%u replies with P5.5 > 0)", n_before);
+    CHECK(n_before == 0u, "(5) nothing recorded before the boot zero (%u replies with a segment)", n_before);
     app_ready = 1;
     // the display's restart (the firmware-version frame): its seq starts again at 0; a QUERY 0 then a command 1 runs
     new_seq_reset();
     dseq = 0;
     r = Q();
     rep_t r2 = C(6u, 1u);
-    CHECK(r2.an != 2u, "(5) after the firmware-version frame a new command runs (answer %u)", r2.an);
+    CHECK(r2.an == 4u, "(5) after the firmware-version frame a new command runs (cmd 6: answer %u, want 4)", r2.an);
 
     // ---------------------------------------------------------------- (7) the standstill refusal
     erase_all();
@@ -1597,15 +1419,15 @@ static void t_reply(void)
     r = C(4u, 2u);
     CHECK(r.an == 1u && r.st == 0u && same(), "(7) SAVE 2 moving, a segment held: answer %u, state %u, nothing changed", r.an, r.st);
     r = C(6u, 2u);
-    CHECK(r.an == 6u && same(), "(7) cmd 6 to another kind, moving, a segment unsaved: answer %u (6 before 1)", r.an);
+    CHECK(r.an == 4u && same(), "(7) cmd 6 arg 2, moving, a segment unsaved: answer %u (4, not 1: unknown first)", r.an);
     r = C(6u, 1u);
-    CHECK(r.an == 1u && same(), "(7) cmd 6 the armed kind again, moving: answer %u", r.an);
+    CHECK(r.an == 4u && same(), "(7) cmd 6 arg 1, moving: answer %u", r.an);
     mms(300, 0);
     (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 0);
     mms(100, 1);
-    tqrec_arm(TQREC_STROKES);
+    snap();
     r = C(6u, 2u);
-    CHECK(r.an == 6u || r.an == 1u, "cmd 6 moving after riding: answer %u", r.an);
+    CHECK(r.an == 4u && same(), "cmd 6 moving after riding: answer %u", r.an);
 
     // ---------------------------------------------------------------- (8) a cut block and the area filling, frame by frame
     printf("tqrec_test: (8) the area filling: a full STROKES block, then a cut one, then full - frame by frame:\n");
@@ -1615,16 +1437,18 @@ static void t_reply(void)
     (void) wire_save(&pre, &acc, &end, 0, &ms_, &nops, 1);
     mms(30000, 1); mms(500, 0);
     n5 = wire_save(&pre, &acc, &end, 0, &ms_, &nops, 1);
-    CHECK(acc.an == 0u && end.st == 6u && end.v[8] == TQREC_RES_CUT && end.v[2] == 2 && end.v[4] == 100 && end.v[3] == 0 && end.v[7] == 2 && nops == 29u,
-          "(8) the cut: answer %u, state %u, P5.8 %d, P5.2 %d, P5.4 %d, %u pages", acc.an, end.st, end.v[8], end.v[2], end.v[4], nops);
+    CHECK(acc.an == 0u && end.st == 6u && (H(pre.next)->flags & 2u) && end.blocks == 2u && end.next == TQREC_AREA_PAGES && pfree() == 0u && nops == 29u,
+          "(8) the cut: answer %u, state %u, flags %02x, blocks %u, next %u, %u pages", acc.an, end.st, H(pre.next)->flags, end.blocks, end.next, nops);
     mms(2000, 1); mms(300, 0);
     r = Q(); prn("QUERY (a new segment)", &r);
+    uint32_t o8 = ops;
+    snap();
     r = C(4u, 2u); prn("SAVE 2", &r);
-    CHECK(r.an == 5u && r.st == 6u && r.v[8] == TQREC_RES_FULL, "(8) the next SAVE 2: answer %u, state %u, P5.8 %d in the refusing reply", r.an, r.st, r.v[8]);
+    CHECK(r.an == 5u && r.st == 6u && same() && ops == o8 && tqrec_unsaved(), "(8) the next SAVE 2: answer %u, state %u, nothing written, the segment kept", r.an, r.st);
     r = Q(); prn("QUERY", &r);
-    CHECK(r.an == 5u && r.v[8] == TQREC_RES_FULL, "(8) after: P5.8 %d", r.v[8]);
+    CHECK(r.an == 5u && same(), "(8) after: answer %u", r.an);
     r = C(6u, 2u); prn("cmd 6 arg 2", &r);
-    CHECK(r.an == 6u, "(8) cmd 6 with the segment unsaved and the area full: answer %u", r.an);
+    CHECK(r.an == 4u && same(), "(8) cmd 6 with the segment unsaved and the area full: answer %u", r.an);
 
     // ---------------------------------------------------------------- (9) SAVE arg 0 with nothing to record
     erase_all();
@@ -1656,92 +1480,59 @@ static void t_reply(void)
         if (!same() || (ops != o)) moved++;
     }
     CHECK(moved == 0u && nq > 50u, "(10) a QUERY of page 5 in every ms of a block Save: the recorder, the ring and the flash unchanged (%u of %u)", moved, nq);
-    CHECK(rep_len_bad == 0u && rep_echo_bad == 0u && rep_ops_bad == 0u && rep_p50_bad == 0u,
-          "(10) every reply: 24 bytes %u, page 5 and seq echoed %u, no page operation inside %u, P5.0 %u (of %u replies)",
-          rep_len_bad, rep_echo_bad, rep_ops_bad, rep_p50_bad, replies);
-    printf("tqrec_test: the reply level: %u replies, each formed in its own diag_frame call (24 bytes, page 5, P5.0 = 1, no page operation)\n", replies);
+    CHECK(rep_len_bad == 0u && rep_echo_bad == 0u && rep_ops_bad == 0u && rep_p5_bad == 0u,
+          "(10) every reply: 24 bytes %u, page 5 and seq echoed %u, no page operation inside %u, page 5 not ten zeros %u (of %u replies)",
+          rep_len_bad, rep_echo_bad, rep_ops_bad, rep_p5_bad, replies);
+    printf("tqrec_test: the reply level: %u replies, each formed in its own diag_frame call (24 bytes, page 5 ten zeros, no page operation)\n", replies);
 }
 
 // ============================================================================================================== Z
-// what p free pages hold (the hub's ruling on D4: P5.3 = the pages still free; the contract's conversion, never an
-// over-estimate) and the smallest Save (P5.3 > 0 always accepted, cut to fit): for every kind with a FULL ring and
-// every p = 1 ... 61 on a valid area, the block SAVE 2 writes, through diag.c's own command code and diag_task's block.
+// what p free pages hold (the hub's ruling on D4: the pages still free; the contract's conversion, never an
+// over-estimate) and the smallest Save (a page free always accepted, cut to fit): with a FULL ring and every
+// p = 1 ... 61 on a valid area, the block SAVE 2 writes, through diag.c's own command code and diag_task's block.
 //   data that fit in p pages: D(p) = 256 p - 32 (the header, crc at its bytes 30-31; the rest of the last page padding)
-//   STROKES 28 B a 0.1 s:      min(291, floor(D / 28)) tenths of a second - exact
-//   RAW     2 B a ms:          min(4000, 2 floor(D / 2)) B = min(2000, floor(D / 2)) ms (half A, then half B) - exact
-//   EDGES   85 B a turn (20 records of 4 B and a 5 B status; 4 B more for each reset / brake mark): at least
-//           floor((256 p - 36) / (85 + 4 m)) turns with m marks a turn (whole records: at most 4 B of D unused)
-static void edges_fill(uint32_t marks)
-{
-    tqrec_arm(TQREC_EDGES);
-    for (uint32_t t = 0; t < 130000u; t++) {
-        uint32_t ev = ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u;
-        if (marks && ((t % 1200u) == 30u || (t % 1200u) == 630u)) ev |= ((t % 1200u) == 30u) ? TQREC_EV_BRAKE : 0u;
-        if (marks && ((t % 1200u) > 30u) && ((t % 1200u) < 630u)) ev |= TQREC_EV_BRAKE;      // the brake on half the turn
-        ms((uint16_t) ((BASE + 1u + (t % 200u)) << 2), ev, 0);
-    }
-}
-static uint32_t statuses(const uint8_t *b, uint32_t n)
-{
-    uint32_t k = 0, o = 0;
-    while (o < n) { if (b[o] == 0u) { k++; o += 5u; } else o += 4u; }
-    CHECK(o == n, "EDGES: the block ends at a whole record (%u of %u)", o, n);
-    return k;
-}
+//   STROKES 28 B a 0.1 s:      min(283, floor(D / 28)) tenths of a second - exact
 static tqrec_t cap_r; static uint8_t cap_ring[TQREC_RING_BYTES];
 static void t_capacity(void)
 {
     printf("tqrec_test: what p free pages hold (a full ring; every p from 1 to 61):\n");
-    for (uint32_t kind = 1; kind <= 4u; kind++) {       // 4: EDGES with 2 brake marks a turn
-        erase_all();
-        power_on();
-        if (kind == TQREC_STROKES) pedal(31000);
-        else if (kind == TQREC_RAW) { tqrec_arm(TQREC_RAW); for (uint32_t t = 0; t < 1500u; t++) ms((uint16_t) (0x400u + t), 0, 1); for (uint32_t t = 0; t < 1500u; t++) ms((uint16_t) (0x400u + t), TQREC_EV_CAD, 0); }
-        else edges_fill(kind == 4u);
-        for (uint32_t i = 0; i < 300u; i++) ms((uint16_t) ((BASE + 3u) << 2), 0, 1);
-        cap_r = tqrec; memcpy(cap_ring, tqrec_ring, sizeof cap_ring);
-        uint32_t k = (kind == 4u) ? TQREC_EDGES : kind, held = (uint32_t) tqrec.n[0] + tqrec.n[1], bad = 0, m = (kind == 4u) ? 2u : 0u;
-        uint32_t first_full = 0;
-        for (uint32_t p = 1; p <= TQREC_AREA_PAGES - 1u; p++) {
-            tqrec = cap_r; memcpy(tqrec_ring, cap_ring, sizeof cap_ring);
-            tqrec_a.area = TQREC_VALID; tqrec_a.next = (uint8_t) (TQREC_AREA_PAGES - p); tqrec_a.blocks = 0;
-            int16_t v[10];
-            tqrec_page5(v);
-            frame_world_t w = fw(0, 0, 1);
-            uint8_t an = new_exec(&w, 4u, 2u);
-            uint32_t pg = tqrec_a.next, passes = 0;
-            while ((w.state == 5u) && (passes++ < 100000u)) { w.now = ++now; new_task(&w); }
-            uint32_t D = 256u * p - 32u, len = H(pg)->len, ok = 1;
-            if ((v[3] != (int16_t) p) || (an != 0u) || (w.state != 6u)) ok = 0;
-            else {
-                uint32_t cut = (H(pg)->flags >> 1) & 1u;
-                block(pg, blk, k);
-                if (k == TQREC_STROKES) ok = (len == ((held < D) ? held : (D / 28u) * 28u)) && (len / 28u >= ((D / 28u < 291u) ? D / 28u : 291u));
-                else if (k == TQREC_RAW) ok = (len == ((held < D) ? held : (D / 2u) * 2u));
-                else ok = (len <= D) && (len + 4u >= ((held < D) ? held : D)) && (statuses(blk, len) >= ((held < D) ? held / (85u + 4u * m) : (256u * p - 36u) / (85u + 4u * m)) - ((held < D) ? 1u : 0u));
-                ok = ok && (cut == (held > D));
-                if (!first_full && !cut) first_full = p;
-            }
-            if (!ok) { if (bad++ < 3) printf("  kind %u p %u: P5.3 %d answer %u state %u len %u (D %u, held %u)\n", kind, p, v[3], an, w.state, len, D, held); }
-            if (p == 1u) printf("    %-28s p = 1: answer %u, a block of %u B in 1 page (cut %u)\n",
-                                (kind == 1u) ? "STROKES" : (kind == 2u) ? "RAW" : (kind == 3u) ? "EDGES" : "EDGES, 2 brake marks a turn", an, len, (H(pg)->flags >> 1) & 1u);
+    erase_all();
+    power_on();
+    pedal(31000);
+    for (uint32_t i = 0; i < 300u; i++) ms((uint16_t) ((BASE + 3u) << 2), 0, 1);
+    cap_r = tqrec; memcpy(cap_ring, tqrec_ring, sizeof cap_ring);
+    uint32_t held = tqrec.n, bad = 0, first_full = 0;
+    for (uint32_t p = 1; p <= TQREC_AREA_PAGES - 1u; p++) {
+        tqrec = cap_r; memcpy(tqrec_ring, cap_ring, sizeof cap_ring);
+        tqrec_a.area = TQREC_VALID; tqrec_a.next = (uint8_t) (TQREC_AREA_PAGES - p); tqrec_a.blocks = 0;
+        uint32_t free0 = pfree();
+        frame_world_t w = fw(0, 0, 1);
+        uint8_t an = new_exec(&w, 4u, 2u);
+        uint32_t pg = tqrec_a.next, passes = 0;
+        while ((w.state == 5u) && (passes++ < 100000u)) { w.now = ++now; new_task(&w); }
+        uint32_t D = 256u * p - 32u, len = H(pg)->len, ok = 1;
+        if ((free0 != p) || (an != 0u) || (w.state != 6u)) ok = 0;
+        else {
+            uint32_t cut = (H(pg)->flags >> 1) & 1u;
+            block(pg, blk);
+            ok = (len == ((held < D) ? held : (D / 28u) * 28u)) && (len / 28u >= ((D / 28u < NPER) ? D / 28u : NPER));
+            ok = ok && (cut == (held > D));
+            if (!first_full && !cut) first_full = p;
         }
-        printf("    %-28s the ring held %u B; written whole from p = %u; every p checked: %s\n",
-               (kind == 1u) ? "STROKES" : (kind == 2u) ? "RAW" : (kind == 3u) ? "EDGES" : "EDGES, 2 brake marks a turn", held, first_full, bad ? "WRONG" : "ok");
-        CHECK(bad == 0, "kind %u: %u values of p wrong", kind, bad);
+        if (!ok) { if (bad++ < 3) printf("  p %u: %u pages free, answer %u state %u len %u (D %u, held %u)\n", p, free0, an, w.state, len, D, held); }
+        if (p == 1u) printf("    %-28s p = 1: answer %u, a block of %u B in 1 page (cut %u)\n", "STROKES", an, len, (H(pg)->flags >> 1) & 1u);
     }
-    // the boundary: 0 pages free (P5.3 0) is answered 5, nothing written; a not-ready area too
+    printf("    %-28s the ring held %u B; written whole from p = %u; every p checked: %s\n", "STROKES", held, first_full, bad ? "WRONG" : "ok");
+    CHECK(bad == 0 && held == TQREC_STROKES_CAP, "STROKES: %u values of p wrong (the ring held %u B)", bad, held);
+    // the boundary: 0 pages free is answered 5, nothing written; a not-ready area too
     erase_all();
     power_on();
     pedal(3000);
     tqrec_a.area = TQREC_VALID; tqrec_a.next = TQREC_AREA_PAGES;
     uint32_t o = ops;
-    int16_t v[10];
-    tqrec_page5(v);
-    CHECK(v[3] == 0 && X(0, 0, 1, 4, 2) == 5 && ops == o, "0 pages free: P5.3 %d, answer 5, nothing written", v[3]);
+    CHECK(pfree() == 0u && X(0, 0, 1, 4, 2) == 5 && ops == o, "0 pages free: %u, answer 5, nothing written", pfree());
     tqrec_a.area = TQREC_NOT_READY;
-    tqrec_page5(v);
-    CHECK(v[3] == 0 && v[2] == -1 && X(0, 0, 1, 4, 2) == 5 && ops == o, "not ready: P5.3 %d, answer 5", v[3]);
+    CHECK(pfree() == 0u && X(0, 0, 1, 4, 2) == 5 && ops == o, "not ready: %u pages free, answer 5", pfree());
 }
 
 int main(int argc, char **argv)
@@ -1749,8 +1540,6 @@ int main(int argc, char **argv)
     now = 1000;
     t_strokes();
     t_strokes_pause();
-    t_edges();
-    t_raw();
     t_wrap();
     t_cut_and_full();
     t_not_ready_and_epoch();
@@ -1760,28 +1549,17 @@ int main(int argc, char **argv)
     t_frame();
     t_boot_code();
     t_queue_depth();
-    t_page5_timing();
+    t_save_timing();
     t_erase_mailbox();
     t_erase_check_values();
     t_reply();
-    t_f1_outing();
     t_f1_matrix();
     t_capacity();
-    // the image for tqrec_decode.py: a valid area, a block of each kind
+    // the image for tqrec_decode.py: a valid area, a STROKES block (G1-0: the only kind)
     erase_all();
     power_on();
     for (uint32_t t = 0; t < 4000u; t++) ms((uint16_t) ((BASE + 1u + (t % 200u)) << 2), ((t % 47u) == 0u) ? TQREC_EV_EDGE : 0u, t < 1000u);
     CHECK(save(0) == TQREC_DONE_OK, "image: STROKES");
-    tqrec_arm(TQREC_EDGES);
-    for (uint32_t t = 0; t < 4000u; t++) {
-        uint32_t e = ((t % 47u) == 0u);
-        ms((uint16_t) ((BASE + 1u + (t % 200u)) << 2), e ? TQREC_EV_EDGE : 0u, 0);
-        if (e) tqrec_stage_sample((uint16_t) (t % 160u));
-    }
-    CHECK(save(0) == TQREC_DONE_OK, "image: EDGES");
-    tqrec_arm(TQREC_RAW);
-    for (uint32_t t = 0; t < 1500u; t++) ms((uint16_t) (0x400u + t), (t > 1000u) ? TQREC_EV_CAD : 0u, t <= 1000u);
-    CHECK(save(0) == TQREC_DONE_OK, "image: RAW");
     if (argc > 1) {
         FILE *f = fopen(argv[1], "wb");
         if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", argv[1]); return 2; }

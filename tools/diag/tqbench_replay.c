@@ -21,7 +21,6 @@
 static uint16_t live_seen;
 static int live_n;
 void tqrec_stage_live(uint16_t norm) { live_seen = norm; live_n++; }
-void tqrec_stage_sample(uint16_t norm) { (void) norm; }
 
 int main(void)
 {

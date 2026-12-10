@@ -2,15 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """tqrec_decode_test.py - M48: tqrec_decode.py's cases.
 
-    python3 -I tqrec_decode_test.py [IMAGE]
+    python3 -I tqrec_decode_test.py [IMAGE[:N]]       N: the blocks IMAGE holds (default 3)
 
 (1) The scaling: the 9-point map at its points and between them (map_ui16's rounding), the cap, kg and Nm.
 (2) An area built HERE, by hand from the formats (tq_rec.h), independent of tq_rec.c: a block of each kind, an older
     epoch's block after them; every CSV value checked, the summaries, --verify OK.
 (3) --verify refuses: an erased area page, a broken area crc, a wrong magic, one byte of a block's data changed, a
     sequence gap, a block leaving the area, a dump too short.
-(4) IMAGE (tqrec_test's region, written by the real tq_rec.c): --verify OK, its epoch and blocks, and every block
-    decoded without a warning.
+(4) IMAGE (a region written by a real recorder: tqrec_test's, G1-0's STROKES-only tq_rec.c; or tqrec_reply_gen473's
+    three kinds, the bike's 473): --verify OK, its epoch and N blocks, and every block decoded without a warning.
 (5) 473 (the review of 465, F3 / F5): period 0 of a wrapped STROKES block, the stop flag, EDGES' dt 254, every page
     accounted for by --verify, and the single-bit sweep (one flip per byte of every page the verify vouches for:
     0 missed) over (2)'s area and over IMAGE.
@@ -345,11 +345,13 @@ sweep(img, "the hand-built area (3 blocks, an older one behind)")
 
 # ---- (4) the real code's image
 if len(sys.argv) > 1:
-    im = open(sys.argv[1], "rb").read()        # tqrec_test's image: the region (0x5000 B from 0x1000C000)
+    path, _, nb = sys.argv[1].partition(":")
+    nb = int(nb or 3)
+    im = open(path, "rb").read()               # a real recorder's image: the region (0x5000 B from 0x1000C000)
     rc, out, _ = run(im, "--verify")
-    check(rc == 0 and out.startswith("verify: OK epoch 1 blocks 3 "), "tqrec_test's image: %r" % out)
+    check(rc == 0 and out.startswith("verify: OK epoch 1 blocks %d " % nb), "the real recorder's image: %r" % out)
     rc, out, files = run(im)
-    check(rc == 0 and "WARNING" not in out and len(files) == 3, "tqrec_test's image decoded: %r" % out)
+    check(rc == 0 and "WARNING" not in out and len(files) == nb, "the real recorder's image decoded: %r" % out)
     sweep(im[T.AREA_BASE - T.REGION_BASE:], "tqrec_test's image (the real tq_rec.c)")
 
 if fails:

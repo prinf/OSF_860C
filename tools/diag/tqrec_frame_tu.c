@@ -2,7 +2,7 @@
 /*
  * M48: ONE translation unit around diag.c's command code, compiled twice by the Makefile: with TQ_WAVE_REC 0 (469's
  * text, TAG ref) and TQ_WAVE_REC 1 (465's, TAG new). tqrec_frame.inc is diag.c's own text, extracted verbatim:
- * diag_busy, diag_rec_kind, diag_rec_save, diag_rec_poll, diag_execute, the state / answer / command numbers,
+ * diag_busy, diag_rec_save, diag_rec_poll, diag_execute, the state / answer / command numbers,
  * diag_task's recorder block (from the erase mailbox's line), and the reply level: diag_page, diag_frame, diag_seq_reset,
  * the answer's start value and diag_store.c's diag_seq_check. Both are reg-rel images (the capture retired, no L2
  * record, not 457, no ksum part).

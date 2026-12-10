@@ -1,3 +1,7 @@
+# images.ref on guided-rec (G1-0, the hub's ruling (a) of 2026-12-10): the 30 ids this tree builds - the 26 closed ids
+# bit-identical to next-base (ref_check proves it per commit) and the 4 OPEN ids. 473 (reg-rel-tqrec-m43,
+# 39e314861170d67aefd9092b1b5de71d, the bike) is built from m37 only (007f3de); its hex, elf and map: the hub's
+# research/m48-tqrec-2026-12-09/image-473/ (osftools.ARCHIVED, md5 checked before use)
 ride 3ec66a86554fc139f05146851c9f9a89
 stand c3aa07185869816224f2ca2abd8c76fb
 trim 255284200a8e6ec04f62358e122fc533
@@ -24,8 +28,7 @@ reg-rel-l2h-373-m43 557d8ff4d9cfcb294cdaa763c8b04b9c
 reg-rel-fv-m43 825d501e0883951ce79e551d7dc2cd6b
 reg-rel-limit-excess-m43 6bc3b93728b87e0c9f8473c68e860b5a
 reg-rel-limit-excess373-m43 021f127b815046fe62225579bbef514f
-reg-rel-tqrec-m43 39e314861170d67aefd9092b1b5de71d
 reg-rel-limit-excess373-m44 69dce4b04e486dc8f4a9c83b56fd803f open
 reg-rel-limit-on-m44 2acfda6b4008e2bbe14094b2c0371643 open
-reg-rel-tqrec-m44 316677ab1f56563974cd00db3f3881b5 open
+reg-rel-tqrec-m44 c4f573d6f1c34fcdce206e424003c3e5 open
 reg-rel-fv-m44 b2a0c5fc7c9f195279dd152573df73cb open

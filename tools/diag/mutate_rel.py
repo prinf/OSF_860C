@@ -6,6 +6,7 @@ are built from that copy and run. A mutation that does not compile is an error o
 RELEASE.md section 5 item 5 (the 12 + "R on in a brake-held start"), the hub's additions of M22 ("the floor raises the
 duty", "the brake zeroes r with the PWM on", "the timer counts progress passes"), and four of our own (marked +).
 Usage: python3 mutate_rel.py [--jobs N]   (from tools/diag; exit 0 only when every mutation is killed)
+       python3 mutate_rel.py --touched REF [--first-kill] [--list]   (tier 1, the hub 2026-12-10: select_touched)
 M33 (commit 0): parallel. N workers (default: half the cores), each with its own clean copy of the sources under
 ~/.cache/osf-mutate/<run-id>/ (on disk: /tmp is a RAM tmpfs shared by every session; never inside the repo, so nothing
 can be swept into a commit or a build). The copies are removed after a run in which every mutation is killed; otherwise
@@ -13,8 +14,9 @@ they are kept and their path is printed. The verdicts are printed in the table's
 Every program a run starts has a time limit (TEST_LIMIT_S for a test, BUILD_LIMIT_S for a build): a mutant that loops
 forever counts as caught by that test ("timed out"). Each program runs in its own process group, which is killed at
 its limit and, for every program still running, when this script ends or is interrupted: nothing is left behind."""
-import argparse, concurrent.futures, os, queue, shutil, signal, subprocess, sys, threading, time
+import argparse, collections, concurrent.futures, os, queue, shutil, signal, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # python3 -I: the tool's own folder
+import mut_all   # which tool mutates which file
 import safe_rm   # the one way a folder of ours is removed (AGENTS.md: resolved, no links, errors shown)
 
 # the slowest test of the set took 0.41 s (tq_test) and a rebuild of all of them 5.3 s on 2026-12-07, alone on the
@@ -1075,6 +1077,25 @@ def verdict(src, name, f, edits):
     finally:
         open(p, 'w').write(orig)
 
+def select_touched(ref, uncovered):
+    """(the mutations, None) of the files that differ from REF - commits, the working tree and new files - and of the
+    files that include a changed header; or (None, why): never an empty selection, and never a changed firmware file
+    (a .c / .h of the top folder) that no mutation tool covers, unless it is named in uncovered"""
+    changed, users = mut_all.touched(ref)
+    count = collections.Counter(f for _, f, _ in M)
+    bare = []
+    for f in sorted(changed | users):
+        if count[f]: print('  %-22s %3d mutations%s' % (f, count[f], '' if f in changed else ' (includes a changed header)'))
+        elif mut_all.other_tools(f): print('  %-22s run also: %s (mut_all.py runs all)' % (f, ', '.join(mut_all.other_tools(f))))
+        elif f in changed and f.endswith(('.c', '.h')) and '/' not in f:
+            print('  %-22s NO MUTATION in any tool' % f)
+            if f not in uncovered: bare.append(f)
+    sel = [t for t in M if t[1] in changed | users]
+    print('mutate_rel: --touched %s: %d of %d mutations' % (ref, len(sel), len(M)), flush=True)
+    if bare: return None, 'changed and covered by no mutation tool: %s (name each with --uncovered if that is meant)' % ', '.join(bare)
+    if not sel: return None, 'the selection is empty (%d files differ from %s)' % (len(changed), ref)
+    return sel, None
+
 def main():
     ap = argparse.ArgumentParser(description='M22 mutation run of the release regime, the torque law, their hooks and (M33) reg-rel without captures')
     # the hub's rule (2026-12-07): sized from what is free NOW - max(2, cores - round(1-minute load)), at most 8 - since
@@ -1089,12 +1110,22 @@ def main():
                     help='run only the mutations whose name starts with one of these (e.g. M37d M37m6); the default is all')
     ap.add_argument('--first-kill', action='store_true',
                     help='development runs: each mutant stops at its first kill (the full run stays the record)')
+    ap.add_argument('--touched', metavar='REF',
+                    help='run only the mutations of the files that differ from REF and of the users of a changed header')
+    ap.add_argument('--uncovered', nargs='+', default=[], metavar='FILE', help='with --touched: changed files known to have no mutation')
+    ap.add_argument('--list', action='store_true', help='with --touched: print the selection and stop')
     a = ap.parse_args()
     global M, FIRST_KILL
     FIRST_KILL = a.first_kill
+    if a.touched:
+        sel, why = select_touched(a.touched, a.uncovered)
+        if why:
+            print('ERROR: --touched: %s: NOTHING RUN' % why); return 2
+        M = sel
     if a.only:
         M = [t for t in M if t[0].startswith(tuple(a.only))]
         if not M: ap.error('no mutation starts with %s' % ' / '.join(a.only))
+    if a.list: return 0
     # the hub (2026-12-09): a mutant whose text does not occur exactly once is an ERROR that fails the run - checked
     # here, before anything is built (a mutant that silently stops applying is a test that silently stops testing)
     stale = [(n, e) for n, f, ed in M for e in [apply(REPO, f, ed)[1]] if e]
@@ -1147,7 +1178,7 @@ def main():
         print('mutate_rel: %d mutations, %d killed, %d survived, %d errors: %s' % (
             len(M), len(M) - len(survivors) - len(errors), len(survivors), len(errors),
             'ALL KILLED' if not survivors and not errors else 'NOT ALL KILLED'))
-        print('mutate_rel: %d workers, %.0f s, %s' % (jobs, time.time() - t0, 'FIRST-KILL (a development run, not the record)' if FIRST_KILL else 'the full run'))
+        print('mutate_rel: %d workers, %.0f s, %s' % (jobs, time.time() - t0, 'FIRST-KILL (a development run, not the record)' if FIRST_KILL else 'a SELECTION (not the record)' if (a.touched or a.only) else 'the full run'))
         keep = bool(survivors or errors)
         return 0 if not survivors and not errors else 1
     except KeyboardInterrupt:

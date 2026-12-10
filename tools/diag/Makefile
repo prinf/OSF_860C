@@ -222,6 +222,10 @@ ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
 mutate_rel:
 	python3 mutate_rel.py
 .PHONY: mutate_rel
+# the mutation RECORD (the hub, 2026-12-10): EVERY mutation tool, one table - tiers 2 and 3; tier 1: mut_all.py touched REF
+mut_all:
+	python3 -I mut_all.py all
+.PHONY: mut_all
 
 # M35 review r1: CI-style - HEAD exported (git archive, no untracked or generated file) to a directory on disk and
 # `make test` run there, with this repo's history for the differentials (GITREPO). Run it after the commit and before
@@ -710,13 +714,21 @@ boost_test: boost_test.c boost_extract.inc
 crc16_extract.inc: $(REPO)/common.c Makefile
 	awk '/^void crc16\(uint8_t ui8_data, uint16_t \*ui16_crc\) \{/{f=1} f{print} f && /^\}/{exit}' $< > $@
 	@grep -q "0xA001" $@ || (echo "ERROR: crc16 extraction from common.c failed"; rm -f $@; exit 1)
+# G1-0 (the hub's ruling (a) of 2026-12-10): tqrec473/ = the bike's recorder (build 473), FROZEN - for the host tools
+# that model the bike (README there). Checked byte for byte against 007f3de (when the history has it) and its sha256;
+# no firmware file, the root Makefile or the bsps may name it. Deleted after G1's flash (next-base.md).
+TQ473 := tqrec473
+.PHONY: tqrec473_check
+tqrec473_check: $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h $(TQ473)/README.md
+	python3 -I tqrec473_check.py
 # M48 (build 465): the torque recorder (tq_rec.c, the real code with DIAG_HOST); its image feeds tqrec_decode_test
 diag_crc_extract.inc: $(REPO)/diag_store.c Makefile
 	awk '/^uint16_t diag_crc\(uint16_t crc, const uint8_t \*p, uint16_t n\)$$/{f=1} f{print} f && /^\}/{exit}' $< > $@
 	@grep -q "^}" $@ || (echo "ERROR: diag_crc extraction from diag_store.c failed"; rm -f $@; exit 1)
 # diag.c's command code verbatim (diag.c is not compiled on the host), for the answers' order and the arg-0 differential
 # against 469's text (tqrec_frame_tu.c built with TQ_WAVE_REC 0 and 1); the recorder's functions inside their #if
-TQREC_FNS := 'static uint8_t diag_rec_kind(uint8_t arg)' 'static uint8_t diag_rec_save(void)' 'static void diag_rec_poll(void)'
+# (G1-0: diag_rec_kind is retired - cmd 6 is answered 4 - and page 5 is diag_page's default: ten zeros)
+TQREC_FNS := 'static uint8_t diag_rec_save(void)' 'static void diag_rec_poll(void)'
 # the reply level (the hub's ten stand-in assumptions, 2026-12-09; Ivan's yes to this change): diag.c's diag_page,
 # diag_frame, diag_seq_reset and the answer's start value, and diag_store.c's diag_seq_check, verbatim; diag_task's
 # recorder block from the erase mailbox's line
@@ -737,9 +749,9 @@ tqrec_frame.inc: $(REPO)/diag.c $(REPO)/diag_store.c $(REPO)/ebike_app.h $(REPO)
 	grep -E '^#define HALL_CALIBRATED ' $(REPO)/motor.h >> $@
 	awk '$$0 == "uint8_t diag_seq_check(diag_seq_t *q, uint8_t is_command, uint8_t seq, uint8_t ready)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag_store.c >> $@
 	for f in $(TQREC_REPLY_FNS); do awk -v h="$$f" '$$0 == h {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@; done
-	@test $$(grep -c '^}' $@) -eq 10 && grep -q 'diag_rec_poll();' $@ && grep -q 'return diag_rec_save();' $@ \
-	  && grep -q 'return diag_rec_kind(arg);' $@ && grep -q '^#define DIAG_REC_PHASE ' $@ \
-	  && grep -q '^    tqrec_erase_poll(' $@ && grep -q '^    tqrec_main(' $@ && grep -q 'tqrec_page5(v);' $@ \
+	@test $$(grep -c '^}' $@) -eq 9 && grep -q 'diag_rec_poll();' $@ && grep -q 'return diag_rec_save();' $@ \
+	  && ! grep -q 'diag_rec_kind\|tqrec_page5' $@ && grep -q '^#define DIAG_REC_PHASE ' $@ \
+	  && grep -q '^    tqrec_erase_poll(' $@ && grep -q '^    tqrec_main(' $@ \
 	  && grep -q '^    diag_page(page, v);' $@ && grep -q 'diag_answer = diag_execute(cmd, arg);' $@ \
 	  && grep -q '^#define ERROR_NOT_INIT ' $@ && grep -q '^#define HALL_CALIBRATED ' $@ \
 	  || (echo "ERROR: extraction of the recorder's command and reply code from diag.c / diag_store.c failed"; rm -f $@; exit 1)
@@ -761,46 +773,59 @@ tqrec_fpage_test0: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h Makef
 # 473 (the review of 465, F4): outing 1's script through the real tq_rec.c - the session page's "should read" figures
 # (not part of make test: a calculator; ./tqrec_outing L_ms M_ms LEVEL_s APPROACH_s CLIMB_s ROLL_ms)
 # outing 2 (2026-12-10): ./tqrec_outing outing2 L_ms M_ms CLIMB_s A:D:COAST RAMP_s CLIMB2_s TRANSIT
-tqrec_outing: tqrec_outing.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_outing.c $(REPO)/tq_rec.c
-tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py tqrec_fpage_test1 tqrec_fpage_test0
+tqrec_outing: tqrec_outing.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_outing.c $(TQ473)/tq_rec.c
+# the decoder test on two real recorders' images: tqrec_test's (G1-0's STROKES-only tq_rec.c: one block) and the bike's
+# three kinds (tqrec_reply_gen473, tqrec473/: the decoder keeps reading 473's RAW / EDGES, the hub's ruling)
+tqrec_run: tqrec_test tqrec_reply_gen473 tqrec_decode.py tqrec_decode_test.py tqrec_fpage_test1 tqrec_fpage_test0
 	./tqrec_fpage_test1
 	./tqrec_fpage_test0
 	./tqrec_test tqrec_test.img
-	python3 -I tqrec_decode_test.py tqrec_test.img
+	python3 -I tqrec_decode_test.py tqrec_test.img:1
+	./tqrec_reply_gen473 tqrec473.img kind:1 kind:3 kind:2
+	python3 -I tqrec_decode_test.py tqrec473.img:3
 # M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted
 # reply; with its mutants of the decoder's reply code (a few seconds)
+# tqrec_reply_gen: the repo's recorder (G1-0, STROKES only; its blocks' area page says 509); tqrec_reply_gen473: the
+# bike's (tqrec473/, frozen)
 tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c
-tqrec_reply_gen485: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=485 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c
-# 485 (the hub's ruling of 2026-12-10): an area made by 473's recorder, with blocks, walked by 485, appended to, decoded
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c
+tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(TQ473)/tq_rec.c
+# an area made by the bike's recorder (473), with blocks, walked by the repo's, appended to, decoded; and both
+# recorders write byte-identical STROKES blocks (G1-0, the hub's condition (3))
 .PHONY: tqrec_continue
-tqrec_continue: tqrec_reply_gen tqrec_reply_gen485 tqrec_continue_test.py tqrec_decode.py safe_rm.py
-	python3 -I tqrec_continue_test.py ./tqrec_reply_gen ./tqrec_reply_gen485
-tqrec_reply: tqrec_reply_gen tqrec_reply_test.py tqrec_decode.py safe_rm.py
-	python3 -I tqrec_reply_test.py ./tqrec_reply_gen --mutants
+tqrec_continue: tqrec_reply_gen tqrec_reply_gen473 tqrec_reply_gen_gt tqrec_continue_test.py tqrec_decode.py safe_rm.py
+	python3 -I tqrec_continue_test.py ./tqrec_reply_gen473 ./tqrec_reply_gen 509 ./tqrec_reply_gen_gt
+# the exact-fill step's mutant: tq_rec.c with tqrec_grow's `>=` back to 473's `>` (a copy in tqrec_gt_build/, overwritten)
+tqrec_reply_gen_gt: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
+	mkdir -p tqrec_gt_build
+	sed 's/    if (n >= TQREC_STROKES_CAP) {/    if (n > TQREC_STROKES_CAP) {/' $(REPO)/tq_rec.c > tqrec_gt_build/tq_rec.c
+	test $$(grep -c '    if (n > TQREC_STROKES_CAP) {' tqrec_gt_build/tq_rec.c) -eq 1
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c tqrec_gt_build/tq_rec.c
+tqrec_reply: tqrec_reply_gen tqrec_reply_gen473 tqrec_reply_test.py tqrec_decode.py safe_rm.py
+	python3 -I tqrec_reply_test.py ./tqrec_reply_gen ./tqrec_reply_gen473 --mutants
 .PHONY: tqrec_reply
 # the pedal-torque replay bench (hub, 2026-12-09; README-tqbench.md): today's torque code extracted verbatim (Part A's
 # m47w_*_extract rules) replayed from a recorder block, the candidates beside it. tqbench_gen: modelled rides recorded
 # by the real tq_rec.c; tqbench_replay: the engine; `make tqbench`: the bench's own checks and mutants
-tqbench_gen: tqbench_gen.c tqbench_ref.h $(M47W_INC) crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
-	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I$(REPO) -I. -o $@ tqbench_gen.c $(REPO)/tq_rec.c -lm
-tqbench_replay: tqbench_replay.c tqbench_ref.h tqbench_cand.h $(M47W_INC) $(REPO)/tq_rec.h Makefile
-	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I$(REPO) -I. -o $@ tqbench_replay.c -lm
+tqbench_gen: tqbench_gen.c tqbench_ref.h $(M47W_INC) crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I$(TQ473) -I$(REPO) -I. -o $@ tqbench_gen.c $(TQ473)/tq_rec.c -lm
+tqbench_replay: tqbench_replay.c tqbench_ref.h tqbench_cand.h $(M47W_INC) $(TQ473)/tq_rec.h Makefile
+	$(CC) -O1 -g -w -DDIAG_HOST -I ../lead_sim/stubs -I$(TQ473) -I$(REPO) -I. -o $@ tqbench_replay.c -lm
 tqbench: tqbench_gen tqbench_replay tqbench.py tqbench_test.py tqrec_decode.py safe_rm.py
 	python3 -I tqbench_test.py ./tqbench_gen ./tqbench_replay --mutants
 .PHONY: tqbench
 # the hub, 2026-12-10: a block read out of the bike goes straight into the bench - the decoder's CLI (--out, --reply) and
 # the bench on the same `tqrec dump` file (the area alone), the real recorder's blocks: the same input on the same clock
 # (a wrapped block's dropped period 0 included); the mutant (no p0 shift) must fail
-tqbench_feed: tqrec_reply_gen tqbench_gen tqbench_replay tqbench.py tqbench_feed_test.py tqrec_decode.py safe_rm.py
-	python3 -I tqbench_feed_test.py ./tqrec_reply_gen ./tqbench_gen ./tqbench_replay --mutants
+tqbench_feed: tqrec_reply_gen473 tqbench_gen tqbench_replay tqbench.py tqbench_feed_test.py tqrec_decode.py safe_rm.py
+	python3 -I tqbench_feed_test.py ./tqrec_reply_gen473 ./tqbench_gen ./tqbench_replay --mutants
 .PHONY: tqbench_feed
 # the recorder's mutants (tq_rec.c, diag.c's command code), each on a copy; not in `test` (about 75 s), as m47_mut
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
-	python3 -I tqrec_decode_test.py tqrec_test.img --mutants
+	python3 -I tqrec_decode_test.py tqrec473.img:3 --mutants
 .PHONY: tqrec_run tqrec_mut
 
 # M48, the display contract's D1 / D2 / boot: the not-ready window (ebike_app.c's own lines, main.c's cadence), the
@@ -1156,7 +1181,10 @@ fv_race_fw: $(FVRACE_DEPS) fvrace/fv_fw.c fvrace/fv_fw_body.h $(REPO)/foc_fv.c
 	FVRACE_OUT=$(CURDIR)/fvrace_build/fw python3 -I fv_race.py run --seq fvrace/fv_fw.c
 fv_race_mut: $(FVRACE_DEPS)
 	python3 -I fv_race.py mut
-.PHONY: fv_race fv_race_fw fv_race_mut
+# the same mutants on the FIRMWARE's sequencer (foc_fv.c): the one that judges the image
+fv_race_mut_fw: $(FVRACE_DEPS) fvrace/fv_fw.c fvrace/fv_fw_body.h $(REPO)/foc_fv.c
+	python3 -I fv_race.py mut --seq fvrace/fv_fw.c
+.PHONY: fv_race fv_race_fw fv_race_mut fv_race_mut_fw
 
 # M44 (the hub's dispatch of 2026-12-10; host only): the start path's race harness - ebike_app.c's real enable clause and
 # motor.c's real START_SAFE motor_enable_pwm / motor_disable_pwm / start_safe_belt and zero-learning line, the VADC
@@ -1200,9 +1228,10 @@ fv_hold_inject: fv_hold_inject.py fv_belt_inject.py m0emu.py
 # their numbers' order (ASSERT (f) checks it at link time too), in the newest elf of each START_SAFE variant; in two plain
 # images (the newest 469 and 473) the tail is empty; no .bss* output section but .bss. Then linker.ld's .bss statement
 # linked on its own around the names the old pattern let escape, with three controls that must fail
+# (guided-rec: not 473 - it is the hub's archived image, linked before the tail existed, not built by this linker.ld)
 bss_tail: bss_tail.py bss_pattern_test.py osftools.py
 	@set -e; l=""; \
-	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44 reg-rel-limit-excess373-m43 reg-rel-tqrec-m43; do \
+	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44 reg-rel-limit-excess373-m43; do \
 	    e=$$($(NEWEST_ELF) $$v motor.c Makefile bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld); l="$$l $$e"; done; \
 	  python3 -I bss_tail.py $$l
 	python3 -I bss_pattern_test.py
@@ -1216,7 +1245,9 @@ ref_check: ref_check.py osftools.py
 
 # next base (the review of B1, F4): no RAM symbol of a base moves in its next-base image but by the pair's stated shift
 # (from data, ram_equal.py --show): 501 / 469 none; 505 / 437 none; 509 / 473 -4 from diag_wdt to the ring's queue (the
-# capture phase out, CAP_PHASE_OUT, as 485); 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
+# capture phase out, CAP_PHASE_OUT, as 485), and G1-0 (guided-rec; 473 = the hub's archived image): tqrec 16 B shorter
+# (RAW / EDGES fields, n / w scalars) and tqrec_a 4 B (page 5's fields) - tqrec_a -20, tqrec_buf on -24, the ring -16
+# (7,936 B), fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
 # count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
@@ -1225,7 +1256,8 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001FD8:0; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001E38:-20 --shift 0x20001E6C:-24 --shift 0x20001FD8:-16 \
+	    --shift 0x20003FDC:0; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001180:32 --shift 0x20001E63:33 --shift 0x20001E68:32 --shift 0x20003FDC:0 \
 	    --new fv_hold_exp
@@ -1240,7 +1272,7 @@ standstill_c1: standstill_c1.py m0emu.py
 	  python3 -I standstill_c1.py $$l
 .PHONY: standstill_c1
 
-test: $(REPO)/diag_variant.h ref_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
+test: $(REPO)/diag_variant.h ref_check tqrec473_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test

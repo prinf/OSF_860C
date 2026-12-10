@@ -189,6 +189,7 @@ def walk(img, epoch):
             # F3: a wrapped STROKES block that was not cut starts with the slot being written at the Save: dropped.
             # Delta review D3: also a ring exactly full and not cut (tq_rec.c tqrec_grow flags `wrapped` only when the
             # segment would EXCEED the ring, so the first fill reaches 8,148 B unflagged, its period 0 as half-old)
+            # (the length rule is for 473's recorder, 291 periods, alone; G1's recorder flags an exact fill as wrapped)
             if h["kind"] == 1 and ((h["flags"] & 3) == 1 or ((h["flags"] & 2) == 0 and len(data) == STROKES_CAP)) \
                     and len(data) >= PERIOD:
                 h["data"], h["p0"] = data[PERIOD:], 1
