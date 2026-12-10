@@ -8,6 +8,11 @@ decode, the reply), on m0emu. B3: the motor-temperature path is out.
   temp      every value of the periodic frame's byte 10 (the optional input): any but 2 (the throttle) leaves every byte
             of RAM but the received frame as 0 does, and the reply is 0's; the reply's byte 10 is the throttle for a 2,
             else 0. OLD must FAIL the first (a 1, "temperature", is kept there)
+  bounds    D3: every value of each bounded byte or pair of bytes, and what the motor then holds; a value inside the
+            range as sent. OLD must fail every one of them
+  --frames FILE --base ELF: the display's own frames (its tools/frames-*, "H" / "P" lines), each settings' frames one
+            after the other: NEW[0] does with every one what BASE (the same image without D3) does, in every byte of RAM, but
+            for the variable of a value the frame itself sends past its range (named and counted)
   limits    the configuration's bytes 12 / 13 are the throttle's limits, and nothing else in RAM follows them in NEW
 exit 1 on a failure. Its mutants: rx_path_mut.py (builds images; not in make test)
 """
@@ -93,6 +98,75 @@ def temp(R):
     return bad
 
 
+# D3: (what, the frame, the byte, how many, the variable, the value held for a sent one)
+BOUNDS = [
+    ('the speed limit', P0, 9, 1, 'ui8_wheel_speed_max', lambda v: v if 1 <= v <= 99 else 25),
+    ('the cut-off', C0, 3, 2, 'ui16_adc_voltage_cut_off', lambda v: ((422 if v < 390 else v) * 100 // 87) & 0xFFFF),
+    ('the perimeter', C0, 5, 2, 'ui16_wheel_perimeter', lambda v: v if 750 <= v <= 3000 else 3000),
+    ('the torque range', C0, 78, 2, 'ui16_adc_pedal_torque_range', lambda v: 65535 if v < 50 else v),
+]
+
+OUTSIDE = [lambda v: not 1 <= v <= 99, lambda v: v < 390, lambda v: not 750 <= v <= 3000, lambda v: v < 50]
+# what a value past its range may move
+MOVES = [['ui8_wheel_speed_max'], ['ui16_adc_voltage_cut_off', 'ui16_adc_voltage_shutdown'], ['ui16_wheel_perimeter'], ['ui16_adc_pedal_torque_range']]
+
+
+def bounds(R, fast=False):
+    bad = []
+    for what, body, at, n, name, want in BOUNDS:
+        first = None
+        edges = (0, 1, 2, 49, 50, 51, 98, 99, 100, 101, 254, 255, 256, 388, 389, 390, 391, 422, 748, 749, 750, 751, 2999, 3000, 3001, 32768, 65236, 65535)
+        values = range(256) if n == 1 else edges + tuple(range(0, 65536, 4099 if fast else 257))
+        for v in values:
+            R.reset()
+            R.frame(with_byte(body, at, v) if n == 1 else with_byte(with_byte(body, at, v & 255), at + 1, v >> 8))
+            got = R.I.r(name, 0, n)
+            if got != want(v) and first is None: first = '%s: %d sent, %d held, not %d' % (what, v, got, want(v))
+        if first: bad.append(first)
+    # the cut-off and the shutdown follow the held value, and E07's delay no byte
+    R.reset(); R.frame(with_byte(with_byte(C0, 3, 0), 4, 0))
+    cut = R.I.r('ui16_adc_voltage_cut_off', 0, 2), R.I.r('ui16_adc_voltage_shutdown', 0, 2)
+    if cut != (422 * 100 // 87, 422 * 100 // 87 - 100): bad.append('the cut-off 0: the thresholds are %d and %d' % cut)
+    seen = []
+    for v in (0, 1, 2, 5, 6, 255):
+        R.reset(); R.frame(with_byte(C0, 57, v)); seen.append(R.ram(*RX))
+    moved = set(sum((differ(seen[0], s) for s in seen[1:]), []))
+    if moved: bad.append("E07's delay: byte 57 reaches %s" % ', '.join(sorted(moved)))
+    return bad
+
+
+def frames(new, base, path):
+    """the display's frames through two images: the records, the frames and the first differences"""
+    N, B = Rx(new), Rx(base)
+    rec, bad, count, records = '', [], 0, 0
+    past, outside = [False] * len(BOUNDS), [set() for _ in BOUNDS]
+    start = {n: (a, b) for (n, a), b in zip(sorted(N.ram().items()), [B.ram().get(n) for n in sorted(N.ram())])}
+    same = [n for n, (a, b) in start.items() if a == b and n.split('#')[0] not in RX]
+    for line in open(path):
+        w = line.split()
+        if not w: continue
+        if w[0] == 'R':
+            rec = line.strip(); records += 1
+            past = [False] * len(BOUNDS)
+            N.reset(); B.reset()
+            continue
+        if w[0] not in ('H', 'P'): raise SystemExit('rx_path: an unknown line: ' + line[:60])
+        f = bytes.fromhex(w[-1])
+        if crc16(f[:-2]) != f[-2] | (f[-1] << 8): raise SystemExit('rx_path: a wrong checksum: ' + line[:60])
+        count += 1
+        a, b = N.frame(f[:-2]), B.frame(f[:-2])
+        na, nb = N.ram(), B.ram()
+        for i, (what, body, at, n, _, _) in enumerate(BOUNDS):      # a value this frame sends past its range
+            if f[2] == body[2]: past[i] = OUTSIDE[i](int.from_bytes(f[at:at + n], 'little'))
+        ok = sum((MOVES[i] for i in range(len(BOUNDS)) if past[i]), [])
+        if f[2] == BOUNDS[0][1][2] and past[0]: outside[0].add(rec)
+        for i in range(1, len(BOUNDS)):
+            if past[i]: outside[i].add(rec)
+        d = [n for n in same if na[n] != nb[n] and n.split('#')[0] not in ok]
+        if d or a != b: bad.append('%s | %s: %s' % (rec[:70], ' '.join(w[:-1]), ', '.join(d) or 'the reply'))
+    return records, count, bad, [n for n in start if n not in same], outside
+
+
 def limits(R):
     bad, seen = [], set()
     R.reset(); R.frame(C0)
@@ -110,8 +184,18 @@ def limits(R):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('new', nargs='+')
-    ap.add_argument('--old', required=True)
+    ap.add_argument('--old')
+    ap.add_argument('--frames')
+    ap.add_argument('--base')
     a = ap.parse_args()
+    if a.frames:
+        records, count, bad, other, outside = frames(a.new[0], a.base, a.frames)
+        for b in bad[:20]: print('  FAIL ' + b)
+        print('rx_path: %d settings, %d frames: %s' % (records, count, '%d frames DIFFER' % len(bad) if bad else 'OK - the same in every byte of RAM'))
+        for (what, *_), o in zip(BOUNDS, outside): print('  %s past its range in %d settings%s' % (what, len(o), ', e.g. ' + sorted(o)[0][:90] if o else ''))
+        print('  not compared (not in both, or not the same before the first frame): %s' % (', '.join(other) or 'none'))
+        return 1 if bad or not count else 0
+    if not a.old: raise SystemExit('rx_path: --old is missing')
     fails = 0
     for path in a.new:
         R = Rx(path)
@@ -119,15 +203,15 @@ def main():
         R.frame(with_byte(P0, 9, 33)); one = R.I.r('ui8_wheel_speed_max', 0, 1)
         R.frame(with_byte(P0, 9, 44), bad=True); two = R.I.r('ui8_wheel_speed_max', 0, 1)
         bad = ['the receive path: the speed limit %d, then %d' % (one, two)] if (one, two) != (33, 33) else []
-        bad += temp(R) + limits(R)
+        bad += temp(R) + limits(R) + bounds(R)
         for b in bad[:6]: print('  FAIL ' + b)
         print('rx_path: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else
-              'OK - the optional input is the throttle or nothing; bytes 12 / 13 are the throttle\'s alone'))
+              'OK - the optional input is the throttle or nothing; bytes 12 / 13 are the throttle\'s alone; the bounds hold'))
         fails += len(bad)
     R = Rx(a.old)
-    t, l = temp(R), limits(R)
-    ok = any('a 1 is not a 0' in x for x in t) and any('reach' in x for x in l)
-    print('rx_path: the control %s %s' % (os.path.basename(a.old), 'fails both, as it must' if ok else 'does NOT fail: %s %s' % (t[:3], l[:3])))
+    t, l, o = temp(R), limits(R), bounds(R, fast=True)
+    ok = any('a 1 is not a 0' in x for x in t) and any('reach' in x for x in l) and len(o) == len(BOUNDS) + 2
+    print('rx_path: the control %s %s' % (os.path.basename(a.old), 'fails every one, as it must' if ok else 'does NOT fail: %s %s %s' % (t[:3], l[:3], o)))
     return 1 if fails or not ok else 0
 
 

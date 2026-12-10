@@ -83,7 +83,11 @@ uint8_t ui8_lights_state = 0;
 static uint8_t ui8_field_weakening_feature_enabled = 0;
 uint8_t ui8_error_battery_overcurrent = 0;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
+#if DIAG_RX_BOUNDS
+static const uint8_t ui8_battery_overcurrent_delay = 2;     // passes; the display can neither stop E07 nor stretch it
+#else
 static uint8_t ui8_battery_overcurrent_delay = 2;
+#endif
 uint8_t ui8_adc_battery_overcurrent = BATTERY_OVERCURRENT_MAX_STEPS;  // = min(149 + 50, 193), battery_scale.h
 static uint16_t ui16_adc_voltage_shutdown = 0;
 static uint8_t ui8_voltage_shutdown_flag = 0;
@@ -1178,6 +1182,9 @@ static void apply_emtb_assist(void)
 			ui8_riding_mode_parameter = (uint8_t) ui16_temp;
 		}
 		// get the eMTB assist denominator torque based
+#if DIAG_RX_BOUNDS
+		if (ui8_riding_mode_parameter > 254u) ui8_riding_mode_parameter = 254;       // the divisor below never under its 10
+#endif
 		uint16_t ui16_eMTB_assist_denominator = (508 - (ui8_riding_mode_parameter << 1));
 		// get the eMTB assist denominator power based
 		if (ui8_eMTB_based_on_power) {
@@ -3036,6 +3043,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		}
 		// wheel max speed
 		ui8_wheel_speed_max = ui8_rx_buffer[9];
+#if DIAG_RX_BOUNDS
+		if ((uint8_t) (ui8_wheel_speed_max - 1u) > 98u) ui8_wheel_speed_max = 25;     // 0 ("no limit") and 100 ... 255: 25 km/h
+#endif
 
 		// optional ADC function, temperature sensor or throttle or not in use
 		ui8_optional_ADC_function = ui8_rx_buffer[10];
@@ -3227,6 +3237,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// battery low voltage cut-off x10
 		ui16_battery_low_voltage_cut_off_x10 = (((uint16_t) ui8_rx_buffer[4]) << 8) + ((uint16_t) ui8_rx_buffer[3]);
 
+#if DIAG_RX_BOUNDS
+		if (ui16_battery_low_voltage_cut_off_x10 < 390u) ui16_battery_low_voltage_cut_off_x10 = 422;  // the display's default, as it sends it
+#endif
+
 		// set low voltage cutoff (10 bit)
 		ui16_adc_voltage_cut_off = (ui16_battery_low_voltage_cut_off_x10 * 100U) / BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000;
 		
@@ -3235,6 +3249,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		
 		// wheel perimeter
 		ui16_wheel_perimeter = (((uint16_t) ui8_rx_buffer[6]) << 8) + ((uint16_t) ui8_rx_buffer[5]);
+#if DIAG_RX_BOUNDS
+		if ((uint16_t) (ui16_wheel_perimeter - 750u) > 2250u) ui16_wheel_perimeter = 3000;    // 750 ... 3000 mm; else the speed reads high
+#endif
 
 		// battery max current
 		//ebike_app_set_battery_max_current(ui8_rx_buffer[7]);
@@ -3317,13 +3334,17 @@ static void communications_process_packages(uint8_t ui8_frame_type)
                 (uint8_t) SMOOTH_START_RAMP_MIN);
 		
 		// overcurrent check delay 
+#if !DIAG_RX_BOUNDS
 		ui8_battery_overcurrent_delay = ui8_rx_buffer[57];
+#endif
 		
 		// for old display version
 		uint8_t ui8_display_eeprom_version = ui8_rx_buffer[56];
 		if (ui8_display_eeprom_version < 0x50) {
 			ui8_smooth_start_counter_set = SMOOTH_START_RAMP_DEFAULT;
+#if !DIAG_RX_BOUNDS
 			ui8_battery_overcurrent_delay = 2; // * 25ms
+#endif
 		}
 		
 		// pedal torque adc offset min, max, for check calibration
@@ -3333,6 +3354,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		// pedal torque range (Right ADC8 - Right ADC1, weight=max)
 		ui16_adc_pedal_torque_range = (((uint16_t) ui8_rx_buffer[79]) << 8) + ((uint16_t) ui8_rx_buffer[78]);
+#if DIAG_RX_BOUNDS
+		if (ui16_adc_pedal_torque_range < 50u) ui16_adc_pedal_torque_range = 65535;  // no valid pair (the calibration plan: range >= 50; the display's rule too): no pedal torque
+#endif
 		
 		// pedal torque range target max
 		//ui16_adc_pedal_torque_range_target_max = (ADC_TORQUE_SENSOR_RANGE_TARGET_MIN

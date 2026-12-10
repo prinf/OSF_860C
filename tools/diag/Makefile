@@ -1060,11 +1060,20 @@ rail_quiet: rail_quiet_test.c $(REPO)/diag_peak.c $(REPO)/diag_peak.h
 
 # the motor-temperature path is out (next base, B3): the optional input is the throttle or nothing, through the built images'
 # own receive path; 469, which has the path, the control. Its mutants: rx_path_mut.py
-rx_path: rx_path.py isr_cycles.py m0emu.py
+rx_path: rx_path.py isr_cycles.py m0emu.py emtb_test
 	@set -e; s="ebike_app.c diag.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); l=""; \
 	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
 	  python3 -I rx_path.py $$l --old $$o
+	./emtb_test
+	@if ./emtb_ctl > /dev/null 2> emtb_ctl.txt; then echo 'ERROR: the control of emtb_test is not stopped'; exit 1; fi; \
+	  grep -q 'division by zero' emtb_ctl.txt && echo 'emtb_test: the control (no bound) divides by 0, as it must'
 .PHONY: rx_path
+emtb.inc: $(REPO)/ebike_app.c Makefile
+	awk '$$0 == "static void apply_emtb_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
+	@grep -q 'ui8_riding_mode_parameter = 254' $@ || (echo "ERROR: eMTB mode not found in emtb.inc"; rm -f $@; exit 1)
+emtb_test: emtb_test.c emtb.inc Makefile
+	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=1 -o $@ emtb_test.c
+	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=0 -o emtb_ctl emtb_test.c
 
 # M46 (the hub, 2026-12-09; safety review C1): build 457 writes no flash - no flash writer linked, no reach to the ROM's flash
 # routines or NVMPROG - on the newest 457 elf, with the newest 441 as the control (the scan must find 441's); like isr_equal,
@@ -1217,6 +1226,7 @@ fv_belt_inject: fv_belt_inject.py m0emu.py
 # (493 is m37's archived image, never rebuilt on next-base: the hub's copy. In a worktree that is not beside the hub: HUB_DIR=... - without it this test FAILS)
 FV493_ELF = $(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/m46-fv-2026-12-09/image-493/tsdz8-fw-20261210_0808-reg-rel-fv-m44.elf
 fv_hold_inject: fv_hold_inject.py fv_belt_inject.py m0emu.py
+	@test -f $(FV493_ELF) || { echo "ERROR: fv_hold_inject: its control, 493's elf, is not there: set HUB_DIR to the hub's folder (ebike-docs)"; exit 1; }
 	@set -e; e=$$($(NEWEST_ELF) reg-rel-fv-m44 foc_fv.c motor.c systick.c main.c Makefile); \
 	  python3 -I fv_hold_inject.py $$e; \
 	  o=$$(python3 -I fv_hold_inject.py $(FV493_ELF) --expect-fail) || { echo "$$o"; exit 1; }; echo "$$o" | tail -1
@@ -1245,19 +1255,22 @@ ref_check: ref_check.py osftools.py
 # capture phase out, CAP_PHASE_OUT, as 485); 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
 # count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 # B3: the temperature path's four variables gone, each shift after one of them 2 B less (and their alignment given back)
+# D3: E07's delay gone from .data (its 3 neighbours move, all after it 4 B less), the received cut-off kept in a variable
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
 	  g="--gone ui16_adc_motor_temperature_filtered --gone ui16_motor_temperature_filtered_x10"; \
 	  g="$$g --gone ui8_motor_temperature_max_value_to_limit --gone ui8_motor_temperature_min_value_to_limit"; \
+	  g="$$g --gone ui8_battery_overcurrent_delay --new ui16_battery_low_voltage_cut_off_x10"; \
+	  g="$$g --shift 0x20000624:2 --shift 0x2000062C:0 --shift 0x20000635:-1 --shift 0x2000064C:-4"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x2000181E:46 --shift 0x2000183C:44 --shift 0x2000188E:42 --shift 0x20001928:44 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x2000181E:46 --shift 0x2000183C:44 --shift 0x2000188E:42 --shift 0x20001928:44 --shift 0x20003FDC:0 $$g; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x2000181E:38 --shift 0x2000183C:36 --shift 0x2000188E:34 --shift 0x20001928:36 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x2000181E:-6 --shift 0x2000183C:-8 --shift 0x2000188E:-10 --shift 0x20001928:-8 --shift 0x20001FD8:0 $$g; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:0 --shift 0x20001754:-4 --shift 0x2000181E:-6 --shift 0x2000183C:-8 --shift 0x2000188E:-10 --shift 0x20001928:-8 --shift 0x20001FD8:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:80 --shift 0x20001914:78 --shift 0x20001932:76 --shift 0x20001982:74 \
-	    --shift 0x20001E63:75 --shift 0x20001E68:72 --shift 0x20002380:80 --shift 0x20003FDC:0 $$g --new fv_hold_exp
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x20001932:68 --shift 0x20001982:66 \
+	    --shift 0x20001E63:67 --shift 0x20001E68:64 --shift 0x20002380:72 --shift 0x20003FDC:0 $$g --new fv_hold_exp
 .PHONY: ram_equal
 # next-base C1 (E2): diag_standstill() also asks that slice U is stopped, in the START_SAFE images (the newest elf of each
 # that keeps the function; 497' writes no flash and has none); two plain images as controls (the timer ignored)
@@ -1475,6 +1488,7 @@ test: $(REPO)/diag_variant.h ref_check isr_equal rail_latch rx_path start_mask f
 	@grep -q "format 2, build 3" balance_v2.txt && echo "balance.py: reads a format 2 slot"
 
 clean:
+	rm -f emtb_test emtb_ctl emtb_ctl.txt
 	rm -rf rel ped ksum ref305 m47mut rel_m33_a rel_m33_b bsp_guard_t; rm -f store_test_ped store_test_ksum ksum_test math_test math_sin.c ped_test ped_ref.o ped_new.o capret_test capret_ref.o capret_new.o store_test_rel_m33 rom_guard.ok boost_test tq_test rel_test store_test_rel glue_rel_test glue_rel_off glue_rel_off.trace glue_rel_305 glue_rel_305.trace glue_rel_boot2 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47 glue_rel_m47_433 glue_rel_m47w glue_rel_m47w_m40 glue_rel_m47w_433 m47_433.txt m47_cure3.txttq_thr_fixed_test tq_thr_fixed_test_m28 harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test ref107_a.o ref107_b.o ref131_a.o ref131_b.o ref135_a.o ref135_b.o foc_act_ride.o glue_test glue_ride.o glue_edge.o rec_test rec_dump.bin decoded_rec.txt region_store.bin region_moved.bin decoded_store.txt decoded_moved.txt summary_zero.bin region_sum.bin summary_expected.txt decoded_summary.txt decoded_summary_zero.txt regp_page_169.bin regp_page_153.bin regp_expected_169.txt regp_expected_153.txt decoded_regp_169.txt decoded_regp_153.txt outstage_guard.ok balance_v2.txt *.inc region.bin region_v1.bin region_na.bin decoded_na.txt expected_duty.csv decoded_v1.txt decoded_v2.txt park_guard.ok variant_chain.log
 	rm -rf decoded decoded_v1
 
