@@ -1410,6 +1410,9 @@ void pmsm_foc_disable_inverter(void){
   }
 */  
 
+#if DIAG_BUILD && DIAG_RAIL_LATCH
+volatile uint32_t rail_n BSS_TAIL(04);      // the rail latch (diag.h): the samples with a channel at a rail, the drive on
+#endif
 #if DIAG_BUILD && DIAG_START_SAFE
 // M44 (research/foc/enable-clause-trip-window-2026-12-09.md, critique round 13, the hub's dispatch of 2026-12-10): the
 // counts of the start path for the power-on (0 at power-on): bits 0-7 the belt's events, bits 8-15 the starts that failed (each stops at 255).
@@ -1417,7 +1420,7 @@ void pmsm_foc_disable_inverter(void){
 // (diag_store.c), and read by the hub's status line from RAM.
 // Next base (477-F3, the hub's ruling of 2026-12-10): the three variables of the start path sit in the explicit tail
 // section that linker.ld places last in .bss, so no RAM address of the base moves (diag.h BSS_TAIL; the members' numbers
-// in tools/diag/bss_tail.py's table: 01 start_safe_n, 02 start_safe_seen, 03 start_safe_main - today's order)
+// in tools/diag/bss_tail.py's table: 01 start_safe_n, 02 start_safe_seen, 03 start_safe_main, 04 rail_n - today's order)
 volatile uint16_t start_safe_n BSS_TAIL(01);
 #define START_SAFE_TRIES        10u     // the retry's tries after the first start, as its author meant (motor.c before M44)
 #define START_SAFE_BELT_FATAL   3u      // the 3rd belt event of a power-on: the sticky fatal error (the hub's condition)

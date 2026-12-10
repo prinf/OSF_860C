@@ -112,7 +112,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub's token; trip 400 while armed; cap 37)"
 #if DIAG_START_SAFE                                            // 489 / 493 / 497: M44's text, as 477's
-    " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)"
+    " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd) temperature_limit=OUT"
 #endif
 #if DIAG_FV_HOLD                                               // 497: the hold's second owner (image review F1), never silent (D1)
     " fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)"
@@ -120,15 +120,15 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     ;
 #elif DIAG_START_SAFE && TQ_WAVE_REC                           // 509 = 501 plus the recorder: the base NAMED
     " torque_law=AS-501(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) ped_record=NONE torque_rec=GUIDED(area form 3; strokes)"
-    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup) temperature_limit=OUT";
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)                    // M44 + M49: 477 = 469's text, the latch to 373's law, the start path
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law, start value 30) ped_record=RECORDING(form 0x36)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
-    " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)";
+    " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd) temperature_limit=OUT";
 #elif DIAG_START_SAFE                                          // M44 + M49: 481 = 437's text, the latch keeping mode 2, the start path
     " torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders; latch keeps mode 2)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
-    " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)";
+    " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd) temperature_limit=OUT";
 #elif DIAG_EXCESS >= 2
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch) ped_record=RECORDING(form 0x36)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
@@ -891,6 +891,9 @@ static void diag_ride_seal(void)
     r->shadow_format = FOC_SH_CELL_FORMAT;
 #else
     r->shadow_format = FOC_SH_FORMAT_NONE;  // M29 item 1: the cells are not in this build (diag.h)
+#if DIAG_RAIL_LATCH
+    r->shadow_full = (uint16_t) ((rail_n > 0xFFFFu) ? 0xFFFFu : rail_n);    // the rail latch's count (diag_ride.h)
+#endif
 #endif
     r->wdt_gap_max = diag_wdt.gap_max;
     r->wdt_gap_page_max = diag_wdt.gap_page_max;

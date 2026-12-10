@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""rx_path.py - a display's frame through a built image's OWN receive path (communications_controller: the checksum, the
+decode, the reply), on m0emu. B3: the motor-temperature path is out.
+
+  rx_path.py NEW.elf [NEW.elf ...] --old OLD.elf
+    NEW: an image without the temperature path (501 / 505 / 509 / 513); OLD: one that has it, the control
+  temp      every value of the periodic frame's byte 10 (the optional input): any but 2 (the throttle) leaves every byte
+            of RAM but the received frame as 0 does, and the reply is 0's; the reply's byte 10 is the throttle for a 2,
+            else 0. OLD must FAIL the first (a 1, "temperature", is kept there)
+  divide    D3: a pass divides by 0 for no received value; eMTB's 255 acts as its 254
+  e07       D3: E07 trips after the passes OLD trips after with the display's 2, over every pattern of eight passes
+  bounds    D3: every value of each bounded byte or pair of bytes, and what the motor then holds; a value inside the
+            range as sent. OLD must fail every one of them
+  --frames FILE --base ELF: the display's own frames (its tools/frames-*, "H" / "P" lines), each settings' frames one
+            after the other: NEW[0] does with every one what BASE (the same image without D3) does, in every byte of RAM, but
+            for the variable of a value the frame itself sends past its range (named and counted)
+  limits    the configuration's bytes 12 / 13 are the throttle's limits, and nothing else in RAM follows them in NEW
+exit 1 on a failure. Its mutants: rx_path_mut.py (builds images; not in make test)
+"""
+import argparse
+import hashlib
+import os
+import sys
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isr_cycles as ic  # noqa: E402
+
+# a periodic and a configuration frame of the display's defaults (its generator's, the hub's D3 set), without the checksum
+P0 = bytes.fromhex('590e02000000140001190000000a')
+C0 = bytes.fromhex('595603a601340810850096140000050500000000000000000000000000000000000000000000000000000000000000000000'
+                   '141424061423530200000203240300000000000000000000000096009600020a00431400')
+
+
+def crc16(data):
+    c = 0xFFFF
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = (c >> 1) ^ 0xA001 if c & 1 else c >> 1
+    return c
+
+
+class Rx:
+    def __init__(self, path):
+        self.I = ic.Img(path)
+        self.fn = self.I.elf.sym('communications_controller')
+        self.ob = ic.objects(self.I)
+        self.start = bytes(self.I.emu.ram)
+
+    def reset(self):
+        self.I.emu.ram[:] = self.start
+        self.I.p.mem = {}
+
+    def frame(self, body, bad=False):
+        """body: the frame without its checksum. Returns the reply's buffer"""
+        I = self.I
+        c = crc16(body) ^ (1 if bad else 0)
+        for i, b in enumerate(body + bytes((c & 255, c >> 8))):
+            I.w('ui8_rx_buffer', i, 1, b)
+        I.w('ui8_received_package_flag', 0, 1, 1)
+        I.emu.call(self.fn, I.sp - 64, limit=400000)
+        return bytes(I.r('ui8_tx_buffer', i, 1) for i in range(self.size('ui8_tx_buffer')))
+
+    def size(self, name):
+        return self.ob[name + '#1'][1]
+
+    def ram(self, *skip):
+        """every object of RAM but `skip` and the stack: name -> bytes"""
+        return {n: bytes(self.I.emu.ram[a - 0x20000000:a - 0x20000000 + s]) for n, (a, s) in self.ob.items()
+                if n.split('#')[0] not in skip}
+
+
+def with_byte(body, at, v):
+    b = bytearray(body)
+    b[at] = v
+    return bytes(b)
+
+
+RX = ('ui8_rx_buffer', 'ui16_crc_rx')
+
+
+def differ(a, b): return sorted(n for n in a if a[n] != b[n])
+
+
+def temp(R):
+    """the failures"""
+    bad, got = [], {}
+    for v in range(256):
+        R.reset()
+        R.I.w('ui8_throttle_adc_in', 0, 1, 77)
+        tx = R.frame(with_byte(P0, 10, v))
+        fn = R.I.r('ui8_optional_ADC_function', 0, 1)
+        got[v] = (R.ram(*RX), tx)
+        want = 2 if v == 2 else 0
+        if fn != want: bad.append('byte 10 = %d: the function is %d, not %d' % (v, fn, want))
+        if tx[10] != (77 if v == 2 else 0): bad.append('byte 10 = %d: the reply says %d' % (v, tx[10]))
+        if v not in (0, 2) and (got[v] != got[0]): bad.append('a %d is not a 0: %s' % (v, differ(got[0][0], got[v][0]) or 'the reply'))
+    if not differ(got[0][0], got[2][0]): bad.append('the control: a 2 is a 0')
+    return bad
+
+
+# D3: (what, the frame, the byte, how many, the variable, the value held for a sent one)
+BOUNDS = [
+    ('the speed limit', P0, 9, 1, 'ui8_wheel_speed_max', lambda v: v if 1 <= v <= 99 else 25),
+    ('the cut-off', C0, 3, 2, 'ui16_adc_voltage_cut_off', lambda v: (v if 390 <= v <= 667 else 422) * 100 // 87),
+    ('the perimeter', C0, 5, 2, 'ui16_wheel_perimeter', lambda v: v if 750 <= v <= 3000 else 3000),
+    ('the torque range', C0, 78, 2, 'ui16_adc_pedal_torque_range', lambda v: 65535 if v < 50 else v),
+]
+
+OUTSIDE = [lambda v: not 1 <= v <= 99, lambda v: not 390 <= v <= 667, lambda v: not 750 <= v <= 3000, lambda v: v < 50]
+# what a value past its range may move
+MOVES = [['ui8_wheel_speed_max'], ['ui16_adc_voltage_cut_off', 'ui16_adc_voltage_shutdown'], ['ui16_wheel_perimeter'], ['ui16_adc_pedal_torque_range']]
+
+
+def bounds(R, fast=False):
+    bad = []
+    for what, body, at, n, name, want in BOUNDS:
+        first = None
+        edges = (0, 1, 2, 49, 50, 51, 98, 99, 100, 101, 254, 255, 256, 388, 389, 390, 391, 422, 667, 668, 748, 749, 750, 751, 2999, 3000, 3001, 32768, 65236, 65535)
+        values = range(256) if n == 1 else edges + tuple(range(0, 65536, 4099 if fast else 257))
+        for v in values:
+            R.reset()
+            R.frame(with_byte(body, at, v) if n == 1 else with_byte(with_byte(body, at, v & 255), at + 1, v >> 8))
+            got = R.I.r(name, 0, n)
+            if got != want(v) and first is None: first = '%s: %d sent, %d held, not %d' % (what, v, got, want(v))
+        if first: bad.append(first)
+    # the shutdown: never under the floor's (the edges and the band where a high one wraps; every value: emtb_test.c)
+    R.reset(); R.frame(with_byte(with_byte(C0, 3, 390 & 255), 4, 390 >> 8))
+    floor, low = R.I.r('ui16_adc_voltage_shutdown', 0, 2), []
+    for v in (0, 86, 87, 88, 389, 390, 667, 668, 57015, 57016, 57103, 57104, 57105, 57250, 57354, 57406, 57407, 65535):
+        R.reset(); R.frame(with_byte(with_byte(C0, 3, v & 255), 4, v >> 8))
+        if R.I.r('ui16_adc_voltage_shutdown', 0, 2) < floor: low.append(v)
+    if low: bad.append('the shutdown under the floor\'s %d: %s sent' % (floor, low))
+    # E07's delay: no byte
+    seen = []
+    for v in (0, 1, 2, 5, 6, 255):
+        R.reset(); R.frame(with_byte(C0, 57, v)); seen.append(R.ram(*RX))
+    moved = set(sum((differ(seen[0], s) for s in seen[1:]), []))
+    if moved: bad.append("E07's delay: byte 57 reaches %s" % ', '.join(sorted(moved)))
+    return bad
+
+
+# the display's frames, the one file this is said of: its tools/frames-2026-12-10 at this commit
+FRAMES_OF = ('7f18f13a', '9d92e78f97384a2a582789485eeb7795434742e54ac7a1dbc57f02c736eeb069')
+
+
+def frames(new, base, path):
+    """the display's frames through two images: the records, the frames and the first differences"""
+    if hashlib.sha256(open(path, 'rb').read()).hexdigest() != FRAMES_OF[1]:
+        raise SystemExit('rx_path: FAIL: %s is not the frames file of the display at %s' % ((path,) + FRAMES_OF[:1]))
+    N, B = Rx(new), Rx(base)
+    rec, bad, count, records = '', [], 0, 0
+    past, outside = [False] * len(BOUNDS), [set() for _ in BOUNDS]
+    start = {n: (a, b) for (n, a), b in zip(sorted(N.ram().items()), [B.ram().get(n) for n in sorted(N.ram())])}
+    same = [n for n, (a, b) in start.items() if a == b and n.split('#')[0] not in RX]
+    for line in open(path):
+        w = line.split()
+        if not w: continue
+        if w[0] == 'R':
+            rec = line.strip(); records += 1
+            past = [False] * len(BOUNDS)
+            N.reset(); B.reset()
+            continue
+        if w[0] not in ('H', 'P'): raise SystemExit('rx_path: an unknown line: ' + line[:60])
+        f = bytes.fromhex(w[-1])
+        if crc16(f[:-2]) != f[-2] | (f[-1] << 8): raise SystemExit('rx_path: a wrong checksum: ' + line[:60])
+        count += 1
+        a, b = N.frame(f[:-2]), B.frame(f[:-2])
+        na, nb = N.ram(), B.ram()
+        for i, (what, body, at, n, _, _) in enumerate(BOUNDS):      # a value this frame sends past its range
+            if f[2] == body[2]: past[i] = OUTSIDE[i](int.from_bytes(f[at:at + n], 'little'))
+        ok = sum((MOVES[i] for i in range(len(BOUNDS)) if past[i]), [])
+        if f[2] == BOUNDS[0][1][2] and past[0]: outside[0].add(rec)
+        for i in range(1, len(BOUNDS)):
+            if past[i]: outside[i].add(rec)
+        d = [n for n in same if na[n] != nb[n] and n.split('#')[0] not in ok]
+        if d or a != b: bad.append('%s | %s: %s' % (rec[:70], ' '.join(w[:-1]), ', '.join(d) or 'the reply'))
+    return records, count, bad, [n for n in start if n not in same], outside
+
+
+def ride(R, **v):
+    """one 25 ms pass of the application; v: variables set first"""
+    for name, x in v.items(): R.I.w(name, 0, R.size(name), x)
+    R.I.emu.call(R.I.elf.sym('ebike_app_controller'), R.I.sp - 64, limit=400000)
+    R.I.p.log = []
+
+
+def divide(R):
+    """D3: no received value makes a pass divide by 0: the torque range; eMTB's 255 acts as its 254 (a level made of either)"""
+    bad, I = [], R.I
+    R.reset(); R.frame(with_byte(with_byte(C0, 78, 0), 79, 0)); I.p.by_zero = 0
+    for _ in range(3): ride(R, ui16_adc_torque_filtered=900)
+    if I.p.by_zero: bad.append('the torque range 0: a pass divides by 0')
+    got = {}
+    for v in (253, 254, 255):
+        R.reset(); R.frame(C0); R.frame(P0)
+        for _ in range(130): ride(R, ui16_adc_torque_filtered=I.r('ui16_adc_pedal_torque_offset_set', 0, 2), ui16_adc_voltage=600)      # (3 s: the pedal's zero)
+        for _ in range(40):
+            ride(R, ui16_adc_torque_filtered=I.r('ui16_adc_pedal_torque_offset_set', 0, 2) + 24, ui16_adc_voltage=600, ui8_riding_mode=4,
+                 ui8_riding_mode_parameter=v, ui8_assist_with_error_enabled=1, ui8_eMTB_based_on_power=0)
+        got[v] = I.r('ui8_adc_battery_current_target', 0, 1)
+    if not got[253] < got[254]: bad.append('eMTB: the test reaches no target: %s' % got)
+    if got[255] != got[254]: bad.append('eMTB: 255 acts not as 254: %s' % got)
+    return bad
+
+
+OVERCURRENT = 64        # ERROR_BATTERY_OVERCURRENT, ebike_app.h
+
+
+def e07(R, byte):
+    """for every pattern of eight passes over / under E07's line: the passes after which it has tripped. byte: the frame's [57]"""
+    out = []
+    for p in range(256):
+        R.reset(); R.frame(with_byte(C0, 57, byte)); R.frame(P0)
+        for k in range(8):
+            R.I.w('motor_isr', 2, 1, 250 if p >> k & 1 else 0)
+            ride(R)
+            out.append((R.I.r('ui8_m_system_state', 0, 1) & OVERCURRENT, R.I.r('ui8_error_battery_overcurrent_counter', 0, 1)))
+    return out
+
+
+def limits(R):
+    bad, seen = [], set()
+    R.reset(); R.frame(C0)
+    base = R.ram(*RX)
+    for at, name in ((12, 'ui8_throttle_min'), (13, 'ui8_throttle_max')):
+        for v in (0, 1, 65, 255):
+            R.reset(); R.frame(with_byte(C0, at, v))
+            if R.I.r(name, 0, 1) != v: bad.append('byte %d = %d: %s is %d' % (at, v, name, R.I.r(name, 0, 1)))
+            seen |= set(n.split('#')[0] for n in differ(base, R.ram(*RX)))
+    extra = seen - {'ui8_throttle_min', 'ui8_throttle_max'}
+    if extra: bad.append('bytes 12 / 13 reach %s' % ', '.join(sorted(extra)))
+    return bad
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('new', nargs='+')
+    ap.add_argument('--old')
+    ap.add_argument('--frames')
+    ap.add_argument('--base')
+    a = ap.parse_args()
+    if a.frames:
+        records, count, bad, other, outside = frames(a.new[0], a.base, a.frames)
+        for b in bad[:20]: print('  FAIL ' + b)
+        print('rx_path: %d settings, %d frames: %s' % (records, count, '%d frames DIFFER' % len(bad) if bad else 'OK - the same in every byte of RAM'))
+        for (what, *_), o in zip(BOUNDS, outside): print('  %s past its range in %d settings%s' % (what, len(o), ', e.g. ' + sorted(o)[0][:90] if o else ''))
+        print('  not compared (not in both, or not the same before the first frame): %s' % (', '.join(other) or 'none'))
+        return 1 if bad or not count else 0
+    if not a.old: raise SystemExit('rx_path: --old is missing')
+    fails = 0
+    timing = e07(Rx(a.old), 2)                          # (the passes to a trip with the display's 2, where the byte still counts)
+    if e07(Rx(a.old), 6) == timing or not any(x for x, _ in timing): raise SystemExit('rx_path: the control of E07\'s timing')
+    for path in a.new:
+        R = Rx(path)
+        # the path itself: a good frame is taken, one with a wrong checksum is not
+        R.frame(with_byte(P0, 9, 33)); one = R.I.r('ui8_wheel_speed_max', 0, 1)
+        R.frame(with_byte(P0, 9, 44), bad=True); two = R.I.r('ui8_wheel_speed_max', 0, 1)
+        bad = ['the receive path: the speed limit %d, then %d' % (one, two)] if (one, two) != (33, 33) else []
+        bad += temp(R) + limits(R) + bounds(R) + divide(R)
+        if e07(R, 6) != timing: bad.append("E07's delay: not two passes")
+        for b in bad[:6]: print('  FAIL ' + b)
+        print('rx_path: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else
+              'OK - the optional input is the throttle or nothing; bytes 12 / 13 are the throttle\'s alone; the bounds hold'))
+        fails += len(bad)
+    R = Rx(a.old)
+    t, l, o = temp(R), limits(R), bounds(R, fast=True) + divide(R)
+    ok = any('a 1 is not a 0' in x for x in t) and any('reach' in x for x in l) and len(o) == len(BOUNDS) + 4
+    print('rx_path: the control %s %s' % (os.path.basename(a.old), 'fails every one, as it must' if ok else 'does NOT fail: %s %s %s' % (t[:3], l[:3], o)))
+    return 1 if fails or not ok else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

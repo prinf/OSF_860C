@@ -32,8 +32,8 @@ from m0emu import Elf, Emu, Halt      # noqa: E402
 CCU80_CC80_TCST = 0x50000100 + 0x08    # slice 0 (U): the timer status, bit 0 = running (XMC1300 reference manual)
 SCU_CCUCON = 0x40010000 + 0x30
 PWM_COUNTER_MAX = 1680                 # main.h (checked against the repository's main.h in main())
-IRQ0_BUDGET, IRQ1_BUDGET = 21, 18      # us: the hub's interrupt-budget rule (irq0_max at most 21 us, irq1_max at most 18 us)
-BOTH_BUDGET, UNSEEN = 39, 4.5          # us: both handlers' spans together at most 39 us, + entry / exit the spans do not see
+ONE_BUDGET = 23                        # us: the hub's rule of 2026-12-10: irq1_max at most 23 us (irq0_max is the shorter's rest)
+BOTH_BUDGET, UNSEEN = 39, 4.5          # us: and both handlers' spans together at most 39 us, + entry / exit the spans do not see
                                        # (the review of 477, 2026-12-10, section 3.3: 43.5 us of the 52.5 us period)
 
 
@@ -177,13 +177,13 @@ def main():
             n += 1
             x -= free
         return n
-    ends = strict + max(IRQ0_BUDGET, IRQ1_BUDGET)
+    ends = strict + ONE_BUDGET
     print('start_mask_cycles: the worst masked section: %s, %d cycles = %.2f us (no wait state), [est] %.1f ... %.1f us at '
           '1 ... 3 wait states; the strict bound (every cycle at 3 wait states) %.1f us worst, %.1f us ordinary (a start that succeeds, at any pulse)'
           % (n, c, c / 32.0, (c + f) / 32.0, (c + 3 * f) / 32.0, strict, strict_ord))
     print('start_mask_cycles: against the budget [calc]: a PWM handler due in it starts at most %.1f us late (the strict bound) and,'
-          ' at its budget (irq0_max %d / irq1_max %d us), ends %.1f us after it fell due; the PWM period is %.1f us: %s'
-          % (strict, IRQ0_BUDGET, IRQ1_BUDGET, ends, period, 'no handler lost' if ends < period else 'A HANDLER CAN BE LOST'))
+          ' at the longest the rule allows (irq1_max %d us, irq0_max + irq1_max %d us), ends %.1f us after it fell due; the PWM period is %.1f us: %s'
+          % (strict, ONE_BUDGET, BOTH_BUDGET, ends, period, 'no handler lost' if ends < period else 'A HANDLER CAN BE LOST'))
     print('start_mask_cycles: the chain [calc]: both handlers at budget use %.1f of %.1f us (%d + %.1f unseen), %.1f us free;'
           ' a delay of %.1f us (worst) pushes the next %d period(s) late, %.1f us (ordinary) %d - then the backlog is gone'
           % (BOTH_BUDGET + UNSEEN, period, BOTH_BUDGET, UNSEEN, free, strict, carry(strict), strict_ord, carry(strict_ord)))

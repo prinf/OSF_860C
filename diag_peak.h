@@ -53,6 +53,8 @@
 // the drive is enabled
 #define DIAG_PEAK_RAIL_LOW      8u
 #define DIAG_PEAK_RAIL_HIGH     4087u
+// the same test in one compare (ISR1's rail latch, diag.h DIAG_RAIL_LATCH)
+#define DIAG_AT_RAIL(raw)       (((uint32_t) (raw) - (DIAG_PEAK_RAIL_LOW + 1u)) > (DIAG_PEAK_RAIL_HIGH - DIAG_PEAK_RAIL_LOW - 2u))
 
 // return value of diag_peak_step(): what this sample was, over all three channels
 #define DIAG_PEAK_EV_ABOVE(l)   (1u << (l))             // a channel above level l (bits 0-5)

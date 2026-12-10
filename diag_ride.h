@@ -151,7 +151,9 @@ typedef struct {
     uint8_t  shadow_format;     // 737: format of the shadow cells (foc_shadow.h): 0 = builds 47-66, 1 = from build 67,
                                 //      2 = from build 87: as 1, and I_f no longer contains the resistance term
     uint16_t shadow_full;       // 738: bit 3 x speed band + battery band = that shadow cell is at its end and took
-                                //      no more samples (its means stay right)
+                                //      no more samples (its means stay right). With the rail latch (next base D2,
+                                //      builds 501 / 505 / 509, which have no shadow cells): the samples with a phase
+                                //      channel at a rail, the drive on, since power-on - every one; stops at 65535
     uint16_t wdt_gap_max;       // 740: longest gap between two watchdog services since power-on, in cycles of the
                                 //      32.768 kHz watchdog clock; the reset comes at 500 (diag.h; from build 75)
     uint16_t wdt_gap_page_max;  // 742: longest gap that contained a flash page - pages of EARLIER saves of this

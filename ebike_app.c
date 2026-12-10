@@ -83,7 +83,11 @@ uint8_t ui8_lights_state = 0;
 static uint8_t ui8_field_weakening_feature_enabled = 0;
 uint8_t ui8_error_battery_overcurrent = 0;
 static uint8_t ui8_error_battery_overcurrent_counter = 0;
+#if DIAG_RX_BOUNDS
+static const uint8_t ui8_battery_overcurrent_delay = 2;     // passes; the display can neither stop E07 nor stretch it
+#else
 static uint8_t ui8_battery_overcurrent_delay = 2;
+#endif
 uint8_t ui8_adc_battery_overcurrent = BATTERY_OVERCURRENT_MAX_STEPS;  // = min(149 + 50, 193), battery_scale.h
 static uint16_t ui16_adc_voltage_shutdown = 0;
 static uint8_t ui8_voltage_shutdown_flag = 0;
@@ -167,10 +171,12 @@ static uint8_t ui8_speed_limit_high_exceeded = 0;
 uint8_t ui8_wheel_speed_simulate = 0;  //added by mstrens to simulate a fixed speed whithout having a speed sensor like for non 860C version
 
 
+#if !DIAG_TEMP_OUT
 // motor temperature control
 static uint16_t ui16_motor_temperature_filtered_x10 = 0;
 static uint8_t ui8_motor_temperature_max_value_to_limit = 0;
 static uint8_t ui8_motor_temperature_min_value_to_limit = 0;
+#endif
 
 // throttle control
 static uint8_t ui8_adc_throttle_assist = 0;
@@ -401,7 +407,9 @@ static void apply_throttle(void);
 #if TQ_LIM_ON
 static void apply_ped_raise(void);     // M34 commit 2
 #endif
+#if !DIAG_TEMP_OUT
 static void apply_temperature_limiting(void);
+#endif
 static void apply_speed_limit(void);
 
 
@@ -647,10 +655,12 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		case THROTTLE_CONTROL:    // 2 = throttle
 			apply_throttle();
 			break;
+#if !DIAG_TEMP_OUT
 		case TEMPERATURE_CONTROL:  // 1 = temperature
 			apply_temperature_limiting();
 			if (ui8_throttle_virtual) {apply_throttle();}
 			break;
+#endif
 		default:
 			if (ui8_throttle_virtual) {apply_throttle();}
 			break;
@@ -1180,6 +1190,9 @@ static void apply_emtb_assist(void)
 			ui8_riding_mode_parameter = (uint8_t) ui16_temp;
 		}
 		// get the eMTB assist denominator torque based
+#if DIAG_RX_BOUNDS
+		if (ui8_riding_mode_parameter > 254u) ui8_riding_mode_parameter = 254;       // the divisor below never under its 10
+#endif
 		uint16_t ui16_eMTB_assist_denominator = (508 - (ui8_riding_mode_parameter << 1));
 		// get the eMTB assist denominator power based
 		if (ui8_eMTB_based_on_power) {
@@ -1860,6 +1873,7 @@ static void apply_throttle(void)
 	}
 }
 
+#if !DIAG_TEMP_OUT
 static void apply_temperature_limiting(void)
 {
 	static uint16_t ui16_adc_motor_temperature_filtered;
@@ -1898,6 +1912,7 @@ static void apply_temperature_limiting(void)
 #endif
 	}
 }
+#endif
 
 
 static void apply_speed_limit(void)
@@ -3032,9 +3047,16 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		}
 		// wheel max speed
 		ui8_wheel_speed_max = ui8_rx_buffer[9];
+#if DIAG_RX_BOUNDS
+		if ((uint8_t) (ui8_wheel_speed_max - 1u) > 98u) ui8_wheel_speed_max = 25;     // 0 ("no limit") and 100 ... 255: 25 km/h
+#endif
 
 		// optional ADC function, temperature sensor or throttle or not in use
 		ui8_optional_ADC_function = ui8_rx_buffer[10];
+#if DIAG_TEMP_OUT
+		// a bound: the throttle or nothing
+		if (ui8_optional_ADC_function != THROTTLE_CONTROL) ui8_optional_ADC_function = 0;
+#endif
 		
 		// virtual throttle
 		ui8_throttle_virtual = ui8_rx_buffer[11];
@@ -3082,6 +3104,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// state. Same register and scaling as apply_throttle()'s read, which keeps its own gated copy
 		// ui16_adc_throttle - change both together
 		ui8_tx_buffer[9] = (uint8_t)((XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_POT_RESULT_REG ) & 0x0FFF) >> 4);
+#if DIAG_TEMP_OUT
+		// the throttle value with its offset removed and mapped to 255; 0 without an ADC throttle (no stale value)
+		ui8_tx_buffer[10] = (ui8_optional_ADC_function == THROTTLE_CONTROL) ? ui8_throttle_adc_in : 0u;
+#else
 		// adjusted throttle value or temperature limit depending on user setup
 		if (ui8_optional_ADC_function == TEMPERATURE_CONTROL) {
 			// temperature value
@@ -3091,6 +3117,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			// throttle value with offset removed and mapped to 255
 			ui8_tx_buffer[10] = ui8_throttle_adc_in;
 		}
+#endif
 		
 		// ADC torque_sensor // changed by ms to use filtered value
 		ui8_tx_buffer[11] = (uint8_t) (ui16_adc_torque_filtered & 0xff);
@@ -3214,6 +3241,12 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// battery low voltage cut-off x10
 		ui16_battery_low_voltage_cut_off_x10 = (((uint16_t) ui8_rx_buffer[4]) << 8) + ((uint16_t) ui8_rx_buffer[3]);
 
+#if DIAG_RX_BOUNDS
+		// 39.0 V ... 66.7, the most the display's menu sends (63.0 V at its 95.0 % calibration): else the display's default, as
+		// it sends it (a high one wraps below: no shutdown)
+		if ((ui16_battery_low_voltage_cut_off_x10 - 390u) > 277u) ui16_battery_low_voltage_cut_off_x10 = 422;
+#endif
+
 		// set low voltage cutoff (10 bit)
 		ui16_adc_voltage_cut_off = (ui16_battery_low_voltage_cut_off_x10 * 100U) / BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000;
 		
@@ -3222,6 +3255,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		
 		// wheel perimeter
 		ui16_wheel_perimeter = (((uint16_t) ui8_rx_buffer[6]) << 8) + ((uint16_t) ui8_rx_buffer[5]);
+#if DIAG_RX_BOUNDS
+		if ((uint16_t) (ui16_wheel_perimeter - 750u) > 2250u) ui16_wheel_perimeter = 3000;    // 750 ... 3000 mm; else the speed reads high
+#endif
 
 		// battery max current
 		//ebike_app_set_battery_max_current(ui8_rx_buffer[7]);
@@ -3247,10 +3283,14 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 #endif
 
 		// motor over temperature min value limit and throttle min
+#if !DIAG_TEMP_OUT
 		ui8_motor_temperature_min_value_to_limit = ui8_rx_buffer[12];
+#endif
 		ui8_throttle_min = ui8_rx_buffer[12]; // added by mstrens
 		// motor over temperature max value limit and throttle max
+#if !DIAG_TEMP_OUT
 		ui8_motor_temperature_max_value_to_limit = ui8_rx_buffer[13];
+#endif
 		ui8_throttle_max = ui8_rx_buffer[13]; // added by mstrens
 		
 		// motor acceleration adjustment
@@ -3300,13 +3340,17 @@ static void communications_process_packages(uint8_t ui8_frame_type)
                 (uint8_t) SMOOTH_START_RAMP_MIN);
 		
 		// overcurrent check delay 
+#if !DIAG_RX_BOUNDS
 		ui8_battery_overcurrent_delay = ui8_rx_buffer[57];
+#endif
 		
 		// for old display version
 		uint8_t ui8_display_eeprom_version = ui8_rx_buffer[56];
 		if (ui8_display_eeprom_version < 0x50) {
 			ui8_smooth_start_counter_set = SMOOTH_START_RAMP_DEFAULT;
+#if !DIAG_RX_BOUNDS
 			ui8_battery_overcurrent_delay = 2; // * 25ms
+#endif
 		}
 		
 		// pedal torque adc offset min, max, for check calibration
@@ -3316,6 +3360,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 
 		// pedal torque range (Right ADC8 - Right ADC1, weight=max)
 		ui16_adc_pedal_torque_range = (((uint16_t) ui8_rx_buffer[79]) << 8) + ((uint16_t) ui8_rx_buffer[78]);
+#if DIAG_RX_BOUNDS
+		if (ui16_adc_pedal_torque_range < 50u) ui16_adc_pedal_torque_range = 65535;  // no valid pair (the calibration plan: range >= 50; the display's rule too): no pedal torque
+#endif
 		
 		// pedal torque range target max
 		//ui16_adc_pedal_torque_range_target_max = (ADC_TORQUE_SENSOR_RANGE_TARGET_MIN

@@ -25,6 +25,7 @@ summary_expected.txt
 decoded_summary.txt
 decoded_summary_zero.txt
 decoded_summary_noshadow.txt
+decoded_summary_rail.txt
 store_test
 region_store.bin
 decoded_store.txt
@@ -172,3 +173,11 @@ tqrec_reply_gen_part
 tqrec_reply_gen_gt
 tqbench_gen
 tqbench_replay
+rail_quiet_test
+rail_quiet_ctl
+rail_quiet_ctl.c
+emtb.inc
+cutoff.inc
+emtb_test
+emtb_ctl
+emtb_ctl.txt

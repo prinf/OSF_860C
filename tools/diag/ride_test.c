@@ -326,6 +326,13 @@ int main(void)
         memcpy(region2, region, sizeof(region2));
         memcpy(region2 + 0x4200, &r2, sizeof(r2));
         if (write_file("region_sum_noshadow.bin", region2, sizeof(region2))) return 2;
+        // next base D2: 501's record - the same field is the rail latch's count
+        r2.build_id = 501; r2.shadow_full = 259;
+        c = 0xFFFF;
+        for (unsigned i = 0; i < DIAG_RIDE_CRC_OFFSET; i++) crc16(((const uint8_t *) &r2)[i], &c);
+        r2.crc = c;
+        memcpy(region2 + 0x4200, &r2, sizeof(r2));
+        if (write_file("region_sum_rail.bin", region2, sizeof(region2))) return 2;
     }
     FILE *e = fopen("summary_expected.txt", "w");
     if (!e) return 2;

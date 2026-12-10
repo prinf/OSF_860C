@@ -383,6 +383,12 @@
 #if DIAG_CAP_PHASE_OUT != (DIAG_START_SAFE && TQ_WAVE_REC)
 #error "CAP_PHASE_OUT=1 is 485 alone: the recorder with START_SAFE / LATCH373 (and 485 needs it)"
 #endif
+// next base, B3: the motor-temperature path is OUT (Ivan, 2026-12-09: this bike has no such sensor): no current limit by a
+// temperature; the received optional input is the throttle (2) or nothing (any other value)
+#define DIAG_TEMP_OUT           DIAG_START_SAFE
+// next base, D3 (the hub's ruling of 2026-12-10): a received value past its range acts as the least permissive one, or as
+// the display's default (ebike_app.c, at each byte); E07's delay is a constant, its byte is not read
+#define DIAG_RX_BOUNDS          DIAG_START_SAFE
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)
@@ -680,6 +686,15 @@ void diag_seq_reset(void);          // on a firmware-version request (type 4)
 void diag_ride_tick(uint8_t fresh, uint8_t flags);   // 200 Hz, from update_lead_angle(): ride summary (diag_ride.h)
 bool diag_drive_locked(void);       // a SAVE is running: the drive must not be enabled
 uint8_t diag_standstill(void);      // ebike_app.c: drive off, erps 0, wheel speed 0
+// THE RAIL LATCH (next base, D2; the hub's ruling of 2026-12-10, ebike-docs research/d2-rail-latch-design-2026-12-10.md):
+// what the drive knows of "a phase channel at a rail". ISR1 tests every sample itself and counts rail_n up (diag_isr.h);
+// the Id regulator and the lead trim compare it with the count they last saw (systick.c). NEVER wire anything of the drive
+// to the peak-hold (diag_peak): it is for the records alone, and loses samples - at most 2 a ms are looked at, and those
+// wait for PendSV. In the images of the M44 generation; every other reads the peak-hold's rail counts as it did.
+#define DIAG_RAIL_LATCH         DIAG_START_SAFE
+#if DIAG_RAIL_LATCH
+extern volatile uint32_t rail_n;    // (motor.c) ISR1 alone writes it
+#endif
 // "the drive off" in this image, read here and nowhere else (diag_standstill() in ebike_app.c; under START_SAFE also the
 // zero learning in motor.c). M44 / next-base C1: the flag 0 AND slice U stopped (with the bridge running under the flag 0
 // it is not off); without START_SAFE the flag alone, as every image before it

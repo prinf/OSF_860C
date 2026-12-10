@@ -28,6 +28,7 @@ FV_TEXT = (' fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give n
 TQREC_TEXT = ' torque_rec=GUIDED(area form 3; strokes)'
 SS_TEXT = (' start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning'
            ' with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)')
+TEMP_TEXT = ' temperature_limit=OUT'
 HOLD_TEXT = ' fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)'
 L2H_TEXT = ' l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x%02x)'
 
@@ -94,7 +95,7 @@ TABLE = {
     'reg-rel-fv-m44':      (513, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
                                                      ' start3 18, raise off; lever: plain ceiling, level 900; latch to'
                                                      ' 373\'s law, start value 30) ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT
-                                                     + FV_TEXT + SS_TEXT + HOLD_TEXT),
+                                                     + FV_TEXT + SS_TEXT + TEMP_TEXT + HOLD_TEXT),
     # M47 (the hub's ruling 2026-12-09): 461 = 433 with the pedals' law limiting only the excess (TQ_LIM_EXCESS)
     'reg-rel-limit-excess-m43': (461, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
                                                           ' excess over demand+60 limited, start 30, cap 500+7erps, raise'
@@ -112,12 +113,12 @@ TABLE = {
                                                              ' the level setting, start 30, cap 500+7erps, raise off;'
                                                              ' lever: plain ceiling, level 900; latch to 373\'s law,'
                                                              ' start value 30) ped_record=RECORDING(form 0x36)' + M43_TEXT
-                                                             + SS_TEXT),
+                                                             + SS_TEXT + TEMP_TEXT),
     'reg-rel-limit-on-m44':  (505, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
-                                                      ' latch keeps mode 2)' + M43_TEXT + SS_TEXT),
+                                                      ' latch keeps mode 2)' + M43_TEXT + SS_TEXT + TEMP_TEXT),
     # 485 (the hub's ruling of 2026-12-10): 477 plus 473's recorder, the Save's capture phase out; its law NAMED (REFS)
     'reg-rel-tqrec-m44': (509, 4, 0, 0, 0x32, 71, ' torque_law=AS-501(excess over demand+60, never above 373\'s law;'
-                                                   ' latch to 373\'s law, start value 30; start_safe M44) ped_record=NONE' + TQREC_TEXT + M43_TEXT),
+                                                   ' latch to 373\'s law, start value 30; start_safe M44) ped_record=NONE' + TQREC_TEXT + M43_TEXT + TEMP_TEXT),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as
 # "torque_law=AS-<the base's build id>(...)" instead of repeating it. The reference is checked against the build: the
@@ -305,6 +306,8 @@ def main():
                 errors.append('%s: start_safe in the identity does not follow DIAG_START_SAFE' % v)
             if ('latch to 373' in ident or 'latch keeps mode 2' in ident) != v.endswith('-m44'):
                 errors.append('%s: the latch in the identity does not follow DIAG_LATCH373' % v)
+            if (TEMP_TEXT in ident) != v.endswith('-m44'):
+                errors.append('%s: temperature_limit in the identity does not follow DIAG_TEMP_OUT' % v)
             if (' fault_off=' in ident) != v.endswith(('-m43', '-m44')):
                 errors.append('%s: fault_off in the identity does not follow DIAG_FAULT_OFF' % v)
             if ('RECORDING' in re.sub(r' l2h?_record=RECORDING\(.*?\)(?=$| )', '', law_text.replace(L2_TEXT, ''))) != bool(ped):

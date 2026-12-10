@@ -37,6 +37,8 @@ TOOLS = {
     'capout_mut':       (HERE, ['make', '-s', 'capout_mut'], ('diag_store.c', 'diag_store.h')),
     'c5_mut':           (HERE, ['make', '-s', 'c5_mut'], ('diag_store.c', 'diag_store.h')),
     'm48_measure_mut':  (HERE, ['make', '-s', 'm48_measure_mut'], ('ebike_app.c', 'main.c', 'diag_store.c', 'diag_store.h')),
+    'rail_latch_mut':   (HERE, ['make', '-s', 'rail_latch_mut'], ('diag_isr.h', 'diag_peak.h', 'diag.c', 'systick.c')),
+    'rx_path_mut':      (HERE, ['make', '-s', 'rx_path_mut'], ('ebike_app.c', 'diag.h')),
     'hall_cure_mut':    (FEEL, ['make', '-s', 'hall_cure_mut'], ('motor.c',)),
     'hall_shadow_mut':  (FEEL, ['make', '-s', 'hall_shadow_mut'], ('hall_shadow.h',)),
 }
