@@ -213,15 +213,9 @@ def callgraph(path, elf):
 
 
 def belt_seen(elf):
-    """the belt's static seen: seen.0 in m37's images; on next-base (B1) the seen.N inside linker.ld's .bss.0_tail
-    (another file has a static seen too)"""
-    if '__bss_tail_start' not in elf.syms:
-        return elf.sym('seen.0')
-    t0, t1 = elf.sym('__bss_tail_start'), elf.sym('__bss_tail_end')
-    c = [v[0] for n, v in elf.syms.items() if n.split('.')[0] == 'seen' and t0 <= v[0] < t1]
-    if len(c) != 1:
-        raise SystemExit('fv_belt_inject: %d seen symbols in the tail, want 1' % len(c))
-    return c[0]
+    """the belt's first-tick flag: start_safe_seen on next-base (the review's F3: a global in the tail); the function's
+    static seen.0 in m37's images (493 / 497: fv_hold_inject's control)"""
+    return elf.sym('start_safe_seen' if 'start_safe_seen' in elf.syms else 'seen.0')
 
 
 def belt_cost(img):

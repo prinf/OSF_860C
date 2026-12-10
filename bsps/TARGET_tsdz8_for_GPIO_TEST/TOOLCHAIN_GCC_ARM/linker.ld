@@ -258,15 +258,19 @@ SECTIONS
         * (.bss);
         /* every .bss* section but the tail below (next base, the hub's ruling of 2026-12-10): a compiler-made name
            never has a digit after ".bss." (a C name cannot start with one), so this matches what "* (.bss*)" matched,
-           in the same order (one description, several patterns: the input's order) */
-        * (.bss.[!0-9]* .bss[!.]*);
+           in the same order (one description, several patterns: the input's order). The prefix ".bss.0" is the
+           tail's alone; every other name - ".bss.1x", the bare ".bss." - is taken HERE, inside .bss and zeroed (the
+           review of B1, F1: a hand-named ".bss.1x" used to become a section of its own after .bss, never zeroed) */
+        * (.bss.[!0-9]* .bss[!.]* .bss.[1-9]* .bss.);
         * (COMMON);
         *(.gnu.linkonce.b*)
-        /* the end of RAM's .bss, stated here and nowhere else: M44's start-path variables (motor.c, START_SAFE=1;
-           empty and so without effect in every other image), so that no RAM address of the base moves wherever
-           they are defined. Checked at link time by ASSERT (f) below, and in make test by tools/diag/bss_tail.py */
+        /* the end of RAM's .bss, stated here and nowhere else: the variables defined with diag.h's BSS_TAIL(nn) (today
+           M44's start path, START_SAFE=1; empty and so without effect in every other image), so that no RAM address of
+           the base moves wherever they are defined. Sorted by name (.bss.0_tail.nn): a new member, the next number,
+           is appended and moves none of the others. Checked at link time by ASSERT (f) below, and in make test by
+           tools/diag/bss_tail.py (its table: the members per image) */
         __bss_tail_start = .;
-        * (.bss.0_tail);
+        * (SORT_BY_NAME(.bss.0*));
         __bss_tail_end = .;
         . = ALIGN(4); /* section size must be multiply of 4. See startup.S file */
         __bss_end = .;
@@ -318,13 +322,17 @@ SECTIONS
            "M48 (d): .bss reaches into .fault_mark (0x20003FDC)")
     ASSERT(SIZEOF(.fault_mark) == 0 || (__l2_ram_end_lc <= ADDR(.fault_mark) && __l2_ram_end_lc >= __bss_end),
            "M48 (e): the ring (.l2_ram) reaches into .fault_mark (0x20003FDC)")
-    /* (f) next base (477-F3): the tail is the end of .bss, it holds M44's variables where they exist (START_SAFE=1)
-       and is empty where they do not - a pattern above that swallowed it, or anything placed after it, fails here */
-    ASSERT(ALIGN(__bss_tail_end, 4) == __bss_end
-           && (DEFINED(start_safe_n) ? (start_safe_n >= __bss_tail_start && start_safe_n < __bss_tail_end
-                                        && start_safe_main >= __bss_tail_start && start_safe_main < __bss_tail_end)
-                                     : (__bss_tail_end == __bss_tail_start)),
-           "next base (f): M44's start-path variables are not the tail of .bss (linker.ld's .bss.0_tail)")
+    /* (f) next base (477-F3; the review's F2 / F3): the tail is the end of .bss, and every BSS_TAIL member that the
+       image defines is inside it - a pattern above that swallowed one, or anything placed after the tail, fails here.
+       One line per member, DEFINED(x) ? ... : 1 (ld evaluates both sides of ||; bss_tail.py's table is the list; it checks the tail holds exactly the members, in order) */
+    ASSERT(ALIGN(__bss_tail_end, 4) == __bss_end,
+           "next base (f): something is placed after the tail of .bss (linker.ld's .bss.0*)")
+    ASSERT(DEFINED(start_safe_n) ? (start_safe_n >= __bss_tail_start && start_safe_n < __bss_tail_end) : 1,
+           "next base (f): start_safe_n (BSS_TAIL 01) is not in the tail of .bss")
+    ASSERT(DEFINED(start_safe_seen) ? (start_safe_seen >= __bss_tail_start && start_safe_seen < __bss_tail_end) : 1,
+           "next base (f): start_safe_seen (BSS_TAIL 02) is not in the tail of .bss")
+    ASSERT(DEFINED(start_safe_main) ? (start_safe_main >= __bss_tail_start && start_safe_main < __bss_tail_end) : 1,
+           "next base (f): start_safe_main (BSS_TAIL 03) is not in the tail of .bss")
 
     /DISCARD/ :
     {

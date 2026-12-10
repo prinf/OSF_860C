@@ -72,7 +72,8 @@ def gen_app(ss):
     parts += [extract_function(mot, 'void motor_enable_pwm(void) {', 'motor.c'),
               extract_function(mot, 'void motor_disable_pwm(void) {', 'motor.c')]
     if ss:
-        parts += [extract_function(mot, 'void start_safe_belt(void)', 'motor.c')]
+        parts += ['uint8_t start_safe_seen;      // motor.c: BSS_TAIL(02), the belt\'s first tick seen',
+                  extract_function(mot, 'void start_safe_belt(void)', 'motor.c')]
         # the belt's main-loop marker (the critique's finding 2): main.c sets it at the top of every main-loop pass
         mn = open(os.path.join(REPO, 'main.c')).read()
         if not re.search(r'while \(1\) // main loop\s*\{\s*#if DIAG_BUILD && DIAG_START_SAFE\s*start_safe_main = 1u;', mn):
@@ -81,11 +82,12 @@ def gen_app(ss):
         cap = extract_function(mot, 'void capture_3_phase_current_offset(){', 'motor.c')
         # next-base C1: the line reads diag.h's DIAG_DRIVE_OFF() (the one definition, shared with diag_standstill), taken
         # verbatim; it must ask the timer
-        dd = re.findall(r'^#define DIAG_DRIVE_OFF\(\)\s+(.+?)$', open(os.path.join(REPO, 'diag.h')).read(), re.M)
+        dd = re.findall(r'^#if DIAG_START_SAFE\n#define DIAG_DRIVE_OFF\(\)\s+(.+?)\n#else\n#define DIAG_DRIVE_OFF\(\)\s+.+?\n#endif$',
+                        open(os.path.join(REPO, 'diag.h')).read(), re.M)
         if len(dd) != 1:
-            raise ExtractError('diag.h: #define DIAG_DRIVE_OFF() not found once')
+            raise ExtractError('diag.h: DIAG_DRIVE_OFF() not found once in its #if DIAG_START_SAFE / #else form')
         if '!XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)' not in dd[0]:
-            raise ExtractError('diag.h: DIAG_DRIVE_OFF() does not ask that slice U is stopped')
+            raise ExtractError('diag.h: the START_SAFE DIAG_DRIVE_OFF() does not ask that slice U is stopped')
         parts += ['#define DIAG_DRIVE_OFF() ' + dd[0].strip()]
         m = re.findall(r'^\s*uint8_t drive_off = [^;\n]*;', cap, re.M)
         if len(m) != 1:
@@ -183,7 +185,7 @@ MUTATIONS = [
         if (fatal)""", 'a failed start leaves the timers as they are'),
     ('belt-no-main', '        } else if (start_safe_main) {', '        } else if (1) {',
      'the belt\'s 2nd tick counted without a main-loop pass (a tail-chained tick in the disable clause\'s gap)'),
-    ('belt-one-tick', '        if (!seen) {', '        if (0) {', 'the belt on one tick (false events at the disable clause)'),
+    ('belt-one-tick', '        if (!start_safe_seen) {', '        if (0) {', 'the belt on one tick (false events at the disable clause)'),
     ('belt-never', '            motor_disable_pwm();\n            start_safe_count(0u);',
      '            start_safe_count(0u);', 'the belt counts but does not stop the bridge'),
     ('belt-no-count', '            motor_disable_pwm();\n            start_safe_count(0u);', '            motor_disable_pwm();',

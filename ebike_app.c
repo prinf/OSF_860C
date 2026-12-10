@@ -3548,13 +3548,9 @@ void ebike_app_init(void)
 // diagnostics (diag.c): REST / ARM_START / SAVE only at standstill, re-checked before every flash page
 uint8_t diag_standstill(void)
 {
-#if DIAG_START_SAFE
-	// next-base C1 (E2): "the drive off" as M44's zero learning reads it (diag.h DIAG_DRIVE_OFF, one definition):
-	// a flash page masks the interrupts for 7-10 ms, never with the bridge running
+	// "the drive off" as this image defines it (diag.h DIAG_DRIVE_OFF; next-base C1: under START_SAFE with slice U
+	// stopped - a flash page masks the interrupts for 7-10 ms, never with the bridge running)
 	return DIAG_DRIVE_OFF() && (ui16_motor_speed_erps == 0u) && (ui16_wheel_speed_x10 == 0u);
-#else
-	return (ui8_motor_enabled == 0u) && (ui16_motor_speed_erps == 0u) && (ui16_wheel_speed_x10 == 0u);
-#endif
 }
 #endif
 

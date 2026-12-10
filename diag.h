@@ -374,7 +374,7 @@
 #if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && ((!DIAG_FV \
         && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2) && !TQ_WAVE_REC))) \
         || (DIAG_FV && !TQ_WAVE_REC && (DIAG_EXCESS == 0))))
-#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477), 437 (481), the recorder (485) and the fixed-vector step (497) only"
+#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469, 437, the recorder and the fixed-vector step only (next-base: the OPEN ids 501 / 505 / 509 / 513; m37: 477 / 481 / 485 / 497)"
 #endif
 #if DIAG_CAP_PHASE_OUT != (DIAG_START_SAFE && TQ_WAVE_REC)
 #error "CAP_PHASE_OUT=1 is 485 alone: the recorder with START_SAFE / LATCH373 (and 485 needs it)"
@@ -669,11 +669,19 @@ void diag_seq_reset(void);          // on a firmware-version request (type 4)
 void diag_ride_tick(uint8_t fresh, uint8_t flags);   // 200 Hz, from update_lead_angle(): ride summary (diag_ride.h)
 bool diag_drive_locked(void);       // a SAVE is running: the drive must not be enabled
 uint8_t diag_standstill(void);      // ebike_app.c: drive off, erps 0, wheel speed 0
-#if DIAG_BUILD && DIAG_START_SAFE
-// M44 / next-base C1: "the drive off" = the flag 0 AND slice U stopped (with the bridge running under the flag 0 it
-// is not off). ONE definition, read by the zero learning (motor.c) and by diag_standstill() (ebike_app.c)
+// "the drive off" in this image, read here and nowhere else (diag_standstill() in ebike_app.c; under START_SAFE also the
+// zero learning in motor.c). M44 / next-base C1: the flag 0 AND slice U stopped (with the bridge running under the flag 0
+// it is not off); without START_SAFE the flag alone, as every image before it
+#if DIAG_START_SAFE
 #define DIAG_DRIVE_OFF()    ((ui8_motor_enabled == 0u) && !XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW))
+#else
+#define DIAG_DRIVE_OFF()    (ui8_motor_enabled == 0u)
 #endif
+// The END OF .bss (next-base B1, the review's F2): a variable that must not move any RAM address of the base is defined
+// with BSS_TAIL(nn) - a two-digit number, the next free one; linker.ld sorts the tail by name, so a new member is appended
+// after the others and moves none of them. The members and their numbers: tools/diag/bss_tail.py's table (the one list);
+// linker.ld's ASSERT (f) checks each named member is inside the tail and the tail is the end of .bss
+#define BSS_TAIL(nn)        __attribute__((section(".bss.0_tail." #nn)))
 
 #endif /* DIAG_BUILD */
 

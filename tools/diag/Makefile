@@ -11,6 +11,9 @@ REPO := ../..
 # on branch next-base `make test REL=$(abspath ../../build/nextbase)` - the python tools read it as OSF_REL
 REL ?= $(REPO)/build/tsdz8_for_GPIO_TEST/Release
 export OSF_REL := $(abspath $(REL))
+# the newest elf of a variant in $(REL), refused when older than the sources named after it (repo-relative): ONE form
+# for every recipe (the review of next-base B1, F5); osftools.py is also what the python tools import
+NEWEST_ELF = python3 -I osftools.py elf
 CC   := gcc
 CFLAGS := -O2 -g -Wall -Wextra -Wno-unused-parameter -DDIAG_HOST -I $(REPO) -I .
 
@@ -1075,7 +1078,7 @@ fv_stack: stack_depth.py
 # 489's elf with its real map (the addresses the hub's read-out uses)
 fv_read: fv_read.py fv_read_test.py
 	python3 -I fv_read_test.py
-	@set -e; e=$$(ls $(REL)/tsdz8-fw-*_*-reg-rel-fv-m44.elf | sort | tail -1); \
+	@set -e; e=$$($(NEWEST_ELF) reg-rel-fv-m44); \
 	  python3 -I fv_read_test.py --elf $$e --map $${e%.elf}.map
 .PHONY: fv_read
 
@@ -1085,8 +1088,8 @@ fv_read: fv_read.py fv_read_test.py
 m43_check: fault_off_test.py m43_diff.py m0emu.py $(REPO)/fault_off.S
 	@python3 fault_off_test.py $(REPO) | tail -1 | grep -xF 'fault_off_test: ALL OK' || (python3 fault_off_test.py $(REPO); exit 1)
 	@python3 m43_diff.py --selftest | tail -1 | grep -xF 'm43_diff --selftest: 21 cases, ALL OK' || (python3 m43_diff.py --selftest; exit 1)
-	@set -e; R=$(REL); for v in reg-rel-limit-ped reg-rel-limit-on reg-rel-l2-409 reg-rel-l2-373 reg-rel-l2h-409 reg-rel-l2h-373; do \
-	  b=$$(ls $$R/tsdz8-fw-*_*-$$v.elf | sort | tail -1); i=$$(ls $$R/tsdz8-fw-*_*-$$v-m43.elf | sort | tail -1); \
+	@set -e; for v in reg-rel-limit-ped reg-rel-limit-on reg-rel-l2-409 reg-rel-l2-373 reg-rel-l2h-409 reg-rel-l2h-373; do \
+	  b=$$($(NEWEST_ELF) $$v); i=$$($(NEWEST_ELF) $$v-m43); \
 	  case $$v in reg-rel-l2-*) c=--l2-clamp;; *) c=;; esac; \
 	  python3 m43_diff.py $$b $$i $$c | tail -1 | grep -xF 'm43_diff: OK' || (python3 m43_diff.py $$b $$i $$c; exit 1); \
 	  if [ -n "$$c" ]; then python3 m43_diff.py $$b $$i | tail -1 | grep -xF 'm43_diff: FAIL' >/dev/null \
@@ -1169,17 +1172,15 @@ start_race: $(STARTRACE_DEPS)
 start_race_mut: $(STARTRACE_DEPS)
 	STARTRACE_OUT=$(CURDIR)/startrace_build/mut python3 -I start_race.py mut
 start_mask: start_mask_cycles.py m0emu.py
-	@set -e; R=$(REL); for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do \
-	  e=$$(ls $$R/tsdz8-fw-*_*-$$v.elf | sort | tail -1); \
-	  for src in motor.c motor.h main.c ebike_app.c; do [ $$e -nt $(REPO)/$$src ] || { echo "start_mask: $$e is older than $$src (build it again)"; exit 1; }; done; \
+	@set -e; for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do \
+	  e=$$($(NEWEST_ELF) $$v motor.c motor.h main.c ebike_app.c); \
 	  python3 -I start_mask_cycles.py $$e | tail -3; done
 .PHONY: start_race start_race_mut start_mask
 # M46 on M44 (489, 493, now 497; the hub, 2026-12-10): the belt at the instruction level - SysTick (belt, main-loop marker,
 # belt) at every instruction boundary of fv_exit (codes 0-15), fv_pass's X2 idle pass, an abort from the pass and (493)
 # the pass that takes the hold's expiry (abort 15), in the newest 497 elf; the call graph (SysTick cannot preempt them today: a guard); a control that must fail
 fv_belt_inject: fv_belt_inject.py m0emu.py
-	@set -e; e=$$(ls $(REL)/tsdz8-fw-*_*-reg-rel-fv-m44.elf | sort | tail -1); \
-	  for src in foc_fv.c motor.c systick.c main.c Makefile; do [ $$e -nt $(REPO)/$$src ] || { echo "fv_belt_inject: $$e is older than $$src (build it again)"; exit 1; }; done; \
+	@set -e; e=$$($(NEWEST_ELF) reg-rel-fv-m44 foc_fv.c motor.c systick.c main.c Makefile); \
 	  python3 -I fv_belt_inject.py $$e | grep -v '^  exit-'
 .PHONY: fv_belt_inject
 
@@ -1187,37 +1188,59 @@ fv_belt_inject: fv_belt_inject.py m0emu.py
 # of fv_pass where it can run (an arm mid-pass, the pass with the hub's stop, the pass with a lever): every copy ends
 # the arm in that pass by abort 15, the session ended, every row FV_ROW_HOLE; the newest 497 elf. The control: 493's
 # elf (the hold count without the late reads, archived, never flashed) must FAIL
+# (493 is m37's archived image, never rebuilt on next-base: a fixed file in m37's Release folder, deliberately not $(REL))
 FV493_ELF = $(REPO)/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-20261210_0808-reg-rel-fv-m44.elf
 fv_hold_inject: fv_hold_inject.py fv_belt_inject.py m0emu.py
-	@set -e; e=$$(ls $(REL)/tsdz8-fw-*_*-reg-rel-fv-m44.elf | sort | tail -1); \
-	  for src in foc_fv.c motor.c systick.c main.c Makefile; do [ $$e -nt $(REPO)/$$src ] || { echo "fv_hold_inject: $$e is older than $$src (build it again)"; exit 1; }; done; \
+	@set -e; e=$$($(NEWEST_ELF) reg-rel-fv-m44 foc_fv.c motor.c systick.c main.c Makefile); \
 	  python3 -I fv_hold_inject.py $$e; \
 	  python3 -I fv_hold_inject.py $(FV493_ELF) --expect-fail | tail -1
 .PHONY: fv_hold_inject
 
-# next base (477-F3, the hub's ruling of 2026-12-10): M44's three variables are the END of .bss (linker.ld's
-# .bss.0_tail; ASSERT (f) checks it at link time too) in the newest elf of each START_SAFE variant; in two plain images
-# (the newest 469 and 473, bases of 477 and 485) the tail is empty
-bss_tail: bss_tail.py
-	@set -e; R=$(REL); l=""; \
+# next base (477-F3; the review of B1, F1 / F2 / F3): the BSS_TAIL members (bss_tail.py's table) are the END of .bss, in
+# their numbers' order (ASSERT (f) checks it at link time too), in the newest elf of each START_SAFE variant; in two plain
+# images (the newest 469 and 473) the tail is empty; no .bss* output section but .bss. Then linker.ld's .bss statement
+# linked on its own around the names the old pattern let escape, with three controls that must fail
+bss_tail: bss_tail.py bss_pattern_test.py osftools.py
+	@set -e; l=""; \
 	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44 reg-rel-limit-excess373-m43 reg-rel-tqrec-m43; do \
-	    e=$$(ls $$R/tsdz8-fw-*_*-$$v.elf | sort | tail -1); \
-	    for src in motor.c Makefile bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld; do [ $$e -nt $(REPO)/$$src ] || { echo "bss_tail: $$e is older than $$src (build it again)"; exit 1; }; done; \
-	    l="$$l $$e"; done; \
+	    e=$$($(NEWEST_ELF) $$v motor.c Makefile bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld); l="$$l $$e"; done; \
 	  python3 -I bss_tail.py $$l
+	python3 -I bss_pattern_test.py
 .PHONY: bss_tail
+
+# next base (the review of C1, P1): images.ref is THIS tree's list - every id equal to the newest image in $(REL), each
+# image not older than any firmware source (a commit that changes an id and not the list fails here)
+ref_check: ref_check.py osftools.py
+	python3 -I ref_check.py
+.PHONY: ref_check
+
+# next base (the review of B1, F4): no RAM symbol of a base moves in its next-base image but by the pair's stated shift
+# (from data, ram_equal.py --show): 501 / 469 none; 505 / 437 none; 509 / 473 -4 from diag_wdt to the ring's queue (the
+# capture phase out, CAP_PHASE_OUT, as 485); 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
+# count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
+ram_equal: ram_equal.py bss_tail.py osftools.py
+	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
+	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
+	  python3 -I ram_equal.py $$a $$b; \
+	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
+	  python3 -I ram_equal.py $$a $$b; \
+	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001FD8:0; \
+	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001180:32 --shift 0x20001E63:33 --shift 0x20001E68:32 --shift 0x20003FDC:0 \
+	    --new fv_hold_exp
+.PHONY: ram_equal
 # next-base C1 (E2): diag_standstill() also asks that slice U is stopped, in the START_SAFE images (the newest elf of each
 # that keeps the function; 497' writes no flash and has none); two plain images as controls (the timer ignored)
 standstill_c1: standstill_c1.py m0emu.py
-	@set -e; R=$(REL); l=""; \
+	@set -e; l=""; \
 	  for v in reg-rel-limit-excess373-m44:new reg-rel-limit-on-m44:new reg-rel-tqrec-m44:new reg-rel-limit-excess373-m43:old reg-rel-tqrec-m43:old; do \
-	    e=$$(ls $$R/tsdz8-fw-*_*-$${v%%:*}.elf | sort | tail -1); \
-	    for src in ebike_app.c Makefile; do [ $$e -nt $(REPO)/$$src ] || { echo "standstill_c1: $$e is older than $$src (build it again)"; exit 1; }; done; \
+	    e=$$($(NEWEST_ELF) $${v%%:*} ebike_app.c diag.h Makefile); \
 	    l="$$l $$e:$${v##*:}"; done; \
 	  python3 -I standstill_c1.py $$l
 .PHONY: standstill_c1
 
-test: $(REPO)/diag_variant.h isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
+test: $(REPO)/diag_variant.h ref_check isr_equal start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test

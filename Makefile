@@ -286,7 +286,7 @@ ifneq ($(FAULT_OFF),1)
 $(error START_SAFE=1 LATCH373=1 is built on the M43 bases: FAULT_OFF=1 is required)
 endif
 ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on reg-rel-tqrec reg-rel-fv),$(VARIANT))
-$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477), reg-rel-limit-on (481), reg-rel-tqrec (485, with CAP_PHASE_OUT=1) and reg-rel-fv (497) only, not "$(VARIANT)")
+$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (next-base: OPEN 501; m37: 477), reg-rel-limit-on (OPEN 505; 481), reg-rel-tqrec (OPEN 509; 485, with CAP_PHASE_OUT=1) and reg-rel-fv (OPEN 513; 497) only, not "$(VARIANT)")
 endif
 endif
 # 485 (the hub's ruling of 2026-12-10): CAP_PHASE_OUT=1 = the Save's capture phase and the two boot slot checks compiled

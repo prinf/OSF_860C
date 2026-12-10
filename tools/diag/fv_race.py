@@ -150,7 +150,7 @@ def gen_app(skip=(), ss=1):
         mn = open(os.path.join(REPO, 'main.c')).read()
         if not re.search(r'while \(1\) // main loop\s*\{\s*#if DIAG_BUILD && DIAG_START_SAFE\s*start_safe_main = 1u;', mn):
             raise ExtractError('main.c: start_safe_main = 1u is not the first statement of the main loop (the belt would never count)')
-        en = '\n'.join(['volatile uint16_t start_safe_n;', 'volatile uint8_t start_safe_main;'] +
+        en = '\n'.join(['volatile uint16_t start_safe_n;', 'volatile uint8_t start_safe_main;', 'uint8_t start_safe_seen;'] +
                        defines(os.path.join(REPO, 'motor.c'), ['START_SAFE_TRIES', 'START_SAFE_BELT_FATAL']) +
                        [extract_function(mot, 'static void start_safe_count(uint32_t shift)', 'motor.c'), en,
                         extract_function(mot, 'void start_safe_belt(void)', 'motor.c')])
@@ -383,7 +383,7 @@ MUTATIONS = [
                           ('        if (fault_idc_fast || fault_phase_current_peak\n', '        if (fault_idc_fast\n')], None,
      'M44: the masked try does not re-read the trip hold and the phase peak (the trip before the flag write: P11)'),
     ('ss-nomask', 'ss', '        __disable_irq();\n', '', 'M44: the try not masked (a trip between the re-test and the pulse: P11)'),
-    ('belt-one-tick', 'ss', '        if (!seen) {', '        if (0) {',
+    ('belt-one-tick', 'ss', '        if (!start_safe_seen) {', '        if (0) {',
      'M44: the belt on one tick (a false event in the disable clause\'s gap: P10)'),
     ('belt-no-main', 'ss', '        } else if (start_safe_main) {', '        } else if (1) {',
      'M44: the belt\'s 2nd tick counted without a main-loop pass'),

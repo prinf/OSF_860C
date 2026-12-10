@@ -1022,6 +1022,8 @@ def decode_summary(sb, title="ride summary"):
     print("    -> drive on %s" % t(passes_on))
     print("  passes_still = %d" % passes_still)
     print("    -> at standstill %s" % t(passes_still))
+    if build_id in (501, 505, 509):     # next-base's open ids with diag_standstill (C1; 513 has none)
+        print("       (next-base C1: standstill here also needs slice U stopped - a pass with the bridge running under the flag 0 is not counted)")
     print("  batt_sum = %d" % batt_sum)
     print("    -> %.4f Ah at %s%s" % (batt_sum * PASS_S * a_step / 3600.0, scale_text,
           " (the zero in use, below, is already subtracted)" if lay["zero"] else ", zero level not removed"))
