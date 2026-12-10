@@ -757,6 +757,12 @@ tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py tqrec_fpage_test1 tqr
 # reply; with its mutants of the decoder's reply code (a few seconds)
 tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c
+tqrec_reply_gen485: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=485 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c
+# 485 (the hub's ruling of 2026-12-10): an area made by 473's recorder, with blocks, walked by 485, appended to, decoded
+.PHONY: tqrec_continue
+tqrec_continue: tqrec_reply_gen tqrec_reply_gen485 tqrec_continue_test.py tqrec_decode.py safe_rm.py
+	python3 -I tqrec_continue_test.py ./tqrec_reply_gen ./tqrec_reply_gen485
 tqrec_reply: tqrec_reply_gen tqrec_reply_test.py tqrec_decode.py safe_rm.py
 	python3 -I tqrec_reply_test.py ./tqrec_reply_gen --mutants
 .PHONY: tqrec_reply
@@ -796,6 +802,18 @@ m48_measure: notinit_test autosave_test boot_walk.py isr_cycles.py m0emu.py tqre
 	./notinit_test
 	./autosave_test
 	python3 -I boot_walk.py $(REPO)
+	python3 -I boot_walk.py $(REPO) 485
+# 485 (the hub's ruling of 2026-12-10): the Save's capture phase and the boot slot checks out (DIAG_CAP_PHASE_OUT); the
+# real diag_store.c as 477 and as 485 in the flash model: the boot scan but slot_valid and every ride-record Save equal
+# 485: its code pages the same code as 473's (call targets and literals read as symbols; the build id apart)
+.PHONY: tqcode_equal
+tqcode_equal: tqcode_equal.py
+	python3 -I tqcode_equal.py
+.PHONY: capout capout_mut
+capout: capout_run.py capout_test.c crc16_extract.inc safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h
+	python3 -I capout_run.py $(REPO)
+capout_mut: capout_run.py capout_test.c crc16_extract.inc safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c
+	python3 -I capout_run.py $(REPO) --mutants
 m48_measure_mut: m48_measure_mut.py m48_measure
 	python3 -I m48_measure_mut.py
 .PHONY: m48_measure m48_measure_mut
@@ -1133,7 +1151,7 @@ start_mask: start_mask_cycles.py m0emu.py
 	  python3 -I start_mask_cycles.py $$e | tail -2; done
 .PHONY: start_race start_race_mut start_mask
 
-test: $(REPO)/diag_variant.h isr_equal start_mask fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench
+test: $(REPO)/diag_variant.h isr_equal start_mask fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test

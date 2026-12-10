@@ -158,5 +158,6 @@ notinit_switch.inc
 notinit_test
 autosave_test
 tqrec_reply_gen
+tqrec_reply_gen485
 tqbench_gen
 tqbench_replay

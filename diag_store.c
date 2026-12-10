@@ -117,6 +117,7 @@ uint8_t diag_seq_check(diag_seq_t *q, uint8_t is_command, uint8_t seq, uint8_t r
 }
 
 // ---- capture slots -------------------------------------------------------------------
+#if !DIAG_CAP_PHASE_OUT     // 485: no slot check (the range is the recorder's code pages and area; slot_valid stays 0)
 bool diag_slot_check(uint8_t s)
 {
     uint32_t base = DIAG_SLOT_BASE(s);
@@ -137,6 +138,7 @@ bool diag_slot_check(uint8_t s)
     if (!diag_flash_read_ok()) return false;
     return crc == rd16(base + DIAG_HEADER_CRC_OFFSET);
 }
+#endif
 typedef char diag_slot_field_check[(offsetof(diag_header_fields_t, slot) == 10) ? 1 : -1];
 
 // ---- summary places ------------------------------------------------------------------
@@ -153,8 +155,10 @@ static bool diag_sum_check(uint8_t p)
 void diag_save_scan(diag_save_t *sv)
 {
     memset(sv, 0, sizeof(*sv));
+#if !DIAG_CAP_PHASE_OUT
     sv->slot_valid[0] = diag_slot_check(0);
     sv->slot_valid[1] = diag_slot_check(1);
+#endif
     uint32_t max_session = 0, max_gen = 0;
     uint8_t marked = 0, valid_mask = 0;
     for (uint8_t p = 0; p < DIAG_SUM_PLACES; p++) {
@@ -208,22 +212,33 @@ uint8_t diag_sum_pick(const diag_save_t *sv)
 // ---- the save machine ----------------------------------------------------------------
 void diag_save_start(diag_save_t *sv, uint8_t do_summary, uint8_t do_capture, uint8_t slot, uint8_t manual, uint32_t now_ms)
 {
+#if DIAG_CAP_PHASE_OUT
+    (void) do_capture;
+    (void) slot;
+#else
     sv->want_capture = do_capture;
     sv->slot = slot ? 1u : 0u;
+#endif
     sv->manual = manual;
     sv->result = 0;
     sv->step = 0;
+#if DIAG_CAP_PHASE_OUT
+    sv->phase = do_summary ? 1u : 0u;                   // 485: never the capture phase
+#else
     sv->phase = do_summary ? 1u : (do_capture ? 2u : 0u);
+#endif
     sv->last_ms = now_ms - DIAG_SAVE_PAGE_GAP_MS;       // no page yet: no wait
 }
 
 static uint8_t diag_save_next(diag_save_t *sv)
 {
+#if !DIAG_CAP_PHASE_OUT
     if ((sv->phase == 1u) && sv->want_capture) {
         sv->phase = 2;
         sv->step = 0;
         return 0;
     }
+#endif
     sv->phase = 0;
     sv->manual = 0;
     return (uint8_t) (DIAG_SAVE_DONE | sv->result);
@@ -551,6 +566,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
         return 0;
     }
 
+#if DIAG_CAP_PHASE_OUT
+    (void) hdr;
+    (void) buf;
+    return diag_save_next(sv);                          // 485: no capture phase (never entered: phase is 0 or 1)
+#else
     // ---- capture. Steps: 0 header checksum (no page), 1 erase the header page (the slot is
     // invalid from here), then per data page k: 2 + 2k its checksum, 3 + 2k the page;
     // 66 header with the checksum over header + data (the commit), 67 read back
@@ -612,6 +632,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
     sv->step = (uint8_t) (step + 1u);
     return 0;
 #undef DIAG_CAP_PAGE
+#endif
 }
 
 // ---- automatic save ------------------------------------------------------------------

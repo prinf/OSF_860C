@@ -96,6 +96,8 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1 START_SAFE=1 LATCH373=1   (M44 + M49: build 477
 #                                              = 469 with the safe start path and the latch to 373's law; with
 #                                              VARIANT=reg-rel-limit-on: build 481 = 437 with the same)
+#   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1 LATCH373=1 CAP_PHASE_OUT=1   (build 485 = 477
+#                                              plus 473's recorder; the Save's capture phase and the boot slot checks out)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
 #                                              electrical balance over the whole power-on - in the trip page, build 393; M37 commit 4: a display Save freezes the part, build 397; M37 delta review: the kept part, build 401)
 #   make build CONFIG=Release VARIANT=reg-rel-math   (M35 / M36: reg-rel-limit-off plus the MATH unit's self-check on
@@ -280,9 +282,19 @@ endif
 ifneq ($(FAULT_OFF),1)
 $(error START_SAFE=1 LATCH373=1 is built on the M43 bases: FAULT_OFF=1 is required)
 endif
-ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on),$(VARIANT))
-$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477) and reg-rel-limit-on (481) only, not "$(VARIANT)")
+ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on reg-rel-tqrec),$(VARIANT))
+$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477), reg-rel-limit-on (481) and reg-rel-tqrec (485, with CAP_PHASE_OUT=1) only, not "$(VARIANT)")
 endif
+endif
+# 485 (the hub's ruling of 2026-12-10): CAP_PHASE_OUT=1 = the Save's capture phase and the two boot slot checks compiled
+# out; for VARIANT=reg-rel-tqrec START_SAFE=1 LATCH373=1 alone, and that build needs it (473 rebuilds without either)
+CAP_PHASE_OUT ?= 0
+ifeq ($(VARIANT)$(START_SAFE),reg-rel-tqrec1)
+ifneq ($(CAP_PHASE_OUT),1)
+$(error VARIANT=reg-rel-tqrec START_SAFE=1 LATCH373=1 is build 485: CAP_PHASE_OUT=1 is required)
+endif
+else ifneq ($(CAP_PHASE_OUT),0)
+$(error CAP_PHASE_OUT=1 is build 485 alone: VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1 LATCH373=1)
 endif
 # M35 review r2 / M36: the MATH self-check (diag_math.c) is linked into the stand-only reg-rel-math image alone - in any
 # other image an empty diag_math.o would still change the link order, and with it the md5 under an unchanged build id
@@ -343,6 +355,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define TQ_WAVE_REC $(DIAG_VARIANT_TQREC)' \
     '\043define DIAG_START_SAFE $(START_SAFE)' \
     '\043define DIAG_LATCH373 $(LATCH373)' \
+    '\043define DIAG_CAP_PHASE_OUT $(CAP_PHASE_OUT)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \

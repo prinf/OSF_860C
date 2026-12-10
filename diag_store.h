@@ -308,11 +308,15 @@ typedef struct {
     uint8_t  phase;             // 0 idle, 1 summary, 2 capture
     uint8_t  step;
     uint8_t  target;            // summary place being written
+#if !defined(DIAG_CAP_PHASE_OUT) || !DIAG_CAP_PHASE_OUT
     uint8_t  slot;              // capture slot being written
     uint8_t  want_capture;
+#endif
     uint8_t  manual;            // started by the Save command (the drive stays locked)
     uint8_t  result;            // DIAG_SAVE_R_* collected so far
-    uint8_t  slot_valid[2];
+#if !defined(DIAG_CAP_PHASE_OUT) || !DIAG_CAP_PHASE_OUT
+    uint8_t  slot_valid[2];     // 485 (CAP_PHASE_OUT): none - no slots, no capture phase (P0.9 bits 3 / 5 are 0)
+#endif
     uint16_t crc;
     uint32_t last_ms;
     // extension page (diag_ride.h): 0 = none (then the save ends with the record, as before build 91)

@@ -107,12 +107,15 @@ TABLE = {
                                                              ' ped_record=RECORDING(form 0x36)' + M43_TEXT + SS_TEXT),
     'reg-rel-limit-on-m44':  (481, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
                                                       ' latch keeps mode 2)' + M43_TEXT + SS_TEXT),
+    # 485 (the hub's ruling of 2026-12-10): 477 plus 473's recorder, the Save's capture phase out; its law NAMED (REFS)
+    'reg-rel-tqrec-m44': (485, 4, 1, 0, 0x36, 103, ' torque_law=AS-477(excess over demand+60, never above 373\'s law;'
+                                                   ' latch to 373\'s law; start_safe M44)' + TQREC_TEXT + M43_TEXT),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as
 # "torque_law=AS-<the base's build id>(...)" instead of repeating it. The reference is checked against the build: the
 # base's row pins the same boot, pedal record, sums, trip form and record bytes, and the image is stamped with the
 # base's DIAG_EXCESS; the checks that read the law's text (RECORDING, the level) read the base's text in its place
-REFS = {'reg-rel-tqrec-m43': 'reg-rel-limit-excess373-m43'}
+REFS = {'reg-rel-tqrec-m43': 'reg-rel-limit-excess373-m43', 'reg-rel-tqrec-m44': 'reg-rel-limit-excess373-m44'}
 # M42: the images of one Makefile variant with a make argument: (the Makefile's name, its arguments); DIAG_L2_REC 1
 # (reg-rel-l2) or DIAG_L2H 1 (reg-rel-l2h)
 MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': ('reg-rel-l2', ['L2_BASE=373']),
@@ -128,7 +131,8 @@ MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': 
            'reg-rel-limit-excess373-m43': ('reg-rel-limit-excess373', ['FAULT_OFF=1']),
            'reg-rel-tqrec-m43': ('reg-rel-tqrec', ['FAULT_OFF=1']),
            'reg-rel-limit-excess373-m44': ('reg-rel-limit-excess373', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
-           'reg-rel-limit-on-m44': ('reg-rel-limit-on', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1'])}
+           'reg-rel-limit-on-m44': ('reg-rel-limit-on', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
+           'reg-rel-tqrec-m44': ('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=1'])}
 EXCESS_ON = ('reg-rel-limit-excess', 'reg-rel-tqrec-')      # the images with DIAG_EXCESS 1 or 2 (473 is 469 plus the recorder)
 EXCESS_2 = ('reg-rel-limit-excess373-', 'reg-rel-tqrec-')   # DIAG_EXCESS 2: 469 and 473
 L2_ON = ('reg-rel-l2-', 'reg-rel-fv-')     # the images with DIAG_L2_REC 1 (457 is 441 plus the fixed-vector step)
@@ -139,9 +143,10 @@ CHAIN_C = r'''
 #include "ident.inc"
 int main(void)
 {
-    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\nfault_off=%d\nfv=%d\nexcess=%d\ntqrec=%d\nss=%d\nl373=%d\n",
+    printf("build=%d\nboot=%d\nped=%d\nksum=%d\nl2=%d\nl2h=%d\nfault_off=%d\nfv=%d\nexcess=%d\ntqrec=%d\nss=%d\nl373=%d\ncap=%d\n",
            (int) DIAG_BUILD_ID, (int) DIAG_TQ_BOOT, (int) TQ_PED_REC, (int) TQ_KSUM, (int) DIAG_L2_REC, (int) DIAG_L2H,
-           (int) DIAG_FAULT_OFF, (int) DIAG_FV, (int) DIAG_EXCESS, (int) TQ_WAVE_REC, (int) DIAG_START_SAFE, (int) DIAG_LATCH373);
+           (int) DIAG_FAULT_OFF, (int) DIAG_FV, (int) DIAG_EXCESS, (int) TQ_WAVE_REC, (int) DIAG_START_SAFE, (int) DIAG_LATCH373,
+           (int) DIAG_CAP_PHASE_OUT);
     printf("ident=%s\n", diag_ident);
     return 0;
 }
@@ -246,7 +251,8 @@ def main():
                     'fault_off': '1' if v.endswith(('-m43', '-m44')) else '0',
                     'ss': '1' if v.endswith('-m44') else '0', 'l373': '1' if v.endswith('-m44') else '0', 'fv': '1' if v.startswith('reg-rel-fv-') else '0',
                     'excess': '2' if v.startswith(EXCESS_2) else ('1' if v.startswith('reg-rel-limit-excess-') else '0'),
-                    'tqrec': '1' if v.startswith('reg-rel-tqrec-') else '0'}
+                    'tqrec': '1' if v.startswith('reg-rel-tqrec-') else '0',
+                    'cap': '1' if v == 'reg-rel-tqrec-m44' else '0'}
             for key, val in want.items():
                 if got.get(key) != val:
                     errors.append('%s: %s is %s, pinned %s' % (v, key, got.get(key), val))
@@ -280,7 +286,7 @@ def main():
                 errors.append('%s: l2h_record in the identity does not follow DIAG_L2H' % v)
             if (' fixed_vector=STAND ONLY(' in ident) != v.startswith('reg-rel-fv-'):
                 errors.append('%s: fixed_vector in the identity does not follow DIAG_FV' % v)
-            if (' start_safe=M44(' in ident) != v.endswith('-m44'):
+            if (' start_safe=M44(' in law_text) != v.endswith('-m44'):      # 485: through its base's text (REFS)
                 errors.append('%s: start_safe in the identity does not follow DIAG_START_SAFE' % v)
             if ('latch to 373' in ident or 'latch keeps mode 2' in ident) != v.endswith('-m44'):
                 errors.append('%s: the latch in the identity does not follow DIAG_LATCH373' % v)
@@ -348,6 +354,17 @@ def main():
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v] + args, cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'START_SAFE' not in r.stderr:
                 errors.append('%s %s: make accepts START_SAFE / LATCH373 there' % (v, ' '.join(args)))
+        # 485: CAP_PHASE_OUT=1 only with reg-rel-tqrec START_SAFE=1 LATCH373=1 FAULT_OFF=1, and that build needs it
+        for v, args in [('reg-rel-tqrec', ['FAULT_OFF=1', 'CAP_PHASE_OUT=1']),
+                        ('reg-rel-limit-excess373', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=1']),
+                        ('reg-rel-limit-on', ['FAULT_OFF=1', 'CAP_PHASE_OUT=1']),
+                        ('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=0']),
+                        ('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=2'])]:
+            r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v] + args, cwd=d, capture_output=True, text=True)
+            if r.returncode == 0 or 'CAP_PHASE_OUT' not in r.stderr:
+                errors.append('%s %s: make accepts CAP_PHASE_OUT there' % (v, ' '.join(args)))
+        print('  CAP_PHASE_OUT=1 for 485 alone, and 485 needs it: %s'
+              % ('ok' if not [e for e in errors if 'CAP_PHASE_OUT there' in e] else 'WRONG'))
         print('  START_SAFE / LATCH373 refused apart, without FAULT_OFF=1 and on any other variant: %s'
               % ('ok' if not [e for e in errors if 'START_SAFE / LATCH373 there' in e] else 'WRONG'))
         print('  FAULT_OFF=1 refused for every other variant, FAULT_OFF=2 refused: %s'

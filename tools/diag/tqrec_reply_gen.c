@@ -2,6 +2,9 @@
 // tqrec_reply_gen.c - M48 (the road-read catch): STROKES blocks written by the REAL recorder (tq_rec.c, DIAG_HOST) from a
 // scripted ride whose motor reply is known, for tqrec_decode.py --reply's test (tqrec_reply_test.py).
 //   tqrec_reply_gen OUT.img SPEC ...       one block per SPEC, into an empty area; OUT.img = the region (as tqrec_test's)
+//   tqrec_reply_gen --from IN.img OUT.img SPEC ...   485 (the hub's ruling of 2026-12-10): the flash at power-on is IN.img
+//                                          (an area another build wrote); the boot walks it and the blocks are appended
+//   Built as tqrec_reply_gen (tq_rec.c's DIAG_BUILD_ID: 473) and as tqrec_reply_gen485 (-DDIAG_BUILD_ID=485)
 //   SPEC  start:LAG:RISE:PHASE[:HOLD]             stand 3 s (+ PHASE ms), a start from rest, ride HOLD ms (3000), stop
 //         repush:LAG:RISE:COAST:LAG2:RISE2:PHASE  as start, then coast COAST ms (cranks still, no target) and re-push
 //         none:HOLD                               stand 3 s, pedal HOLD ms with the target never leaving 0, stop
@@ -23,6 +26,9 @@
 #include "tq_rec.h"
 #include "crc16_extract.inc"
 #include "diag_crc_extract.inc"
+#ifndef DIAG_BUILD_ID
+#define DIAG_BUILD_ID 473           // as tq_rec.c's own default (the 485 generator is built with -DDIAG_BUILD_ID=485)
+#endif
 
 uint8_t diag_host_flash[DIAG_FLASH_END - DIAG_FLASH_START] __attribute__((aligned(256)));
 uint8_t diag_host_low[DIAG_FLASH_START - DIAG_LOW_BASE] __attribute__((aligned(256)));
@@ -89,8 +95,15 @@ static int save(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 3) { printf("usage: tqrec_reply_gen OUT.img SPEC ...\n"); return 2; }
     memset(diag_host_flash, 0xFF, sizeof diag_host_flash);
+    if ((argc >= 3) && !strcmp(argv[1], "--from")) {
+        FILE *g = fopen(argv[2], "rb");
+        if (!g || (fread(diag_host_flash, 1, sizeof diag_host_flash, g) != sizeof diag_host_flash)) { printf("cannot read %s\n", argv[2]); return 2; }
+        fclose(g);
+        argc -= 2;
+        argv += 2;
+    }
+    if (argc < 3) { printf("usage: tqrec_reply_gen [--from IN.img] OUT.img SPEC ...\n"); return 2; }
     memset(&tqrec, 0, sizeof tqrec);
     memset(&tqrec_a, 0, sizeof tqrec_a);
     tqrec_boot();
@@ -117,6 +130,6 @@ int main(int argc, char **argv)
     FILE *f = fopen(argv[1], "wb");
     if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", argv[1]); return 2; }
     fclose(f);
-    printf("tqrec_reply_gen: %d blocks into %s\n", argc - 2, argv[1]);
+    printf("tqrec_reply_gen (build %d): %d blocks into %s\n", DIAG_BUILD_ID, argc - 2, argv[1]);
     return 0;
 }
