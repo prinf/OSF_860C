@@ -36,7 +36,7 @@ PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 CCU8_U_TCST = 0x50000108               # XMC1300.h CCU80_CC80->TCST, bit 0: slice U runs
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
 OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig')
-FIELDS = ('tqrec.n', 'tqrec.w', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.end', 'rec_card.t0', 'rec_trig.on', 'rec_trig.level')
+FIELDS = ('tqrec.n', 'tqrec.w', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.end', 'rec_card.row.tick', 'rec_card.row.frame', 'rec_card.t0', 'rec_trig.on', 'rec_trig.level')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
@@ -184,6 +184,8 @@ def strokes(a, b, O):
     P.field('rec_card.arm', 1, 1, 0)
     P.field('rec_card.arm', 1, 250, 7)
     P.field('rec_card.end', 4, 250)
+    P.field('rec_card.row.tick', 2, 100)                # STROKES' row
+    P.field('rec_card.row.frame', 1, 28)
     P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
     P.field('rec_card.state', 1, 3)
     P.B.emu.call(P.B.elf.sym('rec_ring_start'), P.B.sp - 64, regs={0: 241})

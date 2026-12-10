@@ -127,6 +127,9 @@ typedef struct {
 extern tqrec_area_t tqrec_a;
 
 void rec_store_boot(uint16_t session);      // the boot scan
+static inline uint32_t rec_ready(void) { return tqrec_a.area != TQREC_NOT_READY; }
+static inline uint8_t rec_index(void) { return tqrec_a.index; }         // the last block saved in this session
+static inline tqrec_hdr_t *rec_hdr(void) { return &tqrec_a.hdr; }       // the header rec_save_hdr has begun
 uint32_t rec_free(void);                    // pages free for blocks (0: not ready)
 uint8_t rec_fits(uint32_t np);              // a block of np pages can be saved: room for it, an index left in this session
 uint32_t rec_pages(uint32_t len);           // the pages of a block of len data bytes

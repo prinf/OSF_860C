@@ -93,6 +93,12 @@ void rec_ring_stop(void);                   // frozen: the window stays as it is
 // frozen, the window the records first ... end - 1 (counted from the start): what the ring still holds of them. Returns
 // the window's first record
 uint32_t rec_ring_window(uint32_t first, uint32_t end);
+// what the ring holds, for the engine: the frames completed since the start; the bytes kept (after rec_ring_window: the
+// window's); ms were lost in the window from frame `first` on; the frame the ms `at` (1 = the first queued) belongs to
+static inline uint32_t rec_ring_count(void) { return tqrec.cnt; }
+static inline uint32_t rec_ring_bytes(void) { return tqrec.n; }
+static inline uint32_t rec_ring_lost(uint32_t first) { return tqrec.hole > first; }
+static inline uint32_t rec_ring_frame_at(uint32_t at) { return (at ? at - 1u : 0u) / 100u; }
 // ms are lost here: a page operation (diag.c, SysTick is masked), a full queue
 static inline void rec_ring_hole(void) { if (tqrec.on) tqrec.hole = tqrec.cnt + 2u; }
 

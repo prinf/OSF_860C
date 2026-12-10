@@ -48,6 +48,8 @@ enum { REC_IDLE, REC_DELAY, REC_WAITING, REC_RECORDING, REC_PENDING, REC_SAVING,
 #define REC_R_NO_TRIGGER        (-2)
 #define REC_R_FLASH             (-3)
 
+typedef struct { uint8_t source, frame; uint16_t tick; } rec_row_t;     // a recipe: its source, a frame's bytes and ms
+
 typedef struct {
     uint8_t  state;
     uint8_t  tries;             // pages failed in this card's saves
@@ -56,8 +58,9 @@ typedef struct {
     int16_t  result;            // page 6 v6
     uint16_t session;           // of this power-on
     uint16_t gap;               // the last self-save's worst watchdog gap, watchdog clock cycles
+    rec_row_t row;              // the last accepted ARM's recipe
     uint32_t t0;                // the ms the state began (PENDING: the standstill; RECORDING: the trigger)
-    uint32_t trig, end;         // the window, in records since the ring's start: the trigger's record, the end
+    uint32_t trig, end;         // the window, in frames since the ring's start: the trigger's frame, the end
 } rec_t;
 extern rec_t rec_card;
 extern uint16_t rec_gap;        // the worst watchdog gap since it was cleared (diag.h diag_wdt_service)

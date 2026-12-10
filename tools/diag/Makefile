@@ -1285,8 +1285,8 @@ ref_check: ref_check.py osftools.py
 # next base (the review of B1, F4): no RAM symbol of a base moves in its next-base image but by the pair's stated shift
 # (from data, ram_equal.py --show): 501 / 469 none; 505 / 437 none; 509 / 473 -4 from diag_wdt to the ring's queue (the
 # capture phase out, CAP_PHASE_OUT, as 485), and (guided-rec; 473 = the hub's archived image) the recorder's RAM is
-# rec_engine.c's, rec_ring.c's, rec_sample.c's and rec_store.c's, linked before the objects from at_stop_passes on (those +544, the
-# recorder's own -584 ... -1020), the ring +40, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
+# rec_engine.c's, rec_ring.c's, rec_sample.c's and rec_store.c's, linked before the objects from at_stop_passes on (those +548, the
+# recorder's own -580 ... -1016), the ring +40, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
 # count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
@@ -1295,8 +1295,8 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001B0C:544 --shift 0x20001E00:-716 --shift 0x20001E38:-612 \
-	    --shift 0x20001E6C:-584 --shift 0x20001F74:-1020 --shift 0x20001FD8:40 --shift 0x20003FDC:0 \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001B0C:548 --shift 0x20001E00:-712 --shift 0x20001E38:-608 \
+	    --shift 0x20001E6C:-580 --shift 0x20001F74:-1016 --shift 0x20001FD8:40 --shift 0x20003FDC:0 \
 	    --new rec_card --new rec_gap --new rec_trig \
 	    --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
