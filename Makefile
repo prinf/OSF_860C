@@ -96,8 +96,9 @@ TIMESTAMP := $(shell date +%Y%m%d_%H%M)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-excess373 FAULT_OFF=1 START_SAFE=1 LATCH373=1   (M44 + M49: build 477
 #                                              = 469 with the safe start path and the latch to 373's law; with
 #                                              VARIANT=reg-rel-limit-on: build 481 = 437 with the same)
-#   make build CONFIG=Release VARIANT=reg-rel-fv FAULT_OFF=1 START_SAFE=1 LATCH373=1   (build 489 = 457 + M44 + M49, STAND ONLY:
-#       the hub's ruling (a) of 2026-12-10 - 457 is not offered again without the start path)
+#   make build CONFIG=Release VARIANT=reg-rel-fv FAULT_OFF=1 START_SAFE=1 LATCH373=1   (build 493 = 457 + M44 + M49 + ISR0's
+#       hold count, STAND ONLY: the hub's rulings of 2026-12-10 - 457 is not offered again without the start path; 489
+#       (the same without the hold count) archived, never flashed)
 #   make build CONFIG=Release VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1 LATCH373=1 CAP_PHASE_OUT=1   (build 485 = 477
 #                                              plus 473's recorder; the Save's capture phase and the boot slot checks out)
 #   make build CONFIG=Release VARIANT=reg-rel-limit-k   (M37 commit 3: as reg-rel-limit-off, plus the k sums - the
@@ -285,7 +286,7 @@ ifneq ($(FAULT_OFF),1)
 $(error START_SAFE=1 LATCH373=1 is built on the M43 bases: FAULT_OFF=1 is required)
 endif
 ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on reg-rel-tqrec reg-rel-fv),$(VARIANT))
-$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477), reg-rel-limit-on (481), reg-rel-tqrec (485, with CAP_PHASE_OUT=1) and reg-rel-fv (489) only, not "$(VARIANT)")
+$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (477), reg-rel-limit-on (481), reg-rel-tqrec (485, with CAP_PHASE_OUT=1) and reg-rel-fv (493) only, not "$(VARIANT)")
 endif
 endif
 # 485 (the hub's ruling of 2026-12-10): CAP_PHASE_OUT=1 = the Save's capture phase and the two boot slot checks compiled

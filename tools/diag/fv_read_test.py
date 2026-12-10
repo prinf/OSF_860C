@@ -306,10 +306,10 @@ def case_a(tmp, nm, dw, mapf):
         return
     for s in ('identity: OSF860C-DIAG build=457 variant=reg-rel-fv STAND ONLY',
               'aborted', 'the current: |q| + |d| above 300 counts', 'arm A', 'backward',
-              'kept from the last completed arm', 'left out of every fit (CAPPED / HALL): rows 1, 6, 7',
+              'kept from the last completed arm', 'left out of every fit (CAPPED / HALL / HOLE): rows 1, 6, 7',
               'ring 1, time order from its oldest record 300'):
         check(s in txt, 'case A prints %r' % s)
-    check('LOOK: not build 457 or 489' not in txt, 'case A: no identity LOOK')
+    check('LOOK: not build 457, 489 or 493' not in txt, 'case A: no identity LOOK')
     # the session
     sv = {r['key']: r['value'] for r in rcsv(out, 'fv_session.csv')}
     for k, v in sess.items():
@@ -377,7 +377,7 @@ def case_b(tmp, nm, dw, mapf):
     f.put('first_dir', 'b', 5)
     for k in range(3):
         f.put('copy_idx', 'H', 0xFFFF, k)
-    f.row(0, kind=9, k=0, asked=1, applied=1, flags=0x06, angle=0, iq=0, id=0, t_ms=0)
+    f.row(0, kind=9, k=0, asked=1, applied=1, flags=0x0A, angle=0, iq=0, id=0, t_ms=0)   # 0x04 is HOLE since 493
     f.row(1, kind=0, k=0, asked=1, applied=1, flags=0x80, angle=0, iq=0, id=0, t_ms=0)
     p = os.path.join(tmp, 'ram_b.bin')
     open(p, 'wb').write(ram)
@@ -391,7 +391,7 @@ def case_b(tmp, nm, dw, mapf):
         eq(sv[k], want, 'case B %s meaning' % k)
     rr = rcsv(out, 'fv_results.csv')
     eq([r['kind_name'] for r in rr], ['UNKNOWN 9', 'UNKNOWN 0'], 'case B row kinds')
-    check('HALL+UNKNOWN bits 0x04' in txt, 'case B row 0 flags printed with the unknown bit')
+    check('HALL+UNKNOWN bits 0x08' in txt, 'case B row 0 flags printed with the unknown bit')
     check('UNKNOWN bits 0x80' in txt, 'case B row 1 flags unknown')
     eq(len(rcsv(out, 'fv_frozen.csv')), 0, 'case B no frozen records')
     check('none (frz_ring 0xFF)' in txt, 'case B prints no freeze')
@@ -1027,18 +1027,47 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
 
 
 def ident_cases(tmp, mapf):
-    """489 (457 + M44 + M49, 2026-12-10): case A's dump under the identities 489 (no LOOK), 485 and 4890 (a LOOK)"""
+    """489 (457 + M44 + M49, 2026-12-10) and 493 (+ ISR0's hold count): case A's dump under the identities 489 and 493
+    (no LOOK), 485, 4890 and 4930 (a LOOK)"""
     ram = open(os.path.join(tmp, 'ride_a', 'ram_all.bin'), 'rb').read()
     for tag, ident, look in (('489', b'OSF860C-DIAG build=489 variant=reg-rel-fv STAND ONLY', False),
                              ('485', b'OSF860C-DIAG build=485 variant=reg-rel-tqrec', True),
-                             ('4890', b'OSF860C-DIAG build=4890 variant=reg-rel-fv', True)):
+                             ('4890', b'OSF860C-DIAG build=4890 variant=reg-rel-fv', True),
+                             ('493', b'OSF860C-DIAG build=493 variant=reg-rel-fv-m44 STAND ONLY', False),
+                             ('4930', b'OSF860C-DIAG build=4930 variant=reg-rel-fv', True)):
         d = os.path.join(tmp, 'ident_' + tag)
         os.makedirs(d)
         open(os.path.join(d, 'ram_all.bin'), 'wb').write(ram)
         open(os.path.join(d, 'ident.bin'), 'wb').write(b'\xff' * 64 + ident + b'\x00')
         rc, txt = run([d, '--map', mapf])
         eq(rc, 0, 'identity %s: exit' % tag)
-        check(('LOOK: not build 457 or 489' in txt) == look, 'identity %s: %s' % (tag, 'a LOOK' if look else 'no LOOK'))
+        check(('LOOK: not build 457, 489 or 493' in txt) == look, 'identity %s: %s' % (tag, 'a LOOK' if look else 'no LOOK'))
+
+
+def hole_case(tmp, nm, mapf):
+    """493 (abort 15, the hub's ruling of 2026-12-10): case A's dump with the arm ended by abort 15 - fv.abort 15, every row
+    FV_ROW_HOLE (as fv_exit marks them), fv_hold_exp 1 when the map has it: the abort and HOLE named, every row left out,
+    the arm not judged at all"""
+    ram = bytearray(open(os.path.join(tmp, 'ride_a', 'ram_all.bin'), 'rb').read())
+    fva = nm['fv'][0] - RAM_BASE
+    ram[fva + 1] = 15
+    nrows = ram[fva + 32]
+    for i in range(nrows):
+        ram[fva + 124 + 12 * i + 4] |= 0x04
+    for tag, maps in (('hole', mapf),):
+        d = os.path.join(tmp, 'ident_' + tag)
+        os.makedirs(d)
+        open(os.path.join(d, 'ram_all.bin'), 'wb').write(bytes(ram))
+        open(os.path.join(d, 'ident.bin'), 'wb').write(b'\xff' * 64 + b'OSF860C-DIAG build=493 variant=reg-rel-fv-m44 STAND ONLY\x00')
+        rc, txt = run([d, '--map', maps])
+        eq(rc, 0, 'abort 15: exit')
+        check('493: a hold ran out' in txt, 'abort 15: the abort named')
+        check('left out of every fit (CAPPED / HALL / HOLE): rows %s' % ', '.join(str(i) for i in range(nrows)) in txt
+              or 'left out of every fit (CAPPED / HALL / HOLE): rows %s' % ', '.join(str(i + 1) for i in range(nrows)) in txt,
+              'abort 15: every row left out (%d rows)' % nrows)
+        check(txt.count('HOLE') >= nrows, 'abort 15: HOLE printed on every row')
+        check('not judged: a hold had a hole' in txt, 'abort 15: the arm not judged')
+        check('LOOK: ended, but the last abort (15)' not in txt, 'abort 15 ends the session (no LOOK)')
 
 
 def main():
@@ -1078,6 +1107,7 @@ def main():
         eq({k: v for k, v in fv_read.map_symbols(mapf).items() if k in nm}, nm, 'the synthetic map parsed')
         case_a(tmp, nm, dw, mapf)
         ident_cases(tmp, mapf)
+        hole_case(tmp, nm, mapf)
         case_b(tmp, nm, dw, mapf)
         case_c(tmp, nm, dw, mapf)
         refusals(tmp, nm)

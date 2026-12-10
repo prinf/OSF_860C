@@ -988,7 +988,16 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     if (fv_on) {    // M46: the test's duty - the pulse while its count runs (counted down HERE: a pulse ends by itself, X6),
                     // else the hold (0 while waiting and between pulses); then min(the ceiling in RAM, 37 compiled)
         uint32_t fv_n = fv.pulse_n, fv_d;
+        #if DIAG_FV_HOLD
+        // 493 (F1): the hold only while its count runs (reloaded by every pass); out: duty 0 and the sticky flag
+        if (fv_n) { fv_d = fv.pulse_duty; fv.pulse_n = (uint8_t) (fv_n - 1u); }
+        else {
+            uint32_t fv_h = fv.hold_n;
+            if (fv_h) { fv_d = fv.hold_duty; fv.hold_n = (uint8_t) (fv_h - 1u); } else { fv_d = 0u; fv_hold_exp = 1u; }
+        }
+        #else
         if (fv_n) { fv_d = fv.pulse_duty; fv.pulse_n = (uint8_t) (fv_n - 1u); } else { fv_d = fv.hold_duty; }
+        #endif
         uint32_t fv_c = fv.ceiling;
         if (fv_d > fv_c) fv_d = fv_c;
         if (fv_d > FV_CAP_COMPILED) fv_d = FV_CAP_COMPILED;

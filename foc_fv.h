@@ -9,7 +9,8 @@
  *
  * Who writes what:
  *   ISR0:      fv.pulse_n (counts it down while fv_drive); reads fv_drive, fv.angle, fv.hold_duty, fv.pulse_duty,
- *              fv.ceiling - under fv_drive only (X5)
+ *              fv.ceiling - under fv_drive only (X5); in 493 (FV_HOLD) also fv.hold_n (counts it down while no pulse
+ *              runs) and fv_hold_exp (sets it when the hold's count is out)
  *   the hub:   fv.token (one aligned 16-bit store), fv.stop (one byte)
  *   5 ms pass: everything else (fv_pass)
  */
@@ -29,6 +30,14 @@ enum { FV_RUN_A = 1, FV_RUN_D, FV_RUN_Q, FV_RUN_KA, FV_RUN_KB, FV_RUN_KC };
 enum { FV_ROW_DB = 1, FV_ROW_ALIGN, FV_ROW_LEVEL, FV_ROW_PULSE, FV_ROW_STEP };
 #define FV_ROW_CAPPED       0x01u             // the ceiling cut this row's duty: never read as a full step (round 12)
 #define FV_ROW_HALL         0x02u             // a hall transition was counted during it: left out of the fit
+#define FV_ROW_HOLE         0x04u             // 493: the arm ended by abort 15 (a hold had a hole): never read as a measurement
+
+// 493 (the hub's ruling of 2026-12-10, image review F1): a held duty has a second owner outside the pass. ISR0 applies
+// the hold only while fv.hold_n > 0 and counts it down (cycles without a pulse); every pass that leaves fv_drive 1
+// reloads it. A pass that does not come for FV_HOLD_N cycles (192 x 52.2 us = 10.0 ms) leaves the bridge at duty 0,
+// and ISR0 sets fv_hold_exp (sticky): the next pass ends the arm with abort 15 (ends the session), its rows FV_ROW_HOLE
+#define FV_HOLD_N           192u
+#define FV_ABORT_HOLE       15u
 typedef struct {
     uint8_t  kind;          // 0: FV_ROW_*
     uint8_t  k;             // 1: the level's k (db + k), the pulse's / step's number (0, 1, 2)
@@ -64,7 +73,7 @@ typedef struct {
     volatile uint16_t pulse_duty;   // a pulse's duty
     volatile uint16_t ceiling;      // the cap in RAM: 3.75 V of fundamental in steps (31 ... 36)
     volatile uint8_t  pulse_n;      // cycles left in a pulse: written LAST by the pass, counted down by ISR0 (X6)
-    uint8_t  pad1;
+    volatile uint8_t  hold_n;       // 493: hold cycles left: reloaded by the pass (FV_HOLD_N), counted down by ISR0 (F1)
     volatile uint16_t angle;        // the test angle, q8.8: ISR0's LUT index is its high byte; ISR1's Park uses it
     // ---- the read-out (the hub reads them by name; written by the pass) ----
     uint8_t  axis;          // the A axis this arm uses (a phase axis: 0, 43, 85, 128, 171, 213)
@@ -95,6 +104,7 @@ typedef struct {
 } fv_t;
 
 extern volatile uint8_t fv_drive;   // the one switch (X5): set only by the sequencer, cleared first by fv_exit
+extern volatile uint8_t fv_hold_exp;    // 493: ISR0 sets it when the hold's count ran out under fv_drive; the pass reads it
 extern fv_t fv;
 
 void fv_pass(void);                 // every 5 ms (update_lead_angle's pass), after the means

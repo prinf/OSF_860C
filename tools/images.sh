@@ -6,7 +6,7 @@
 #   tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "v[:base[:fault[:m44]]] ..."]
 #
 # m44 = 1: START_SAFE=1 LATCH373=1 (M44 + M49, with fault 1): the image is named <v>-m44 (477 / 481); with
-#   v = reg-rel-tqrec also CAP_PHASE_OUT=1 (485: the recorder on 477, the capture phase out); v = reg-rel-fv: 489 (457 + M44 + M49)
+#   v = reg-rel-tqrec also CAP_PHASE_OUT=1 (485: the recorder on 477, the capture phase out); v = reg-rel-fv: 493 (457 + M44 + M49 + the hold count)
 #
 # Trees: build/images/LABEL/t<i> (git-ignored), each a git archive of the working tree's state (git stash create;
 # HEAD when clean: new files must be staged), libs/ included (tracked since 2026-12-10), with mtb_shared made absolute in

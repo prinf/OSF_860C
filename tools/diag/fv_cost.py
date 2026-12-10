@@ -13,7 +13,7 @@ of the duty ISR0 applies (min(hold, ceiling, 37)), 15-bit. During the alignment 
 handler's own instructions, at 32 MHz.
 
     python3 fv_cost.py IMAGE.elf          prints the passes' cycles per state and arm, the scan's bound
-    python3 fv_cost.py --repo REPO [--variant V]   (make test) the newest 457 (--variant reg-rel-fv-m44: 489); exit 1 if a pass exceeds BOUND_US or an arm
+    python3 fv_cost.py --repo REPO [--variant V]   (make test) the newest 457 (--variant reg-rel-fv-m44: 493); exit 1 if a pass exceeds BOUND_US or an arm
                                           does not reach its end (DONE, abort 0)
 """
 import glob
@@ -53,6 +53,8 @@ class World:
         self.cost = {}
         self.max_pass = (0, '')
         self.rotated = False
+        self.hold = I.has('fv_hold_exp')                     # 493: ISR0's hold count (reloaded by every driving pass)
+        self.hold_seen, self.hold_bad = 0, []
 
     def fvr(self, f):
         return self.I.r('fv', OFF[f], 2 if f in ('token', 'hold_duty', 'pulse_duty', 'ceiling') else 1)
@@ -83,7 +85,14 @@ class World:
             I.w('ui8_curr_hall_pattern', 0, 1, self.hall)
             self.rotated = True
         self.records(95)
+        if self.hold and drive:
+            I.w('fv', 17, 1, 96)                     # fv.hold_n as ISR0 leaves it 5 ms after a reload (96 cycles)
         cyc = I.emu.call(self.fv_pass, I.sp - 64)
+        if self.hold and I.r('fv_drive', 0, 1):     # 493: a pass that leaves the drive on reloads the count, the flag 0
+            self.hold_seen += 1
+            if I.r('fv', 17, 1) != 192 or I.r('fv_hold_exp', 0, 1):
+                self.hold_bad.append('%s %s: hold_n %d, fv_hold_exp %d after the pass'
+                                     % (label, st, I.r('fv', 17, 1), I.r('fv_hold_exp', 0, 1)))
         key = (label, st)
         n, mx, tot = self.cost.get(key, (0, 0, 0))
         self.cost[key] = (n + 1, max(mx, cyc), tot + cyc)
@@ -129,7 +138,7 @@ class World:
 def one_arm(elf, name):
     w = World(elf)
     res = w.arm(name)
-    return res, w.cost, w.max_pass
+    return res, w.cost, w.max_pass, (w.hold, w.hold_seen, w.hold_bad[:3])
 
 
 def two_arms(elf):
@@ -151,7 +160,7 @@ def scans(elf, transitions, n=L2_RING_N):
 def main(argv):
     if '--repo' in argv:
         repo = os.path.abspath(argv[argv.index('--repo') + 1])
-        v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 489: reg-rel-fv-m44
+        v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 493: reg-rel-fv-m44
         f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-%s.elf' % v)))
         srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'foc_fv.h', 'systick.c', 'motor.c', 'Makefile')]
         if not f or os.path.getmtime(f[-1]) < max(os.path.getmtime(x) for x in srcs):
@@ -171,8 +180,10 @@ def main(argv):
     two_res, two_first = got[9]
     w = World.__new__(World)
     w.cost, w.max_pass, ends = {}, (0, ''), {}
-    for name, (res, cost, mp) in zip(names, got[:6]):
+    hold_rows = []
+    for name, (res, cost, mp, hs) in zip(names, got[:6]):
         ends[name] = res
+        hold_rows.append((name,) + hs)
         for k, v in cost.items():
             n, mx, tot = w.cost.get(k, (0, 0, 0))
             w.cost[k] = (n + v[0], max(mx, v[1]), tot + v[2])
@@ -204,6 +215,13 @@ def main(argv):
     print('  two arms in one world (A, its rest, D): %s; D\'s first pass (ARMING) %d cycles = %.1f us (the scan from its '
           'token: at most one pass of records)' % (', '.join('%s abort %d refused %d' % r for r in two_res), two_first,
                                                    two_first / 32.0))
+    if any(h for _, h, _, _ in hold_rows):
+        print('  493: the hold count reloaded to 192 (fv_hold_exp 0) after every pass that left fv_drive 1: %s'
+              % ', '.join('%s %d passes%s' % (n, k, '' if not b else ' - %d WRONG' % len(b)) for n, _, k, b in hold_rows))
+        for n, _, k, b in hold_rows:
+            bad += b
+            if k == 0:
+                bad.append('arm %s: no pass with fv_drive 1 seen (the reload never checked)' % n)
     if idle_max > IDLE_MAX:
         bad.append('the idle pass %d cycles (> %d: a ring scan between arms?)' % (idle_max, IDLE_MAX))
     if two_first > scan_pass:

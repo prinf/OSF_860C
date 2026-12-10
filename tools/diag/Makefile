@@ -1156,7 +1156,7 @@ fv_race_mut: $(FVRACE_DEPS)
 # overcurrent handler, ISR1's phase-trip cut and fast Idc trip, every access a preemption point (pending while masked).
 # start_race: 477's code must show no window, no false belt event, no hang; --base: 469's code must SHOW the window (the
 # control). start_race_mut: its mutations (not in test). start_mask: the masked sections measured in the built 477 / 481
-# elfs and 485 / 489 (the newest in Release, as isr_equal; build them first)
+# elfs and 485 / 493 (the newest in Release, as isr_equal; build them first)
 STARTRACE_DEPS := start_race.py start_race_test.c startrace/sr_env.h $(REPO)/ebike_app.c $(REPO)/motor.c $(REPO)/motor.h \
   $(REPO)/main.h
 start_race: $(STARTRACE_DEPS)
@@ -1170,9 +1170,9 @@ start_mask: start_mask_cycles.py m0emu.py
 	  for src in motor.c motor.h main.c ebike_app.c; do [ $$e -nt $(REPO)/$$src ] || { echo "start_mask: $$e is older than $$src (build it again)"; exit 1; }; done; \
 	  python3 -I start_mask_cycles.py $$e | tail -3; done
 .PHONY: start_race start_race_mut start_mask
-# M46 on M44 (489; the hub, 2026-12-10): the belt at the instruction level - SysTick (belt, main-loop marker, belt) at
-# every instruction boundary of fv_exit (codes 0-14), fv_pass's X2 idle pass and an abort from the pass, in the newest
-# 489 elf; the call graph (SysTick cannot preempt them today: a guard); a control that must fail
+# M46 on M44 (489, now 493; the hub, 2026-12-10): the belt at the instruction level - SysTick (belt, main-loop marker,
+# belt) at every instruction boundary of fv_exit (codes 0-15), fv_pass's X2 idle pass, an abort from the pass and (493)
+# the pass that takes the hold's expiry (abort 15), in the newest 493 elf; the call graph (SysTick cannot preempt them today: a guard); a control that must fail
 fv_belt_inject: fv_belt_inject.py m0emu.py
 	@set -e; e=$$(ls $(REPO)/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-*_*-reg-rel-fv-m44.elf | sort | tail -1); \
 	  for src in foc_fv.c motor.c systick.c main.c Makefile; do [ $$e -nt $(REPO)/$$src ] || { echo "fv_belt_inject: $$e is older than $$src (build it again)"; exit 1; }; done; \

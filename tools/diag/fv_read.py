@@ -14,7 +14,7 @@ pitstop.sh's (research/foc/lead-trim-second-analysis-2026-12-04/pitstop.sh) as r
 reads only the flash files of the same folder. MAP: the image's GNU ld map (the symbols fv, fv_drive, l2_ram, motor_isr with
 their input sections' sizes): 457's, or 489's (457 + M44 + M49, 2026-12-10: these four and the pack voltage at the same
 addresses as in 457 - M44's .bss moves only symbols from 0x2000207C on - but give the map of the image the bike carries).
-The identity must read build=457 or build=489, or a LOOK is printed.
+The identity must read build=457, 489 or 493, or a LOOK is printed.
 
 The layouts are computed here from foc_fv.h / foc_l2.h / motor.h with the ARM EABI's natural alignment (fv_read_test.py
 checks every member's offset against the elf's DWARF). The map's sizes of fv, l2_ram and motor_isr must equal the
@@ -116,7 +116,7 @@ FV_T = Struct('fv_t', [
     ('state', 'u8', None), ('abort', 'u8', None), ('refused', 'u8', None), ('ended', 'u8', None), ('stop', 'u8', None),
     ('trip_low', 'u8', None), ('run', 'u8', None), ('vbat_40', 'u8', None), ('token', 'u16', None),
     ('hold_duty', 'u16', None), ('pulse_duty', 'u16', None), ('ceiling', 'u16', None), ('pulse_n', 'u8', None),
-    ('pad1', 'u8', None), ('angle', 'u16', None),
+    ('hold_n', 'u8', None), ('angle', 'u16', None),
     ('axis', 'u8', None), ('axis_kept', 'u8', None), ('axis_sector', 'u8', None), ('db', 'u8', None),
     ('halls_align', 'u8', None), ('first_dir', 'i8', None), ('halls_after', 'u8', None), ('arms', 'u8', None),
     ('rest_ms', 'u16', None), ('arm_ms', 'u16', None), ('rows', 'u8', None), ('copies', 'u8', None),
@@ -151,7 +151,8 @@ MOTOR_ISR_SIZE = 64
 MOTOR_ISR_OFF = {'m_cordic_offset': 0, 'm_fault_phase_peak': 4, 'm_bias_u': 6, 'm_bias_v': 8, 'm_bias_w': 10,
                  'm_trip_hold': 19, 'm_trip_level2': 56}
 VBAT_SYM = 'ui16_battery_voltage_filtered_x1000'    # ebike_app.c: the pack voltage at the dump (the steps' volts)
-IDENT_BUILDS = ('build=457 ', 'build=489 ')       # the fixed-vector images (457; 489 = 457 + M44 + M49)
+IDENT_BUILDS = ('build=457 ', 'build=489 ', 'build=493 ')   # the fixed-vector images (457; 489 = 457 + M44 + M49; 493 = 489
+                                                           # + ISR0's hold count)
 FV_TRIP_LOW_LEVEL2 = 160000
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -174,8 +175,10 @@ ABORTS = {
     11: 'a Save running',
     12: 'the trip not in force (m_trip_level2 not 160000) - ends the session',
     13: 'X8: the battery reading at 4 steps or more while the phase mean is under 50 counts - ends the session',
-    14: 'a hall pattern 0 / 7 in a ring record during the arm (C3) - ends the session'}
-ENDS_SESSION = (3, 5, 8, 9, 10, 12, 13, 14)
+    14: 'a hall pattern 0 / 7 in a ring record during the arm (C3) - ends the session',
+    15: '493: a hold ran out - ISR0\'s count reached 0 with no pass for 10 ms (fv_hold_exp): the hold had a hole, '
+        'nothing of this arm is a measurement (its rows HOLE) - ends the session'}
+ENDS_SESSION = (3, 5, 8, 9, 10, 12, 13, 14, 15)
 REFUSALS = {
     0: 'none: the last token was accepted (or none yet)',
     1: 'the motor speed not 0',
@@ -195,7 +198,8 @@ REFUSALS = {
     15: 'the battery current zero not taken (X8)',
     16: 'the hall pattern 0 or 7 at the token'}
 ROW_KINDS = {1: 'db', 2: 'align', 3: 'level', 4: 'pulse', 5: 'step'}
-FLAG_CAPPED, FLAG_HALL = 0x01, 0x02
+FLAG_CAPPED, FLAG_HALL, FLAG_HOLE = 0x01, 0x02, 0x04     # HOLE: 493, abort 15
+FLAG_SKIP = FLAG_CAPPED | FLAG_HALL | FLAG_HOLE
 FIRST_DIR = {1: 'forward', -1: 'backward', 0: 'none', 2: 'not a neighbour (no direction: treated as forward)'}
 FV_CAP_COMPILED = 37
 
@@ -212,8 +216,10 @@ def flags_text(f):
         out.append('CAPPED')
     if f & FLAG_HALL:
         out.append('HALL')
-    if f & ~(FLAG_CAPPED | FLAG_HALL) & 0xFF:
-        out.append('UNKNOWN bits 0x%02X' % (f & ~(FLAG_CAPPED | FLAG_HALL) & 0xFF))
+    if f & FLAG_HOLE:
+        out.append('HOLE')
+    if f & ~FLAG_SKIP & 0xFF:
+        out.append('UNKNOWN bits 0x%02X' % (f & ~FLAG_SKIP & 0xFF))
     return '+'.join(out)
 
 
@@ -452,6 +458,8 @@ def pulse_inc(ctx, k, kind):
         p['why'] = 'not copied'
     elif row is None:
         p['why'] = 'no row for it (its HALL / CAPPED marks unknown)'
+    elif row['flags'] & FLAG_HOLE:
+        p['why'] = 'HOLE (abort 15: a hold had a hole): left out'
     elif c['applied'] < asked or row['applied'] < row['asked'] or (row['flags'] & FLAG_CAPPED):
         p['why'] = 'CAPPED (applied %d of %d): never a full step' % (min(c['applied'], row['applied']), asked)
     elif row['flags'] & FLAG_HALL:
@@ -541,8 +549,8 @@ def fit_line_a(ctx, out, sess):
     lv = [r for r in ctx['rows'] if r['kind'] == 3]
     left, used = [], []
     for r in lv:
-        if r['flags'] & (FLAG_CAPPED | FLAG_HALL) or r['applied'] < r['asked']:
-            left.append('row %d (%s)' % (r['n'], r['flags_text'] if r['flags'] & 3
+        if r['flags'] & FLAG_SKIP or r['applied'] < r['asked']:
+            left.append('row %d (%s)' % (r['n'], r['flags_text'] if r['flags'] & FLAG_SKIP
                                          else 'applied %d of %d' % (r['applied'], r['asked'])))
         elif r['iq'] / 8.0 <= thr:
             left.append('row %d (%.1f counts, not above %.1f)' % (r['n'], r['iq'] / 8.0, thr))
@@ -703,7 +711,7 @@ def fit_k(ctx, out):
     r = lv[-1]
     rests = 'level row %d (+%d, %.1f counts at the hold\'s end) against the clamp\'s %.3f A' % (
         r['n'], r['asked'] - ctx['db'], r['iq'] / 8.0, amps)
-    if r['flags'] & (FLAG_CAPPED | FLAG_HALL) or r['applied'] < r['asked']:
+    if r['flags'] & FLAG_SKIP or r['applied'] < r['asked']:
         out['items'].append(item('k (clamp)', None, 'counts/A', rests, 'not judged: the row is %s' % r['flags_text'],
                                  'k_point'))
         return
@@ -721,6 +729,10 @@ def fit_k(ctx, out):
 def fit_dump(ctx):
     out = dict(arm=RUNS.get(ctx['run'], 'UNKNOWN %d' % ctx['run']), path=ctx['path'], items=[], pulses=[],
                block_kind='pulse', fit=None, line_a=None, run=ctx['run'], db=ctx['db'])
+    if ctx.get('abort') == 15:                  # 493: a hold had a hole - nothing of the arm is judged
+        out['items'].append(item('the arm', None, '', 'abort 15 (fv_hold_exp): ISR0\'s hold count ran out',
+                                 'not judged: a hold had a hole, nothing of this arm is a measurement', 'hole'))
+        return out
     if ctx['run'] == 1:
         fit_block(ctx, out, 'A')
         fit_line_a(ctx, out, ctx['sess'])
@@ -1039,7 +1051,7 @@ def read_one(a, syms):
     print('  fv 0x%08X (%d B), l2_ram 0x%08X (%d B), motor_isr 0x%08X, fv_drive 0x%08X: sizes match the headers'
           % (syms['fv'][0], FV_T.size, syms['l2_ram'][0], L2_T.size, mi, syms['fv_drive'][0]))
     if ident is not None:
-        print('  identity: %s%s' % (ident, '' if any(b in ident for b in IDENT_BUILDS) else '   LOOK: not build 457 or 489'))
+        print('  identity: %s%s' % (ident, '' if any(b in ident for b in IDENT_BUILDS) else '   LOOK: not build 457, 489 or 493'))
     elif os.path.isdir(a.dump):
         print('  identity: no ident.bin / no identity string in the folder')
 
@@ -1084,6 +1096,11 @@ def read_one(a, syms):
     s('hold_duty', fv['hold_duty'], 'the duty now held')
     s('pulse_duty', fv['pulse_duty'], 'the last pulse\'s duty')
     s('pulse_n', fv['pulse_n'], 'cycles left in a pulse')
+    s('hold_n', fv['hold_n'], 'the hold\'s cycles left (493: ISR0 counts down, every pass reloads 192; 0 in 457 / 489)')
+    if 'fv_hold_exp' in syms and mem.has(syms['fv_hold_exp'][0], 1):
+        hx = mem.one('B', syms['fv_hold_exp'][0])
+        s('fv_hold_exp', hx, {0: 'no: every hold had its pass', 1: 'SET: a hold ran out (no pass for 10 ms): abort 15'}
+          .get(hx, 'UNKNOWN value %d' % hx))
     s('angle', '0x%04X' % fv['angle'], 'the test angle q8.8: LUT %d, %.2f deg' % (fv['angle'] >> 8, fv['angle'] * 360.0 / 65536.0))
     s('halls_align', fv['halls_align'], 'hall transitions in this arm\'s alignment(s)')
     fd = fv['first_dir']
@@ -1127,9 +1144,9 @@ def read_one(a, syms):
                  lut_deg(row['angle']), row['iq'], row['iq'] / 8.0, row['id'], row['id'] / 8.0, row['t_ms']))
     if not n_rows:
         print('  (no rows)')
-    left = [r['n'] for r in res_rows if r['flags'] & (FLAG_CAPPED | FLAG_HALL)]
+    left = [r['n'] for r in res_rows if r['flags'] & FLAG_SKIP]
     if left:
-        print('  left out of every fit (CAPPED / HALL): rows %s' % ', '.join(map(str, left)))
+        print('  left out of every fit (CAPPED / HALL / HOLE): rows %s' % ', '.join(map(str, left)))
 
     # ---- the ramp ----
     print('\nRAMP (fv.ramp_iq[duty step]: 15-bit means along the vector; not cleared between arms - steps above this'
@@ -1229,7 +1246,7 @@ def read_one(a, syms):
         print('\nCSV: %s (fv_session, fv_results, fv_ramp, fv_copies, fv_frozen)' % a.csv)
 
     # ---- for the fits (main, after every dump is read) ----
-    return dict(path=ram_path, csv=a.csv, run=fv['run'], axis=fv['axis'], db=fv['db'], ceiling=fv['ceiling'],
+    return dict(path=ram_path, csv=a.csv, run=fv['run'], abort=fv['abort'], axis=fv['axis'], db=fv['db'], ceiling=fv['ceiling'],
                 copies=fv['copies'], rows=res_rows, ramp=ramp, cordic=cordic, bias=bias, vbat_mv=vbat_mv, vbat_40=fv['vbat_40'],
                 frz_ring=fr, frz_idx=fv['frz_idx'], frz_asked=fv['frz_asked'], frz_set=fv['frz_set'], frozen=frozen,
                 copy=[dict(k=k, idx=ci, angle=fv['copy_angle', k], applied=fv['copy_applied', k], recs=recs)

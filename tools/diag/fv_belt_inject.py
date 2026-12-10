@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""fv_belt_inject.py - M44 in the fixed-vector image (489): the belt (start_safe_belt) counts no event inside fv's own
+"""fv_belt_inject.py - M44 in the fixed-vector image (489, now 493): the belt (start_safe_belt) counts no event inside fv's own
 stops, shown at the INSTRUCTION level in the image's own code on m0emu (the hub's request of 2026-12-10: fv_race's
 "belt events 0 everywhere" also inside fv_exit and X2's idle pass, with SysTick injected between every pair of
 instructions).
@@ -258,8 +258,15 @@ def main():
     bc = belt_cost(img)
     print('the belt\'s cost per SysTick [sim, no wait state]: ' + '; '.join('%s %d' % x for x in bc)
           + ' cycles - at most %d cycles = %.2f us' % (max(c for _, c in bc), max(c for _, c in bc) / 32.0))
-    cases = [('exit-%d' % c, drive_on, a['fv_exit'], c, None) for c in range(15)]
+    hold = img.elf.syms.get('fv_hold_exp') is not None          # 493: abort 15 and the pass that takes it
+
+    def hole(e, a):
+        drive_on(e, a)
+        e.wr(img.elf.sym('fv_hold_exp'), 1, 1)
+    cases = [('exit-%d' % c, drive_on, a['fv_exit'], c, None) for c in range(16 if hold else 15)]
     cases += [('pass-X2', idle_on, a['fv_pass'], 0, None), ('pass-abort', lever, a['fv_pass'], 0, 1)]
+    if hold:
+        cases += [('pass-hole', hole, a['fv_pass'], 0, 15)]
     tot = {'k': 0, 'masked': 0, 'pred': 0, 'fails': 0}
     firsts = []
     for name, setup, fn, r0, want in cases:

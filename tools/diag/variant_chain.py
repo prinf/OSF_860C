@@ -28,6 +28,7 @@ FV_TEXT = (' fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give n
 TQREC_TEXT = ' torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)'
 SS_TEXT = (' start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning'
            ' with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)')
+HOLD_TEXT = ' fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag; the next pass abort 15, the session ended)'
 L2H_TEXT = ' l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x%02x)'
 
 # variant: (build id, DIAG_TQ_BOOT, TQ_PED_REC, TQ_KSUM, trip page form (0: no torque-law page), its checksummed
@@ -85,11 +86,12 @@ TABLE = {
     'reg-rel-fv-m43':      (457, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
                                                      ' start3 18, raise off; lever: plain ceiling, level 900; latch)'
                                                      ' ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT + FV_TEXT),
-    # M46 on M44 (the hub's ruling (a) of 2026-12-10): 489 = 457 plus M44 + M49 (the latch to 373's law, as 477's text)
-    'reg-rel-fv-m44':      (489, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+    # M46 on M44 (the hub's ruling (a) of 2026-12-10): 489 = 457 plus M44 + M49 (the latch to 373's law, as 477's text);
+    # 493 (the hub's ruling of 2026-12-10, image review F1) = 489 plus ISR0's hold count (489 archived, never flashed)
+    'reg-rel-fv-m44':      (493, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
                                                      ' start3 18, raise off; lever: plain ceiling, level 900; latch to'
                                                      ' 373\'s law) ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT
-                                                     + FV_TEXT + SS_TEXT),
+                                                     + FV_TEXT + SS_TEXT + HOLD_TEXT),
     # M47 (the hub's ruling 2026-12-09): 461 = 433 with the pedals' law limiting only the excess (TQ_LIM_EXCESS)
     'reg-rel-limit-excess-m43': (461, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
                                                           ' excess over demand+60 limited, start 30, cap 500+7erps, raise'

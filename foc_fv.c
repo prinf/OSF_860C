@@ -25,6 +25,7 @@
 #include "ebike_app.h"
 #include "systick.h"
 #include "foc_l2.h"
+#define FV_HOLD DIAG_FV_HOLD                          // 493: ISR0's hold count (foc_fv.h); 0 in 457
 
 extern l2_t l2_ram;                                   // diag.c (NOLOAD .l2_ram): the ring the test reads and freezes
 extern uint8_t ui8_throttle_adc_in;                   // ebike_app.c (not static in 457: DIAG_FV)
@@ -169,6 +170,9 @@ static uint16_t fva_copy(fv_rec_t *dst, uint16_t from, uint8_t run, uint8_t duty
 
 volatile uint8_t fv_drive;
 fv_t fv;
+#if FV_HOLD
+volatile uint8_t fv_hold_exp;
+#endif
 
 static struct {
     uint32_t arm_ms, step_ms, target_quiet_ms;
@@ -202,6 +206,9 @@ static uint32_t planned_ms(uint8_t run)       // X7: the ramp at its maximum, fr
 
 static uint8_t ends_session(uint8_t code)
 {
+#if FV_HOLD
+    if (code == FV_ABORT_HOLE) return 1u;     // 493: the tick stalled for 10 ms in an arm: nothing understood, no arm again
+#endif
     return code == 3u || code == 5u || code == 8u || code == 9u || code == 10u || code == 12u || code == 13u || code == 14u;
 }
 
@@ -217,6 +224,10 @@ static void fv_exit(uint8_t code)
 {
     fv_drive = 0u;                            // 1. the switch first
     fv.pulse_n = 0u;                          // 2.
+#if FV_HOLD
+    if (code == FV_ABORT_HOLE)                // 493: the arm's record is not a measurement: every row says so
+        for (uint8_t i = 0u; i < fv.rows && i < FV_ROWS; i++) fv.res[i].flags |= FV_ROW_HOLE;
+#endif
     motor_disable_pwm();                      // 3.
     ui8_motor_enabled = 0u;
     ui16_g_duty_cycle = 0u;
@@ -486,7 +497,11 @@ static void arm_step(void)                    // the arm's steps, every pass whi
     }
 }
 
+#if FV_HOLD
+static void fv_pass_run(void)                 // 493: the pass; fv_pass (below) reloads ISR0's hold count after it
+#else
 void fv_pass(void)
+#endif
 {
     if (fv_drive || fv.state == FV_ARMING) {  // ruling (i): the ring's scan only in ARMING and while an arm runs
         fva_hall_poll();
@@ -550,6 +565,10 @@ void fv_pass(void)
         set_hold(0u);
         if (fv.arms < 0xFFu) fv.arms++;
         fv.state = FV_RAMP;
+#if FV_HOLD
+        fv_hold_exp = 0u;                     // 493: the count and its flag before the switch (ISR0 reads them under it)
+        fv.hold_n = FV_HOLD_N;
+#endif
         fv_drive = 1u;
         return;
     }
@@ -560,6 +579,9 @@ void fv_pass(void)
     }
 
     // an arm runs
+#if FV_HOLD
+    if (fv_hold_exp) { fv_exit(FV_ABORT_HOLE); return; }   // 493: a hold ran out before this pass: no reload, no measuring on
+#endif
     s.arm_ms += 5u;
     fv.arm_ms = (uint16_t) s.arm_ms;
     if (ui8_motor_enabled) s.seen_on = 1u;
@@ -590,5 +612,13 @@ void fv_pass(void)
     if (!s.seen_on && s.arm_ms > FV_ENABLE_MAX_MS) { fv_exit(6u); return; }
     if (s.seen_on) arm_step();
 }
+
+#if FV_HOLD
+void fv_pass(void)
+{
+    fv_pass_run();
+    if (fv_drive) fv.hold_n = FV_HOLD_N;      // 493: every pass that leaves the drive on gives ISR0's hold 10 ms more (one store)
+}
+#endif
 
 #endif /* FV_RACE_HOST || (DIAG_BUILD && DIAG_FV) */

@@ -39,4 +39,7 @@ static inline uint16_t fva_copy(fv_rec_t *dst, uint16_t from, uint8_t run, uint8
     return 0xFFFFu;
 }
 
+// 493 (the hub's ruling of 2026-12-10, image review F1): the hold count is compiled with M44's motor.c (FVR_SS 1, the
+// fixed-vector image's own); --ss 0 is 457, which has none. The harness models ISR0's count (fv_race_test.c isr_ms)
+#define FV_HOLD FVR_SS
 #include "fv_fw_body.h"

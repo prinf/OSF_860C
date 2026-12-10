@@ -19,11 +19,18 @@
 //   P7  (M46, A3) the bridge is on while the phase trip's hold is set for at most 6 ms. (Not 0: a trip between the
 //       clause's enable test, which reads the hold, and motor_enable_pwm starts the timers with the hold set - the
 //       base's clause; in 457 the next pass's abort 9 ends it.)
-//   With FVR_SS 1 (489: motor.c's START_SAFE form, M44; the default since 2026-12-10), also:
+//   With FVR_SS 1 (489 / 493: motor.c's START_SAFE form, M44; the default since 2026-12-10), also:
 //   P10 the belt (start_safe_belt, in every tick as in SysTick) counts no event in any scenario or interleaving: a
 //       fixed-vector pulse is never "slice U running with the flag 0" at two ticks with a main-loop pass between;
 //   P11 the bridge never starts while the phase trip's hold is set (M44's masked re-test: P7's window gone), and no
 //       start fails (the failed-start count 0) unless the scenario makes the timers never run.
+//   With FVR_SS 1 and the firmware's sequencer (493: ISR0's hold count, the hub's ruling of 2026-12-10, image review F1):
+//   P12 under fv_drive, no non-zero hold duty more than 10 ms (the model's 19 cycles a ms: 190 of the 192) after the
+//       last pass, pulse time not counted; and none once fv_hold_exp is set (the hold falls to 0 and stays there);
+//   the stall scenarios: SysTick stopped G ms after a pass in each kind of hold (the ramp, the alignment, arm A's
+//       level, arm K's hold, a pulse, arm Q's step), then one late pass: G 9 ms the arm ends as without the stall (no
+//       false abort), G 11 ms abort 15, the session ended, every row FV_ROW_HOLE, fv_hold_exp 1 (with a pulse running
+//       at the stall: 11 ms not out, the pulse's own time + 11 ms out).
 //   PRIMASK is honoured: no tick, pass or ISR1 trip at a main-loop point while it is 1.
 // M46 (A3): ISR1's phase trip is a THIRD preempting party. In the sweep, variant 2 of every clause point (the enable
 // clause and motor_enable_pwm included) is ISR1 tripping right at that point (motor.c phase_trip_cut: the timers stopped,
@@ -31,7 +38,9 @@
 // every 50th pass after, gets a child in which ISR1 trips right there. Each such child runs on for 150 ms.
 // The app's duty is hostile (it ramps whenever the drive is enabled, as no app would); ISR0 is modelled at the points:
 // under fv_drive the test's duty (the pulse while its count runs), the ceiling and 37; else the app's duty, 0 for the
-// first cycle after motor_enable_pwm (motor.c:820-823).
+// first cycle after motor_enable_pwm (motor.c:820-823). In 493 (FVR_SS 1, the firmware's sequencer) the hold only while
+// fv.hold_n > 0: each ms's 19 cycles take the pulse's count first, then the hold's; a cycle with both out sets
+// fv_hold_exp (motor.c's branch, at the ms's grain; the instruction-level check of the binary is fv_isr.py's).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,6 +114,11 @@ static int in_pass; static uint64_t pass_pts, pass_inj_at;
 static long pass_children, pass_fail; static int pass_max;
 static void isr1_trip(const char *where);
 
+extern volatile uint8_t fv_hold_exp __attribute__((weak));     // 493: foc_fv.c (FV_HOLD); the stand-in has none
+static int hold_model(void) { return FVR_SS && &fvr_seq_fw && &fv_hold_exp; }
+static uint32_t last_pass_ms; static int pulse_ms_since, ms_duty, ms_pulse, ms_exp;     // P12
+static int stall_left, stall_done; static uint32_t stall_t0;                     // the stall scenarios
+
 static void fail(const char *prop, const char *what)
 {
     fprintf(stderr, "FAIL %s: scenario %s, t %u ms, clause pass %d, %s (injected %s at point %llu, %s); drive %d enabled %d "
@@ -120,7 +134,7 @@ static int bridge_on(void) { return slice[0] || slice[1] || slice[2]; }
 static unsigned isr0_duty(void)
 {
     if (fv_drive) {
-        unsigned d = fv.pulse_n ? fv.pulse_duty : fv.hold_duty;
+        unsigned d = fv.pulse_n ? fv.pulse_duty : ((!hold_model() || fv.hold_n) ? fv.hold_duty : 0u);
         if (d > fv.ceiling) d = fv.ceiling;
         if (d > FV_CAP_COMPILED) d = FV_CAP_COMPILED;
         return d;
@@ -204,6 +218,7 @@ static void tick(int force_pass)
         in_pass = 1; pass_pts = 0;
         fv_pass();
         in_pass = 0;
+        last_pass_ms = now_ms; pulse_ms_since = 0;
         if (before && !fv_drive && bridge_on()) fail("P5", "fv_exit returned with the timers running");
     }
     check("after the tick");
@@ -231,7 +246,17 @@ static void isr_ms(void)                          // ISR0 / ISR1 over this ms (1
         if (h_motor_just_starting) { h_motor_just_starting = 0; if (!fv_drive) h_g_duty_cycle = 0; }
         unsigned d = isr0_duty();
         if (!fv_drive) d >>= 8;                   // the app's duty is Q8
-        if (fv.pulse_n) fv.pulse_n = (uint8_t) ((fv.pulse_n > 19u) ? fv.pulse_n - 19u : 0u);
+        ms_duty = (int) d; ms_pulse = fv_drive && fv.pulse_n; ms_exp = hold_model() && fv_hold_exp;
+        if (ms_pulse) pulse_ms_since++;
+        if (fv_drive) {                           // ISR0's 19 cycles: the pulse's count first, then the hold's (493)
+            unsigned c = 19u, p = (fv.pulse_n < c) ? fv.pulse_n : c;
+            fv.pulse_n = (uint8_t) (fv.pulse_n - p); c -= p;
+            if (hold_model() && c) {
+                unsigned h = (fv.hold_n < c) ? fv.hold_n : c;
+                fv.hold_n = (uint8_t) (fv.hold_n - h);
+                if (c > h) fv_hold_exp = 1u;
+            }
+        }
         real_counts = (pl.open || d <= pl.db0) ? 0.0 : pl.gain * ((double) d - pl.db0);
         if (d > 0u && !pl.open) real_counts += pl.offset;
         double rd = pl.dead ? 0.0 : real_counts;                                  // ISR1 trips on the reading
@@ -239,7 +264,7 @@ static void isr_ms(void)                          // ISR0 / ISR1 over this ms (1
             isr1_trip("ISR1 trip");
         }
     } else {
-        real_counts = 0.0;
+        real_counts = 0.0; ms_duty = 0; ms_pulse = 0; ms_exp = 0;
     }
     fvr_in_mean = (uint16_t) (pl.dead ? 0.0 : real_counts);
     double amps = real_counts / pl.k;
@@ -265,6 +290,10 @@ static void props_ms(void)
     on_hold_ms = (bridge_on() && h_phase_trip_hold) ? on_hold_ms + 1 : 0;
     if (on_hold_ms > max_on_hold) max_on_hold = on_hold_ms;
     if (on_hold_ms > 6) fail("P7", "the bridge on with the phase trip's hold set for more than 6 ms");
+    if (hold_model() && fv_drive && ms_duty && !ms_pulse) {
+        if ((int) (now_ms - last_pass_ms) - pulse_ms_since > 10) fail("P12", "a hold duty more than 10 ms after the last pass");
+        if (ms_exp) fail("P12", "a hold duty after the hold's count ran out (fv_hold_exp set before this ms)");
+    }
     // M46 (hub, 2026-12-09), the firmware's sequencer: an arm starts (ARMING) with no earlier arm's ramp entries and
     // with the pack's voltage of its token in vbat_40 ((mV - 46000) / 40)
     static uint8_t prev_state;
@@ -309,7 +338,22 @@ typedef struct scenario {
     int ss_shut;                                  // M44 (FVR_SS): the named ISR1 cut taken, and the bridge never on - not
                                                   // with the flag 0, not with the hold (the window gone)
     int nostart;                                  // M44: the timers never start; the failed start and the fatal error expected
+    int stall_kind, stall_gap;                    // 493: SysTick stopped after the first pass in this hold (S_*), the next
+                                                  // pass stall_gap ms after it
 } scenario_t;
+enum { S_NONE, S_RAMP, S_ALIGN, S_LEVEL, S_K, S_PULSE, S_QSTEP };
+static int stall_cond(int kind)                   // right after a pass: in this kind of hold
+{
+    switch (kind) {
+    case S_RAMP:  return fv.state == FV_RAMP && fv.hold_duty >= 10u && h_motor_enabled;
+    case S_ALIGN: return fv.state == FV_ALIGN && fv.run == FV_RUN_A && fv.hold_duty > 0u;
+    case S_LEVEL: return fv.state == FV_LEVELS && fv.run == FV_RUN_A && fv.hold_duty > fv.db;
+    case S_K:     return fv.state == FV_LEVELS && fv.run >= FV_RUN_KA && fv.hold_duty > 0u;
+    case S_PULSE: return fv.state == FV_PULSES && fv.pulse_n > 0u;
+    case S_QSTEP: return fv.run == FV_RUN_Q && fv.state == FV_ALIGN && fv.pulse_n > 0u;
+    }
+    return 0;
+}
 
 static int drive_seen;
 static double real_at_exit, real_peak;
@@ -533,6 +577,28 @@ static const scenario_t SCEN[] = {
     {"refusal 11: 54.81 V", ev_ref18, 3000, 0, -1, 11, 0, 0},
     {"48.00 V: accepted, the drive on", ev_ref19, 3000, 0, -1, 0, 0, 1},
     {"54.80 V: accepted, the drive on", ev_ref20, 3000, 0, -1, 0, 0, 1},
+#if FVR_SS
+    // 493 (the hub's ruling of 2026-12-10): a stalled pass in each kind of hold; 9 ms no abort, 11 ms abort 15
+#define STALL(nm, fn, kind, gap, ab, en) {.name = nm, .ev = fn, .end_ms = 9000, .want_abort = ab, .want_ended = en, \
+        .want_drive_seen = 1, .fw_only = 1, .stall_kind = kind, .stall_gap = gap}
+    STALL("493: the ramp's hold, the pass 9 ms late", ev_A, S_RAMP, 9, 0, 0),
+    STALL("493: the ramp's hold, the pass 11 ms late: abort 15", ev_A, S_RAMP, 11, 15, 1),
+    STALL("493: the alignment, the pass 9 ms late", ev_A, S_ALIGN, 9, 0, 0),
+    STALL("493: the alignment, the pass 11 ms late: abort 15", ev_A, S_ALIGN, 11, 15, 1),
+    STALL("493: arm A's level, the pass 9 ms late", ev_A, S_LEVEL, 9, 0, 0),
+    STALL("493: arm A's level, the pass 11 ms late: abort 15", ev_A, S_LEVEL, 11, 15, 1),
+    STALL("493: arm K's hold, the pass 9 ms late", ev_K, S_K, 9, 0, 0),
+    STALL("493: arm K's hold, the pass 11 ms late: abort 15", ev_K, S_K, 11, 15, 1),
+    // a stall that starts with a pulse running: the count runs after the pulse (1.2 ms; arm Q's step 3 ms), so 11 ms
+    // after the pass is not yet out; 1.2 + 11 = 13 ms and 3 + 11 = 14 ms are
+    STALL("493: the pulses (a pulse running), the pass 9 ms late", ev_A, S_PULSE, 9, 0, 0),
+    STALL("493: the pulses (a pulse running), the pass 11 ms late: not out", ev_A, S_PULSE, 11, 0, 0),
+    STALL("493: the pulses (a pulse running), the pass 13 ms late: abort 15", ev_A, S_PULSE, 13, 15, 1),
+    STALL("493: arm Q's step running, the pass 9 ms late", ev_Q, S_QSTEP, 9, 0, 0),
+    STALL("493: arm Q's step running, the pass 11 ms late: not out", ev_Q, S_QSTEP, 11, 0, 0),
+    STALL("493: arm Q's step running, the pass 14 ms late: abort 15", ev_Q, S_QSTEP, 14, 15, 1),
+    STALL("493: arm A's level, the pass 30 ms late: abort 15", ev_A, S_LEVEL, 30, 15, 1),
+#endif
 };
 static const scenario_t SCEN_K5[] = {
     {"refusal 12: the plan over 4.5 s (K held 5 s)", ev_ref12, 3000, 0, -1, 12, 0, 0},
@@ -551,6 +617,8 @@ static void reset_all(void)
     memset(&pl, 0, sizeof pl); memset(slice, 0, sizeof slice); h_save = h_locked = 0;
     fvr_in_hall_count = 0; fvr_in_hall_dir = 0; fvr_in_hall_bad = 0; fvr_in_hall_valid = 1; fvr_in_hall_pat = 1; hall_ev = 0;
     h_primask = 0; nostart = 0; on_hold_start = 0; lever_done = 0;
+    stall_left = 0; stall_done = 0; last_pass_ms = 0; pulse_ms_since = 0; ms_duty = 0; ms_pulse = 0;
+    if (&fv_hold_exp) fv_hold_exp = 0;
 #if FVR_SS
     start_safe_n = 0; start_safe_main = 0;
 #endif
@@ -561,7 +629,12 @@ static void step_ms(const scenario_t *sc, uint32_t t)
 {
     now_ms = t;
     sc->ev(t);
-    if (skip_tick) skip_tick = 0; else tick(0);
+    if (stall_left > 0) {                         // 493: SysTick stopped; the late pass at stall_t0 + stall_gap
+        if (--stall_left == 0) tick(1);
+    } else if (skip_tick) skip_tick = 0; else tick(0);
+    if (sc->stall_gap && !stall_done && fv_drive && last_pass_ms == t && stall_cond(sc->stall_kind)) {
+        stall_done = 1; stall_t0 = t; stall_left = sc->stall_gap;
+    }
     isr_ms();
     if (bridge_on() && fv_drive) drive_seen = 1;
     if (real_counts > real_peak) real_peak = real_counts;
@@ -702,6 +775,14 @@ static int run_scenario(const scenario_t *sc, int sweep)
 #if FVR_SS
         else if (sc->nostart && (start_safe_n >> 8) != 1u) { bad = 1; snprintf(why, sizeof why, "M44: %u failed starts counted, want 1 (the fatal error at the first)", (unsigned) (start_safe_n >> 8)); }
 #endif
+        else if (sc->stall_gap && !stall_done) { bad = 1; snprintf(why, sizeof why, "the stall's hold (kind %d) never reached", sc->stall_kind); }
+        else if (sc->stall_gap && sc->want_abort == FV_ABORT_HOLE && !(fv_hold_exp && fv.rows <= FV_ROWS
+                 && ({ int all = 1; for (unsigned i = 0; i < fv.rows; i++) if (!(fv.res[i].flags & FV_ROW_HOLE)) all = 0; all; }))) {
+            bad = 1; snprintf(why, sizeof why, "abort 15 without fv_hold_exp or with a row not marked FV_ROW_HOLE");
+        }
+        else if (sc->stall_gap && sc->want_abort != FV_ABORT_HOLE && &fv_hold_exp && fv_hold_exp) {
+            bad = 1; snprintf(why, sizeof why, "the hold's count ran out on a %d ms stall", sc->stall_gap);
+        }
         else if (sc->want_abort == 13 && real_at_exit > 750.0) { bad = 1; snprintf(why, sizeof why, "abort 13 at %.0f counts (> 750)", real_at_exit); }
         if (bad) { fprintf(stderr, "FAIL scenario %s: %s\n", sc->name, why); _exit(1); }
         printf("ok    %-58s abort %2u refused %2u ended %u", sc->name, abort_seen, fv.refused, fv.ended);
@@ -711,6 +792,8 @@ static int run_scenario(const scenario_t *sc, int sweep)
         if (sc->no_assist) printf("  (no assist: the bridge on 0 ms, the drive enabled 0 ms, a duty 0 ms)");
         if (sc->flag0_max_ms > 0) printf("  (the window taken: the bridge on with ui8_motor_enabled 0 for %d ms, bound %d)", max_on_flag0, sc->flag0_max_ms);
         if (sc->ss_shut) printf("  (M44: the cut taken; the bridge never on, the trip's hold honoured under the mask)");
+        if (sc->stall_gap) printf("  (493: SysTick stopped at %u ms for %d ms; %u rows%s)", stall_t0, sc->stall_gap, fv.rows,
+                                  sc->want_abort == FV_ABORT_HOLE ? ", all FV_ROW_HOLE" : "");
 #if FVR_SS
         if (sc->nostart) printf("  (M44: 1 failed start, the fatal error, abort 10, the next token refused 13)");
 #endif
