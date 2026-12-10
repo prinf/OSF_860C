@@ -740,7 +740,7 @@ diag_slice_extract.inc: $(REPO)/diag_store.c Makefile
 # diag.c's command code verbatim (diag.c is not compiled on the host), for the answers' order and the arg-0 differential
 # against 469's text (tqrec_frame_tu.c built with TQ_WAVE_REC 0 and 1); the recorder's functions inside their #if
 # (G1-0: diag_rec_kind is retired - cmd 6 is answered 4 - and page 5 is diag_page's default: ten zeros)
-TQREC_FNS := 'static uint8_t diag_rec_save(void)' 'static void diag_rec_poll(void)'
+TQREC_FNS := 'static uint8_t diag_rec_poll(void)'
 # the reply level (the hub's ten stand-in assumptions, 2026-12-09; Ivan's yes to this change): diag.c's diag_page,
 # diag_frame, diag_seq_reset and the answer's start value, and diag_store.c's diag_seq_check, verbatim; diag_task's
 # recorder block from the erase mailbox's line
@@ -752,7 +752,7 @@ tqrec_frame.inc: $(REPO)/diag.c $(REPO)/diag_store.c $(REPO)/ebike_app.h $(REPO)
 	echo '#if TQ_WAVE_REC' >> $@
 	for f in $(TQREC_FNS); do awk -v h="$$f" '$$0 == h {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@; done
 	(echo 'static void diag_task_rec(void)'; echo '{'; \
-	 awk '/^    tqrec_erase_poll\(/ {f=1} f {print} f && $$0 == "    }" {exit}' $(REPO)/diag.c; \
+	 awk '/^    tqrec_erase_poll\(/ {f=1} f {print} f && /^    if \(diag_rec_poll\(\)\) return;/ {exit}' $(REPO)/diag.c; \
 	 echo '    task_reached = 1u;'; echo '}') >> $@
 	echo '#endif' >> $@
 	awk '$$0 == "static uint8_t diag_execute(uint8_t cmd, uint8_t arg)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@
@@ -761,24 +761,35 @@ tqrec_frame.inc: $(REPO)/diag.c $(REPO)/diag_store.c $(REPO)/ebike_app.h $(REPO)
 	grep -E '^#define HALL_CALIBRATED ' $(REPO)/motor.h >> $@
 	awk '$$0 == "uint8_t diag_seq_check(diag_seq_t *q, uint8_t is_command, uint8_t seq, uint8_t ready)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag_store.c >> $@
 	for f in $(TQREC_REPLY_FNS); do awk -v h="$$f" '$$0 == h {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c >> $@; done
-	@test $$(grep -c '^}' $@) -eq 9 && grep -q 'diag_rec_poll();' $@ && grep -q 'return diag_rec_save();' $@ \
+	@test $$(grep -c '^}' $@) -eq 8 && grep -q '^    if (diag_rec_poll()) return;' $@ && grep -q 'diag_answer = rec_command(' $@ \
 	  && ! grep -q 'diag_rec_kind\|tqrec_page5' $@ && grep -q '^#define DIAG_REC_PHASE ' $@ \
-	  && grep -q '^    tqrec_erase_poll(' $@ && grep -q '^    tqrec_main(' $@ \
+	  && grep -q '^    tqrec_erase_poll(' $@ && grep -q 'rec_page6(v, ui32_ms_counter' $@ \
 	  && grep -q '^    diag_page(page, v);' $@ && grep -q 'diag_answer = diag_execute(cmd, arg);' $@ \
 	  && grep -q '^#define ERROR_NOT_INIT ' $@ && grep -q '^#define HALL_CALIBRATED ' $@ \
 	  || (echo "ERROR: extraction of the recorder's command and reply code from diag.c / diag_store.c failed"; rm -f $@; exit 1)
 tqrec_frame_ref.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_store.h Makefile
 	$(CC) $(CFLAGS) -Werror -Wno-unused-function -DTAG=ref -DTQ_WAVE_REC=0 -c -o $@ tqrec_frame_tu.c
-tqrec_frame_new.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_store.h $(REPO)/tq_rec.h Makefile
+tqrec_frame_new.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_store.h $(REPO)/rec_engine.h Makefile
 	$(CC) $(CFLAGS) -Werror -Wno-unused-function -DTAG=new -DTQ_WAVE_REC=1 -c -o $@ tqrec_frame_tu.c
-tqrec_test: tqrec_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_test.c $(REPO)/tq_rec.c $(REPO)/rec_store.c tqrec_frame_ref.o tqrec_frame_new.o
+# the guided recordings on the host (the real code, DIAG_HOST): tqrec_test the ring and the area, rec_card_test the card and the
+# wire (diag.c's own command code); tqrec_test's image feeds rec_decode_test
+REC_C := $(REPO)/rec_ring.c $(REPO)/rec_store.c
+REC_H := $(REPO)/rec_ring.h $(REPO)/rec_store.h $(REPO)/rec_engine.h $(REPO)/rec_catalogue.h
+tqrec_test: tqrec_test.c rec_host.h crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REC_C) $(REC_H) Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_test.c $(REC_C)
+diag_auto_extract.inc: $(REPO)/diag_store.c Makefile
+	awk '/^uint8_t diag_auto_due\(/{f=1} f{print} f && /^\}/{exit}' $< > $@
+	@grep -q "^}" $@ || (echo "ERROR: diag_auto_due extraction from diag_store.c failed"; rm -f $@; exit 1)
+# recmodel/: a copy of the display's stand-in for a card motor (its README names the commit); unchanged, checked
+rec_card_test: rec_card_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc diag_auto_extract.inc recmodel/recmodel.c recmodel/recmodel.h recmodel/sha256 $(REPO)/rec_engine.c $(REC_C) $(REC_H) Makefile
+	@sha256sum --quiet -c recmodel/sha256
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(REPO)/rec_engine.c $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
 # 473 (the review of 465, F6): diag.c's diag_flash_page verbatim, with the recorder (refuses the code pages) and without
 tqrec_fpage.inc: $(REPO)/diag.c Makefile
 	awk '$$0 == "bool diag_flash_page(uint32_t addr, const uint32_t *src)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c > $@
 	@grep -q '^bool diag_flash_page' $@ && grep -q 'XMC_FLASH_ProgramVerifyPage' $@ \
 	  || (echo "ERROR: extraction of diag_flash_page from diag.c failed"; rm -f $@; exit 1)
-tqrec_fpage_test1: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h $(REPO)/tq_rec.h Makefile
+tqrec_fpage_test1: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h $(REPO)/rec_ring.h Makefile
 	$(CC) $(CFLAGS) -Werror -Wno-int-to-pointer-cast -DTQ_WAVE_REC=1 -o $@ tqrec_fpage_test.c
 tqrec_fpage_test0: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h Makefile
 	$(CC) $(CFLAGS) -Werror -Wno-int-to-pointer-cast -DTQ_WAVE_REC=0 -o $@ tqrec_fpage_test.c
@@ -789,10 +800,11 @@ tqrec_outing: tqrec_outing.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_outing.c $(TQ473)/tq_rec.c
 # each decoder on its real recorder's image: rec_decode.py (form 3) on tqrec_test's, and tqrec_decode.py on the bike's
 # three kinds (tqrec_reply_gen473, tqrec473/: the hub's ruling)
-tqrec_run: tqrec_test tqrec_reply_gen tqrec_reply_gen473 tqrec_decode.py tqrec_decode_test.py rec_decode.py rec_decode_test.py rec_catalogue.json tqrec_fpage_test1 tqrec_fpage_test0
+tqrec_run: tqrec_test rec_card_test tqrec_reply_gen tqrec_reply_gen473 tqrec_decode.py tqrec_decode_test.py rec_decode.py rec_decode_test.py rec_catalogue.json tqrec_fpage_test1 tqrec_fpage_test0
 	./tqrec_fpage_test1
 	./tqrec_fpage_test0
 	./tqrec_test tqrec_test.img
+	./rec_card_test
 	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen
 	./tqrec_reply_gen473 tqrec473.img kind:1 kind:3 kind:2
 	python3 -I tqrec_decode_test.py tqrec473.img:3
@@ -800,21 +812,21 @@ tqrec_run: tqrec_test tqrec_reply_gen tqrec_reply_gen473 tqrec_decode.py tqrec_d
 # reply; with its mutants of the decoder's reply code (a few seconds)
 # tqrec_reply_gen: the repo's recorder (G1-0, STROKES only; its blocks' area page says 509); tqrec_reply_gen473: the
 # bike's (tqrec473/, frozen)
-tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REPO)/tq_rec.c $(REPO)/rec_store.c
-tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(TQ473)/tq_rec.c
+tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc rec_host.h $(REC_C) $(REC_H) Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REC_C)
+tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DREC_GEN473 -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(TQ473)/tq_rec.c
 # STROKES' data byte for byte as the bike's recorder (473) writes it, below, at and past the ring's size; and 473's area
 # met by this recorder (never appended to)
 .PHONY: tqrec_continue
 tqrec_continue: tqrec_reply_gen tqrec_reply_gen473 tqrec_reply_gen_part tqrec_continue_test.py tqrec_decode.py rec_decode.py safe_rm.py
 	python3 -I tqrec_continue_test.py ./tqrec_reply_gen473 ./tqrec_reply_gen ./tqrec_reply_gen_part
 # its mutant: the record written into the ring byte by byte, half written ones too (a copy in tqrec_gt_build/, overwritten)
-tqrec_reply_gen_part: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h $(REPO)/rec_store.c $(REPO)/rec_store.h Makefile
+tqrec_reply_gen_part: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc rec_host.h $(REC_C) $(REC_H) Makefile
 	mkdir -p tqrec_gt_build
-	sed 's/    uint8_t \*p = r->rec;/    uint8_t *p = \&tqrec_ring[r->w];/' $(REPO)/tq_rec.c > tqrec_gt_build/tq_rec.c
-	test $$(grep -c 'uint8_t \*p = &tqrec_ring\[r->w\];' tqrec_gt_build/tq_rec.c) -eq 1
-	$(CC) -O1 -g -Wall -Wextra -Werror -Wno-restrict -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c tqrec_gt_build/tq_rec.c $(REPO)/rec_store.c
+	sed 's/    uint8_t \*p = r->rec;/    uint8_t *p = \&tqrec_ring[r->w];/' $(REPO)/rec_ring.c > tqrec_gt_build/rec_ring.c
+	test $$(grep -c 'uint8_t \*p = &tqrec_ring\[r->w\];' tqrec_gt_build/rec_ring.c) -eq 1
+	$(CC) -O1 -g -Wall -Wextra -Werror -Wno-restrict -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c tqrec_gt_build/rec_ring.c $(REPO)/rec_store.c
 tqrec_reply: tqrec_reply_gen473 tqrec_reply_test.py tqrec_decode.py safe_rm.py
 	python3 -I tqrec_reply_test.py ./tqrec_reply_gen473 ./tqrec_reply_gen473 --mutants
 .PHONY: tqrec_reply
@@ -1271,9 +1283,9 @@ ref_check: ref_check.py osftools.py
 
 # next base (the review of B1, F4): no RAM symbol of a base moves in its next-base image but by the pair's stated shift
 # (from data, ram_equal.py --show): 501 / 469 none; 505 / 437 none; 509 / 473 -4 from diag_wdt to the ring's queue (the
-# capture phase out, CAP_PHASE_OUT, as 485), and G1-0 (guided-rec; 473 = the hub's archived image): tqrec 16 B shorter
-# (RAW / EDGES fields, n / w scalars); E2: the area's RAM (tqrec_a, tqrec_buf, the mailbox) is rec_store.c's, linked
-# before the objects from at_stop_passes on (those +340, the area's -816 / -788), tqrec_q +38, the ring +48, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
+# capture phase out, CAP_PHASE_OUT, as 485), and (guided-rec; 473 = the hub's archived image) the recorder's RAM is
+# rec_engine.c's, rec_ring.c's and rec_store.c's, linked before the objects from at_stop_passes on (those +528, the
+# recorder's own -600 ... -1044), the ring +64, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
 # count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
@@ -1282,9 +1294,8 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001B0C:340 --shift 0x20001E38:-816 --shift 0x20001E6C:-788 \
-	    --shift 0x20001F74:38 --shift 0x20001FD8:48 \
-	    --shift 0x20003FDC:0; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001B0C:528 --shift 0x20001E00:-726 --shift 0x20001E38:-628 \
+	    --shift 0x20001E6C:-600 --shift 0x20001F74:-1044 --shift 0x20001FD8:64 --shift 0x20003FDC:0 --new rec_card --new rec_gap; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001180:32 --shift 0x20001E63:33 --shift 0x20001E68:32 --shift 0x20003FDC:0 \
 	    --new fv_hold_exp

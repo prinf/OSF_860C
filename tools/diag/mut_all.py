@@ -26,7 +26,7 @@ FEEL = os.path.join(REPO, 'tools', 'feel_sim')
 # name: (the folder, the command, the firmware files its mutants change - None: mutate_rel, its own table)
 TOOLS = {
     'mutate_rel':       (HERE, ['python3', '-I', 'mutate_rel.py'], None),
-    'tqrec_mut':        (HERE, ['make', '-s', 'tqrec_mut'], ('tq_rec.c', 'tq_rec.h', 'rec_store.c', 'rec_store.h', 'diag.c', 'tools/diag/tqrec_decode.py',
+    'tqrec_mut':        (HERE, ['make', '-s', 'tqrec_mut'], ('rec_ring.c', 'rec_ring.h', 'rec_engine.c', 'rec_engine.h', 'rec_store.c', 'rec_store.h', 'diag.c', 'tools/diag/tqrec_decode.py',
                          'tools/diag/rec_decode.py')),
     'start_race_mut':   (HERE, ['make', '-s', 'start_race_mut'], ('motor.c', 'diag.h')),
     'fv_race_mut':      (HERE, ['make', '-s', 'fv_race_mut'], ('motor.c', 'ebike_app.c')),      # the stand-in's sequencer

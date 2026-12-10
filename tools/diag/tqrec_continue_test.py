@@ -6,9 +6,10 @@
 
 GEN473: tqrec_reply_gen473 (tqrec473/, the bike's, frozen); GEN: the repo's recorder (area form 3); GEN_PART: GEN with
 the record written into the ring while it is being made (the mutant).
-  1. Rides below the ring's size (473's 291 periods, GEN's 283): the blocks' data byte-identical. The control: one ride
-     changed by 1 ms must differ.
-  2. A ride of EXACTLY 283 periods: byte-identical too (nothing is dropped, nothing half written).
+  (473 pauses at a standstill and keeps the last second before the ride; GEN records it all: its block ends with 473's.)
+  1. Rides below the ring's size (473's 291 periods, GEN's 283): GEN's data ends with 473's, byte for byte. The control:
+     one ride changed by 1 ms must differ.
+  2. A ride of EXACTLY 283 periods in 473: byte-identical (nothing half written).
   3. Past it (G1-0's review, H3: the common case of a long recording): GEN's 283 periods are 473's newest 283, byte for
      byte (473's own period 0, which its ring may hold half written, is older than these, or is the one its decoder drops).
   4. GEN_PART fails 2 or 3.
@@ -67,9 +68,11 @@ def long_rides(g473, gen, root):
 
 
 def runs(g473, gen, part, root):
-    a, b = data(O, g473, root, RIDES), data(N, gen, root, RIDES)
-    check(len(a) == len(RIDES) and a == b, "below the ring's size: %d rides byte-identical" % len(a))
-    check(a != data(N, gen, root, OTHER), "the control: one ride changed by 1 ms differs")
+    each = lambda D, g, rides: [data(D, g, root, [s])[0] for s in rides]     # (an image a ride: the area holds 56 pages)
+    a, b = each(O, g473, RIDES), each(N, gen, RIDES)
+    ends = lambda b: [len(x) >= 10 * PER and len(y) > len(x) and y.endswith(x) for x, y in zip(a, b)]
+    check(len(a) == len(b) == len(RIDES) and all(ends(b)), "below the ring's size: %d rides, each block ends with 473's: %s" % (len(a), ends(b)))
+    check(ends(each(N, gen, OTHER)) == [True] * (len(RIDES) - 1) + [False], "the control: one ride changed by 1 ms differs")
     bad = long_rides(g473, gen, root)
     check(not bad, "the exact fill and %d rides past it: 473's newest 283 periods %s" % (len(PAST), bad))
     check(bool(long_rides(g473, part, root)), "the mutant (half-written records in the ring) fails there")

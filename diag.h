@@ -351,7 +351,7 @@
 #if DIAG_EXCESS > 2
 #error "DIAG_EXCESS is 0, 1 (461) or 2 (469)"
 #endif
-// The recorder (TQ_WAVE_REC, tq_rec.h, rec_store.h; ebike-docs specs/recording-cards-contract.md): in 509 alone. Recording
+// The recorder (TQ_WAVE_REC, rec_engine.h; ebike-docs specs/recording-cards-contract.md): in 509 alone. Recording
 //   only. (M48's, build 473 on 469, is closed: m37.)
 #ifndef TQ_WAVE_REC
 #define TQ_WAVE_REC             0
@@ -648,12 +648,18 @@ typedef struct {
                                 //    not set (no block write): reads 0. C5 (DIAG_START_SAFE): the longest gap WITHOUT a page
 } diag_wdt_t;                   // 8 bytes
 extern diag_wdt_t diag_wdt;
+#if TQ_WAVE_REC
+extern uint16_t rec_gap;
+#endif
 #define DIAG_WDT_BOUND_CYCLES   500u    // window_upper_bound of wdt_0_config (cycfg_peripherals.c)
 #if defined(__arm__)
 static inline void diag_wdt_service(void)
 {
     uint32_t t = XMC_WDT_GetCounter();
     if (t > diag_wdt.gap_max) diag_wdt.gap_max = (uint16_t) t;
+#if TQ_WAVE_REC
+    if (t > rec_gap) rec_gap = (uint16_t) t;                // the self-save's worst gap (rec_engine.c; page 6 v9)
+#endif
     if (diag_wdt.after_page) {
         diag_wdt.after_page = 0;
         if (t > diag_wdt.gap_page_max) diag_wdt.gap_page_max = (uint16_t) t;

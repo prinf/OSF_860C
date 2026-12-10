@@ -116,14 +116,14 @@ TQREC_CODE tqrec_hdr_t *rec_save_hdr(uint16_t session)
     h->form = TQREC_FORM;
     h->hdr_len = TQREC_HDR;
     h->session = session;
-    h->index = (uint8_t) (A->index + 1u);
-    h->epoch = A->epoch;
     h->build = DIAG_BUILD_ID;
     return h;
 }
 
 TQREC_CODE void rec_save_start(uint32_t now_ms)
 {
+    A->hdr.index = (uint8_t) (A->index + 1u);
+    A->hdr.epoch = A->epoch;
     uint32_t np = rec_pages(A->hdr.data_len);
     if (!A->hdr.data_len || (np > rec_free()) || (A->index == 255u)) np = 0;      // (an area not ready has no free page)
     A->sv_np = (uint8_t) np;
@@ -159,7 +159,7 @@ TQREC_CODE uint8_t rec_save_step(uint32_t now_ms, uint8_t still)
     if (!A->sv_np || (s > A->sv_np + 1u)) return TQREC_DONE_FAIL;       // refused (rec_save_start), or at its end
     if (A->sv_sub == REC_SV_PAGE) {
         if ((uint32_t) (now_ms - A->sv_last_ms) < DIAG_SAVE_PAGE_GAP_MS) return TQREC_RUNNING;
-        if (!still) return TQREC_DONE_FAIL;
+        if (!still) return TQREC_DONE_MOVED;
         A->sv_last_ms = now_ms;
         A->sv_sub = REC_SV_BAD;
         if (tqrec_flash(TQREC_PAGE(p), (const uint32_t *) (const void *) tqrec_buf)) A->sv_sub = REC_SV_CHECK;

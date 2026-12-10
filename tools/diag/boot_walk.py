@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""boot_walk.py - the recorder's scan at boot (tq_rec.c tqrec_boot, rec_store.c rec_store_boot) over a FULL area, in
+"""boot_walk.py - the recorder's scan at boot (rec_engine.c rec_boot, rec_store.c rec_store_boot) over a FULL area, in
 509's built elf on m0emu. (473's walk and its figures: M48, the git history.)
 
     python3 -I boot_walk.py REPO [ELF]      ELF: default the newest reg-rel-tqrec-m44 elf
 
 The area (0x1000C900 ... 0x100101FF, form 3) is filled in the emulator's flash with blocks made here as rec_decode.py
-reads them (its constants), and tqrec_boot is called. Cases:
+reads them (its constants), and rec_boot is called. Cases:
   - 56 one-page blocks (the most headers and crc starts);
   - 2 blocks of 32 and 24 pages (the crc over every data byte);
   - as the first, the LAST block's crc broken: it does not count (55 blocks, the append point at page 56);
@@ -101,7 +101,7 @@ def main(argv):
     if not elf:
         print('boot_walk: no 509 elf in %s (build it first)' % osftools.rel_dir())
         return 1
-    print('boot_walk: tqrec_boot in %s on m0emu' % os.path.basename(elf))
+    print('boot_walk: rec_boot in %s on m0emu' % os.path.basename(elf))
     bad, worst = [], 0
     if not watchdog_after(os.path.abspath(argv[1])): bad.append('the watchdog is not started once, in main.c, after diag_boot()')
     for name, pages, broken, page0, want in CASES:
@@ -118,7 +118,7 @@ def main(argv):
             return rd0(a, n)
         I.emu.rd = rd
         f0 = I.emu.flash_instr
-        cyc = I.emu.call(I.elf.sym('tqrec_boot'), I.sp - 64, regs={0: SESSION}, limit=20000000)
+        cyc = I.emu.call(I.elf.sym('rec_boot'), I.sp - 64, regs={0: SESSION}, limit=20000000)
         fetch = I.emu.flash_instr - f0                  # instructions fetched from flash (m0emu: pc in flash)
         a = I.addr('tqrec_a')
         area, nxt, blocks, index = (I.emu.rd(a + k, 1) for k in range(4))      # rec_store.h tqrec_area_t

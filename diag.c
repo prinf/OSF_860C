@@ -37,7 +37,8 @@ extern ksum_t z_zz_ksum;
 #include "foc_l2h.h"              // M42 image 2: the hall cure's would-fire counters (l2h_ram below)
 #endif
 #if TQ_WAVE_REC
-#include "tq_rec.h"               // M48: the torque recorder (cmd 6, SAVE arg 2, page 5)
+#include "rec_engine.h"           // the guided recordings (cmd 7 / 8, page 6, the self-save)
+#include "rec_ring.h"
 #endif
 #if DIAG_FV
 uint32_t diag_save_running(void);   // M46: foc_fv.c reads it (refusal 9, abort 11; 457 never starts a Save)
@@ -264,9 +265,10 @@ void PendSV_Handler(void)
 #define CMD_SAVE        4u
 #define CMD_CANCEL      5u
 #if TQ_WAVE_REC
-#define ANS_FULL        5u      // M48: the recording area is full, or not ready (SAVE arg 2)
-// (G1-0: cmd 6 REC_KIND and its answer 6 are retired - STROKES is the recorder's only kind; cmd 6 is answered 4)
-#define DIAG_REC_PHASE  3u      // M48: diag_sv.phase while a block Save runs (every "a Save runs" test sees it)
+// the guided recordings (rec_engine.h): cmd 7 REC_ARM, 8 REC_DROP, page 6. Retired, answered 4: cmd 6 and SAVE arg 2
+#define DIAG_REC_PHASE  3u      // diag_sv.phase while a card's self-save runs (every "a Save runs" test sees it)
+typedef char diag_rec_ans_check[((REC_ANS_OK == ANS_ACCEPTED) && (REC_ANS_NOT_STILL == ANS_NOT_STILL)
+                                 && (REC_ANS_BUSY == ANS_BUSY) && (REC_ANS_UNKNOWN == ANS_UNKNOWN)) ? 1 : -1];
 #endif
 
 #define DIAG_AN_SLICE   32u     // records per main-loop pass (analysis)
@@ -708,6 +710,9 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
     // nothing serving it: served here, so that the page starts with the full time.
     diag_wdt_service();
     diag_wdt.after_page = 1;        // the next service closes a gap that holds this page
+#if TQ_WAVE_REC
+    rec_ring_hole();                // SysTick is masked for the page: a recording loses its ms
+#endif
     // ISR0/ISR1 run from RAM but read tables in flash, SysTick runs from flash: it is
     // not confirmed that a flash read simply stalls while the NVM is busy, so the
     // interrupts are masked for the page (the drive is off).
@@ -744,7 +749,7 @@ void diag_boot(void)
     diag_save_scan(&diag_sv);           // capture slots and ride summary places (before the watchdog runs)
     diag_sv.ext = &diag_ext;
 #if TQ_WAVE_REC
-    tqrec_boot((uint16_t) diag_sv.cur_session);                     // M48: the recording area's walk (the slots' bytes: before the watchdog runs)
+    rec_boot((uint16_t) diag_sv.cur_session);   // the recording area's scan (before the watchdog runs)
 #endif
 #if DIAG_REG_VARIANT
     diag_regp.type = FOC_PAGE_TYPE;
@@ -963,25 +968,17 @@ static bool diag_busy(uint8_t st)
 }
 
 #if TQ_WAVE_REC
-// M48: SAVE arg 2, BLOCK-ONLY (2 busy is tested by the caller): 3 -> 5 -> 1. Nothing of the ride record; byte 3 unchanged
-static uint8_t diag_rec_save(void)
+// the recording cards, one pass (rec_engine.h): 1 while a card's self-save runs - diag_sv.phase says so to every test of
+// "a Save runs". It does not lock the drive: like an automatic save it ends before its next page when the bike moves
+static uint8_t diag_rec_poll(void)
 {
-    if (!tqrec_unsaved()) return ANS_NO_CAPTURE;
-    if (!rec_fits()) return ANS_FULL;
-    if (!diag_standstill()) return ANS_NOT_STILL;
-    tqrec_save_start(ui32_ms_counter, (uint16_t) diag_sv.cur_session);
-    diag_sv.phase = DIAG_REC_PHASE;
-    diag_state = ST_SAVING;
-    return ANS_ACCEPTED;
-}
-
-// M48: one pass of a block Save; its page-5 values are written in the same step that sets the state 6 / 7
-static void diag_rec_poll(void)
-{
-    uint8_t r = tqrec_save_step(ui32_ms_counter, diag_standstill());
-    if (r == TQREC_RUNNING) return;
-    diag_sv.phase = 0u;
-    diag_state = (r == TQREC_DONE_OK) ? ST_SAVED : ST_SAVE_FAILED;
+    uint8_t own = (diag_sv.phase == DIAG_REC_PHASE);
+    if (rec_poll(ui32_ms_counter, diag_standstill(), diag_sv.phase != 0u)) {
+        diag_sv.phase = DIAG_REC_PHASE;
+        return 1u;
+    }
+    if (own) diag_sv.phase = 0u;
+    return 0u;
 }
 #endif
 
@@ -1020,10 +1017,10 @@ static uint8_t diag_execute(uint8_t cmd, uint8_t arg)
 #endif
 
     case CMD_SAVE: {
-        if (diag_busy(diag_state)) return ANS_BUSY;
 #if TQ_WAVE_REC
-        if (arg == 2u) return diag_rec_save();      // M48: block-only; every other arg is today's Save
+        if (arg == 2u) return ANS_UNKNOWN;          // M48's block Save, retired: a card saves itself
 #endif
+        if (diag_busy(diag_state)) return ANS_BUSY;
 #if DIAG_FV
         return ANS_BUSY;        // M46 (hub ruling): 457 writes NO flash - the display's Save is answered busy, always
 #endif
@@ -1120,6 +1117,11 @@ static void diag_page(uint8_t page, int16_t v[DIAG_PAGE_VALUES])
     case 2:
         diag_page_p2(v);
         break;
+#if TQ_WAVE_REC
+    case REC_PAGE:
+        rec_page6(v, ui32_ms_counter, diag_busy(diag_state));
+        break;
+#endif
     // page 5 (G1-0, the contract's rule for a card image): ten zeros, as every unknown page - P5.0 = 0 tells an old
     // display "no recorder" (its click then sends SAVE arg 0, the ride record's Save)
     default:
@@ -1316,11 +1318,7 @@ void diag_task(void)
     tqrec_erase_poll(diag_standstill(), diag_sv.phase != 0u);  // M48: the probe's erase request (the hub's ruling of 2026-12-09)
 #endif
 #if TQ_WAVE_REC
-    tqrec_main(diag_standstill());              // M48: the standstill for SysTick, the boot zero, a window in time order
-    if (diag_sv.phase == DIAG_REC_PHASE) {      // M48: a block Save runs (the record's Save and the automatic one wait)
-        diag_rec_poll();
-        return;
-    }
+    if (diag_rec_poll()) return;                // a card's self-save runs: the record's Save and the automatic one wait
 #endif
     // saving: a running save goes on; else the summary saves itself at a stop
     if (!DIAG_FV && (diag_sv.phase != 0u)) {   // M46: in 457 no Save runs (none starts: the phase stays 0), and the
@@ -1360,6 +1358,11 @@ uint8_t diag_frame(const volatile uint8_t *rx, uint8_t rx_len, volatile uint8_t 
     // display was already repeating when it became ready (left over from before a reset)
     // is answered "busy", not run
     uint8_t fresh = diag_seq_check(&diag_seq, cmd != CMD_QUERY, seq, !(ui8_m_system_state & ERROR_NOT_INIT));
+#if TQ_WAVE_REC
+    if ((fresh == DIAG_SEQ_EXECUTE) && (cmd >= REC_CMD_ARM)) {      // the long request: its length is the command's
+        diag_answer = rec_command(rx, rx_len - 3u, ui32_ms_counter, diag_standstill(), diag_busy(diag_state));
+    } else
+#endif
     if (fresh == DIAG_SEQ_EXECUTE) diag_answer = diag_execute(cmd, arg);
     else if (fresh == DIAG_SEQ_REFUSE) diag_answer = ANS_BUSY;
     int16_t v[DIAG_PAGE_VALUES];

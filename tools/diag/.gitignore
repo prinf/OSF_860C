@@ -149,6 +149,8 @@ tqrec_test.img
 tqrec473.img
 tqrec_gt_build/
 tqrec_frame.inc
+rec_card_test
+diag_auto_extract.inc
 tqrec_fpage.inc
 tqrec_fpage_test1
 tqrec_fpage_test0

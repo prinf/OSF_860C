@@ -312,9 +312,9 @@ endif
 ifneq ($(DIAG_VARIANT_FV),1)
 CY_IGNORE += foc_fv.c
 endif
-# the recorder (tq_rec.c, rec_store.c) is linked into reg-rel-tqrec alone (509)
+# the recorder (rec_engine.c, rec_ring.c, rec_store.c) is linked into reg-rel-tqrec alone (509)
 ifneq ($(DIAG_VARIANT_TQREC),1)
-CY_IGNORE += tq_rec.c rec_store.c
+CY_IGNORE += rec_engine.c rec_ring.c rec_store.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
 # M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well

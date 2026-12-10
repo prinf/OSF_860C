@@ -168,7 +168,7 @@ SECTIONS
     __exidx_end = .;
     . = ALIGN(4);
 
-    /* M48: tq_rec.c's TQREC_CODE functions (473 only; empty, and so not output, in every other image). After the
+    /* M48: the recorder's TQREC_CODE functions (473 and 509 only; empty, and so not output, in every other image). After the
        exidx symbols, so that no symbol taken from the location counter moves */
     .tqrec_code :
     {

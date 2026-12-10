@@ -5,7 +5,7 @@
  *
  * THE BORDER. This unit owns the recording area: its area page, the boot scan, the free pages, the 64 B block header
  * and the block write. It is the only one that writes the recorder's flash, and only through tqrec_flash (the guard).
- * It reads the data to save through tqrec_seg() (the ring's unit, tq_rec.c) and the checksum through diag_slice()
+ * It reads the data to save through tqrec_seg() (the ring's unit, rec_ring.c) and the checksum through diag_slice()
  * (at most 256 B a watchdog gap). It knows no state, no recipe, no command. Called by the main loop alone.
  *
  * THE AREA, form 3: TQREC_AREA_BASE ... 0x100101FF, 57 pages behind the 9 code pages (linker.ld's TQCODE). Page 0 =
@@ -20,6 +20,25 @@
  * THE BOOT SCAN goes over EVERY page: a block counts with its magic, form, this epoch, its length inside the area and
  * its crc; the next block goes behind the LAST one that counts, so never over a page of a block that counts. Headers
  * that claim more pages together than the area has (a damaged flash: the scan's time) make it NOT READY.
+ *
+ * THE CODE PAGES (flash 0x1000C000 ... 0x1000C8FF, 9 pages; linker.ld's section .tqrec_code, the recorder's images
+ * only): the cold code, so that the image fits (the hub's rulings of 2026-12-09 and 12-10). Nothing writes them at run
+ * time: tqrec_flash refuses every address below the area.
+ *
+ * THE ERASE MAILBOX (the hub's ruling of 2026-12-09: the FIRMWARE erases the area page, never the probe's loader).
+ * tqrec_mbox 8 B of .bss (zero at every boot; not NOLOAD). hubmon2 writes the request as two aligned words, the
+ * second FIRST: +4 the check value of the area page as the hub's kept dump holds it, with +6 answer 0; then +0 the
+ * key, TQREC_ERASE_KEY = the magic in its high half and the magic's complement in its low half. The main loop
+ * (tqrec_erase_poll, every pass, before anything else of the recorder) acts on a non-zero key only, once: it refuses
+ * unless the key is right (answer BAD: a wrong magic or a wrong complement), the bike stands with the drive off
+ * (NOT_STILL), no Save of any kind runs (SAVING), and the check value recomputed FROM FLASH NOW equals the request's
+ * (CHANGED); then it erases exactly the area page through tqrec_flash (its guard), reads it back erased (else FAILED)
+ * and starts an empty area (a new epoch: next 1, blocks 0) without touching the ring. Every use, accepted or refused,
+ * zeroes the key and the check value and leaves the answer word: TQREC_ERASE_ANS | the reason (below), read back by
+ * hubmon2.
+ * THE CHECK VALUE = diag_crc(diag_crc(0xFFFF, page + 128, 128), page, 128): the crc of the page with its halves
+ * swapped. Not the crc of the 256 B in order: a valid area page ends in its own crc, and a crc over a message with its
+ * crc appended is 0 for EVERY valid page (found by the host test), so it would not tell one epoch's page from another.
  */
 #ifndef REC_STORE_H_
 #define REC_STORE_H_
@@ -93,7 +112,8 @@ typedef char tqrec_hdr_check[(sizeof(tqrec_hdr_t) == TQREC_HDR) ? 1 : -1];
 // rec_save_step
 #define TQREC_RUNNING           0u
 #define TQREC_DONE_OK           1u
-#define TQREC_DONE_FAIL         2u
+#define TQREC_DONE_FAIL         2u      // a page failed
+#define TQREC_DONE_MOVED        3u      // the bike moved before a page
 
 typedef struct {
     uint8_t  area;              // TQREC_NOT_READY / EMPTY / VALID
@@ -116,9 +136,9 @@ uint32_t rec_pages(uint32_t len);           // the pages of a block of len data 
 tqrec_hdr_t *rec_save_hdr(uint16_t session);            // the header of the next block, cleared, this unit's fields in it
 void rec_save_start(uint32_t now_ms);       // refused (the step then answers DONE_FAIL, no page operation): the area not ready,
                                             //   no data, more pages than are free, no index left in this session
-uint8_t rec_save_step(uint32_t now_ms, uint8_t still);  // one pass: TQREC_RUNNING / DONE_OK / DONE_FAIL
+uint8_t rec_save_step(uint32_t now_ms, uint8_t still);  // one pass: TQREC_RUNNING / DONE_OK / DONE_...
 uint8_t tqrec_flash(uint32_t addr, const uint32_t *src);    // every page operation of the recorder: the area only
-void tqrec_erase_poll(uint8_t still, uint8_t saving);       // the erase mailbox (below), every main-loop pass
+void tqrec_erase_poll(uint8_t still, uint8_t saving);       // the erase mailbox (above), every main-loop pass
 
 // provided by the ring's unit: the saved segment's byte at o (0 = its oldest)
 uint32_t tqrec_seg(uint32_t o);
@@ -126,7 +146,7 @@ uint32_t tqrec_seg(uint32_t o);
 // the erase mailbox
 typedef struct {
     uint32_t key;           // +0 TQREC_ERASE_KEY: the trigger, written last
-    uint16_t crc;           // +4 the area page's check value (tq_rec.h has the rule) as the hub's dump holds it
+    uint16_t crc;           // +4 the area page's check value (above) as the hub's dump holds it
     uint16_t answer;        // +6 TQREC_ERASE_ANS | reason after a use; 0 = none since the request
 } tqrec_mbox_t;
 extern volatile tqrec_mbox_t tqrec_mbox;

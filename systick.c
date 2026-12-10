@@ -18,7 +18,7 @@ extern diag_peak_t diag_peak;
 #include "foc_fv.h"                         // M46: fv_tick / fv_pass / fv (the sequencer: foc_fv.c)
 #endif
 #if DIAG_BUILD && TQ_WAVE_REC
-#include "tq_rec.h"                         // M48: the torque recorder (tq_rec.c), fed below every ms
+#include "rec_ring.h"                         // M48: the recordings' ring (rec_ring.c), fed below every ms
 static uint8_t tqrec_ev;                    // M48: this ms's PAS events (TQREC_EV_*)
 #endif
 #endif
@@ -1919,7 +1919,7 @@ void update_duty_cycle(void){
 }
 
 #if DIAG_BUILD && TQ_WAVE_REC
-// M48: the recorder's status values (tq_rec.h): q in counts / 4 (tq_lim.q / 32), erps / 2, the battery target
+// M48: the recorder's status values (rec_ring.h): q in counts / 4 (tq_lim.q / 32), erps / 2, the battery target
 uint32_t tqrec_status_vals(void)
 {
     int32_t q = tq_lim.q >> 5;

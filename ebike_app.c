@@ -23,7 +23,7 @@
 #include "diag_math.h"
 #endif
 #if DIAG_BUILD && TQ_WAVE_REC
-#include "tq_rec.h"     // M48: the recorder's two staged bytes and its header values (recording only)
+#include "rec_ring.h"     // M48: the recorder's two staged bytes and its header values (recording only)
 #endif
 
 //#include "uart.h"
@@ -2319,7 +2319,7 @@ static uint16_t torque_assist_linearize(uint16_t ui16_norm_old) {
 }
 
 #if DIAG_BUILD && TQ_WAVE_REC
-// M48: the recorder's header values (tq_rec.h); 1 once the boot zero is taken
+// M48: the recorder's header values (rec_ring.h); 1 once the boot zero is taken
 uint32_t tqrec_app_values(tqrec_hdr_t *h)
 {
 	uint16_t c = ui16_adc_pedal_torque_offset_init;     // the report path's clamp (torque_report_linearize)

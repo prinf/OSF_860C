@@ -9,7 +9,7 @@ takes more than PASS_CYCLES.
 
 The ride record's save (diag_boot, diag_save_start, diag_save_run), with every regulator and trip place holding a page
 of this magic (so that each pick reads its whole page) and a trip in the log; in the recorder's image also a block Save
-(tqrec_save_start / tqrec_save_step). diag_flash_page is replaced: the emulator's flash gets the page.
+(rec_save_start / rec_save_step). diag_flash_page is replaced: the emulator's flash gets the page.
 """
 import os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -111,13 +111,14 @@ def image(elf):
     if len(got) == 1: return got
     bad, r, ops = got
     if r != 0x81 or ops != 9: bad.append('the ride record: ended %02x with %d page operations (want 81, 9)' % (r, ops))
-    if 'tqrec_save_step' in syms:
-        tqrec_cost.FIELDS = ('n', 'w')
+    if 'rec_save_step' in syms:
         O = tqrec_cost.offsets()
         n = 20 * 28
-        for f in ('n', 'w'): R.I.w('tqrec', O[f], 2, n)
-        R.call('tqrec_save_start', r0=1000, r1=7)
-        got = R.passes('a block Save', lambda now: R.call('tqrec_save_step', r0=now, r1=1), lambda r: r != 0)
+        for f in ('tqrec.n', 'tqrec.w'): R.I.w('tqrec', O[f], 2, n)
+        R.call('rec_save_hdr', r0=7)
+        R.I.w('tqrec_a', O['tqrec_a.hdr.data_len'], 2, n)
+        R.call('rec_save_start', r0=1000)
+        got = R.passes('a block Save', lambda now: R.call('rec_save_step', r0=now, r1=1), lambda r: r != 0)
         if len(got) == 1: return bad + got
         bad += got[0]
         if got[1] != 1 or got[2] != 4: bad.append('a block Save: ended %d with %d page operations (want 1, 4)' % (got[1], got[2]))

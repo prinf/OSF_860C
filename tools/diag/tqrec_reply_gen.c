@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// tqrec_reply_gen.c - M48 (the road-read catch): STROKES blocks written by the REAL recorder (tq_rec.c, DIAG_HOST) from a
+// tqrec_reply_gen.c - M48 (the road-read catch): STROKES blocks written by the REAL recorder (rec_ring.c and rec_store.c, DIAG_HOST) from a
 // scripted ride whose motor reply is known, for tqrec_decode.py --reply's test (tqrec_reply_test.py).
 //   tqrec_reply_gen OUT.img SPEC ...       one block per SPEC, into an empty area; OUT.img = the region (as tqrec_test's)
 //   tqrec_reply_gen --from IN.img OUT.img SPEC ...   485 (the hub's ruling of 2026-12-10): the flash at power-on is IN.img
@@ -20,7 +20,7 @@
 // The scripted reply of each push: the battery target 0 -> 80 at t0 (150 ms after the push and the first PAS edge);
 // q (counts / 4) 0 until t0 + LAG, then linear to its plateau 200 over RISE ms; erps / 2 the same shape to 120. So the
 // true catch (q at 95 % of its plateau, from t0) is LAG + 0.95 RISE ms. Each push is held 3 s after t0 (start: HOLD).
-// Every ms goes through tqrec_tick and tqrec_main, as SysTick and the main loop; the status values come from
+// Every ms goes through tqrec_tick and the main loop's drain, as SysTick and the main loop; the status values come from
 // tqrec_status_vals (here: the script).
 #define DIAG_HOST 1
 #include <stdio.h>
@@ -29,16 +29,28 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "diag_store.h"
+#ifdef REC_GEN473                    // the bike's recorder (tqrec473/)
 #include "tq_rec.h"
+#else
+#include "rec_host.h"
+#endif
 #include "crc16_extract.inc"
 #include "diag_crc_extract.inc"
 #ifdef REC_STORE_H_                 // the repo's recorder (form 3); without it 473's (tqrec473/)
-#define TQREC_BOOT() tqrec_boot(0x1234u)
+#define TQREC_BOOT() rh_boot()
+#define TQREC_MAIN(still) ((void) (still), rec_ring_poll())
+#define TQREC_HELD() (tqrec.n != 0u)
+#define TQREC_START(now) rh_save_start(now)
+#define TQREC_STEP(now) rh_save_step(now, 1)
 #define TQREC_FITS() rec_fits()
 #define DIAG_PASS(n) do { if (!(n) || ((n) > 256u)) { printf("FAIL: a checksum of %u B in one call\n", (unsigned) (n)); exit(1); } } while (0)
 #include "diag_slice_extract.inc"
 #else
-#define TQREC_BOOT() tqrec_boot()
+#define TQREC_BOOT() (tqrec_boot(), tqrec_main(1))
+#define TQREC_MAIN(still) tqrec_main((uint8_t) (still))
+#define TQREC_HELD() tqrec_unsaved()
+#define TQREC_START(now) tqrec_save_start(now, 0x1234u)
+#define TQREC_STEP(now) tqrec_save_step(now, 1)
 #define TQREC_FITS() tqrec_fits()
 #endif
 #ifndef DIAG_BUILD_ID
@@ -76,7 +88,7 @@ static uint32_t now = 1000;
 static void ms(uint32_t raw10, uint32_t ev, uint32_t still)
 {
     tqrec_tick((uint16_t) (raw10 << 2), (uint8_t) ev);
-    tqrec_main((uint8_t) still);
+    TQREC_MAIN(still);
     now++;
 }
 static void stand(uint32_t n, uint32_t still)
@@ -106,11 +118,11 @@ static void push(uint32_t lag, uint32_t rise, uint32_t hold)
 }
 static int save(void)
 {
-    if (!tqrec_unsaved() || !TQREC_FITS()) return 0;
-    tqrec_save_start(now, 0x1234u);
+    if (!TQREC_HELD() || !TQREC_FITS()) return 0;
+    TQREC_START(now);
     for (uint32_t i = 0; i < 100000u; i++) {
         now++;
-        uint8_t r = tqrec_save_step(now, 1);
+        uint8_t r = TQREC_STEP(now);
         if (r != TQREC_RUNNING) return r == TQREC_DONE_OK;
     }
     return 0;
@@ -130,7 +142,6 @@ int main(int argc, char **argv)
     memset(&tqrec, 0, sizeof tqrec);
     memset(&tqrec_a, 0, sizeof tqrec_a);
     TQREC_BOOT();
-    tqrec_main(1);
     for (int a = 2; a < argc; a++) {
         unsigned lag, rise, coast = 0, lag2 = 0, rise2 = 0, phase, hold = 3000u, drop = 0;
         int rp = 0, n;

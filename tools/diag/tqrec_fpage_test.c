@@ -14,7 +14,8 @@
 #define DIAG_REG_REL 1
 #include "diag_store.h"
 #if TQ_WAVE_REC
-#include "tq_rec.h"
+#include "rec_ring.h"
+tqrec_t tqrec;
 #endif
 
 static uint32_t passed, last_addr;

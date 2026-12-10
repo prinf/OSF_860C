@@ -25,7 +25,7 @@ for f in $CHANGED; do
     systick.c)                    add glue_rel_test rel_test l2_glue glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_test_ex glue_rel_test_ex373; FW=1;;
     tq_lim.h)                     add tq_test glue_rel_test glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_test_ex glue_rel_test_ex373; FW=1;;
     diag.c|diag.h|diag_store.c|diag_store.h|diag_ride.h) add store_test l2_glue ride_test tqrec_run capout; FW=1;;
-    tq_rec.c|tq_rec.h)            add tqrec_run tqrec_continue; FW=1;;
+    rec_ring.c|rec_ring.h|rec_engine.c|rec_engine.h|rec_store.c|rec_store.h|rec_catalogue.h)            add tqrec_run tqrec_continue; FW=1;;
     fault_off.S)                  add m43_check; FW=1;;
     *.c|*.h|*.S|Makefile|bsps/*)  FW=1;;
     tools/diag/fv_race*|tools/diag/fvrace/*) add fv_race fv_race_fw;;

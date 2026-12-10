@@ -2,12 +2,12 @@
 /*
  * M48: ONE translation unit around diag.c's command code, compiled twice by the Makefile: with TQ_WAVE_REC 0 (469's
  * text, TAG ref) and TQ_WAVE_REC 1 (465's, TAG new). tqrec_frame.inc is diag.c's own text, extracted verbatim:
- * diag_busy, diag_rec_save, diag_rec_poll, diag_execute, the state / answer / command numbers,
+ * diag_busy, diag_rec_poll, diag_execute, the state / answer / command numbers,
  * diag_task's recorder block (from the erase mailbox's line), and the reply level: diag_page, diag_frame, diag_seq_reset,
  * the answer's start value and diag_store.c's diag_seq_check. Both are reg-rel images (the capture retired, no L2
  * record, not 457, no ksum part).
  * Everything else they read is a stand-in here, set and read back by tqrec_test.c through TAG_exec / TAG_task; the
- * recorder (TAG new) is the real tq_rec.c, linked once.
+ * recorder (TAG new) is the real rec_engine.c, linked once.
  */
 #define DIAG_HOST 1
 #include <stdint.h>
@@ -18,7 +18,8 @@
 #include "diag_store.h"             // diag_save_t, DIAG_SUM_MIN_ON_PASSES, diag_seq_t
 #include "diag_analysis.h"          // DIAG_PAGE_VALUES
 #if TQ_WAVE_REC
-#include "tq_rec.h"
+#include "rec_engine.h"
+#include "rec_ring.h"
 #endif
 #include "tqrec_frame.h"
 

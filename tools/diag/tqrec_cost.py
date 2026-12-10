@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""tqrec_cost.py - M48: the torque recorder's cost in SysTick, MEASURED (since the hub's cost ruling (A) SysTick only
-queues the ms; the main loop's tqrec_main formats the queue, its cycles a pass printed apart): the REAL SysTick_Handler of 469 (A) and of 465 (B),
+"""tqrec_cost.py - the recordings' cost in SysTick, MEASURED (the hub's cost ruling (A): SysTick only queues the ms, and
+only in RECORDING; the main loop's rec_poll formats the queue, its cycles a pass printed apart): the REAL SysTick_Handler
+of the base (A: 501) and of the recorder's image (B: 509),
 the built elfs on m0emu.py's Cortex-M0, run ms after ms side by side with the same inputs; per ms the cycles of A, of B
 and B - A, per kind and per kind of ms. And B records only: every peripheral write of every ms the same in A and B (value
 and order), every RAM variable of both the same after every ms, but the ms counter's neighbours none (listed).
@@ -9,13 +10,12 @@ and order), every RAM variable of both the same after every ms, but the ms count
 The world, written here before each ms (both images alike): the pedals as POSIF's capture writes them
 (ui32_cadence_last_ticks[k % 4] = the PWM tick, as tools/feel_sim/harness.c does; a reference edge every 4th
 transition), the torque ADC result (VADC G0 RES7) a pedal wave, the brake pin (P0.10, low = on) in the scenarios
-that brake, ui32_pwm_ticks at 19,047.6 Hz. B's main loop: tqrec_main(still) run between the ms (its cycles printed as
+that brake, ui32_pwm_ticks at 19,047.6 Hz. B's main loop: rec_poll(now, still, 0) run between the ms (its cycles printed as
 the main loop's, not SysTick's), the standstill as diag_standstill would give it (no cadence and no wheel: here the
 scenario's). Flash wait states are not counted (m0emu); 32 MHz.
 
-Scenarios: STROKES (3 s standing: the pause; 6 s at 60 rpm; 3.5 s standing: the window goes round; 1 s riding: the
-resume, the rotation in the main loop); a block Save running (frozen). (G1-0: RAW and EDGES are retired, their
-scenarios with them.)
+Scenarios: the card IDLE (1 s standing, 2 s at 60 rpm); RECORDING a STROKES card (1 s standing, 6 s at 60 rpm, 1 s with
+the brake in it); PENDING (the bike moving: 0.2 s).
 
     python3 -I tqrec_cost.py A.elf B.elf             the table; exit 1 if the worst ms adds more than BOUND cycles or
                                                      anything but the recorder's own RAM differs
@@ -33,15 +33,15 @@ PWM_HZ = 19047.6
 VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cycles.py: G0 RES0 at 0x48030700)
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
-OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev')
-FIELDS = ('go', 'hold', 'base')
+OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card')
+FIELDS = ('tqrec.n', 'tqrec.w', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.want', 'rec_card.t0')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
 def offsets():
-    """tqrec_t's field offsets and size, from tq_rec.h on the host (the same ILP32-compatible layout: u8 / u16 / u32)"""
-    c = '#include <stdio.h>\n#include <stddef.h>\n#include "tq_rec.h"\nint main(void){printf("size %u\\n",(unsigned)sizeof(tqrec_t));' + \
-        ''.join('printf("%s %%u\\n",(unsigned)offsetof(tqrec_t,%s));' % (f, f) for f in FIELDS) + \
+    """FIELDS' offsets and tqrec_t's size, from the headers on the host (the same ILP32-compatible layout: u8 / u16 / u32)"""
+    c = '#include <stdio.h>\n#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\ntqrec_t tqrec; tqrec_area_t tqrec_a; rec_t rec_card;\nint main(void){printf("size %u\\n",(unsigned)sizeof(tqrec_t));' + \
+        ''.join('printf("%s %%u\\n",(unsigned)((const char *)&%s-(const char *)&%s));' % (f, f, f.split('.')[0]) for f in FIELDS) + \
         'printf("ring %u\\n",(unsigned)TQREC_RING_BYTES);return 0;}\n'
     # its scratch under ~/.cache/osf-mutate like every tool's (the hub's rule: one place, no exceptions)
     base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
@@ -57,11 +57,11 @@ class Pair:
     def __init__(self, a, b, O):
         self.A, self.B, self.O = ic.Img(a), ic.Img(b), O
         self.st = [self.A.elf.sym('SysTick_Handler'), self.B.elf.sym('SysTick_Handler')]
-        self.main = self.B.elf.sym('tqrec_main')
+        self.main = self.B.elf.sym('rec_poll')
         self.oa, self.ob = ic.objects(self.A), ic.objects(self.B)
         size = [s for (v, s) in [self.ob.get('tqrec#1', (0, 0))]][0]
         if size != O['size']:
-            raise SystemExit('tqrec_cost: tqrec is %d B in the elf, %d B in tq_rec.h' % (size, O['size']))
+            raise SystemExit('tqrec_cost: tqrec is %d B in the elf, %d B in rec_ring.h' % (size, O['size']))
         self.common = sorted(set(self.oa) & set(self.ob))
         self.ms = 0
         self.ticks = 0.0
@@ -75,8 +75,8 @@ class Pair:
             I.p.mem[PORT0_IN] = BRAKE_BIT          # the brake off
             I.w('ui16_motor_speed_erps', 0, 2, 0)
 
-    def tq(self, f, n, v=None, i=0):
-        a = self.B.addr('tqrec') + self.O[f] + i * n
+    def field(self, f, n, v=None, i=0):
+        a = self.B.addr(f.split('.')[0]) + self.O[f] + i * n
         if v is None:
             return self.B.emu.rd(a, n)
         self.B.emu.wr(a, n, v)
@@ -113,7 +113,7 @@ class Pair:
         if d > self.worst[0]:
             self.worst = (d, '%s, ms %d' % (label, self.ms))
         if main:
-            c = self.B.emu.call(self.main, self.B.sp - 64, regs={0: 1 if still else 0})
+            c = self.B.emu.call(self.main, self.B.sp - 64, regs={0: self.B.emu.rd(self.B.addr('ui32_ms_counter'), 4), 1: 1 if still else 0, 2: 0})
             if c > self.main_max[0]:
                 self.main_max = (c, '%s, ms %d' % (label, self.ms))
         self.ms += 1
@@ -122,11 +122,6 @@ class Pair:
         """a pedal wave: 12-bit counts, about 960 (the offset) + up to 600 at 1 Hz (60 rpm's two strokes)"""
         x = (t % 500) / 500.0
         return 960 + int(600 * (1 - abs(2 * x - 1)))
-
-
-def setup(P):
-    P.tq('go', 1, 1)
-    P.tq('base', 2, 225)
 
 
 def ride(P, label, ms, rpm, brake_every=0, still=False):
@@ -144,13 +139,22 @@ def ride(P, label, ms, rpm, brake_every=0, still=False):
 
 def strokes(a, b, O):
     P = Pair(a, b, O)
-    setup(P)
-    ride(P, 'STROKES standing (pause)', 3000, 0, still=True)
-    ride(P, 'STROKES 60 rpm', 6000, 60)
-    ride(P, 'STROKES standing (window round)', 3500, 0, still=True)
-    ride(P, 'STROKES resume 60 rpm', 1000, 60)
-    P.tq('hold', 1, 1)
-    ride(P, 'a block Save running (frozen)', 200, 60)
+    ride(P, 'IDLE standing', 1000, 0, still=True)
+    ride(P, 'IDLE 60 rpm', 2000, 60)
+    # RECORDING, as an ARM of a 25 s card with no delay leaves it
+    P.field('rec_card.arm', 1, 1, 0)
+    P.field('rec_card.arm', 1, 250, 7)
+    P.field('rec_card.want', 2, 250 * 28)
+    P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
+    P.field('rec_card.state', 1, 3)
+    P.B.emu.call(P.B.elf.sym('rec_ring_start'), P.B.sp - 64, regs={0: 241})
+    ride(P, 'RECORDING standing', 1000, 0, still=True)
+    ride(P, 'RECORDING 60 rpm', 6000, 60)
+    ride(P, 'RECORDING 60 rpm, the brake', 1000, 60, brake_every=100)
+    P.recorded = P.field('tqrec.n', 2)
+    P.field('rec_card.want', 2, P.recorded)
+    ride(P, 'PENDING 60 rpm', 200, 60)
+    P.ended = P.field('rec_card.state', 1)
     return P
 
 
@@ -177,11 +181,14 @@ def main(argv):
             rbad[n] = rbad.get(n, 0) + c
         mm = max(mm, P.main_max)
     print('  the worst ms: B - A = %d cycles = %.2f us (%s); bound %d' % (worst[0], worst[0] / 32.0, worst[1], BOUND))
-    print('  the main loop\'s tqrec_main (the queue formatted, a window put in order): at most %d cycles = %.1f us a pass (%s)'
+    print('  the main loop\'s rec_poll (the queue formatted): at most %d cycles = %.1f us a pass (%s)'
           % (mm[0], mm[0] / 32.0, mm[1]))
     print('  peripheral writes: %s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad))
     print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d)' % x for x in sorted(rbad.items())) or 'none'))
-    ok = worst[0] <= BOUND and not wbad and not rbad
+    # the scenarios were what they say: 80 records of 100 ms in RECORDING, PENDING at the end
+    met = all((P.recorded, P.ended) == (80 * 28, 4) for P in got)
+    if not met: print('FAIL: the scenarios: %s' % [(P.recorded, P.ended) for P in got])
+    ok = met and worst[0] <= BOUND and not wbad and not rbad
     print('tqrec_cost: %s' % ('OK - the recorder adds at most %d cycles to a ms (bound %d) and changes nothing else'
                               % (worst[0], BOUND) if ok else 'FAIL'))
     return 0 if ok else 1
