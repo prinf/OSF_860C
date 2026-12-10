@@ -10,10 +10,10 @@ The scripted reply (tqrec_reply_gen.c): the target 0 -> 80 at t0; q 0 until t0 +
 the true catch T = LAG + 0.95 RISE. On the statuses' 100 ms grid a catch T must read floor(T / 100) or ceil(T / 100) x
 100 [calc]; over the grid's phases its mean must be T (unbiased): 10 blocks at phases 0, 10, ... 90 ms with T = 269.85
 (between two grid points), the mean within 15 ms of T.
-  image 1: a 0.2 s start (T = 200.5), a 2 s start (T = 2000.35), a start and a re-push after a 3 s coast (200.5, 315),
+  image 1: a 0.2 s start (T = 200.5), a 2 s start (T = 2000.35), a start and a re-push after a 3 s coast (200.5, 315), the same after a 2 s coast with a 300 ms drop (outing 2),
            a start whose q is still rising when the push ends (rise 3.5 s, held 3 s: flagged), a push of 1.5 s (no
            plateau), 3 s of pedalling with the target never leaving 0 (no event);
-  the mean over image 1's events with a plateau (the rising one left out): N = 4;
+  the mean over image 1's events with a plateau (the rising one left out): N = 6 (4 before the 2 s coast's block);
   image 2: the phase sweep;
   image 3 (the delta review's D1): a wrapped ring that STARTS inside a 35 s push, then a 1 s coast and a re-push with a
            true catch of 300.25 ms: the start is "not an event", the mean is the re-push's alone (300, not 150);
@@ -29,8 +29,10 @@ import safe_rm      # noqa: E402
 sys.dont_write_bytecode = True      # each mutant from its own source: no stale bytecode of an earlier one
 
 SPECS1 = ["start:20:190:0", "start:50:2053:0", "repush:20:190:3000:30:300:0", "start:50:3500:0", "start:20:190:0:1500",
-          "none:3000"]
-TRUE1 = [[200.5], [2000.35], [200.5, 315.0], [None], [None], []]
+          "none:3000", "repush:20:190:2000:30:300:0:300"]
+# the last (2026-12-10, outing 2's provisional script): a 2 s coast whose first 300 ms still carry the reply (the
+# firmware's drop when pedalling stops, Part A's 285 ms rounded up): the re-push is an event
+TRUE1 = [[200.5], [2000.35], [200.5, 315.0], [None], [None], [], [200.5, 315.0]]
 SPECS2 = ["start:20:263:%d" % ph for ph in range(0, 100, 10)]
 SPECS3 = ["inpush:35000:1000:20:295"]
 SPECS4 = ["start:20:190:0:27300"]
@@ -130,8 +132,8 @@ def run_checks(mod, img1, img2, img3, quiet=False):
     if len(ev[4]) == 1 and ev[4][0]["q_plateau"] is not None:
         bad.append("a 1.5 s push: a plateau %s (must be none)" % ev[4][0]["q_plateau"])
     n, m, sg = mod.reply_mean([x for e in ev for x in e])
-    if n != 4:
-        bad.append("image 1's mean: N = %d, not 4 (the rising start and the short push left out)" % n)
+    if n != 6:
+        bad.append("image 1's mean: N = %d, not 6 (the rising start and the short push left out)" % n)
     for e in ev:
         for x in e:
             if x.get("catch_est") is not None and not (x["catch"] - 100 < x["catch_est"] < x["catch"] + 100):

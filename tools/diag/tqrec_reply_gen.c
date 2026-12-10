@@ -6,7 +6,10 @@
 //                                          (an area another build wrote); the boot walks it and the blocks are appended
 //   Built as tqrec_reply_gen (tq_rec.c's DIAG_BUILD_ID: 473) and as tqrec_reply_gen485 (-DDIAG_BUILD_ID=485)
 //   SPEC  start:LAG:RISE:PHASE[:HOLD]             stand 3 s (+ PHASE ms), a start from rest, ride HOLD ms (3000), stop
-//         repush:LAG:RISE:COAST:LAG2:RISE2:PHASE  as start, then coast COAST ms (cranks still, no target) and re-push
+//         repush:LAG:RISE:COAST:LAG2:RISE2:PHASE[:DROP]  as start, then coast COAST ms (cranks still, no target) and
+//                                                 re-push; DROP (2026-12-10, outing 2's 2 s coasts): the target and the
+//                                                 reply stay up for the coast's first DROP ms (the firmware's drop when
+//                                                 pedalling stops, Part A: 149-285 ms), then 0
 //         none:HOLD                               stand 3 s, pedal HOLD ms with the target never leaving 0, stop
 //         inpush:HOLD1:COAST:LAG2:RISE2           the delta review's D1: stand 3 s, a start (LAG 20, RISE 190) held HOLD1
 //                                                 ms, a coast of COAST ms, a re-push held 3 s: with HOLD1 over the ring
@@ -109,18 +112,20 @@ int main(int argc, char **argv)
     tqrec_boot();
     tqrec_main(1);
     for (int a = 2; a < argc; a++) {
-        unsigned lag, rise, coast = 0, lag2 = 0, rise2 = 0, phase, hold = 3000u;
+        unsigned lag, rise, coast = 0, lag2 = 0, rise2 = 0, phase, hold = 3000u, drop = 0;
         int rp = 0, n;
         no_target = 0;
         if (((n = sscanf(argv[a], "start:%u:%u:%u:%u", &lag, &rise, &phase, &hold)) == 3) || (n == 4)) rp = 0;
         else if (sscanf(argv[a], "none:%u", &hold) == 1) { lag = rise = phase = 0; no_target = 1; }
-        else if (sscanf(argv[a], "repush:%u:%u:%u:%u:%u:%u", &lag, &rise, &coast, &lag2, &rise2, &phase) == 6) rp = 1;
+        else if (((n = sscanf(argv[a], "repush:%u:%u:%u:%u:%u:%u:%u", &lag, &rise, &coast, &lag2, &rise2, &phase, &drop)) == 6) || (n == 7)) rp = 1;
         else if (sscanf(argv[a], "inpush:%u:%u:%u:%u", &hold, &coast, &lag2, &rise2) == 4) { lag = 20u; rise = 190u; phase = 0; rp = 1; }
         else { printf("tqrec_reply_gen: bad spec %s\n", argv[a]); return 2; }
         stand(3000u + phase, 1);                // at rest: the ring pauses after 2 s and keeps the last second
         push(lag, rise, hold);
         if (rp) {
-            stand(coast, 0);                    // the coast: rolling (not still), cranks still, no target
+            if (drop > coast) drop = coast;
+            for (uint32_t i = 0; i < drop; i++) ms(REST10, 0, 0);   // DROP: the reply still up (q4 / erps2 / target held)
+            stand(coast - drop, 0);             // the coast: rolling (not still), cranks still, no target
             push(lag2, rise2, 3000u);
         }
         stand(500u, 0);                         // stop pedalling, roll to a stop
