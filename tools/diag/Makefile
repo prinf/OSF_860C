@@ -753,6 +753,7 @@ tqrec_fpage_test0: tqrec_fpage_test.c tqrec_fpage.inc $(REPO)/diag_store.h Makef
 	$(CC) $(CFLAGS) -Werror -Wno-int-to-pointer-cast -DTQ_WAVE_REC=0 -o $@ tqrec_fpage_test.c
 # 473 (the review of 465, F4): outing 1's script through the real tq_rec.c - the session page's "should read" figures
 # (not part of make test: a calculator; ./tqrec_outing L_ms M_ms LEVEL_s APPROACH_s CLIMB_s ROLL_ms)
+# outing 2 (2026-12-10): ./tqrec_outing outing2 L_ms M_ms CLIMB_s A:D:COAST RAMP_s CLIMB2_s TRANSIT
 tqrec_outing: tqrec_outing.c crc16_extract.inc diag_crc_extract.inc $(REPO)/tq_rec.c $(REPO)/tq_rec.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_outing.c $(REPO)/tq_rec.c
 tqrec_run: tqrec_test tqrec_decode.py tqrec_decode_test.py tqrec_fpage_test1 tqrec_fpage_test0

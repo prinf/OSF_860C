@@ -114,6 +114,11 @@ static void M(const char *step, const char *what)
     p5();
     int seg = v[5], kind = v[1], free0 = v[3];
     uint32_t pg = tqrec_a.next;
+    if (!tqrec_fits()) {                         // diag.c's diag_rec_save: the answer FULL, nothing is started
+        printf("  %-4s %-8s before M: segment %5.1f s, %2d pages free | the area is FULL: Record answers \"full\", no "
+               "block (%s)\n", step, kname((uint32_t) kind), seg / 10.0, free0, what);
+        return;
+    }
     tqrec_save_start(now, 0x1234u);
     uint8_t r;
     do { now++; r = tqrec_save_step(now, 1u); } while (r == TQREC_RUNNING);
@@ -178,9 +183,87 @@ static int smoke(int argc, char **argv)
     return 0;
 }
 
+/*
+ * ./tqrec_outing outing2 L_ms M_ms CLIMB_s REPLY RAMP_s CLIMB2_s TRANSIT (the hub, 2026-12-10: outing 2's page,
+ * research/m48-tqrec-2026-12-09/outing-2.md). The area empty (erased after outing 1's read-out). Block 1: a power-on at
+ * the foot of the climb, standing 15 s; the climb from rest, 35 rpm, CLIMB_s ridden (the cranks standing and restarting
+ * do not change a STROKES block's size: 28 B a period); stop at the top. TRANSIT 1: the ride to the reply road is
+ * modelled as a power-off / power-on at its start (the segment then starts empty); TRANSIT 0: ridden, 120 s at 75 rpm,
+ * in the reply block's ring. Block 2, the reply (a-g), REPLY = A:D:COAST (s; default 4:4:3, 22 s ridden): a. from rest
+ * to 60 rpm, A; b. coast COAST; c. re-push 3 s; d. on, D; e. coast COAST; f. re-push 3 s; g. brake to a stop (2 s). The kind change
+ * STROKES -> RAW -> EDGES (two holds of UP, diag.c's rule as 473 / 485). Block 3, the ramp: from rest to 30 rpm over
+ * 3 s, then 30 -> 70 rpm over RAMP_s, stop pedalling, roll 1 s, brake 2 s. CLIMB2_s > 0: a second climb block (STROKES)
+ * after block 2 INSTEAD of the kind change, then the ramp after it.
+ */
+static void reboot_(void)
+{
+    memset(&tqrec, 0, sizeof tqrec); memset(&tqrec_a, 0, sizeof tqrec_a);
+    tqrec_boot();
+}
+static int outing2(int argc, char **argv)
+{
+    uint32_t mwait = 4000u, climb = 20000u, ramp = 15000u, climb2 = 0u, transit = 1u;
+    double ra = 4.0, rd = 4.0, rc = 3.0;        // the reply: a, d, the coasts b / e (the re-pushes c / f stay 3 s)
+    if (argc > 2) L = (uint32_t) atoi(argv[2]);
+    if (argc > 3) mwait = (uint32_t) atoi(argv[3]);
+    if (argc > 4) climb = (uint32_t) (atof(argv[4]) * 1000.0);
+    if (argc > 5) sscanf(argv[5], "%lf:%lf:%lf", &ra, &rd, &rc);
+    if (argc > 6) ramp = (uint32_t) (atof(argv[6]) * 1000.0);
+    if (argc > 7) climb2 = (uint32_t) (atof(argv[7]) * 1000.0);
+    if (argc > 8) transit = (uint32_t) atoi(argv[8]);
+    printf("tqrec_outing outing2: L %u ms, M %u ms after it, climb %.0f s, reply a %.0f d %.0f coasts %.0f s (%.0f s ridden), ramp %.0f s, climb 2 %.0f s, "
+           "transit %s\n", L, mwait, climb / 1000.0, ra, rd, rc, ra + rd + 2 * rc + 6 + 2, ramp / 1000.0, climb2 / 1000.0,
+           transit ? "a power-on at the reply road" : "ridden 120 s");
+    memset(diag_host_flash, 0xFF, sizeof diag_host_flash);
+    reboot_();
+    now = 100000; wheel_stop = 0;
+    stand(15000);                                // 20: the power-on at the foot, feet off, the boot zero
+    stretch(climb, 0, 35, 1500, 1, 0);           // 21: the climb
+    stop_(0, 1500);
+    until_still(mwait);
+    M("21", "the climb");
+    stand(3000);
+    if (transit) { stand(60000); reboot_(); stand(15000); }
+    else { stretch(120000, 0, 75, 1500, 1, 0); stop_(0, 2000); stand(5000); }
+    stretch((uint32_t) (ra * 1000), 0, 60, 1500, 1, 0);  // a
+    stretch((uint32_t) (rc * 1000), 0, 0, 0, 1, 0);      // b
+    stretch(3000, 0, 60, 1000, 1, 0);                    // c
+    stretch((uint32_t) (rd * 1000), 60, 75, 2000, 1, 0); // d
+    stretch((uint32_t) (rc * 1000), 0, 0, 0, 1, 0);      // e
+    stretch(3000, 0, 75, 1000, 1, 0);                    // f
+    stop_(0, 2000);                                      // g
+    until_still(mwait);
+    M("22", "the reply a-g");
+    stand(1500);
+    if (climb2) {
+        stand(60000);                            // to the foot again (a power-on there, as block 1)
+        reboot_(); stand(15000);
+        stretch(climb2, 0, 35, 1500, 1, 0);
+        stop_(0, 1500);
+        until_still(mwait);
+        M("24", "a second climb");
+        stand(1500);
+    }
+    uint32_t a1 = cmd6(TQREC_RAW);
+    stand(1000);
+    uint32_t a2 = cmd6(TQREC_EDGES);
+    printf("       hold UP: RAW answer %u, EDGES answer %u (0 = accepted)\n", a1, a2);
+    p5();
+    printf("       before the ramp: kind %s, %d pages free (EDGES room %.1f turns [calc: (free x 256 - 32) / 85])\n",
+           kname((uint32_t) v[1]), v[3], (v[3] * 256 - 32) / 85.0);
+    stand(3000);
+    stretch(3000, 0, 30, 3000, 1, 0);            // 22R.5: from rest to 30 rpm
+    stretch(ramp, 30, 70, ramp, 1, 0);           //        30 -> 70
+    stop_(1000, 2000);                           // 22R.6
+    until_still(mwait);
+    M("22R", "the ramp");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "smoke")) return smoke(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "outing2")) return outing2(argc, argv);
     uint32_t mwait = 4000u, level = 23000u, approach = 120000u, climb = 55000u, roll = 2000u;
     if (argc > 1) L = (uint32_t) atoi(argv[1]);
     if (argc > 2) mwait = (uint32_t) atoi(argv[2]);
