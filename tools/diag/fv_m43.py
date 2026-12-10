@@ -7,7 +7,7 @@ against a pre-M43 base does not apply (the test's own differences); what M43 put
   - the fault mark: fault_mark's size and its initial bytes (if any) equal;
   - the same 27 names aliased to Fault_Off_Handler, and no name left on Default_handler that 441 does not have;
 and then fault_off_test.py --elf on 457 (the handler on the emulator in the built image, every case; the veneers), and
-on 493 (457 + M44 + M49 + the hold count: main differs by M44's step, so the handler's run in the image is its check, as 477's).
+on 497 (457 + M44 + M49 + the hold count, never silent: main differs by M44's step, so the handler's run in the image is its check, as 477's).
 The check's own control (--selftest): 441 against 433 (Fault_Off_Handler equal, main equal) must pass, and a
 handler with one instruction changed (in the comparison) must FAIL.
 
@@ -103,16 +103,16 @@ def main(argv):
     # emulator in the built image is the check, as 477 / 481 had it
     e489 = newest(rel, 'reg-rel-fv-m44')
     if not e489 or os.path.getmtime(e489) < src_t:
-        print('fv_m43: FAIL: no 493 elf newer than the sources (build it first)'); return 1
+        print('fv_m43: FAIL: no 497 elf newer than the sources (build it first)'); return 1
     r = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fault_off_test.py'),
                         repo, '--elf', e489], capture_output=True, text=True)
     last489 = (r.stdout.strip().splitlines() or ['?'])[-1]
-    print('fv_m43: fault_off_test on 493 (%s): %s' % (os.path.basename(e489), last489))
+    print('fv_m43: fault_off_test on 497 (%s): %s' % (os.path.basename(e489), last489))
     if bad or not ctl_ok or not ctl_bad or last != 'fault_off_test (elf): ALL OK' or last489 != 'fault_off_test (elf): ALL OK':
         print('fv_m43: FAIL')
         return 1
     print('fv_m43: OK - M43 in 457 as in 441 (the handler, main, the mark, the 27 names) and the handler on the emulator'
-          ' in 457 and 493')
+          ' in 457 and 497')
     return 0
 
 

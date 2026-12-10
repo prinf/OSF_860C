@@ -12,7 +12,7 @@ point of every clause pass, with the tick and with the tick and the pass.
 
 usage: fv_race.py run [--quick] [--seq PATH] [--ss 0|1]   the harness (and the refusal-12 build, K held 5 s)
        fv_race.py mut [--seq PATH] [--ss 0|1] [NAME ...]  the mutations: each must be KILLED
---ss 1 (the default since 2026-12-10): motor.c in its START_SAFE form, as build 493 has it (M44: the masked try, the
+--ss 1 (the default since 2026-12-10): motor.c in its START_SAFE form, as build 497 has it (M44: the masked try, the
 counted retry and the fatal error, the belt in the tick, its main-loop marker); --ss 0: the base's (457, the record).
 exit 1 on a failure.
 """
@@ -154,7 +154,7 @@ def gen_app(skip=(), ss=1):
                        defines(os.path.join(REPO, 'motor.c'), ['START_SAFE_TRIES', 'START_SAFE_BELT_FATAL']) +
                        [extract_function(mot, 'static void start_safe_count(uint32_t shift)', 'motor.c'), en,
                         extract_function(mot, 'void start_safe_belt(void)', 'motor.c')])
-        how += '; motor.c in its START_SAFE form (493)'
+        how += '; motor.c in its START_SAFE form (497)'
     else:
         how += '; motor.c in its base form (457)'
     dis = extract_function(mot, 'void motor_disable_pwm(void) {', 'motor.c')
@@ -271,12 +271,31 @@ MUTATIONS = [
 #endif
     motor_disable_pwm();                      // 3.
     ui8_motor_enabled = 0u;
+    ui16_g_duty_cycle = 0u;''', '''    fv_drive = 0u;                            // 1. the switch first
+    fv.pulse_n = 0u;                          // 2.
+#if FV_HOLD
+    if (fv_hold_exp) code = FV_ABORT_HOLE;    // 497 (D1): read after the switch (ISR0 counts no more): an expiry at any
+                                              // moment of the arm makes its end abort 15, whatever the arm's own result
+    if (code == FV_ABORT_HOLE)                // 493: the arm's record is not a measurement: every row says so
+        for (uint8_t i = 0u; i < fv.rows && i < FV_ROWS; i++) fv.res[i].flags |= FV_ROW_HOLE;
+#endif
+    motor_disable_pwm();                      // 3.
+    ui8_motor_enabled = 0u;
     ui16_g_duty_cycle = 0u;'''), ('''    fv.pulse_n = 0u;
     ui8_motor_enabled = 0u;
     ui16_g_duty_cycle = 0u;
     fv_drive = 0u;
     motor_disable_pwm();''', '''    fv.pulse_n = 0u;
 #if FV_HOLD
+    if (code == FV_ABORT_HOLE)
+        for (uint8_t i = 0u; i < fv.rows && i < FV_ROWS; i++) fv.res[i].flags |= FV_ROW_HOLE;
+#endif
+    ui8_motor_enabled = 0u;
+    ui16_g_duty_cycle = 0u;
+    fv_drive = 0u;
+    motor_disable_pwm();''', '''    fv.pulse_n = 0u;
+#if FV_HOLD
+    if (fv_hold_exp) code = FV_ABORT_HOLE;
     if (code == FV_ABORT_HOLE)
         for (uint8_t i = 0u; i < fv.rows && i < FV_ROWS; i++) fv.res[i].flags |= FV_ROW_HOLE;
 #endif
@@ -369,7 +388,7 @@ MUTATIONS = [
     ('belt-no-main', 'ss', '        } else if (start_safe_main) {', '        } else if (1) {',
      'M44: the belt\'s 2nd tick counted without a main-loop pass'),
     # 493: ISR0's hold count (the hub's ruling of 2026-12-10, image review F1); 'fw' with --ss 1 (FV_HOLD = FVR_SS)
-    ('hold-reload', 'fw', '    if (fv_drive) fv.hold_n = FV_HOLD_N;', '    (void) 0;',
+    ('hold-reload', 'fw', '        if (!fv_hold_exp) fv.hold_n = FV_HOLD_N;', '        (void) 0;',
      '493: the pass never reloads the hold count (every arm\'s hold dies after 10 ms: abort 15 in a plain arm)'),
     ('hold-read', 'fw', '    if (fv_hold_exp) { fv_exit(FV_ABORT_HOLE); return; }', '    if (0) { fv_exit(FV_ABORT_HOLE); return; }',
      '493: the expiry flag never read (a resumed pass reloads and measures on)'),
@@ -377,10 +396,18 @@ MUTATIONS = [
      '493: abort 15 does not end the session'),
     ('hold-rows', 'fw', 'fv.res[i].flags |= FV_ROW_HOLE;', '(void) i;',
      '493: the rows of an abort-15 arm not marked FV_ROW_HOLE'),
-    ('hold-arm', 'fw', '        fv.hold_n = FV_HOLD_N;\n#endif\n        fv_drive = 1u;', '#endif\n        fv_drive = 1u;',
+    ('hold-arm', 'fw', '        fv.hold_n = FV_HOLD_N;                // 493: the count before the switch',
+     '        (void) 0;                // 493: the count before the switch',
      '493: the count not loaded before fv_drive rises'),
-    ('hold-clear', 'fw', '        fv_hold_exp = 0u;                     // 493', '        (void) 0;                     // 493',
-     '493: the flag not cleared at an arm\'s start'),
+    ('hold-clear', 'fw', '    if (fv_hold_exp) return refuse(17u);', '    if (fv_hold_exp) fv_hold_exp = 0u;',
+     '497: 493\'s form - the next token clears the flag and arms (no refusal 17): D1\'s trace erased'),
+    ('d1-refuse', 'fw', '    if (fv_hold_exp) return refuse(17u);', '',
+     '497: the refusal 17 removed (the flag kept: the arm then ends by abort 15 at its first pass)'),
+    ('d1-late', 'fw', '    if (fv_hold_exp) code = FV_ABORT_HOLE;', '',
+     '497: fv_exit does not read the flag after the switch (an expiry in the pass that ends the arm is silent)'),
+    ('d1-wrapper', 'fw', '        if (!fv_hold_exp) fv.hold_n = FV_HOLD_N;   // 497 (D1): not once the flag is set,\n        if (fv_hold_exp) fv_exit(FV_ABORT_HOLE);',
+     '        fv.hold_n = FV_HOLD_N;',
+     '497: the pass\'s end in 493\'s form (reload always, no read): one more pass of hold with the flag set'),
     ('model-never-out', 'fwtest', '                if (c > h) fv_hold_exp = 1u;\n', '',
      '493 (a check on the harness\'s ISR0 model): the flag never set (fv_isr.py checks the binary)'),
     ('model-no-count', 'fwtest', '                fv.hold_n = (uint8_t) (fv.hold_n - h);\n', '',
@@ -404,9 +431,11 @@ SURVIVE_OK = {'scan-start': 'not a race property: the stale scan only adds to ha
                            'between fv_drive = 1 and the reload at the pass\'s end; in the image ISR0 can (one cycle at '
                            'hold_n 0: duty 0 and the flag, then abort 15 at the next pass - safe, a lost arm). The load '
                            'before the switch is kept for that; fv_isr.py proves ISR0\'s side',
-              'hold-clear': 'unreachable today: the flag is set only in an arm, and abort 15 ends the session (every '
-                            'later token refused 13 until a power cycle, which zeroes .bss); the clear keeps an arm\'s '
-                            'flag its own should that rule ever change (hold-ends is the mutation that matters)',
+              'hold-read': '497: the pass\'s end (the wrapper) and fv_exit read the same flag in the same pass, so the '
+                           'arm still ends by abort 15 in it, its rows marked; the read at the top only keeps that pass '
+                           'from measuring and stepping on an expired hold. At the ms grain that is no difference (ISR0 '
+                           'gives duty 0 with the count at 0); at the instruction level a pulse loaded by that pass could '
+                           'run until the pass\'s end - the read stays first for that (fv_hold_inject.py sees it)',
               'trip-hold': 'redundant in 457: after a trip the clause can enable only while fv_drive is 1, and the next pass '
                            'drops it (abort 9) - P7\'s 6 ms hold; the base\'s term, unchanged in the image'}
 
@@ -453,7 +482,7 @@ def cmd_mut(argv):
     """every mutation, one mutant per core (each in its own build folder)"""
     seq = argv[argv.index('--seq') + 1] if '--seq' in argv else STANDIN
     names = [a for a in argv if not a.startswith('-') and a != seq and not (argv.index(a) > 0 and argv[argv.index(a) - 1] == '--ss')]
-    print('fv_race mutations on %s, motor.c %s' % (os.path.relpath(seq, HERE), 'START_SAFE (493)' if ss_arg(argv) else 'base (457)'))
+    print('fv_race mutations on %s, motor.c %s' % (os.path.relpath(seq, HERE), 'START_SAFE (497)' if ss_arg(argv) else 'base (457)'))
     todo = [m for m in MUTATIONS if not names or m[0] in names]
     from concurrent.futures import ProcessPoolExecutor
     n = {'killed': 0, 'survived': 0, 'equiv': 0, 'error': 0, 'na': 0}

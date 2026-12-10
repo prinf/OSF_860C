@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""fv_belt_inject.py - M44 in the fixed-vector image (489, now 493): the belt (start_safe_belt) counts no event inside fv's own
+"""fv_belt_inject.py - M44 in the fixed-vector image (489, 493, now 497): the belt (start_safe_belt) counts no event inside fv's own
 stops, shown at the INSTRUCTION level in the image's own code on m0emu (the hub's request of 2026-12-10: fv_race's
 "belt events 0 everywhere" also inside fv_exit and X2's idle pass, with SysTick injected between every pair of
 instructions).

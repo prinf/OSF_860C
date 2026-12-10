@@ -340,7 +340,16 @@ typedef struct scenario {
     int nostart;                                  // M44: the timers never start; the failed start and the fatal error expected
     int stall_kind, stall_gap;                    // 493: SysTick stopped after the first pass in this hold (S_*), the next
                                                   // pass stall_gap ms after it
+    int mid_kind;                                 // 497 (D1): ISR0's count runs out INSIDE a pass, right after its flag test
+                                                  // (M_*); the pass in a level of arm A, mid-arm or the one that ends it
 } scenario_t;
+enum { M_NONE, M_MID, M_STOP, M_LEVER };
+extern void (*volatile fvr_iq_hook)(void) __attribute__((weak));
+static int mid_done; static uint32_t mid_t;
+static void mid_expire(void)                      // ISR0 at this instant: the count out, duty 0 and the sticky flag
+{
+    fv.hold_n = 0u; fv_hold_exp = 1u; mid_done = 1; mid_t = now_ms; fvr_iq_hook = 0;
+}
 enum { S_NONE, S_RAMP, S_ALIGN, S_LEVEL, S_K, S_PULSE, S_QSTEP };
 static int stall_cond(int kind)                   // right after a pass: in this kind of hold
 {
@@ -488,6 +497,7 @@ static void ev_ref(uint32_t t, int what)
         case 18: h_battery_voltage_filtered_x1000 = 54810; break;     // 54.81 V
         case 19: h_battery_voltage_filtered_x1000 = 48000; break;     // 48.00 V: accepted
         case 20: h_battery_voltage_filtered_x1000 = 54800; break;     // 54.80 V: accepted
+        case 21: if (&fv_hold_exp) fv_hold_exp = 1u; break;           // 497: D1's leftover - the flag set, the session not ended
         }
     }
     if (what == 6 && t == ARM_AT - 200u) h_adc_battery_current_target = 0;
@@ -495,7 +505,7 @@ static void ev_ref(uint32_t t, int what)
     if (t == ARM_AT) hub_arm(what == 12 ? FV_RUN_KA : FV_RUN_A, what == 8 ? 0x5Au : FV_KEY);
 }
 #define REF(n) static void ev_ref##n(uint32_t t) { ev_ref(t, n); }
-REF(1) REF(2) REF(3) REF(4) REF(5) REF(6) REF(8) REF(9) REF(10) REF(11) REF(12) REF(14) REF(15) REF(16) REF(17) REF(18) REF(19) REF(20)
+REF(1) REF(2) REF(3) REF(4) REF(5) REF(6) REF(8) REF(9) REF(10) REF(11) REF(12) REF(14) REF(15) REF(16) REF(17) REF(18) REF(19) REF(20) REF(21)
 
 static const scenario_t SCEN[] = {
     {"arm A",                     ev_A,               36000, 1, 0, 0, 0, 1},
@@ -598,6 +608,16 @@ static const scenario_t SCEN[] = {
     STALL("493: arm Q's step running, the pass 11 ms late: not out", ev_Q, S_QSTEP, 11, 0, 0),
     STALL("493: arm Q's step running, the pass 14 ms late: abort 15", ev_Q, S_QSTEP, 14, 15, 1),
     STALL("493: arm A's level, the pass 30 ms late: abort 15", ev_A, S_LEVEL, 30, 15, 1),
+    // 497 (the delta review's D1): the count runs out inside a pass, after its flag test - the arm ends in THAT pass by
+    // abort 15 (the wrapper's read in a mid-arm pass; fv_exit's read in a pass that ends the arm by 7 or 1)
+    {.name = "497: the count out inside a mid-arm pass: abort 15 in it", .ev = ev_A, .end_ms = 9000, .want_abort = 15,
+     .want_ended = 1, .want_drive_seen = 1, .fw_only = 1, .mid_kind = M_MID},
+    {.name = "497: the count out inside the pass that stops the arm (7): abort 15", .ev = ev_A, .end_ms = 9000, .want_abort = 15,
+     .want_ended = 1, .want_drive_seen = 1, .fw_only = 1, .mid_kind = M_STOP},
+    {.name = "497: the count out inside the pass with the lever (1): abort 15", .ev = ev_A, .end_ms = 9000, .want_abort = 15,
+     .want_ended = 1, .want_drive_seen = 1, .fw_only = 1, .mid_kind = M_LEVER},
+    {.name = "497: refusal 17: the flag set, the session not ended", .ev = ev_ref21, .end_ms = 3000, .want_abort = -1,
+     .want_refused = 17, .want_ended = 0, .want_drive_seen = 0, .fw_only = 1},
 #endif
 };
 static const scenario_t SCEN_K5[] = {
@@ -618,6 +638,7 @@ static void reset_all(void)
     fvr_in_hall_count = 0; fvr_in_hall_dir = 0; fvr_in_hall_bad = 0; fvr_in_hall_valid = 1; fvr_in_hall_pat = 1; hall_ev = 0;
     h_primask = 0; nostart = 0; on_hold_start = 0; lever_done = 0;
     stall_left = 0; stall_done = 0; last_pass_ms = 0; pulse_ms_since = 0; ms_duty = 0; ms_pulse = 0;
+    mid_done = 0; mid_t = 0; if (&fvr_iq_hook) fvr_iq_hook = 0;
     if (&fv_hold_exp) fv_hold_exp = 0;
 #if FVR_SS
     start_safe_n = 0; start_safe_main = 0;
@@ -629,6 +650,11 @@ static void step_ms(const scenario_t *sc, uint32_t t)
 {
     now_ms = t;
     sc->ev(t);
+    if (sc->mid_kind && &fvr_iq_hook && !mid_done && !fvr_iq_hook && fv_drive && stall_cond(S_LEVEL) && fv.rows >= 3u) {
+        fvr_iq_hook = mid_expire;                 // 497: this ms's pass (in arm A's third level or later)
+        if (sc->mid_kind == M_STOP) fv.stop = 1u;             // the pass that ends the arm: the hub's stop (abort 7)
+        if (sc->mid_kind == M_LEVER) h_brake_state = 1;       // or a lever (abort 1)
+    }
     if (stall_left > 0) {                         // 493: SysTick stopped; the late pass at stall_t0 + stall_gap
         if (--stall_left == 0) tick(1);
     } else if (skip_tick) skip_tick = 0; else tick(0);
@@ -783,6 +809,12 @@ static int run_scenario(const scenario_t *sc, int sweep)
         else if (sc->stall_gap && sc->want_abort != FV_ABORT_HOLE && &fv_hold_exp && fv_hold_exp) {
             bad = 1; snprintf(why, sizeof why, "the hold's count ran out on a %d ms stall", sc->stall_gap);
         }
+        else if (sc->mid_kind && !mid_done) { bad = 1; snprintf(why, sizeof why, "the mid-pass expiry never placed"); }
+        else if (sc->mid_kind && (abort_t != mid_t || !(fv.rows <= FV_ROWS
+                 && ({ int all = 1; for (unsigned i = 0; i < fv.rows; i++) if (!(fv.res[i].flags & FV_ROW_HOLE)) all = 0; all; })))) {
+            bad = 1; snprintf(why, sizeof why, "the arm ended at %u ms, the expiry at %u ms (want the same pass), or a row not FV_ROW_HOLE", abort_t, mid_t);
+        }
+        else if (sc->want_refused == 17 && !fv_hold_exp) { bad = 1; snprintf(why, sizeof why, "refusal 17: the flag cleared without a power-off"); }
         else if (sc->want_abort == 13 && real_at_exit > 750.0) { bad = 1; snprintf(why, sizeof why, "abort 13 at %.0f counts (> 750)", real_at_exit); }
         if (bad) { fprintf(stderr, "FAIL scenario %s: %s\n", sc->name, why); _exit(1); }
         printf("ok    %-58s abort %2u refused %2u ended %u", sc->name, abort_seen, fv.refused, fv.ended);
@@ -792,6 +824,7 @@ static int run_scenario(const scenario_t *sc, int sweep)
         if (sc->no_assist) printf("  (no assist: the bridge on 0 ms, the drive enabled 0 ms, a duty 0 ms)");
         if (sc->flag0_max_ms > 0) printf("  (the window taken: the bridge on with ui8_motor_enabled 0 for %d ms, bound %d)", max_on_flag0, sc->flag0_max_ms);
         if (sc->ss_shut) printf("  (M44: the cut taken; the bridge never on, the trip's hold honoured under the mask)");
+        if (sc->mid_kind) printf("  (497: the count out at %u ms inside the pass, after its flag test; the arm ended in it, %u rows all FV_ROW_HOLE)", mid_t, fv.rows);
         if (sc->stall_gap) printf("  (493: SysTick stopped at %u ms for %d ms; %u rows%s)", stall_t0, sc->stall_gap, fv.rows,
                                   sc->want_abort == FV_ABORT_HOLE ? ", all FV_ROW_HOLE" : "");
 #if FVR_SS

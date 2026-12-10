@@ -14,7 +14,7 @@ pitstop.sh's (research/foc/lead-trim-second-analysis-2026-12-04/pitstop.sh) as r
 reads only the flash files of the same folder. MAP: the image's GNU ld map (the symbols fv, fv_drive, l2_ram, motor_isr with
 their input sections' sizes): 457's, or 489's (457 + M44 + M49, 2026-12-10: these four and the pack voltage at the same
 addresses as in 457 - M44's .bss moves only symbols from 0x2000207C on - but give the map of the image the bike carries).
-The identity must read build=457, 489 or 493, or a LOOK is printed.
+The identity must read build=457, 489, 493 or 497, or a LOOK is printed.
 
 The layouts are computed here from foc_fv.h / foc_l2.h / motor.h with the ARM EABI's natural alignment (fv_read_test.py
 checks every member's offset against the elf's DWARF). The map's sizes of fv, l2_ram and motor_isr must equal the
@@ -151,7 +151,7 @@ MOTOR_ISR_SIZE = 64
 MOTOR_ISR_OFF = {'m_cordic_offset': 0, 'm_fault_phase_peak': 4, 'm_bias_u': 6, 'm_bias_v': 8, 'm_bias_w': 10,
                  'm_trip_hold': 19, 'm_trip_level2': 56}
 VBAT_SYM = 'ui16_battery_voltage_filtered_x1000'    # ebike_app.c: the pack voltage at the dump (the steps' volts)
-IDENT_BUILDS = ('build=457 ', 'build=489 ', 'build=493 ')   # the fixed-vector images (457; 489 = 457 + M44 + M49; 493 = 489
+IDENT_BUILDS = ('build=457 ', 'build=489 ', 'build=493 ', 'build=497 ')   # the fixed-vector images (457; 489 = 457 + M44 + M49; 493 = 489
                                                            # + ISR0's hold count)
 FV_TRIP_LOW_LEVEL2 = 160000
 
@@ -196,7 +196,8 @@ REFUSALS = {
     13: 'the session ended (fv.ended): a power cycle first',
     14: 'the reset reason not a power-on (low ten bits not 0x001): a power cycle first',
     15: 'the battery current zero not taken (X8)',
-    16: 'the hall pattern 0 or 7 at the token'}
+    16: 'the hall pattern 0 or 7 at the token',
+    17: '497: a hold ran out earlier in this power-on (fv_hold_exp set): only a power-off clears it'}
 ROW_KINDS = {1: 'db', 2: 'align', 3: 'level', 4: 'pulse', 5: 'step'}
 FLAG_CAPPED, FLAG_HALL, FLAG_HOLE = 0x01, 0x02, 0x04     # HOLE: 493, abort 15
 FLAG_SKIP = FLAG_CAPPED | FLAG_HALL | FLAG_HOLE
@@ -1051,7 +1052,7 @@ def read_one(a, syms):
     print('  fv 0x%08X (%d B), l2_ram 0x%08X (%d B), motor_isr 0x%08X, fv_drive 0x%08X: sizes match the headers'
           % (syms['fv'][0], FV_T.size, syms['l2_ram'][0], L2_T.size, mi, syms['fv_drive'][0]))
     if ident is not None:
-        print('  identity: %s%s' % (ident, '' if any(b in ident for b in IDENT_BUILDS) else '   LOOK: not build 457, 489 or 493'))
+        print('  identity: %s%s' % (ident, '' if any(b in ident for b in IDENT_BUILDS) else '   LOOK: not build 457, 489, 493 or 497'))
     elif os.path.isdir(a.dump):
         print('  identity: no ident.bin / no identity string in the folder')
 

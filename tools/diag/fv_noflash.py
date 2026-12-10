@@ -18,7 +18,7 @@ called only from the boot's read-only scan (diag_boot, diag_flash_read_begin). I
 (an OR of the loaded register with a constant inside 0x3000) and by its callers, and printed as such; any other store
 to NVMPROG, the same function with another constant or another caller, is a finding.
 usage: fv_noflash.py IMAGE.elf --control BASE.elf          exit 1 on any finding in IMAGE or a blind control
-       fv_noflash.py --repo REPO [--variant V]   (make test): the newest 457 (or V: 493 is reg-rel-fv-m44) and 441 elfs in the build folder, as isr_equal finds
+       fv_noflash.py --repo REPO [--variant V]   (make test): the newest 457 (or V: 497 is reg-rel-fv-m44) and 441 elfs in the build folder, as isr_equal finds
                                     them; a missing elf, or one older than the sources, fails
 """
 import glob, os, re, subprocess, sys
@@ -161,7 +161,7 @@ def from_repo(repo, variant='reg-rel-fv-m43'):
 
 
 def main():
-    if len(sys.argv) in (3, 5) and sys.argv[1] == '--repo':          # [--variant V]: 493 is reg-rel-fv-m44
+    if len(sys.argv) in (3, 5) and sys.argv[1] == '--repo':          # [--variant V]: 497 is reg-rel-fv-m44
         img, ctl = from_repo(os.path.abspath(sys.argv[2]), sys.argv[4] if len(sys.argv) == 5 and sys.argv[3] == '--variant'
                              else 'reg-rel-fv-m43')
         sys.argv = [sys.argv[0], img, '--control', ctl]

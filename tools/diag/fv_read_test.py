@@ -309,7 +309,7 @@ def case_a(tmp, nm, dw, mapf):
               'kept from the last completed arm', 'left out of every fit (CAPPED / HALL / HOLE): rows 1, 6, 7',
               'ring 1, time order from its oldest record 300'):
         check(s in txt, 'case A prints %r' % s)
-    check('LOOK: not build 457, 489 or 493' not in txt, 'case A: no identity LOOK')
+    check('LOOK: not build 457, 489, 493 or 497' not in txt, 'case A: no identity LOOK')
     # the session
     sv = {r['key']: r['value'] for r in rcsv(out, 'fv_session.csv')}
     for k, v in sess.items():
@@ -1028,12 +1028,13 @@ def model_cases(tmp, nm, dw, mapf, repo, dump_ref=False):
 
 def ident_cases(tmp, mapf):
     """489 (457 + M44 + M49, 2026-12-10) and 493 (+ ISR0's hold count): case A's dump under the identities 489 and 493
-    (no LOOK), 485, 4890 and 4930 (a LOOK)"""
+    (no LOOK), 497 (no LOOK), 485, 4890 and 4930 (a LOOK)"""
     ram = open(os.path.join(tmp, 'ride_a', 'ram_all.bin'), 'rb').read()
     for tag, ident, look in (('489', b'OSF860C-DIAG build=489 variant=reg-rel-fv STAND ONLY', False),
                              ('485', b'OSF860C-DIAG build=485 variant=reg-rel-tqrec', True),
                              ('4890', b'OSF860C-DIAG build=4890 variant=reg-rel-fv', True),
                              ('493', b'OSF860C-DIAG build=493 variant=reg-rel-fv-m44 STAND ONLY', False),
+                             ('497', b'OSF860C-DIAG build=497 variant=reg-rel-fv-m44 STAND ONLY', False),
                              ('4930', b'OSF860C-DIAG build=4930 variant=reg-rel-fv', True)):
         d = os.path.join(tmp, 'ident_' + tag)
         os.makedirs(d)
@@ -1041,7 +1042,7 @@ def ident_cases(tmp, mapf):
         open(os.path.join(d, 'ident.bin'), 'wb').write(b'\xff' * 64 + ident + b'\x00')
         rc, txt = run([d, '--map', mapf])
         eq(rc, 0, 'identity %s: exit' % tag)
-        check(('LOOK: not build 457, 489 or 493' in txt) == look, 'identity %s: %s' % (tag, 'a LOOK' if look else 'no LOOK'))
+        check(('LOOK: not build 457, 489, 493 or 497' in txt) == look, 'identity %s: %s' % (tag, 'a LOOK' if look else 'no LOOK'))
 
 
 def hole_case(tmp, nm, mapf):

@@ -101,7 +101,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
 #if DIAG_FV                                                    // M46: 457 = 441's text plus the fixed-vector step's
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; "
-#if DIAG_START_SAFE                                            // 489 / 493 = 457 plus M44 + M49 (the hub's ruling (a) of 2026-12-10):
+#if DIAG_START_SAFE                                            // 489 / 493 / 497 = 457 plus M44 + M49 (the hub's ruling (a) of 2026-12-10):
     "latch to 373's law"                                       // M49's latch, named as 477's text names it
 #else
     "latch"
@@ -110,11 +110,11 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " l2_record=RECORDING(raw ring 2x384 around the worst current jump, floor 150; rate histogram; capture slots 0/1)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " fixed_vector=STAND ONLY(half 1; NO ASSIST: levers and pedals give nothing; arms A D Q K by the hub's token; trip 400 while armed; cap 37)"
-#if DIAG_START_SAFE                                            // 489 / 493: M44's text, as 477's
+#if DIAG_START_SAFE                                            // 489 / 493 / 497: M44's text, as 477's
     " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)"
 #endif
-#if DIAG_FV_HOLD                                               // 493: the hold's second owner (image review F1)
-    " fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag; the next pass abort 15, the session ended)"
+#if DIAG_FV_HOLD                                               // 497: the hold's second owner (image review F1), never silent (D1)
+    " fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)"
 #endif
     ;
 #elif DIAG_START_SAFE && TQ_WAVE_REC                           // 485 = 477 plus 473's recorder: the base NAMED, not repeated

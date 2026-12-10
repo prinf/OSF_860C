@@ -25,7 +25,7 @@ the 39 us bound.
 
     python3 fv_isr.py 457.elf [--cycles N] [--seed S]        exit 1 on any failure
     python3 fv_isr.py --repo REPO [--variant V]                (make test) the newest 457 elf, newer than its sources
-                                                               (--variant reg-rel-fv-m44: 493's)
+                                                               (--variant reg-rel-fv-m44: 497's)
                                                                and then the check's own controls (below)
 
 The controls: ISR0's fixed-vector code patched in the emulator's RAM (the handler runs from RAM), each patch on its
@@ -112,6 +112,7 @@ class T:
         self.k = 0
         self.fails = []
         self.cyc = {('on', 0): [], ('on', 1): [], ('off', 0): [], ('off', 1): []}
+        self.path = {}                  # 497: ISR0 per path (pulse / hold / expired), test on
         self.cr = None                  # the three CR1S addresses, learnt from the first run at d 0
         self.runs = 0
 
@@ -161,6 +162,9 @@ class T:
         key = 'on' if on else 'off'
         self.cyc[(key, 0)].append(c0 + 32)
         self.cyc[(key, 1)].append(c1 + 32)
+        if on:                          # 497 (the delta review's D2): ISR0 by its path, the hold's own maximum
+            path = 'pulse' if n0 else ('hold' if (hn0 or not self.hold) else 'expired')
+            self.path[path] = max(self.path.get(path, 0), c0 + 32)
         d = I.r('diag_isr0_duty', 0, 1)
         if on:
             want = min(pd if n0 else (hd if (hn0 or not self.hold) else 0), ce, CAP)
@@ -271,7 +275,7 @@ def run(argv, mutant, quiet=False):
     if '--repo' in argv:
         repo = os.path.abspath(argv[argv.index('--repo') + 1])
         rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
-        v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 493: reg-rel-fv-m44
+        v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 497: reg-rel-fv-m44
         f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % v)))
         if not f:
             print('fv_isr: FAIL: no %s elf (build it first)' % v); return 1
@@ -374,6 +378,8 @@ def run(argv, mutant, quiet=False):
     more = len(t.fails) - len(fails)
     out('  %d PWM cycles, ISR0 + ISR1 each; the compares on %s' % (t.runs, ', '.join(hex(a) for a in t.cr or [])))
     out('  cycles (with entry and exit, 32; flash wait states not counted: %d flash instructions run)' % I.emu.flash_instr)
+    out('    ISR0 by its path, test on (the maxima, cycles with entry and exit): %s' % ', '.join(
+        '%s %d' % (k, t.path[k]) for k in ('pulse', 'hold', 'expired') if k in t.path))
     worst = {}
     for key in ('off', 'on'):
         a, b = t.cyc[(key, 0)], t.cyc[(key, 1)]

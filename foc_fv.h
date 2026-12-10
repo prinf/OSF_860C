@@ -34,8 +34,10 @@ enum { FV_ROW_DB = 1, FV_ROW_ALIGN, FV_ROW_LEVEL, FV_ROW_PULSE, FV_ROW_STEP };
 
 // 493 (the hub's ruling of 2026-12-10, image review F1): a held duty has a second owner outside the pass. ISR0 applies
 // the hold only while fv.hold_n > 0 and counts it down (cycles without a pulse); every pass that leaves fv_drive 1
-// reloads it. A pass that does not come for FV_HOLD_N cycles (192 x 52.2 us = 10.0 ms) leaves the bridge at duty 0,
-// and ISR0 sets fv_hold_exp (sticky): the next pass ends the arm with abort 15 (ends the session), its rows FV_ROW_HOLE
+// reloads it. A pass that does not come for FV_HOLD_N cycles (192 x 52.5 us = 10.08 ms) leaves the bridge at duty 0,
+// and ISR0 sets fv_hold_exp (sticky): the next pass ends the arm with abort 15 (ends the session), its rows FV_ROW_HOLE.
+// 497 (the delta review's D1): the flag is also read by the pass's end (no reload once it is set; the arm ends in that
+// pass) and by fv_exit after the switch (any end becomes 15); ARMING never clears it: the gate refuses 17 until a power-off
 #define FV_HOLD_N           192u
 #define FV_ABORT_HOLE       15u
 typedef struct {
@@ -62,7 +64,7 @@ typedef struct {
     volatile uint8_t  state;        // FV_IDLE ... FV_ABORTED
     volatile uint8_t  abort;        // the last exit's code (0 = a normal end)
     volatile uint8_t  refused;      // the last token's refusal (0 = accepted)
-    volatile uint8_t  ended;        // the session ended (aborts 3, 5, 8, 9, 10, 12, 13): every arm refused (13)
+    volatile uint8_t  ended;        // the session ended (aborts 3, 5, 8, 9, 10, 12, 13, 14; 15 with FV_HOLD): every arm refused (13)
     volatile uint8_t  stop;         // the hub's fv stop (one byte, 1)
     volatile uint8_t  trip_low;     // the 1 ms service holds the trip at 400 (X4)
     volatile uint8_t  run;          // the arm: FV_RUN_*

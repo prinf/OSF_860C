@@ -1156,7 +1156,7 @@ fv_race_mut: $(FVRACE_DEPS)
 # overcurrent handler, ISR1's phase-trip cut and fast Idc trip, every access a preemption point (pending while masked).
 # start_race: 477's code must show no window, no false belt event, no hang; --base: 469's code must SHOW the window (the
 # control). start_race_mut: its mutations (not in test). start_mask: the masked sections measured in the built 477 / 481
-# elfs and 485 / 493 (the newest in Release, as isr_equal; build them first)
+# elfs and 485 / 497 (the newest in Release, as isr_equal; build them first)
 STARTRACE_DEPS := start_race.py start_race_test.c startrace/sr_env.h $(REPO)/ebike_app.c $(REPO)/motor.c $(REPO)/motor.h \
   $(REPO)/main.h
 start_race: $(STARTRACE_DEPS)
@@ -1170,16 +1170,28 @@ start_mask: start_mask_cycles.py m0emu.py
 	  for src in motor.c motor.h main.c ebike_app.c; do [ $$e -nt $(REPO)/$$src ] || { echo "start_mask: $$e is older than $$src (build it again)"; exit 1; }; done; \
 	  python3 -I start_mask_cycles.py $$e | tail -3; done
 .PHONY: start_race start_race_mut start_mask
-# M46 on M44 (489, now 493; the hub, 2026-12-10): the belt at the instruction level - SysTick (belt, main-loop marker,
+# M46 on M44 (489, 493, now 497; the hub, 2026-12-10): the belt at the instruction level - SysTick (belt, main-loop marker,
 # belt) at every instruction boundary of fv_exit (codes 0-15), fv_pass's X2 idle pass, an abort from the pass and (493)
-# the pass that takes the hold's expiry (abort 15), in the newest 493 elf; the call graph (SysTick cannot preempt them today: a guard); a control that must fail
+# the pass that takes the hold's expiry (abort 15), in the newest 497 elf; the call graph (SysTick cannot preempt them today: a guard); a control that must fail
 fv_belt_inject: fv_belt_inject.py m0emu.py
 	@set -e; e=$$(ls $(REPO)/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-*_*-reg-rel-fv-m44.elf | sort | tail -1); \
 	  for src in foc_fv.c motor.c systick.c main.c Makefile; do [ $$e -nt $(REPO)/$$src ] || { echo "fv_belt_inject: $$e is older than $$src (build it again)"; exit 1; }; done; \
 	  python3 -I fv_belt_inject.py $$e | grep -v '^  exit-'
 .PHONY: fv_belt_inject
 
-test: $(REPO)/diag_variant.h isr_equal start_mask fv_belt_inject fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
+# 497 (the delta review of 493, D1; the hub, 2026-12-10): ISR0's expiring cycle injected at every instruction boundary
+# of fv_pass where it can run (an arm mid-pass, the pass with the hub's stop, the pass with a lever): every copy ends
+# the arm in that pass by abort 15, the session ended, every row FV_ROW_HOLE; the newest 497 elf. The control: 493's
+# elf (the hold count without the late reads, archived, never flashed) must FAIL
+FV493_ELF = $(REPO)/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-20261210_0808-reg-rel-fv-m44.elf
+fv_hold_inject: fv_hold_inject.py fv_belt_inject.py m0emu.py
+	@set -e; e=$$(ls $(REPO)/build/tsdz8_for_GPIO_TEST/Release/tsdz8-fw-*_*-reg-rel-fv-m44.elf | sort | tail -1); \
+	  for src in foc_fv.c motor.c systick.c main.c Makefile; do [ $$e -nt $(REPO)/$$src ] || { echo "fv_hold_inject: $$e is older than $$src (build it again)"; exit 1; }; done; \
+	  python3 -I fv_hold_inject.py $$e; \
+	  python3 -I fv_hold_inject.py $(FV493_ELF) --expect-fail | tail -1
+.PHONY: fv_hold_inject
+
+test: $(REPO)/diag_variant.h isr_equal start_mask fv_belt_inject fv_hold_inject fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test

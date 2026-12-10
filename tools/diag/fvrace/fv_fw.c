@@ -13,7 +13,10 @@
 
 static void fv_on_hall(int8_t dir);
 
-static inline int32_t fva_iq(void) { return (int32_t) fvr_in_mean << 3; }
+// 497 (the delta review's D1): fv_race_test.c can make ISR0's count run out at the instruction the reviewer chose - right
+// after the pass's flag test, where the arm's part of the pass first reads the current (one shot, then cleared)
+void (*volatile fvr_iq_hook)(void);
+static inline int32_t fva_iq(void) { if (fvr_iq_hook) fvr_iq_hook(); return (int32_t) fvr_in_mean << 3; }
 static inline int32_t fva_id(void) { return 0; }
 
 const int fvr_seq_fw = 1;                     // the harness's scenarios for the firmware alone (the kept axis)

@@ -225,6 +225,8 @@ static void fv_exit(uint8_t code)
     fv_drive = 0u;                            // 1. the switch first
     fv.pulse_n = 0u;                          // 2.
 #if FV_HOLD
+    if (fv_hold_exp) code = FV_ABORT_HOLE;    // 497 (D1): read after the switch (ISR0 counts no more): an expiry at any
+                                              // moment of the arm makes its end abort 15, whatever the arm's own result
     if (code == FV_ABORT_HOLE)                // 493: the arm's record is not a measurement: every row says so
         for (uint8_t i = 0u; i < fv.rows && i < FV_ROWS; i++) fv.res[i].flags |= FV_ROW_HOLE;
 #endif
@@ -284,6 +286,9 @@ static uint8_t gate(uint16_t t)
     uint8_t run = (uint8_t) (t & 0xFFu);
     if ((t >> 8) != FV_KEY || run < FV_RUN_A || run > FV_RUN_KC) return refuse(8u);
     if (fv.ended) return refuse(13u);
+#if FV_HOLD
+    if (fv_hold_exp) return refuse(17u);      // 497 (D1): a hold ran out in this power-on; only a power-off clears the flag
+#endif
     if ((diag_reset_reason & 0x3FFu) != 0x001u) return refuse(14u);
     if (ui16_adc_battery_current_zero_15b == 0u) return refuse(15u);
     if (!fva_hall_valid() || fv_idle_bad) { fv_idle_bad = 0u; return refuse(16u); }   // the pattern 0 / 7 now or since the last arm (hub)
@@ -566,8 +571,8 @@ void fv_pass(void)
         if (fv.arms < 0xFFu) fv.arms++;
         fv.state = FV_RAMP;
 #if FV_HOLD
-        fv_hold_exp = 0u;                     // 493: the count and its flag before the switch (ISR0 reads them under it)
-        fv.hold_n = FV_HOLD_N;
+        fv.hold_n = FV_HOLD_N;                // 493: the count before the switch (ISR0 reads it under it); 497: the flag
+                                              // is never cleared here (refusal 17 above) - only a power-off clears it
 #endif
         fv_drive = 1u;
         return;
@@ -617,7 +622,10 @@ void fv_pass(void)
 void fv_pass(void)
 {
     fv_pass_run();
-    if (fv_drive) fv.hold_n = FV_HOLD_N;      // 493: every pass that leaves the drive on gives ISR0's hold 10 ms more (one store)
+    if (fv_drive) {                           // 493: every pass that leaves the drive on gives ISR0's hold 10 ms more;
+        if (!fv_hold_exp) fv.hold_n = FV_HOLD_N;   // 497 (D1): not once the flag is set,
+        if (fv_hold_exp) fv_exit(FV_ABORT_HOLE);   // and a flag set at any moment of this pass ends the arm in it
+    }
 }
 #endif
 

@@ -374,15 +374,16 @@
 #if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && ((!DIAG_FV \
         && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2) && !TQ_WAVE_REC))) \
         || (DIAG_FV && !TQ_WAVE_REC && (DIAG_EXCESS == 0))))
-#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477), 437 (481), the recorder (485) and the fixed-vector step (493) only"
+#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469 (477), 437 (481), the recorder (485) and the fixed-vector step (497) only"
 #endif
 #if DIAG_CAP_PHASE_OUT != (DIAG_START_SAFE && TQ_WAVE_REC)
 #error "CAP_PHASE_OUT=1 is 485 alone: the recorder with START_SAFE / LATCH373 (and 485 needs it)"
 #endif
-// 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h)
+// 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
+// 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)
 #if DIAG_FV && DIAG_START_SAFE
-#define DIAG_BUILD_ID           493     // M46 on M44 + M49 + ISR0's hold count (489 archived, never flashed), STAND ONLY
+#define DIAG_BUILD_ID           497     // M46 on M44 + M49 + ISR0's hold count, never silent (489 / 493 archived, never flashed), STAND ONLY
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
