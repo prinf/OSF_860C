@@ -1048,6 +1048,14 @@ rail_latch: rail_latch.py isr_cycles.py tqrec_cost.py m0emu.py ../railmodel/inte
 	  python3 -I rail_latch.py $$e --old $$o --quick; python3 -I rail_latch.py $$f --quick
 .PHONY: rail_latch
 
+# the motor-temperature path is out (next base, B3): the optional input is the throttle or nothing, through the built images'
+# own receive path; 469, which has the path, the control. Its mutants: rx_path_mut.py
+rx_path: rx_path.py isr_cycles.py m0emu.py
+	@set -e; s="ebike_app.c diag.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); l=""; \
+	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
+	  python3 -I rx_path.py $$l --old $$o
+.PHONY: rx_path
+
 # M46 (the hub, 2026-12-09; safety review C1): build 457 writes no flash - no flash writer linked, no reach to the ROM's flash
 # routines or NVMPROG - on the newest 457 elf, with the newest 441 as the control (the scan must find 441's); like isr_equal,
 # the elfs must be built and newer than the sources
@@ -1226,17 +1234,20 @@ ref_check: ref_check.py osftools.py
 # (from data, ram_equal.py --show): 501 / 469 none; 505 / 437 none; 509 / 473 -4 from diag_wdt to the ring's queue (the
 # capture phase out, CAP_PHASE_OUT, as 485); 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
 # count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
+# B3: the temperature path's four variables gone, each shift after one of them 2 B less (and their alignment given back)
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
+	  g="--gone ui16_adc_motor_temperature_filtered --gone ui16_motor_temperature_filtered_x10"; \
+	  g="$$g --gone ui8_motor_temperature_max_value_to_limit --gone ui8_motor_temperature_min_value_to_limit"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20003FDC:0; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x2000181E:46 --shift 0x2000183C:44 --shift 0x2000188E:42 --shift 0x20001928:44 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20003FDC:0; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x2000181E:46 --shift 0x2000183C:44 --shift 0x2000188E:42 --shift 0x20001928:44 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001FD8:0; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x2000181E:-6 --shift 0x2000183C:-8 --shift 0x2000188E:-10 --shift 0x20001928:-8 --shift 0x20001FD8:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:80 --shift 0x20001E63:81 --shift 0x20001E68:80 --shift 0x20002380:88 --shift 0x20003FDC:0 \
-	    --new fv_hold_exp
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:80 --shift 0x20001914:78 --shift 0x20001932:76 --shift 0x20001982:74 \
+	    --shift 0x20001E63:75 --shift 0x20001E68:72 --shift 0x20002380:80 --shift 0x20003FDC:0 $$g --new fv_hold_exp
 .PHONY: ram_equal
 # next-base C1 (E2): diag_standstill() also asks that slice U is stopped, in the START_SAFE images (the newest elf of each
 # that keeps the function; 497' writes no flash and has none); two plain images as controls (the timer ignored)
@@ -1248,7 +1259,7 @@ standstill_c1: standstill_c1.py m0emu.py
 	  python3 -I standstill_c1.py $$l
 .PHONY: standstill_c1
 
-test: $(REPO)/diag_variant.h ref_check isr_equal rail_latch start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
+test: $(REPO)/diag_variant.h ref_check isr_equal rail_latch rx_path start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test

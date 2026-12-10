@@ -379,6 +379,9 @@
 #if DIAG_CAP_PHASE_OUT != (DIAG_START_SAFE && TQ_WAVE_REC)
 #error "CAP_PHASE_OUT=1 is 485 alone: the recorder with START_SAFE / LATCH373 (and 485 needs it)"
 #endif
+// next base, B3: the motor-temperature path is OUT (Ivan, 2026-12-09: this bike has no such sensor): no current limit by a
+// temperature; the received optional input is the throttle (2) or nothing (any other value)
+#define DIAG_TEMP_OUT           DIAG_START_SAFE
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)

@@ -16,6 +16,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 SPEC, NAME = 'reg-rel-limit-excess373::1:1', 'reg-rel-limit-excess373-m44'
+CHECK = ['tools/diag/rail_latch.py', '--quick', '--first']
 
 MUTANTS = [
     ('low-limit', 'diag_peak.h', '(DIAG_PEAK_RAIL_LOW + 1u))', '(DIAG_PEAK_RAIL_LOW + 0u))'),
@@ -43,9 +44,10 @@ def mutate(src, name, old, new):
     return src.replace(old, new) if src.count(old) == 1 else None
 
 
-def main():
+def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK):
+    """check: the tool in the copy, then its arguments after the mutant's elf"""
     if not os.environ.get('MTB_SHARED'):
-        print('rail_latch_mut: MTB_SHARED is not set')
+        print('%s: MTB_SHARED is not set' % title)
         return 1
     base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
     d = tempfile.mkdtemp(dir=base, prefix='rail_mut_')
@@ -54,13 +56,13 @@ def main():
         shutil.copy2(os.path.join(REPO, f), os.path.join(d, f))
 
     def run(label):
-        """'pass', 'fail' (rail_latch's own verdict) or 'no image'"""
+        """'pass', 'fail' (the check's own verdict), 'no verdict' (it stopped) or 'no image'"""
         r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', SPEC],
                            cwd=d, capture_output=True, text=True)
         e = glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s.elf' % (label, NAME)))
         if len(e) != 1:
             return 'no image', r.stdout[-300:] + r.stderr[-300:]
-        r = subprocess.run([sys.executable, '-I', os.path.join(d, 'tools/diag/rail_latch.py'), e[0], '--quick', '--first'],
+        r = subprocess.run([sys.executable, '-I', os.path.join(d, check[0]), e[0]] + check[1:],
                            capture_output=True, text=True)
         last = [x for x in r.stdout.splitlines() if 'FAIL' in x or 'OK' in x]
         if r.returncode == 0:
@@ -68,12 +70,12 @@ def main():
         return ('fail', last[0].strip()) if r.returncode == 1 and last else ('no verdict', r.stderr[-300:])
 
     verdict, text = run('control')
-    print('rail_latch_mut: the control (no mutation): %s %s' % (verdict, text), flush=True)
+    print('%s: the control (no mutation): %s %s' % (title, verdict, text), flush=True)
     if verdict != 'pass':
-        print('rail_latch_mut: FAIL: the control does not pass')
+        print('%s: FAIL: the control does not pass' % title)
         return 1
     killed, bad = 0, []
-    for name, fn, old, new in MUTANTS:
+    for name, fn, old, new in mutants:
         path = os.path.join(d, fn)
         keep = open(path).read()
         src = mutate(keep, name, old, new)
@@ -88,7 +90,7 @@ def main():
             killed += 1
         else:
             bad.append('%s (%s)' % (name, verdict))
-    print('rail_latch_mut: %d of %d killed%s' % (killed, len(MUTANTS), '; NOT killed: ' + '; '.join(bad) if bad else ''))
+    print('%s: %d of %d killed%s' % (title, killed, len(mutants), '; NOT killed: ' + '; '.join(bad) if bad else ''))
     return 1 if bad else 0
 
 
