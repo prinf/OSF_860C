@@ -64,7 +64,11 @@ ROOT=$REPO/build/images/$L
 mkdir -p "$ROOT/res" "$ROOT.keep"
 cd "$REPO" || exit 1
 if [ -e "$REPO/.git" ]; then
-  C=$(git stash create); C=${C:-HEAD}
+  # the tree to build (tools/diag/images_tree_test.py runs these lines): HEAD only when nothing differs from it. A
+  # stash that fails (an intent-to-add file) must never build HEAD and report "every id equal" (2026-12-10)
+  C=$(git stash create) || { echo "images.sh: STOP: git stash create failed (a file added with git add -N? stage it): nothing built"; exit 1; }
+  [ -n "$C" ] || git diff --quiet HEAD || { echo "images.sh: STOP: the tree differs from HEAD and git stash create gave nothing: nothing built"; exit 1; }
+  C=${C:-HEAD}
   git archive --format=tar "$C" > "$ROOT/src.tar"
 else
   echo "images.sh: $REPO has no git: the files as they are (build/ left out)"
