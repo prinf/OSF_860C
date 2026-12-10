@@ -256,9 +256,18 @@ SECTIONS
         . = ALIGN(4); /* section size must be multiply of 4. See startup.S file */
         __bss_start = .;
         * (.bss);
-        * (.bss*);
+        /* every .bss* section but the tail below (next base, the hub's ruling of 2026-12-10): a compiler-made name
+           never has a digit after ".bss." (a C name cannot start with one), so this matches what "* (.bss*)" matched,
+           in the same order (one description, several patterns: the input's order) */
+        * (.bss.[!0-9]* .bss[!.]*);
         * (COMMON);
         *(.gnu.linkonce.b*)
+        /* the end of RAM's .bss, stated here and nowhere else: M44's start-path variables (motor.c, START_SAFE=1;
+           empty and so without effect in every other image), so that no RAM address of the base moves wherever
+           they are defined. Checked at link time by ASSERT (f) below, and in make test by tools/diag/bss_tail.py */
+        __bss_tail_start = .;
+        * (.bss.0_tail);
+        __bss_tail_end = .;
         . = ALIGN(4); /* section size must be multiply of 4. See startup.S file */
         __bss_end = .;
         . = ALIGN(8);
@@ -309,6 +318,13 @@ SECTIONS
            "M48 (d): .bss reaches into .fault_mark (0x20003FDC)")
     ASSERT(SIZEOF(.fault_mark) == 0 || (__l2_ram_end_lc <= ADDR(.fault_mark) && __l2_ram_end_lc >= __bss_end),
            "M48 (e): the ring (.l2_ram) reaches into .fault_mark (0x20003FDC)")
+    /* (f) next base (477-F3): the tail is the end of .bss, it holds M44's variables where they exist (START_SAFE=1)
+       and is empty where they do not - a pattern above that swallowed it, or anything placed after it, fails here */
+    ASSERT(ALIGN(__bss_tail_end, 4) == __bss_end
+           && (DEFINED(start_safe_n) ? (start_safe_n >= __bss_tail_start && start_safe_n < __bss_tail_end
+                                        && start_safe_main >= __bss_tail_start && start_safe_main < __bss_tail_end)
+                                     : (__bss_tail_end == __bss_tail_start)),
+           "next base (f): M44's start-path variables are not the tail of .bss (linker.ld's .bss.0_tail)")
 
     /DISCARD/ :
     {

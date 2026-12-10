@@ -89,9 +89,11 @@ TABLE = {
     # M46 on M44 (the hub's ruling (a) of 2026-12-10): 489 = 457 plus M44 + M49 (the latch to 373's law, as 477's text);
     # 493 (the hub's ruling of 2026-12-10, image review F1) = 489 plus ISR0's hold count; 497 (the delta review's D1) =
     # 493 with the expiry never silent (489 / 493 archived, never flashed)
-    'reg-rel-fv-m44':      (497, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
+    # next base (OPEN ids, diag.h; the hub's ruling of 2026-12-10): 513 = 497 / 501 = 477 / 505 = 481 / 509 = 485, with
+    # B1 (the tail section: no text) and B2 ("start value 30" after "latch to 373's law")
+    'reg-rel-fv-m44':      (513, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
                                                      ' start3 18, raise off; lever: plain ceiling, level 900; latch to'
-                                                     ' 373\'s law) ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT
+                                                     ' 373\'s law, start value 30) ped_record=RECORDING(form 0x36)' + L2_TEXT + M43_TEXT
                                                      + FV_TEXT + SS_TEXT + HOLD_TEXT),
     # M47 (the hub's ruling 2026-12-09): 461 = 433 with the pedals' law limiting only the excess (TQ_LIM_EXCESS)
     'reg-rel-limit-excess-m43': (461, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
@@ -108,16 +110,17 @@ TABLE = {
     'reg-rel-tqrec-m43': (473, 4, 1, 0, 0x36, 103, ' torque_law=AS-469(excess over demand+60, never above 373\'s law)'
                                                    + TQREC_TEXT + M43_TEXT),
     # M44 + M49 (the hub's dispatch of 2026-12-10): 477 = 469 / 481 = 437, the latch to 373's law and the start path
-    'reg-rel-limit-excess373-m44': (477, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
+    'reg-rel-limit-excess373-m44': (501, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
                                                              ' excess over demand+60 limited, never above 373\'s law at'
                                                              ' the level setting, start 30, cap 500+7erps, raise off;'
-                                                             ' lever: plain ceiling, level 900; latch to 373\'s law)'
-                                                             ' ped_record=RECORDING(form 0x36)' + M43_TEXT + SS_TEXT),
-    'reg-rel-limit-on-m44':  (481, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
+                                                             ' lever: plain ceiling, level 900; latch to 373\'s law,'
+                                                             ' start value 30) ped_record=RECORDING(form 0x36)' + M43_TEXT
+                                                             + SS_TEXT),
+    'reg-rel-limit-on-m44':  (505, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
                                                       ' latch keeps mode 2)' + M43_TEXT + SS_TEXT),
     # 485 (the hub's ruling of 2026-12-10): 477 plus 473's recorder, the Save's capture phase out; its law NAMED (REFS)
-    'reg-rel-tqrec-m44': (485, 4, 1, 0, 0x36, 103, ' torque_law=AS-477(excess over demand+60, never above 373\'s law;'
-                                                   ' latch to 373\'s law; start_safe M44)' + TQREC_TEXT + M43_TEXT),
+    'reg-rel-tqrec-m44': (509, 4, 1, 0, 0x36, 103, ' torque_law=AS-501(excess over demand+60, never above 373\'s law;'
+                                                   ' latch to 373\'s law, start value 30; start_safe M44)' + TQREC_TEXT + M43_TEXT),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as
 # "torque_law=AS-<the base's build id>(...)" instead of repeating it. The reference is checked against the build: the

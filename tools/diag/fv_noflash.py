@@ -147,7 +147,7 @@ SOURCES = ['diag.c', 'diag_store.c', 'systick.c', 'motor.c', 'foc_fv.c', 'ebike_
 
 
 def from_repo(repo, variant='reg-rel-fv-m43'):
-    rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
+    rel = os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))
     src_t = max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES)
     out = []
     for name in (variant, 'reg-rel-l2-409-m43'):

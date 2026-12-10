@@ -1081,7 +1081,7 @@ def main():
     a = ap.parse_args()
     elf = a.elf
     if not elf:
-        f = sorted(glob.glob(os.path.join(a.repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release',
+        f = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(a.repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'),
                                           'tsdz8-fw-*_*-reg-rel-fv-m43.elf')))
         if not f:
             print('fv_read_test: FAIL: no reg-rel-fv-m43 elf (build 457 first, or --elf)')

@@ -77,7 +77,7 @@ def main(argv):
         elf = argv[2]
     else:
         v, b = ('reg-rel-tqrec-m44', 485) if len(argv) > 2 else ('reg-rel-tqrec-m43', 473)
-        f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-%s.elf' % v)))
+        f = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'), 'tsdz8-fw-*_*-%s.elf' % v)))
         if not f:
             print('boot_walk: no %d elf in Release (build it first)' % b)
             return 1

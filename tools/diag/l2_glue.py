@@ -361,7 +361,7 @@ def cmd_mut():
 
 # ---- NOLOAD (the reviewer's third wiring mutation: .l2_ram not NOLOAD) on the elfs
 def newest_elf(name):
-    c = sorted(glob.glob(os.path.join(REPO, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-%s.elf' % name)))
+    c = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(REPO, 'build', 'tsdz8_for_GPIO_TEST', 'Release'), 'tsdz8-fw-*_*-%s.elf' % name)))
     return c[-1] if c else None
 
 

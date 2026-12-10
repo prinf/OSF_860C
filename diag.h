@@ -382,16 +382,22 @@
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)
+// The NEXT-BASE GENERATION (branch next-base, the hub's ruling of 2026-12-10): 501 / 505 / 509 / 513 are OPEN ids - the
+// bytes may change from commit to commit while the branch is in work (images.ref follows each commit). An open id is
+// not a released image: nothing of it is copied to the hub's builds/, registered or reviewed as an image. At the
+// generation's freeze (B and C done, the motor agent's and the hub's word) the ids close at that commit, are registered
+// and reviewed, and any later change takes a new number. 477 / 481 / 485 / 497 stay what was reviewed, on m37.
+// B1 (477-F3): M44's variables in linker.ld's .bss.0_tail (the end of .bss); B2 (477-F8): "start value 30" in the text.
 #if DIAG_FV && DIAG_START_SAFE
-#define DIAG_BUILD_ID           497     // M46 on M44 + M49 + ISR0's hold count, never silent (489 / 493 archived, never flashed), STAND ONLY
+#define DIAG_BUILD_ID           513     // OPEN (next base): 497 + B1 + B2, STAND ONLY
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
-#define DIAG_BUILD_ID           485     // M44 + M49's second step: 473's recorder on 477, the dead capture phase out
+#define DIAG_BUILD_ID           509     // OPEN (next base): 485 + B1 + B2 (485: 473's recorder on 477, the capture phase out)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
-#define DIAG_BUILD_ID           477     // M44 + M49 on 469: the safe start path, the latch to 373's law
+#define DIAG_BUILD_ID           501     // OPEN (next base): 477 + B1 + B2 (477: M44 + M49 on 469)
 #elif DIAG_START_SAFE
-#define DIAG_BUILD_ID           481     // M44 + M49 on 437 (373 + M43)
+#define DIAG_BUILD_ID           505     // OPEN (next base): 481 + B1 (481: M44 + M49 on 437; its text has no "373's law")
 #elif TQ_WAVE_REC
 #define DIAG_BUILD_ID           473     // 465 + the review's fixes (465 archived, never flashed)
 #elif DIAG_EXCESS >= 2

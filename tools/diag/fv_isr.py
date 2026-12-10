@@ -274,7 +274,7 @@ def run(argv, mutant, quiet=False):
     repo = os.path.abspath(os.path.join(here, '..', '..'))
     if '--repo' in argv:
         repo = os.path.abspath(argv[argv.index('--repo') + 1])
-        rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
+        rel = os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))
         v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 497: reg-rel-fv-m44
         f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % v)))
         if not f:

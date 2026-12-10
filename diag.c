@@ -102,7 +102,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #if DIAG_FV                                                    // M46: 457 = 441's text plus the fixed-vector step's
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; "
 #if DIAG_START_SAFE                                            // 489 / 493 / 497 = 457 plus M44 + M49 (the hub's ruling (a) of 2026-12-10):
-    "latch to 373's law"                                       // M49's latch, named as 477's text names it
+    "latch to 373's law, start value 30"                       // M49's latch, named as 477's text names it
 #else
     "latch"
 #endif
@@ -117,11 +117,11 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)"
 #endif
     ;
-#elif DIAG_START_SAFE && TQ_WAVE_REC                           // 485 = 477 plus 473's recorder: the base NAMED, not repeated
-    " torque_law=AS-477(excess over demand+60, never above 373's law; latch to 373's law; start_safe M44) torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)"
+#elif DIAG_START_SAFE && TQ_WAVE_REC                           // 485 = 477 plus 473's recorder (509 = 501 plus it): the base NAMED
+    " torque_law=AS-501(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) torque_rec=M48(strokes raw edges; cmd 6, SAVE 2, page 5)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)";
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)                    // M44 + M49: 477 = 469's text, the latch to 373's law, the start path
-    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law) ped_record=RECORDING(form 0x36)"
+    " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law, start value 30) ped_record=RECORDING(form 0x36)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
     " start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)";
 #elif DIAG_START_SAFE                                          // M44 + M49: 481 = 437's text, the latch keeping mode 2, the start path

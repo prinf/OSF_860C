@@ -1414,8 +1414,11 @@ void pmsm_foc_disable_inverter(void){
 // M44 (research/foc/enable-clause-trip-window-2026-12-09.md, critique round 13, the hub's dispatch of 2026-12-10): the
 // counts of the start path for the power-on (0 at power-on): bits 0-7 the belt's events, bits 8-15 the starts that failed (each stops at 255).
 // Copied into the extension page's spare word (diag_ext_t.reserved, offset 252) when a ride record is saved
-// (diag_store.c), and read by the hub's status line from RAM
-volatile uint16_t start_safe_n;
+// (diag_store.c), and read by the hub's status line from RAM.
+// Next base (477-F3, the hub's ruling of 2026-12-10): the three variables of the start path sit in the explicit tail
+// section that linker.ld places last in .bss, so no RAM address of the base moves (ASSERT (f); tools/diag/bss_tail.py).
+// The attribute is written out at each (no macro): the host harnesses extract these lines verbatim
+volatile uint16_t start_safe_n __attribute__((section(".bss.0_tail")));
 #define START_SAFE_TRIES        10u     // the retry's tries after the first start, as its author meant (motor.c before M44)
 #define START_SAFE_BELT_FATAL   3u      // the 3rd belt event of a power-on: the sticky fatal error (the hub's condition)
 static void start_safe_count(uint32_t shift)
@@ -1468,10 +1471,10 @@ void motor_enable_pwm(void) {
 // 1 ms, the next one tail-chained: the critique of 2026-12-10, finding 2) would find the same gap; once the main loop
 // has passed its top, a disable clause it was in has stopped the timers. No trip hold (the hub's ruling (b) of
 // 2026-12-10): the hold would be read as a new phase trip with stale samples.
-volatile uint8_t start_safe_main;
+volatile uint8_t start_safe_main __attribute__((section(".bss.0_tail")));
 void start_safe_belt(void)
 {
-    static uint8_t seen;
+    static uint8_t seen __attribute__((section(".bss.0_tail")));
     if (!ui8_motor_enabled && XMC_CCU8_SLICE_IsTimerRunning(PHASE_U_TIMER_HW)) {
         if (!seen) {
             seen = 1;

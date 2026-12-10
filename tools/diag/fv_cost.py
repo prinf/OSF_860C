@@ -161,7 +161,7 @@ def main(argv):
     if '--repo' in argv:
         repo = os.path.abspath(argv[argv.index('--repo') + 1])
         v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 497: reg-rel-fv-m44
-        f = sorted(glob.glob(os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release', 'tsdz8-fw-*_*-%s.elf' % v)))
+        f = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'), 'tsdz8-fw-*_*-%s.elf' % v)))
         srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'foc_fv.h', 'systick.c', 'motor.c', 'Makefile')]
         if not f or os.path.getmtime(f[-1]) < max(os.path.getmtime(x) for x in srcs):
             print('fv_cost: FAIL: no %s elf newer than the sources' % v); return 1

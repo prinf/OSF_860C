@@ -212,6 +212,18 @@ def callgraph(path, elf):
     return bad, out
 
 
+def belt_seen(elf):
+    """the belt's static seen: seen.0 in m37's images; on next-base (B1) the seen.N inside linker.ld's .bss.0_tail
+    (another file has a static seen too)"""
+    if '__bss_tail_start' not in elf.syms:
+        return elf.sym('seen.0')
+    t0, t1 = elf.sym('__bss_tail_start'), elf.sym('__bss_tail_end')
+    c = [v[0] for n, v in elf.syms.items() if n.split('.')[0] == 'seen' and t0 <= v[0] < t1]
+    if len(c) != 1:
+        raise SystemExit('fv_belt_inject: %d seen symbols in the tail, want 1' % len(c))
+    return c[0]
+
+
 def belt_cost(img):
     """the belt's own cycles per SysTick (m0emu, no wait states), in each of its states: the most it adds to a tick"""
     a, out = img.a, []
@@ -222,7 +234,7 @@ def belt_cost(img):
         e = img.emu()
         e.periph.running = run
         e.wr(a['ui8_motor_enabled'], 1, flag)
-        e.wr(img.elf.sym('seen.0'), 1, seen)
+        e.wr(belt_seen(img.elf), 1, seen)
         e.wr(a['start_safe_main'], 1, mainp)
         out.append((name, e.call(a['start_safe_belt'], SP0)))
     return out

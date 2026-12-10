@@ -75,7 +75,7 @@ def compare(a, b, mutate=False):
 def main(argv):
     repo = os.path.abspath(argv[argv.index('--repo') + 1]) if '--repo' in argv else os.path.abspath(
         os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-    rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
+    rel = os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))
     src_t = max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES)
     e441, e457, e433 = newest(rel, 'reg-rel-l2-409-m43'), newest(rel, 'reg-rel-fv-m43'), newest(rel, 'reg-rel-limit-ped-m43')
     for n, e in (('441', e441), ('457', e457), ('433', e433)):

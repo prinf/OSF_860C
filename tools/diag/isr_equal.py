@@ -43,7 +43,7 @@ def main():
     repo = os.path.abspath(sys.argv[1])
     cycles = sys.argv[sys.argv.index('--cycles') + 1] if '--cycles' in sys.argv else '3000'
     here = os.path.dirname(os.path.abspath(__file__))
-    rel = os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release')
+    rel = os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))
     src_t = max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES)
     bad = []
     jobs = []

@@ -68,9 +68,15 @@ def listing(elf):
     return rows, moved, size
 
 
+def build_id(elf):
+    """the image's DIAG_BUILD_ID, as its identity string carries it"""
+    m = re.search(rb"OSF860C-DIAG build=(\d+) ", open(elf, "rb").read())
+    return int(m.group(1)) if m else None
+
+
 def newest(v):
     here = os.path.dirname(os.path.abspath(__file__))
-    f = sorted(glob.glob(os.path.join(here, "..", "..", "build", "tsdz8_for_GPIO_TEST", "Release", "tsdz8-fw-*_*-%s.elf" % v)))
+    f = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(here, "..", "..", 'build', 'tsdz8_for_GPIO_TEST', 'Release'), "tsdz8-fw-*_*-%s.elf" % v)))
     return f[-1] if f else None
 
 
@@ -88,7 +94,10 @@ def main(argv):
         bad.append("the section's size: A %d B %d" % (sa, sb))
     if len(ra) != len(rb):
         bad.append("A has %d rows, B %d" % (len(ra), len(rb)))
-    ida, idb = 473, 485
+    ida, idb = build_id(a), build_id(b)     # 473 / 485 on m37; 473 / 509 (the open id) on next-base
+    if ida is None or idb is None:
+        print("tqcode_equal: no identity (OSF860C-DIAG build=N) in an elf")
+        return 1
     bid = []
     for i, (x, y) in enumerate(zip(ra, rb)):
         qa = re.match(r"^(movs|adds|subs) (r\d), #(\d+)$", x[1])
