@@ -135,7 +135,7 @@ static void ms(uint16_t raw12, uint32_t ev, uint32_t still)
 // from that pass on (0: never)
 static uint32_t save(uint32_t move)
 {
-    if (!tqrec.n || !rec_fits()) return 98;      // (the card never starts such a Save)
+    if (!tqrec.n || !rec_fits(1u)) return 98;      // (the card never starts such a Save)
     rh_save_start(now);
     for (uint32_t i = 1; i < 100000u; i++) {
         now++;
@@ -155,7 +155,7 @@ static uint32_t block(uint32_t p, uint8_t *out)
 {
     const tqrec_hdr_t *h = H(p);
     CHECK(h->magic == TQREC_BLOCK_MAGIC, "block magic at page %u", p);
-    CHECK(h->form == 3u && h->hdr_len == 64u && h->recipe == TQREC_STROKES && h->source == TQREC_SRC_STROKES && !h->frame && !h->nsig, "form %u, header %u B, recipe %u, source %u", h->form, h->hdr_len, h->recipe, h->source);
+    CHECK(h->form == 3u && h->hdr_len == 64u && h->recipe == TQREC_STROKES && h->source == REC_SRC_FORMATTER && !h->frame && !h->nsig, "form %u, header %u B, recipe %u, source %u", h->form, h->hdr_len, h->recipe, h->source);
     CHECK(h->build == 509u && h->epoch == tqrec_a.epoch && !h->card && !h->trig_sig && !h->pre_n, "the header's other fields");
     CHECK(h->off_raw == 241 && h->off_clamp == 241 && h->vbat == 3650 && h->level == 7 && h->mode == 1, "app values");
     CHECK(h->session == 0x1234u, "session");
@@ -310,7 +310,7 @@ static void t_full(void)
         block(next0, blk);
         CHECK(blk[0] == b + 1u, "block %u holds its own ride (%u)", b, blk[0]);
     }
-    CHECK(pfree() == 0u && tqrec_a.next == TQREC_AREA_PAGES && !rec_fits(), "full: %u pages free, next %u", pfree(), tqrec_a.next);
+    CHECK(pfree() == 0u && tqrec_a.next == TQREC_AREA_PAGES && !rec_fits(1u), "full: %u pages free, next %u", pfree(), tqrec_a.next);
     power_on();
     CHECK(tqrec_a.area == TQREC_VALID && tqrec_a.blocks == 2u && tqrec_a.next == TQREC_AREA_PAGES, "the boot scan: %u blocks, next %u", tqrec_a.blocks, tqrec_a.next);
 }
@@ -361,8 +361,8 @@ static void t_old_area(void)
             memcpy(before, diag_host_flash, sizeof before);
             uint32_t o0 = ops, live = (last >= 5u) || (stale == 5u);
             power_on();
-            CHECK(tqrec_a.area == (live ? TQREC_NOT_READY : TQREC_EMPTY) && rec_fits() == !live && tqrec_a.blocks == 0u,
-                  "an old area to page %u (stale %u): area %u, fits %u", last, stale, tqrec_a.area, rec_fits());
+            CHECK(tqrec_a.area == (live ? TQREC_NOT_READY : TQREC_EMPTY) && rec_fits(1u) == !live && tqrec_a.blocks == 0u,
+                  "an old area to page %u (stale %u): area %u, fits %u", last, stale, tqrec_a.area, rec_fits(1u));
             CHECK(ops == o0 && !memcmp(before, diag_host_flash, sizeof before), "an old area to page %u: the boot wrote nothing", last);
             if (!live) {                                 // NO live block behind the erased page 5
                 for (uint32_t p = 5; p <= 61u; p++) CHECK((p == stale) || F(0x1000C400u + p * 256u)[0] == 0xFFu, "an old block at page %u behind the erased page 5", p);
@@ -394,9 +394,9 @@ static void t_not_ready_and_epoch(void)
     memset(AREA, 0, 64);
     AREA[0] = 0x43; AREA[1] = 0x41;
     power_on();
-    CHECK(tqrec_a.area == TQREC_NOT_READY && pfree() == 0u && tqrec_a.blocks == 0u && !rec_fits(), "not ready: area %u, %u pages free", tqrec_a.area, pfree());
+    CHECK(tqrec_a.area == TQREC_NOT_READY && pfree() == 0u && tqrec_a.blocks == 0u && !rec_fits(1u), "not ready: area %u, %u pages free", tqrec_a.area, pfree());
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
-    CHECK(tqrec.n && !rec_fits(), "not ready: records, but nothing fits");
+    CHECK(tqrec.n && !rec_fits(1u), "not ready: records, but nothing fits");
     // E: the probe erased page 0 (the verified dump); old blocks of epoch 7 stay in pages 1 ...
     erase_all();
     tqrec_hdr_t old;
@@ -445,7 +445,7 @@ static void t_not_ready_and_epoch(void)
         hdr_of(&old, 8u, 3u * 256u - TQREC_HDR);
         put_block(TQREC_AREA_PAGES - 3u, &old);
         power_on();
-        CHECK(tqrec_a.blocks == 2u && tqrec_a.next == TQREC_AREA_PAGES && !rec_fits() && !rec_free(), "a block to the area's last page counts; the area is full (next %u)", tqrec_a.next);
+        CHECK(tqrec_a.blocks == 2u && tqrec_a.next == TQREC_AREA_PAGES && !rec_fits(1u) && !rec_free(), "a block to the area's last page counts; the area is full (next %u)", tqrec_a.next);
         // a longer one there would end outside: a good crc over the bytes that follow the area does not make it count
         hdr_of(&old, 8u, 3u * 256u - TQREC_HDR + 1u);
         put_block(TQREC_AREA_PAGES - 3u, &old);
@@ -462,10 +462,10 @@ static void t_not_ready_and_epoch(void)
         hdr_of(&old, 8u, 10u); old.index = 31; put_block(nx + 1u, &old);
         hdr_of(&old, 8u, 10u); old.index = 250; old.session = 0x1235u; put_block(nx + 2u, &old);
         power_on();
-        CHECK(tqrec_a.blocks == 5u && tqrec_a.index == 200u && rec_fits(), "the index goes on from the session's highest: %u", tqrec_a.index);
+        CHECK(tqrec_a.blocks == 5u && tqrec_a.index == 200u && rec_fits(1u), "the index goes on from the session's highest: %u", tqrec_a.index);
         hdr_of(&old, 8u, 10u); old.index = 255; put_block(nx + 1u, &old);
         power_on();
-        CHECK(tqrec_a.index == 255u && rec_free() && !rec_fits(), "index 255: no block more in this session (index %u)", tqrec_a.index);
+        CHECK(tqrec_a.index == 255u && rec_free() && !rec_fits(1u), "index 255: no block more in this session (index %u)", tqrec_a.index);
         for (uint32_t i = 0; i < 6u * 256u; i++) AREA[256u * nx + i] = 0xFFu;
         power_on();
         CHECK(tqrec_a.blocks == 1u && tqrec_a.next == nx && tqrec_a.index == ix, "as before");
@@ -614,7 +614,7 @@ static void pass_ms(uint32_t open, uint32_t masked, uint32_t still, uint32_t edg
         now++;
     }
     if (masked) { tqrec_tick((uint16_t) ((BASE + 7u) << 2), 0u); now += masked; }
-    uint32_t d = (uint8_t) (tqrec_qw - tqrec_qr);
+    uint32_t d = (uint8_t) (tqrec.qw - tqrec.qr);
     if (d > qmax) qmax = d;
     (void) still; rec_ring_poll();
 }
@@ -642,8 +642,8 @@ static void t_queue_depth(void)
             else pass_ms((k % 25u) ? 1u : 2u, 0, scenes[s].still, scenes[s].edge);
         }
         printf("tqrec_test: %s: the queue's depth at most %u of %u\n", scenes[s].name, qmax, TQREC_Q);
-        CHECK(qmax <= 31u && !tqrec.lost && !tqrec_qlost, "%s: depth %u, lost %u", scenes[s].name, qmax, tqrec.lost);
-        if (tqrec.n && rec_fits()) {
+        CHECK(qmax <= 31u && !tqrec.hole && !tqrec.qlost, "%s: depth %u, lost %u", scenes[s].name, qmax, tqrec.hole);
+        if (tqrec.n && rec_fits(1u)) {
             CHECK(save(0) == TQREC_DONE_OK && !(H(1)->flags & TQREC_F_LOST), "%s: the block unmarked (flags %02x)", scenes[s].name, H(1)->flags);
         }
     }
@@ -653,7 +653,7 @@ static void t_queue_depth(void)
     for (uint32_t t = 0; t < 500u; t++) pass_ms(1, 0, 0, 60);
     pass_ms(33, 0, 0, 60);
     for (uint32_t t = 0; t < 500u; t++) pass_ms(1, 0, 0, 60);
-    CHECK(tqrec.lost == 1u, "a 33 ms pass: lost");
+    CHECK(tqrec.hole != 0u, "a 33 ms pass: lost");
     CHECK(save(0) == TQREC_DONE_OK && (H(1)->flags & TQREC_F_LOST), "a 33 ms pass: the block marked (flags %02x)", H(1)->flags);
 }
 
@@ -665,7 +665,7 @@ static void t_boot_code(void)
     power_on();
     CHECK(code_intact() && tqrec_a.area == TQREC_EMPTY && tqrec_a.blocks == 0u && tqrec_a.epoch == 1u, "code present, area page erased: empty (%u blocks)", tqrec_a.blocks);
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
-    CHECK(tqrec.n && rec_fits(), "empty: ready, the block fits");
+    CHECK(tqrec.n && rec_fits(1u), "empty: ready, the block fits");
     CHECK(save(0) == TQREC_DONE_OK && code_intact(), "the first Save after the code pages: written, the code untouched");
     uint8_t whole[256];
     memcpy(whole, AREA, 256);
@@ -677,7 +677,7 @@ static void t_boot_code(void)
         memset(AREA, 0xFF, 256);
         memcpy(AREA, whole, cut[k]);
         power_on();
-        CHECK(tqrec_a.area == TQREC_NOT_READY && pfree() == 0u && !rec_fits() && code_intact(), "torn area page (%u B): not ready (area %u)", cut[k], tqrec_a.area);
+        CHECK(tqrec_a.area == TQREC_NOT_READY && pfree() == 0u && !rec_fits(1u) && code_intact(), "torn area page (%u B): not ready (area %u)", cut[k], tqrec_a.area);
     }
     // a single programmed byte at its end only (the rest erased): not ready either
     memset(AREA, 0xFF, 256);
@@ -703,6 +703,12 @@ static void t_small(void)
     CHECK(ops - ops0 >= 3u && gap >= DIAG_SAVE_PAGE_GAP_MS, "the gap between page operations: %u ms (at least %u)", gap, DIAG_SAVE_PAGE_GAP_MS);
     // Q: the queue (the cost ruling (A)): 32 ms queued between two passes are formatted in order, nothing lost; the 33rd
     // and later are not kept and the segment is marked lost (the block's flags bit 2); the next segment starts unmarked
+    // the top one of the 12 ADC bits: clamped, not wrapped
+    erase_all();
+    power_on();
+    for (uint32_t i = 0; i < 10u; i++) tqrec_tick(0x800u, TQREC_EV_EDGE);
+    rec_ring_poll();
+    CHECK(tqrec.rec[0] == 255u && tqrec.po == 2u, "raw12 0x800: t8 %u", tqrec.rec[0]);
     // (G1-0: STROKES, riding; the ms g carries t8 = g + 1, so the 10 ms word w holds the mean 10 w + 5 when every ms
     // came in order; the ms the full queue drops carry 250, which would show in a word)
     erase_all();
@@ -710,15 +716,15 @@ static void t_small(void)
 #define QRAW(g) ((uint16_t) ((BASE + (g) + 1u) << 2))
     for (uint32_t i = 0; i < TQREC_Q; i++) tqrec_tick(QRAW(i), 0);
     rec_ring_poll();
-    CHECK(tqrec_qr == tqrec_qw && tqrec.po == 6u && tqrec.ms10 == 2u && !tqrec.lost, "32 ms between passes: all formatted (word %u, ms %u), lost %u",
-          tqrec.po / 2u, tqrec.ms10, tqrec.lost);
+    CHECK(tqrec.qr == tqrec.qw && tqrec.po == 6u && tqrec.ms10 == 2u && !tqrec.hole, "32 ms between passes: all formatted (word %u, ms %u), lost %u",
+          tqrec.po / 2u, tqrec.ms10, tqrec.hole);
     uint32_t bad = 0;
     for (uint32_t i = 0; i < 3u; i++) if (tqrec.rec[2u * i] != 10u * i + 5u) bad++;
     CHECK(bad == 0, "the queue in order: %u words wrong", bad);
     for (uint32_t i = 0; i < TQREC_Q + 8u; i++) tqrec_tick((i < TQREC_Q) ? QRAW(TQREC_Q + i) : (uint16_t) ((BASE + 250u) << 2), 0);
     rec_ring_poll();
-    CHECK(tqrec_qr == tqrec_qw && tqrec.po == 12u && tqrec.ms10 == 4u && tqrec.lost == 1u, "40 ms between passes: 32 kept (word %u, ms %u), lost %u",
-          tqrec.po / 2u, tqrec.ms10, tqrec.lost);
+    CHECK(tqrec.qr == tqrec.qw && tqrec.po == 12u && tqrec.ms10 == 4u && tqrec.hole != 0u, "40 ms between passes: 32 kept (word %u, ms %u), lost %u",
+          tqrec.po / 2u, tqrec.ms10, tqrec.hole);
     for (uint32_t g = 2u * TQREC_Q; g < 2u * TQREC_Q + 100u; g++) ms(QRAW(g), 0, 0);
     CHECK(save(0) == TQREC_DONE_OK && (H(1)->flags & TQREC_F_LOST) && block(1, blk) == TQREC_PERIOD, "the block marked lost: flags %02x, %u B", H(1)->flags, H(1)->data_len);
     bad = 0;
@@ -727,27 +733,27 @@ static void t_small(void)
 #undef QRAW
     for (uint32_t i = 0; i < 100u; i++) ms((uint16_t) ((BASE + 7u) << 2), 0, 0);
     uint32_t p2 = tqrec_a.next;
-    CHECK(save(0) == TQREC_DONE_OK && !(H(p2)->flags & TQREC_F_LOST) && !tqrec.lost, "the next block unmarked: flags %02x", H(p2)->flags);
+    CHECK(save(0) == TQREC_DONE_OK && !(H(p2)->flags & TQREC_F_LOST) && !tqrec.hole, "the next block unmarked: flags %02x", H(p2)->flags);
     // not recording: SysTick queues nothing, the window does not change, nothing is lost; a page operation then neither
     for (uint32_t i = 0; i < 150u; i++) ms((uint16_t) ((BASE + 7u) << 2), 0, 0);
     uint32_t n0 = tqrec.n, po0 = tqrec.po;
     rec_ring_stop();
     for (uint32_t i = 0; i < 40u; i++) tqrec_tick((uint16_t) ((BASE + 7u) << 2), 0);
-    CHECK(tqrec_qr == tqrec_qw && !tqrec_qlost, "stopped: SysTick queues nothing");
+    CHECK(tqrec.qr == tqrec.qw && !tqrec.qlost, "stopped: SysTick queues nothing");
     rec_ring_poll();
     rec_ring_hole();
-    CHECK(!tqrec.lost && n0 == TQREC_PERIOD && tqrec.n == n0 && tqrec.po == po0, "stopped: the window as it was (%u B), lost %u", tqrec.n, tqrec.lost);
+    CHECK(!tqrec.hole && n0 == TQREC_PERIOD && tqrec.n == n0 && tqrec.po == po0, "stopped: the window as it was (%u B), lost %u", tqrec.n, tqrec.hole);
     // a start: empty, whatever the window before left (the half record, the index, the loss, a queued ms)
     rec_ring_start(241u);
     for (uint32_t i = 0; i < 40u; i++) tqrec_tick((uint16_t) ((BASE + 7u) << 2), TQREC_EV_EDGE);
-    tqrec.lost = 1u;
+    tqrec.hole = 2u;
     rec_ring_start(300u);
     rec_ring_poll();
-    CHECK(!tqrec.n && !tqrec.po && !tqrec.ms10 && !tqrec.eidx && !tqrec.lost && !tqrec.w && tqrec.edge_ms == 15u && tqrec.base == 284u, "a start: an empty window");
+    CHECK(!tqrec.n && !tqrec.po && !tqrec.ms10 && !tqrec.eidx && !tqrec.hole && !tqrec.w && tqrec.edge_ms == 15u && tqrec.base == 284u, "a start: an empty window");
     rec_ring_hole();
-    CHECK(tqrec.lost == 1u, "a page operation in a window: lost");
+    CHECK(tqrec.hole != 0u, "a page operation in a window: lost");
     rec_ring_start(10u);
-    CHECK(!tqrec.lost && !tqrec.base, "the zero is never below 0");
+    CHECK(!tqrec.hole && !tqrec.base, "the zero is never below 0");
 }
 
 // ---- B: during a block Save the block
@@ -950,9 +956,9 @@ static void t_erase_mailbox(void)
         CHECK(save(0) == TQREC_DONE_FAIL && tqrec_a.blocks == b3, "a Save whose page reads right but whose operation says failed: FAIL");
         err_op = 0; o3 = ops;
         req(c3, NM, M); tqrec_erase_poll(1, 0); tqrec_erase_poll(1, 0);
-        CHECK(ops == o3 + 1u && !rec_fits() && tqrec_mbox.key, "after the page operation: no Save fits until the page is read");
+        CHECK(ops == o3 + 1u && !rec_fits(1u) && tqrec_mbox.key, "after the page operation: no Save fits until the page is read");
         tqrec_erase_poll(0, 1);
-        CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_DONE) && rec_fits(), "then DONE, whatever moves meanwhile");
+        CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_DONE) && rec_fits(1u), "then DONE, whatever moves meanwhile");
     }
     // the mailbox at boot: .bss (the host: a static, zero); a power-on with any request left over in RAM is not
     // modelled here (the image's startup zeroes .bss: linker.ld, not NOLOAD - checked by the map in the package)

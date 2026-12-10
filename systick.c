@@ -19,6 +19,7 @@ extern diag_peak_t diag_peak;
 #endif
 #if DIAG_BUILD && TQ_WAVE_REC
 #include "rec_ring.h"                         // M48: the recordings' ring (rec_ring.c), fed below every ms
+#include "rec_sample.h"                       // E4: a waiting card's trigger, in the 200 Hz pass
 static uint8_t tqrec_ev;                    // M48: this ms's PAS events (TQREC_EV_*)
 #endif
 #endif
@@ -386,7 +387,7 @@ void SysTick_Handler(void) {
     ui8_brake_state = XMC_GPIO_GetInput(IN_BRAKE_PORT, IN_BRAKE_PIN) == 0; // Low level means that brake is on
 #if DIAG_BUILD && TQ_WAVE_REC
     // M48: the recorder's ms (recording only: it reads, and writes its own ring)
-    tqrec_tick(ui16_tqrec_raw12, (uint8_t) (tqrec_ev | (ui8_brake_state << 2)));
+    tqrec_tick(ui16_tqrec_raw12, tqrec_ev | ((uint32_t) ui8_brake_state << 2));
                                             // TQREC_EV_BRAKE 0x04 (ui8_brake_state is 0 / 1)
     tqrec_ev = 0;
 #endif
@@ -1081,6 +1082,9 @@ void update_lead_angle(void)
     if (tick_5ms < 5)
         return; // update à 200 Hz
     tick_5ms = 0;
+#if DIAG_BUILD && TQ_WAVE_REC
+    if (rec_trig.on == REC_TRIG_WAITS) rec_pass();    // the recordings: a waiting card's trigger (it reads; nothing here uses it)
+#endif
 
     // to debug filling the tab
     //debug_velocity_tab = velocity_tab[debug_tab_index];

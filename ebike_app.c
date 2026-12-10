@@ -114,8 +114,8 @@ uint16_t ui16_motor_speed_erps = 0;
 // cadence sensor
 // CADENCE_SENSOR_CALC_COUNTER_MIN = 4270 is from TSDZ2; here divided by 19 to take care that timeout counter is at 1khz instead of 19khz 
 uint16_t ui16_cadence_ticks_count_min_speed_adj = (CADENCE_SENSOR_CALC_COUNTER_MIN/19);
-#if DIAG_BUILD && DIAG_FV
-uint8_t ui8_pedal_cadence_RPM = 0;      // M46: not static in 457 - the fixed-vector sequencer (foc_fv.c) reads it
+#if DIAG_BUILD && (DIAG_FV || TQ_WAVE_REC)
+uint8_t ui8_pedal_cadence_RPM = 0;      // not static in 457 (foc_fv.c reads it) and 509 (rec_sample.c)
 #else
 static uint8_t ui8_pedal_cadence_RPM = 0;
 #endif
@@ -142,7 +142,11 @@ static uint8_t ui8_adc_pedal_torque_angle_adj = 0;
 uint16_t ui16_adc_coaster_brake_threshold = 0;
 uint8_t ui8_coaster_brake_enabled = 0;
 static uint16_t ui16_adc_pedal_torque = 0;
+#if DIAG_BUILD && TQ_WAVE_REC
+uint16_t ui16_adc_pedal_torque_delta = 0;       // not static in 509 (rec_sample.c reads it)
+#else
 static uint16_t ui16_adc_pedal_torque_delta = 0;
+#endif
 static uint16_t ui16_adc_pedal_torque_delta_temp = 0;
 // defined with the torque linearization table (~line 1760); declared here because
 // the assist-mode functions above that point compare against converted thresholds
@@ -154,7 +158,11 @@ static uint8_t ui8_hybrid_torque_parameter = 0;
 static uint8_t ui8_eMTB_based_on_power = 1;
 
 // wheel speed sensor
+#if DIAG_BUILD && TQ_WAVE_REC
+uint16_t ui16_wheel_speed_x10 = 0;      // not static in 509 (rec_sample.c reads it)
+#else
 static uint16_t ui16_wheel_speed_x10 = 0;
+#endif
 static uint8_t ui8_speed_limit_high_exceeded = 0;
 uint8_t ui8_wheel_speed_simulate = 0;  //added by mstrens to simulate a fixed speed whithout having a speed sensor like for non 860C version
 
@@ -176,8 +184,8 @@ static uint8_t ui8_adc_throttle_assist = 0;
 // when a throttle (ADC or virtual) is actually commanding, so those readers see
 // the previous cycle's state: one 25 ms of lag, never a permanent 0.
 static uint8_t ui8_throttle_assist_latched = 0;
-#if DIAG_BUILD && DIAG_FV
-uint8_t ui8_throttle_adc_in = 0;        // M46: not static in 457 - the fixed-vector sequencer (foc_fv.c) reads it
+#if DIAG_BUILD && (DIAG_FV || TQ_WAVE_REC)
+uint8_t ui8_throttle_adc_in = 0;        // not static in 457 (foc_fv.c reads it) and 509 (rec_sample.c)
 #else
 static uint8_t ui8_throttle_adc_in = 0;
 #endif
@@ -3546,7 +3554,7 @@ uint8_t diag_standstill(void)
 {
 	// "the drive off" as this image defines it (diag.h DIAG_DRIVE_OFF; next-base C1: under START_SAFE with slice U
 	// stopped - a flash page masks the interrupts for 7-10 ms, never with the bridge running)
-	return DIAG_DRIVE_OFF() && (ui16_motor_speed_erps == 0u) && (ui16_wheel_speed_x10 == 0u);
+	return DIAG_STANDSTILL();
 }
 #endif
 

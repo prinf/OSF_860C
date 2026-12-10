@@ -4,18 +4,19 @@
  * sections 2 to 4 are the contract; research/g1-engine-design-2026-12-10.md the design.
  *
  * THE BORDER. This unit owns the card: its state, the commands REC_ARM and REC_DROP, page 6, the delay, the self-save's
- * start and its retries. Main loop alone. It drives the ring (rec_ring.c) and the store (rec_store.c), and calls nothing
- * else but tqrec_app_values(). It writes no flash itself, knows no flash address, and knows nothing of the display: a
+ * start and its retries. Main loop alone. It drives the ring (rec_ring.c), the trigger (rec_sample.c) and the store
+ * (rec_store.c), and calls nothing else but tqrec_app_values(). It writes no flash itself, knows no flash address, and knows nothing of the display: a
  * card is the 16 bytes of an ARM. What it must know of the firmware it is told by its caller (diag.c): the ms clock, the
  * standstill, whether another Save runs. It never locks the drive.
  *
  * THE STATES (the contract's section 4):
  *   0 IDLE      1 DELAY     2 WAITING (a trigger)    3 RECORDING
+ *               WAITING: the ring runs round; the trigger -> 3, the give-up -> 7
  *   4 PENDING   "stop to save": the window frozen; 0.5 s at a standstill with no Save running -> 5
  *   5 SAVING    a page a pass at most, the standstill checked before each page; moved or a page failed -> 4, the third
  *               failed page -> 7
  *   6 SAVED     5 s     7 FAILED 10 s
- * E3: no trigger and no sampled recipe yet (an ARM that asks for one is refused 7).
+ * E4: no sampled recipe yet (an ARM that asks for one is refused 7).
  */
 #ifndef REC_ENGINE_H_
 #define REC_ENGINE_H_
@@ -44,6 +45,7 @@ enum { REC_IDLE, REC_DELAY, REC_WAITING, REC_RECORDING, REC_PENDING, REC_SAVING,
 #define REC_SAVE_TRIES          3u      // pages that fail before FAILED
 
 #define REC_R_DROPPED           (-1)
+#define REC_R_NO_TRIGGER        (-2)
 #define REC_R_FLASH             (-3)
 
 typedef struct {
@@ -53,9 +55,9 @@ typedef struct {
     uint8_t  arm[REC_ARM_BYTES];    // the last accepted ARM: P0 the card id ...
     int16_t  result;            // page 6 v6
     uint16_t session;           // of this power-on
-    uint16_t want;              // the window's bytes
     uint16_t gap;               // the last self-save's worst watchdog gap, watchdog clock cycles
-    uint32_t t0;                // the ms the state began (PENDING: the standstill)
+    uint32_t t0;                // the ms the state began (PENDING: the standstill; RECORDING: the trigger)
+    uint32_t trig, end;         // the window, in records since the ring's start: the trigger's record, the end
 } rec_t;
 extern rec_t rec_card;
 extern uint16_t rec_gap;        // the worst watchdog gap since it was cleared (diag.h diag_wdt_service)

@@ -688,6 +688,8 @@ uint8_t diag_standstill(void);      // ebike_app.c: drive off, erps 0, wheel spe
 #else
 #define DIAG_DRIVE_OFF()    (ui8_motor_enabled == 0u)
 #endif
+// diag_standstill()'s expression, for it and for the recordings' pass in SysTick (rec_sample.c: no call)
+#define DIAG_STANDSTILL()   (DIAG_DRIVE_OFF() && (ui16_motor_speed_erps == 0u) && (ui16_wheel_speed_x10 == 0u))
 // The END OF .bss (next-base B1, the review's F2): a variable that must not move any RAM address of the base is defined
 // with BSS_TAIL(nn) - a two-digit number, the next free one; linker.ld sorts the tail by name, so a new member is appended
 // after the others and moves none of them. The members and their numbers: tools/diag/bss_tail.py's table (the one list);

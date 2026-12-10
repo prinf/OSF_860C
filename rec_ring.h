@@ -11,7 +11,7 @@
  * THE QUEUE (the hub's cost ruling (A), 2026-12-09): while a window is being recorded SysTick queues each ms (tqrec_tick:
  * the 12 ADC bits and the events) in a 32-entry FIFO; the main loop (rec_ring_poll, every pass) takes them out in order
  * and formats them. Otherwise SysTick tests one byte. A ms that finds the queue full is not kept: the window is marked
- * LOST (the block's flags bit 1), never silently; so is a page operation in the window (rec_ring_hole: SysTick masked).
+ * LOST (the block's flags bit 1), never silently; so is a page operation in it (rec_ring_hole: SysTick masked).
  *
  * THE RING (RAM, 7,936 B in the NOLOAD section .l2_ram behind .bss) holds COMPLETE records only. STROKES: a record of
  * 100 ms = ten 16-bit words (one per 10 ms: bits 0-7 the mean torque t8, 8-11 the ms 0-9 of a reference PAS edge in the
@@ -42,30 +42,42 @@ typedef struct {
     volatile uint8_t on;        // a window is being recorded: SysTick queues, the formatter runs
     volatile uint8_t live_w;    // get_pedal_torque's live norms (the main loop's staging)
     uint8_t  live_r;
-    uint8_t  lost;              // a ms of this window was not kept
-    uint8_t  po;                // the byte in the record
+    volatile uint8_t qw, qr;    // the queue: SysTick writes at qw, the main loop reads at qr
+    volatile uint8_t qlost;     // a ms found it full
+    uint8_t  po;                // the byte in the record (rec_ring_start clears from here to live)
     uint8_t  ms10;              // the ms in the 10 ms
     uint8_t  edge_ms;           // the edge's ms, 15 = none
     uint8_t  wfl;               // reset / brake in the 10 ms
     uint8_t  eidx;              // the PAS index (0-19)
     uint16_t w;                 // where the next record goes
-    uint16_t n;                 // bytes held: the window is the n bytes before w
+    uint16_t n;                 // bytes held: the n bytes before w
     uint16_t sum;               // the 10 ms sum
     uint16_t base;              // t8's zero
+    volatile uint32_t ms;       // the ms queued since the start (SysTick)
+    uint32_t cnt;               // the records completed since the start
+    uint32_t hole;              // 0, or: ms were lost in record hole - 2 or hole - 1 (the latest loss)
     volatile uint8_t live[8];
     uint8_t  rec[TQREC_PERIOD]; // the record being written (complete: into the ring)
 } tqrec_t;
 extern tqrec_t tqrec;
 extern uint8_t tqrec_ring[TQREC_RING_BYTES];
 
-// the queue: SysTick writes q / qb at qw, the main loop reads them at qr (both indexes run mod 256, the entry mod 32)
+// the queue's entries: the 12 ADC bits | TQREC_EV_* << 12 (tqrec.qw / qr run mod 256, the entry mod 32)
 #define TQREC_Q                 32u
 extern volatile uint16_t tqrec_q[TQREC_Q];
-extern volatile uint8_t tqrec_qb[TQREC_Q];
-extern volatile uint8_t tqrec_qw, tqrec_qr, tqrec_qlost;
 
-// SysTick, every ms (systick.c), after the torque reading and the brake
-void tqrec_tick(uint16_t raw12, uint8_t ev);
+// SysTick, every ms (systick.c), after the torque reading and the brake: the ms queued while a window is recorded; a full
+// queue keeps nothing and says so. Inline: its cycles are counted (tqrec_cost.py)
+static inline void tqrec_tick(uint32_t raw12, uint32_t ev)
+{
+    tqrec_t *r = &tqrec;
+    if (!r->on) return;
+    uint32_t w = r->qw;
+    if ((uint8_t) (w - r->qr) >= TQREC_Q) { r->qlost = 1u; return; }
+    tqrec_q[w & (TQREC_Q - 1u)] = (uint16_t) (raw12 | (ev << 12));
+    r->qw = (uint8_t) (w + 1u);
+    r->ms++;
+}
 // provided by systick.c (the host tests: their own): q / 4 | erps / 2 << 8 | target << 16, each clamped to 255
 uint32_t tqrec_status_vals(void);
 // the main loop's staging (ebike_app.c): get_pedal_torque's live norm
@@ -78,6 +90,10 @@ uint32_t tqrec_app_values(tqrec_hdr_t *h);
 void rec_ring_start(uint16_t off_clamp);    // an empty ring, recording from the next ms
 void rec_ring_poll(void);                   // every pass: the queued ms formatted
 void rec_ring_stop(void);                   // frozen: the window stays as it is
-static inline void rec_ring_hole(void) { tqrec.lost |= tqrec.on; }     // a page operation (diag.c): SysTick is masked
+// frozen, the window the records first ... end - 1 (counted from the start): what the ring still holds of them. Returns
+// the window's first record
+uint32_t rec_ring_window(uint32_t first, uint32_t end);
+// ms are lost here: a page operation (diag.c, SysTick is masked), a full queue
+static inline void rec_ring_hole(void) { if (tqrec.on) tqrec.hole = tqrec.cnt + 2u; }
 
 #endif /* REC_RING_H_ */

@@ -63,9 +63,6 @@
 #define TQREC_F_RETRIED         4u
 
 // the header's source
-#define TQREC_SRC_200HZ         0u
-#define TQREC_SRC_1MS           1u
-#define TQREC_SRC_STROKES       2u
 
 // the block header (64 B, little-endian; every field at its own alignment)
 typedef struct {
@@ -80,7 +77,7 @@ typedef struct {
     uint16_t epoch;             // 12
     uint16_t data_len;          // 14: data bytes after the header
     uint8_t  frame;             // 16: bytes a frame (0: a formatter recipe)
-    uint8_t  source;            // 17: TQREC_SRC_*
+    uint8_t  source;            // 17: the catalogue's REC_SRC_*
     uint8_t  period;            // 18
     uint8_t  nsig;              // 19
     uint8_t  sig[16];           // 20
@@ -131,7 +128,7 @@ extern tqrec_area_t tqrec_a;
 
 void rec_store_boot(uint16_t session);      // the boot scan
 uint32_t rec_free(void);                    // pages free for blocks (0: not ready)
-uint8_t rec_fits(void);                     // a block can be saved: a free page, an index left in this session
+uint8_t rec_fits(uint32_t np);              // a block of np pages can be saved: room for it, an index left in this session
 uint32_t rec_pages(uint32_t len);           // the pages of a block of len data bytes
 tqrec_hdr_t *rec_save_hdr(uint16_t session);            // the header of the next block, cleared, this unit's fields in it
 void rec_save_start(uint32_t now_ms);       // refused (the step then answers DONE_FAIL, no page operation): the area not ready,

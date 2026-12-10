@@ -3,12 +3,12 @@
 """ram_equal.py - no RAM symbol of a base image moves in its successor, except by a stated shift (the review of
 next-base B1, F4: the proof of B1's claim kept as a check, not as a hand-made table; C5 and G1 need the same check).
 
-usage: ram_equal.py BASE.elf NEW.elf [--shift FROM:DELTA ...] [--new NAME ...] [--show]
+usage: ram_equal.py BASE.elf NEW.elf [--shift FROM:DELTA ...] [--new NAME ...] [--gone NAME ...] [--show]
   - every data symbol in RAM (nm kinds b B d D, 0x20000000 ... 0x20003FFF, not the linker script's own) of BASE
     exists in NEW, paired by name (a static's ".N" suffix dropped; several of one name paired in address order);
   - its NEW address is its BASE address + DELTA of the last --shift whose FROM <= the BASE address (none: 0);
   - a symbol only in NEW is allowed when it is a BSS_TAIL member (bss_tail.py's table) or named by --new;
-    a symbol only in BASE is a failure.
+    a symbol only in BASE is a failure, unless named by --gone (which then fails on a symbol that is still there).
 --show prints the deltas found (address ranges and counts), to state a pair's shift from data.
 exit 1 on a failure.
 """
@@ -36,10 +36,15 @@ def ram_syms(elf):
     return {n: sorted(a) for n, a in g.items()}
 
 
-def compare(base, new, shifts, allowed_new):
+def compare(base, new, shifts, allowed_new, gone=()):
     b, n = ram_syms(base), ram_syms(new)
     fails, deltas = [], collections.Counter()
+    for name in gone:
+        if name not in b or name in n:
+            fails.append('%s: --gone, but %s' % (name, 'not in the base' if name not in b else 'still in the new image'))
     for name, addrs in sorted(b.items()):
+        if name in gone:
+            continue
         got = n.get(name, [])
         if len(got) != len(addrs):
             fails.append('%s: %d in the base, %d in the new image' % (name, len(addrs), len(got)))
@@ -60,11 +65,12 @@ def main():
     ap.add_argument('new')
     ap.add_argument('--shift', action='append', default=[], help='FROM:DELTA (hex or decimal)')
     ap.add_argument('--new', action='append', default=[], dest='allowed')
+    ap.add_argument('--gone', action='append', default=[])
     ap.add_argument('--show', action='store_true')
     a = ap.parse_args()
     shifts = sorted((int(f, 0), int(d, 0)) for f, d in (s.split(':') for s in a.shift))
     allowed = [m[1] for m in bss_tail.TAIL] + a.allowed
-    fails, deltas, count = compare(a.base, a.new, shifts, allowed)
+    fails, deltas, count = compare(a.base, a.new, shifts, allowed, a.gone)
     name = '%s -> %s' % (os.path.basename(a.base), os.path.basename(a.new))
     if a.show:
         print('  deltas: %s' % ', '.join('%+d x %d' % (d, c) for d, c in sorted(deltas.items())))

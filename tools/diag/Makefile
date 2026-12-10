@@ -774,6 +774,7 @@ tqrec_frame_new.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_s
 # the guided recordings on the host (the real code, DIAG_HOST): tqrec_test the ring and the area, rec_card_test the card and the
 # wire (diag.c's own command code); tqrec_test's image feeds rec_decode_test
 REC_C := $(REPO)/rec_ring.c $(REPO)/rec_store.c
+REC_ENGINE := $(REPO)/rec_engine.c $(REPO)/rec_sample.c $(REPO)/rec_engine.h $(REPO)/rec_sample.h rec_signals_host.h
 REC_H := $(REPO)/rec_ring.h $(REPO)/rec_store.h $(REPO)/rec_engine.h $(REPO)/rec_catalogue.h
 tqrec_test: tqrec_test.c rec_host.h crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REC_C) $(REC_H) Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_test.c $(REC_C)
@@ -781,9 +782,9 @@ diag_auto_extract.inc: $(REPO)/diag_store.c Makefile
 	awk '/^uint8_t diag_auto_due\(/{f=1} f{print} f && /^\}/{exit}' $< > $@
 	@grep -q "^}" $@ || (echo "ERROR: diag_auto_due extraction from diag_store.c failed"; rm -f $@; exit 1)
 # recmodel/: a copy of the display's stand-in for a card motor (its README names the commit); unchanged, checked
-rec_card_test: rec_card_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc diag_auto_extract.inc recmodel/recmodel.c recmodel/recmodel.h recmodel/sha256 $(REPO)/rec_engine.c $(REC_C) $(REC_H) Makefile
+rec_card_test: rec_card_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc diag_auto_extract.inc recmodel/recmodel.c recmodel/recmodel.h recmodel/sha256 rec_sizing.inc $(REC_ENGINE) $(REC_C) $(REC_H) Makefile
 	@sha256sum --quiet -c recmodel/sha256
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(REPO)/rec_engine.c $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
+	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(filter %.c,$(REC_ENGINE)) $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
 # 473 (the review of 465, F6): diag.c's diag_flash_page verbatim, with the recorder (refuses the code pages) and without
 tqrec_fpage.inc: $(REPO)/diag.c Makefile
 	awk '$$0 == "bool diag_flash_page(uint32_t addr, const uint32_t *src)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c > $@
@@ -892,7 +893,7 @@ c5_mut: c5_run.py c5_test.c crc16_extract.inc m0emu.py safe_rm.py $(REPO)/diag_s
 .PHONY: c5 c5_mut
 # E1 (the guided recordings): the committed copy of the recording catalogue is the hub's file, rec_catalogue.h is the
 # header it generates, and every signal's symbol is in the recorder's image
-rec_catalogue: rec_catalogue.py rec_catalogue.json $(REPO)/rec_catalogue.h
+rec_catalogue: rec_catalogue.py rec_catalogue.json rec_sizing.inc $(REPO)/rec_catalogue.h
 	@python3 -I rec_catalogue.py selftest
 	@set -e; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44); python3 -I rec_catalogue.py check $$e
 .PHONY: rec_catalogue
@@ -1284,8 +1285,8 @@ ref_check: ref_check.py osftools.py
 # next base (the review of B1, F4): no RAM symbol of a base moves in its next-base image but by the pair's stated shift
 # (from data, ram_equal.py --show): 501 / 469 none; 505 / 437 none; 509 / 473 -4 from diag_wdt to the ring's queue (the
 # capture phase out, CAP_PHASE_OUT, as 485), and (guided-rec; 473 = the hub's archived image) the recorder's RAM is
-# rec_engine.c's, rec_ring.c's and rec_store.c's, linked before the objects from at_stop_passes on (those +528, the
-# recorder's own -600 ... -1044), the ring +64, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
+# rec_engine.c's, rec_ring.c's, rec_sample.c's and rec_store.c's, linked before the objects from at_stop_passes on (those +544, the
+# recorder's own -584 ... -1020), the ring +80, fault_mark fixed; 513 / 457 +32 from diag_answer, +33 for fv_idle_bad / fv_idle_pat (the hold
 # count's byte fv_hold_exp, as 497), the fault mark fixed. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
@@ -1294,8 +1295,10 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001B0C:528 --shift 0x20001E00:-726 --shift 0x20001E38:-628 \
-	    --shift 0x20001E6C:-600 --shift 0x20001F74:-1044 --shift 0x20001FD8:64 --shift 0x20003FDC:0 --new rec_card --new rec_gap; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001754:-4 --shift 0x20001B0C:544 --shift 0x20001E00:-716 --shift 0x20001E38:-612 \
+	    --shift 0x20001E6C:-584 --shift 0x20001F74:-1020 --shift 0x20001FD8:80 --shift 0x20003FDC:0 \
+	    --new rec_card --new rec_gap --new rec_trig \
+	    --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001180:32 --shift 0x20001E63:33 --shift 0x20001E68:32 --shift 0x20003FDC:0 \
 	    --new fv_hold_exp

@@ -42,7 +42,7 @@
 #define TQREC_HELD() (tqrec.n != 0u)
 #define TQREC_START(now) rh_save_start(now)
 #define TQREC_STEP(now) rh_save_step(now, 1)
-#define TQREC_FITS() rec_fits()
+#define TQREC_FITS() rec_fits(1u)
 #define DIAG_PASS(n) do { if (!(n) || ((n) > 256u)) { printf("FAIL: a checksum of %u B in one call\n", (unsigned) (n)); exit(1); } } while (0)
 #include "diag_slice_extract.inc"
 #else

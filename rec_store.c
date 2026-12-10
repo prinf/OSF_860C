@@ -103,9 +103,9 @@ TQREC_CODE uint32_t rec_free(void)
     return (A->area == TQREC_NOT_READY) ? 0u : (uint32_t) (TQREC_AREA_PAGES - A->next);
 }
 
-TQREC_CODE uint8_t rec_fits(void)
+TQREC_CODE uint8_t rec_fits(uint32_t np)
 {
-    return (rec_free() && (A->index < 255u)) ? 1u : 0u;
+    return ((np <= rec_free()) && (A->index < 255u)) ? 1u : 0u;      // (an area not ready has no free page)
 }
 
 TQREC_CODE tqrec_hdr_t *rec_save_hdr(uint16_t session)
@@ -125,7 +125,7 @@ TQREC_CODE void rec_save_start(uint32_t now_ms)
     A->hdr.index = (uint8_t) (A->index + 1u);
     A->hdr.epoch = A->epoch;
     uint32_t np = rec_pages(A->hdr.data_len);
-    if (!A->hdr.data_len || (np > rec_free()) || (A->index == 255u)) np = 0;      // (an area not ready has no free page)
+    if (!A->hdr.data_len || !rec_fits(np)) np = 0;
     A->sv_np = (uint8_t) np;
     A->sv_step = (A->area == TQREC_EMPTY) ? 0u : 1u;      // 0: the area page first
     A->sv_last_ms = now_ms - DIAG_SAVE_PAGE_GAP_MS;

@@ -52,11 +52,12 @@ static bool rmParamsOk(const uint8_t *p, uint16_t *pages) {
     return false;
   if ((pre > 0) && (sig == 0))
     return false;
-  uint32_t bytes = (r->source == 2) ? (uint32_t) (pre + len) * r->frame_or_bps / 10
-                                    : (uint32_t) (pre + len) * r->frame_or_bps * 20 / period;
-  if (bytes > RM_RING)
+  // section 5, "sizing": whole frames of F bytes, one each T ms, the pre and the length each by itself
+  uint32_t t_ms = (r->source == 2) ? 100 : 5u * period, f = (r->source == 2) ? r->frame_or_bps / 10 : r->frame_or_bps;
+  uint32_t frames = pre * 100u / t_ms + len * 100u / t_ms;
+  if (!frames || (frames > RM_RING / f))
     return false;
-  *pages = (uint16_t) ((RM_HEADER + bytes + RM_PAGE - 1) / RM_PAGE);
+  *pages = (uint16_t) ((RM_HEADER + frames * f + RM_PAGE - 1) / RM_PAGE);
   return true;
 }
 
@@ -169,7 +170,7 @@ static bool rmTrigger(rm_t *m, const rm_in_t *in) {
       m->armed = m->prev_still && (m->still_ms >= t);
       m->still_ms = in->still ? m->still_ms + 5 : 0;
       m->prev_still = in->still;
-      if (!m->armed) { m->hold_n = 0; return false; }
+      if (!m->armed && !m->hold_n) return false; // (a hold under way runs on the condition alone: contract, Arming)
       break;
   }
   if (!in->cond) { m->hold_n = 0; return false; }

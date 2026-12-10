@@ -18,8 +18,6 @@ uint8_t tqrec_ring[TQREC_RING_BYTES];
 uint8_t tqrec_ring[TQREC_RING_BYTES] __attribute__((section(".l2_ram"), aligned(8)));     // NOLOAD (linker.ld)
 #endif
 volatile uint16_t tqrec_q[TQREC_Q];
-volatile uint8_t tqrec_qb[TQREC_Q];
-volatile uint8_t tqrec_qw, tqrec_qr, tqrec_qlost;
 
 // the window's byte at o (0 = its oldest): the n bytes before w, round the ring
 uint32_t tqrec_seg(uint32_t o)
@@ -77,17 +75,7 @@ static void tqrec_strokes(tqrec_t *r, uint32_t t8, uint32_t ev)
     w += TQREC_PERIOD;
     r->w = (uint16_t) ((w >= TQREC_STROKES_CAP) ? 0u : w);
     if (r->n < TQREC_STROKES_CAP) r->n = (uint16_t) (r->n + TQREC_PERIOD);
-}
-
-// SysTick: the ms queued while a window is recorded; a full queue keeps nothing and says so
-void tqrec_tick(uint16_t raw12, uint8_t ev)
-{
-    if (!tqrec.on) return;
-    uint32_t w = tqrec_qw;
-    if ((uint8_t) (w - tqrec_qr) >= TQREC_Q) { tqrec_qlost = 1u; return; }
-    tqrec_q[w & (TQREC_Q - 1u)] = raw12;
-    tqrec_qb[w & (TQREC_Q - 1u)] = ev;
-    tqrec_qw = (uint8_t) (w + 1u);
+    r->cnt++;
 }
 
 // (the norm is clamped to ADC_TORQUE_SENSOR_RANGE_TARGET, 160, where it is computed)
@@ -102,9 +90,9 @@ void rec_ring_start(uint16_t off_clamp)
 {
     tqrec_t *r = &tqrec;
     r->on = 0;
-    tqrec_qr = tqrec_qw;                // (nothing of a window before)
-    tqrec_qlost = 0;
-    memset(&r->lost, 0, offsetof(tqrec_t, live) - offsetof(tqrec_t, lost));
+    tqrec.qr = tqrec.qw;                // (nothing of a window before)
+    tqrec.qlost = 0;
+    memset(&r->po, 0, offsetof(tqrec_t, live) - offsetof(tqrec_t, po));
     r->edge_ms = 15u;
     r->live_r = r->live_w;
     r->base = (uint16_t) ((off_clamp > 16u) ? (off_clamp - 16u) : 0u);
@@ -115,12 +103,12 @@ void rec_ring_poll(void)
 {
     tqrec_t *r = &tqrec;
     if (!r->on) return;
-    if (tqrec_qlost) { tqrec_qlost = 0; r->lost = 1u; }
-    while (tqrec_qr != tqrec_qw) {
-        uint32_t i = tqrec_qr & (TQREC_Q - 1u);
-        int32_t d = (int32_t) (tqrec_q[i] >> 2) - (int32_t) r->base;
-        uint32_t ev = tqrec_qb[i];
-        tqrec_qr = (uint8_t) (tqrec_qr + 1u);
+    if (tqrec.qlost) { tqrec.qlost = 0; rec_ring_hole(); }
+    while (tqrec.qr != tqrec.qw) {
+        uint32_t i = tqrec.qr & (TQREC_Q - 1u);
+        uint32_t q = tqrec_q[i], ev = q >> 12;
+        int32_t d = (int32_t) ((q & 0xFFFu) >> 2) - (int32_t) r->base;
+        tqrec.qr = (uint8_t) (tqrec.qr + 1u);
         tqrec_strokes(r, (d < 0) ? 0u : ((d > 255) ? 255u : (uint32_t) d), ev);
     }
 }
@@ -128,4 +116,18 @@ void rec_ring_poll(void)
 void rec_ring_stop(void)
 {
     tqrec.on = 0;
+}
+
+uint32_t rec_ring_window(uint32_t first, uint32_t end)
+{
+    tqrec_t *r = &tqrec;
+    uint32_t cnt = r->cnt, oldest = cnt - r->n / TQREC_PERIOD, w = r->w;
+    r->on = 0;
+    if (end > cnt) end = cnt;
+    if (first < oldest) first = oldest;
+    if (first > end) first = end;
+    for (uint32_t i = end; i < cnt; i++) w = (w ? w : TQREC_STROKES_CAP) - TQREC_PERIOD;     // the records after the window
+    r->w = (uint16_t) w;
+    r->n = (uint16_t) ((end - first) * TQREC_PERIOD);
+    return first;
 }

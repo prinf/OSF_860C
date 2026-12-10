@@ -3,6 +3,7 @@
 // block of a scripted ride (tqrec_test.c, tqrec_reply_gen.c). The ring is always recording but during a Save
 #ifndef REC_HOST_H_
 #define REC_HOST_H_
+#include "rec_catalogue.h"
 #include "rec_ring.h"
 #define RH_SESSION 0x1234u
 #define RH_OFF     241u
@@ -13,8 +14,8 @@ static void rh_save_start(uint32_t now_ms)
     rec_ring_stop();
     (void) tqrec_app_values(h);
     h->recipe = TQREC_STROKES;
-    h->source = TQREC_SRC_STROKES;
-    h->flags = tqrec.lost ? TQREC_F_LOST : 0u;
+    h->source = REC_SRC_FORMATTER;
+    h->flags = tqrec.hole ? TQREC_F_LOST : 0u;
     h->data_len = tqrec.n;
     h->dur = (uint16_t) (tqrec.n / TQREC_PERIOD);
     h->trig_ms = now_ms - h->dur * 100u;

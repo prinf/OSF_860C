@@ -14,7 +14,8 @@ that brake, ui32_pwm_ticks at 19,047.6 Hz. B's main loop: rec_poll(now, still, 0
 the main loop's, not SysTick's), the standstill as diag_standstill would give it (no cadence and no wheel: here the
 scenario's). Flash wait states are not counted (m0emu); 32 MHz.
 
-Scenarios: the card IDLE (1 s standing, 2 s at 60 rpm); RECORDING a STROKES card (1 s standing, 6 s at 60 rpm, 1 s with
+Scenarios: the card IDLE (1 s standing, 2 s at 60 rpm); WAITING, the pass a trigger fires in, and for two that do not: a 16-bit signed signal
+with arming 2, the longest pass (1 s standing, 2 s at 60 rpm), and a hold that runs (1 s at 60 rpm); RECORDING a STROKES card (1 s standing, 6 s at 60 rpm, 1 s with
 the brake in it); PENDING (the bike moving: 0.2 s).
 
     python3 -I tqrec_cost.py A.elf B.elf             the table; exit 1 if the worst ms adds more than BOUND cycles or
@@ -32,15 +33,16 @@ BOUND = 200                             # cycles a ms may add (the hub's M48 bri
 PWM_HZ = 19047.6
 VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cycles.py: G0 RES0 at 0x48030700)
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
+CCU8_U_TCST = 0x50000108               # XMC1300.h CCU80_CC80->TCST, bit 0: slice U runs
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
-OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card')
-FIELDS = ('tqrec.n', 'tqrec.w', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.want', 'rec_card.t0')
+OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig')
+FIELDS = ('tqrec.n', 'tqrec.w', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.end', 'rec_card.t0', 'rec_trig.on', 'rec_trig.level')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
 def offsets():
     """FIELDS' offsets and tqrec_t's size, from the headers on the host (the same ILP32-compatible layout: u8 / u16 / u32)"""
-    c = '#include <stdio.h>\n#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\ntqrec_t tqrec; tqrec_area_t tqrec_a; rec_t rec_card;\nint main(void){printf("size %u\\n",(unsigned)sizeof(tqrec_t));' + \
+    c = '#include <stdio.h>\n#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\n#include "rec_sample.h"\ntqrec_t tqrec; tqrec_area_t tqrec_a; rec_t rec_card; rec_trig_t rec_trig;\nint main(void){printf("size %u\\n",(unsigned)sizeof(tqrec_t));' + \
         ''.join('printf("%s %%u\\n",(unsigned)((const char *)&%s-(const char *)&%s));' % (f, f, f.split('.')[0]) for f in FIELDS) + \
         'printf("ring %u\\n",(unsigned)TQREC_RING_BYTES);return 0;}\n'
     # its scratch under ~/.cache/osf-mutate like every tool's (the hub's rule: one place, no exceptions)
@@ -124,7 +126,7 @@ class Pair:
         return 960 + int(600 * (1 - abs(2 * x - 1)))
 
 
-def ride(P, label, ms, rpm, brake_every=0, still=False):
+def ride(P, label, ms, rpm, brake_every=0, still=False, main=True):
     """ms milliseconds; rpm > 0: a transition every 60000 / (rpm * 80) ms (20 reference edges a turn)"""
     per = 60000.0 / (rpm * 80) if rpm else 0
     nxt = per
@@ -134,17 +136,54 @@ def ride(P, label, ms, rpm, brake_every=0, still=False):
             tr = True
             nxt += per
         brake = bool(brake_every and (t // brake_every) % 2)
-        P.one(label, P.wave(P.ms) if rpm else 964, brake, tr, still)
+        P.one(label, P.wave(P.ms) if rpm else 964, brake, tr, still, main)
 
 
 def strokes(a, b, O):
     P = Pair(a, b, O)
     ride(P, 'IDLE standing', 1000, 0, still=True)
     ride(P, 'IDLE 60 rpm', 2000, 60)
+    # WAITING, as rec_begin leaves it: (signal, mode, hold)
+    def waiting(sig, mode, hold):
+        for i, v in ((8, sig), (9, mode), (10, 0), (11, 0), (12, hold), (13, 2), (14, 0)):
+            P.field('rec_card.arm', 1, v, i)
+        P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
+        P.field('rec_card.state', 1, 2)
+        P.B.emu.call(P.B.elf.sym('rec_ring_start'), P.B.sp - 64, regs={0: 241})
+        P.B.emu.call(P.B.elf.sym('rec_trig_set'), P.B.sp - 64, regs={0: P.B.addr('rec_card') + P.O['rec_card.arm']})
+    # the drive off in both images, so that DIAG_STANDSTILL walks its whole length (the flag, slice U's TCST, the speeds)
+    def drive(on):
+        for I in (P.A, P.B):
+            I.w('ui8_motor_enabled', 0, 1, on)
+            I.p.mem[CCU8_U_TCST] = on
+    drive(0)
+    waiting(13, 4 | 2 << 3, 0)                          # (x & 0) != 0: never
+    ride(P, 'WAITING standing, arming 2', 1000, 0, still=True)
+    ride(P, 'WAITING 60 rpm, arming 2', 2000, 60)
+    drive(0)
+    # the pass a trigger fires in, with every other cost in it: a signed value != a level, armed by the standstill; in
+    # each of the five 200 Hz passes of the 25 ms cycle (310 ms a turn: 10 ms on in the cycle)
+    v = P.B.emu.rd(P.B.addr('lead_trim_obs') + 4, 2)
+    P.fired = []
+    for k in range(5):
+        P.field('rec_trig.on', 1, 0)
+        waiting(13, 3 | 2 << 3, 0)
+        P.field('rec_trig.level', 4, v ^ 0x8000)
+        ride(P, 'WAITING standing, arming 2, !=', 300, 0, still=True)
+        quiet = P.field('rec_trig.on', 1) == 1
+        P.field('rec_trig.level', 4, v ^ 0x8001)
+        ride(P, 'WAITING standing, the trigger', 10, 0, still=True, main=False)
+        P.fired.append(quiet and P.field('rec_trig.on', 1) == 2)
+    drive(1)
+    P.field('rec_trig.on', 1, 0)
+    waiting(3, 3, 255)                                  # duty cycle target != 0: the pass's count of a hold
+    ride(P, 'WAITING 60 rpm, a hold', 1000, 60)
+    P.waited = P.field('rec_card.state', 1) == 2 and P.field('rec_trig.on', 1) == 1
+    P.field('rec_trig.on', 1, 0)
     # RECORDING, as an ARM of a 25 s card with no delay leaves it
     P.field('rec_card.arm', 1, 1, 0)
     P.field('rec_card.arm', 1, 250, 7)
-    P.field('rec_card.want', 2, 250 * 28)
+    P.field('rec_card.end', 4, 250)
     P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
     P.field('rec_card.state', 1, 3)
     P.B.emu.call(P.B.elf.sym('rec_ring_start'), P.B.sp - 64, regs={0: 241})
@@ -152,7 +191,7 @@ def strokes(a, b, O):
     ride(P, 'RECORDING 60 rpm', 6000, 60)
     ride(P, 'RECORDING 60 rpm, the brake', 1000, 60, brake_every=100)
     P.recorded = P.field('tqrec.n', 2)
-    P.field('rec_card.want', 2, P.recorded)
+    P.field('rec_card.end', 4, P.recorded // 28)
     ride(P, 'PENDING 60 rpm', 200, 60)
     P.ended = P.field('rec_card.state', 1)
     return P
@@ -185,9 +224,9 @@ def main(argv):
           % (mm[0], mm[0] / 32.0, mm[1]))
     print('  peripheral writes: %s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad))
     print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d)' % x for x in sorted(rbad.items())) or 'none'))
-    # the scenarios were what they say: 80 records of 100 ms in RECORDING, PENDING at the end
-    met = all((P.recorded, P.ended) == (80 * 28, 4) for P in got)
-    if not met: print('FAIL: the scenarios: %s' % [(P.recorded, P.ended) for P in got])
+    # the scenarios were what they say: 80 records of 100 ms in RECORDING, PENDING at the end, five triggers and no other
+    met = all((P.recorded, P.ended, P.waited, P.fired) == (80 * 28, 4, True, [True] * 5) for P in got)
+    if not met: print('FAIL: the scenarios: %s' % [(P.recorded, P.ended, P.waited, P.fired) for P in got])
     ok = met and worst[0] <= BOUND and not wbad and not rbad
     print('tqrec_cost: %s' % ('OK - the recorder adds at most %d cycles to a ms (bound %d) and changes nothing else'
                               % (worst[0], BOUND) if ok else 'FAIL'))

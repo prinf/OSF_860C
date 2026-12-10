@@ -11,6 +11,7 @@
  *   S  the states of a whole card, page 6 in each, the block's header and data; every length
  *   P  PENDING and SAVING: the standstill, another Save, the bike moving and a page failing at every page
  *   D  REC_DROP in every state; L what a recording loses; R the ride record's automatic save after a self-save
+ *   T  the trigger: the pass against its rule, whole triggered cards, the window's records, the give-up; the hub's sizing rows
  *   M  in lockstep with the display's stand-in for a card motor (recmodel/, a copy): the same answers, the same page 6
  */
 #define DIAG_HOST 1
@@ -22,8 +23,11 @@
 #define DIAG_REG_VARIANT 1
 #define DIAG_REG_REL 1
 #include "diag_store.h"
+#include "rec_catalogue.h"
 #include "rec_engine.h"
 #include "rec_ring.h"
+#include "rec_sample.h"
+#include "rec_signals_host.h"
 #include "tqrec_frame.h"
 #include "recmodel/recmodel.h"
 #include "crc16_extract.inc"
@@ -62,6 +66,15 @@ uint32_t tqrec_app_values(tqrec_hdr_t *h) { h->off_raw = 239; h->off_clamp = 241
 #define BASE 225u
 static const tqrec_hdr_t *H(uint32_t page) { return (const tqrec_hdr_t *) (const void *) DIAG_FLASH_PTR(TQREC_AREA_BASE + page * 256u); }
 
+// the signals the catalogue names (rec_signals_host.h)
+uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10, ui16_battery_voltage_filtered_x1000;
+uint8_t ui8_controller_adc_battery_current_target, ui8_throttle_adc_in, ui8_pedal_cadence_RPM, ui8_motor_enabled, ui8_brake_state, ui8_m_system_state;
+uint8_t ui8_duty_cycle_target, ui8_riding_mode_parameter;
+uint16_t motor_isr[4], lead_trim_obs[8];
+int32_t fw_lead_offset_q8_8;
+uint32_t ui32_ms_counter;
+uint8_t diag_standstill(void) { return M.still; }
+
 // ---- the bike: a ms of it. t8 of the ms: what the recording must hold
 static uint32_t t8_of(uint32_t t) { return (t / 10u) % 250u; }
 static uint32_t reached;            // the passes that went on to the ride record's Save code
@@ -71,6 +84,8 @@ static void ms(uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
         tqrec_tick((uint16_t) ((BASE + t8_of(now)) << 2), 0u);
+        ui32_ms_counter = now;
+        if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
         now++;
         M.now = now;
         gap_bytes = 0;
@@ -104,7 +119,7 @@ static rep_t C(uint8_t cmd, uint8_t arg, const uint8_t *p, uint32_t n)
     if (n) memcpy(&rx[4], p, n);
     return frame(rx, 4u + n);
 }
-static uint8_t P[16];
+static uint8_t P[20];           // (the wire test sends up to 20 of them)
 static const uint8_t *card(uint8_t id, uint8_t delay, uint8_t len)
 {
     const uint8_t b[16] = { id, delay, 0x2C, 0x01, 1, 0, 0, len, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -117,10 +132,12 @@ static void power_on(void)
 {
     memset(&rec_card, 0, sizeof rec_card);
     memset(&tqrec, 0, sizeof tqrec);
+    memset(&rec_trig, 0, sizeof rec_trig);
+    ui8_pedal_cadence_RPM = 0;
     memset(&tqrec_a, 0, sizeof tqrec_a);
     memset(&M, 0, sizeof M);
     M.still = 1; M.passes_on = 1000u; M.session = 0x1234u;
-    tqrec_qr = tqrec_qw; tqrec_qlost = 0;
+    tqrec.qr = tqrec.qw; tqrec.qlost = 0;
     rec_boot(0x1234u);
     new_reset();
     seq = 0; wire_ms = 0; fail_op = 0; hole = 0; app_ready = 1;
@@ -130,25 +147,34 @@ static void fresh(void) { memset(diag_host_flash, 0xFF, sizeof diag_host_flash);
 // the ms until the card leaves the state s (at most max)
 static uint32_t leave(uint32_t s, uint32_t max) { uint32_t i = 0; while ((rec_card.state == s) && (i < max)) { ms(1); i++; } return i; }
 
-// the block at page p is a STROKES card's: its header, its data the ms from t0 on
-static void block_ok(uint32_t p, uint8_t id, uint32_t t0, uint32_t n, uint8_t flags, uint8_t index)
+// the data of the block at page p: the words that are not the ms from t0 on
+static uint32_t data_bad(uint32_t p, uint32_t t0, uint32_t n)
 {
-    const tqrec_hdr_t *h = H(p);
-    const uint8_t *d = (const uint8_t *) h + 64;
-    CHECK(h->magic == TQREC_BLOCK_MAGIC && h->form == 3u && h->hdr_len == 64u && h->recipe == 1u && h->source == 2u && !h->frame && !h->period && !h->nsig, "the block's form at page %u", p);
-    CHECK(h->card == id && h->index == index && h->session == 0x1234u && h->minutes == 300u && h->epoch == tqrec_a.epoch && h->build == 509u, "card %u index %u minutes %u", h->card, h->index, h->minutes);
-    CHECK(h->flags == flags && h->data_len == 28u * n && h->dur == n && !h->pre_n && !h->trig_sig && !h->trig_mode, "flags %02x (want %02x), %u B, dur %u (want %u records)", h->flags, flags, h->data_len, h->dur, n);
-    CHECK(h->vbat == 3650u && h->level == 7u && h->mode == 1u && h->off_raw == 239u && h->off_clamp == 241u, "the bike's values");
-    CHECK(diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, 62), d, h->data_len) == h->crc, "the block's crc");
-    if (flags & TQREC_F_LOST) return;
-    uint32_t dt = h->trig_ms - t0, bad = 0;
-    CHECK(dt <= 1u, "trig_ms %u, the start %u", h->trig_ms, t0);
+    const uint8_t *d = (const uint8_t *) H(p) + 64;
+    uint32_t bad = 0;
     for (uint32_t i = 0; i < n; i++)
         for (uint32_t w = 0; w < 10u; w++) {
             uint32_t sum = 0;
             for (uint32_t m = 0; m < 10u; m++) sum += t8_of(t0 + i * 100u + w * 10u + m);
             if (d[28u * i + 2u * w] != sum / 10u) bad++;
         }
+    return bad;
+}
+
+// the block at page p is a STROKES card's: its header, its data the ms from t0 on
+static void block_ok(uint32_t p, uint8_t id, uint32_t t0, uint32_t n, uint8_t flags, uint8_t index)
+{
+    const tqrec_hdr_t *h = H(p);
+    const uint8_t *d = (const uint8_t *) h + 64;
+    CHECK(h->magic == TQREC_BLOCK_MAGIC && h->form == 3u && h->hdr_len == 64u && h->recipe == 1u && h->source == 2u && !h->frame && !h->period && !h->nsig, "the block's form at page %u", p);
+    if (h->magic != TQREC_BLOCK_MAGIC || h->data_len != 28u * n) { CHECK(0, "no block of %u records at page %u: %u B", n, p, h->data_len); return; }    // (nothing below reads past it)
+    CHECK(h->card == id && h->index == index && h->session == 0x1234u && h->minutes == 300u && h->epoch == tqrec_a.epoch && h->build == 509u, "card %u index %u minutes %u", h->card, h->index, h->minutes);
+    CHECK(h->flags == flags && h->data_len == 28u * n && h->dur == n && !h->pre_n && !h->trig_sig && !h->trig_mode, "flags %02x (want %02x), %u B, dur %u (want %u records)", h->flags, flags, h->data_len, h->dur, n);
+    CHECK(h->vbat == 3650u && h->level == 7u && h->mode == 1u && h->off_raw == 239u && h->off_clamp == 241u, "the bike's values");
+    CHECK(diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, 62), d, h->data_len) == h->crc, "the block's crc");
+    if (flags & TQREC_F_LOST) return;
+    uint32_t dt = h->trig_ms - t0, bad = data_bad(p, t0, n);
+    CHECK(dt <= 1u, "trig_ms %u, the start %u", h->trig_ms, t0);
     CHECK(!bad, "the block's data: %u of %u words wrong", bad, 10u * n);
 }
 
@@ -263,7 +289,7 @@ static void t_arm(void)
             P[4] = (uint8_t) rc; P[5] = (uint8_t) x;
             CHECK(C(7, 0, P, 16).an == 7u, "recipe %u, period %u: 7", rc, x);
         }
-    // every value of every parameter byte (E3: STROKES, no trigger)
+    // every value of every parameter byte (E4: STROKES; no trigger)
     for (uint32_t b = 0; b < 16u; b++)
         for (uint32_t x = 0; x < 256u; x++) {
             fresh();
@@ -271,7 +297,7 @@ static void t_arm(void)
             P[b] = (uint8_t) x;
             uint32_t ok = 1;
             if (b == 4u) ok = (x == 1u);                                    // the recipe
-            else if ((b == 5u) || (b == 6u) || (b == 8u) || (b == 9u) || (b == 15u)) ok = (x == 0u);
+            else if ((b == 5u) || (b == 6u) || (b == 8u) || (b == 9u) || (b == 15u)) ok = (x == 0u);      // (8: a trigger without a comparison)
             else if (b == 7u) ok = (x != 0u);
             uint32_t an = C(7, 0, P, 16).an;
             CHECK(an == (ok ? 0u : 7u), "P%u = %u: answer %u", b, x, an);
@@ -283,7 +309,7 @@ static void t_arm(void)
 static void whole_card(uint8_t id, uint8_t delay, uint8_t len)
 {
     uint32_t p = tqrec_a.next, index = tqrec_a.index + 1u, t = now, np = (64u + 28u * len + 255u) / 256u, o0 = ops, empty = (tqrec_a.area == TQREC_EMPTY);
-    uint8_t q0 = tqrec_qw;
+    uint8_t q0 = tqrec.qw;
     rep_t r = arm(id, delay, len);
     CHECK(r.an == 0u && r.v[1] == (delay ? 1 : 3) && r.v[3] == id && r.v[6] == 0, "ARM: answer %u, the reply's page 6 already in state %u", r.an, r.v[1]);
     if (delay) {
@@ -295,7 +321,7 @@ static void whole_card(uint8_t id, uint8_t delay, uint8_t len)
         uint32_t d = leave(REC_DELAY, 300000u) + 1000u;
         if (delay == 1u) d = 1000u;
         CHECK(d == delay * 1000u, "the delay: %u ms", d);
-        CHECK(tqrec_qw == q0, "the delay queues nothing");
+        CHECK(tqrec.qw == q0, "the delay queues nothing");
         t += delay * 1000u;
     }
     r = Q();
@@ -304,7 +330,7 @@ static void whole_card(uint8_t id, uint8_t delay, uint8_t len)
     CHECK(d == len * 100u, "RECORDING: %u ms of %u", d, len * 100u);
     r = Q();
     CHECK(r.v[1] == 4 && r.v[4] == 0 && r.v[6] == 0 && ops == o0 && !tqrec.on, "PENDING");
-    q0 = tqrec_qw;
+    q0 = tqrec.qw;
     d = leave(REC_PENDING, 60000u);
     CHECK(d == 500u && rec_card.state == REC_SAVING, "PENDING at a standstill: %u ms", d);
     r = Q();
@@ -315,13 +341,13 @@ static void whole_card(uint8_t id, uint8_t delay, uint8_t len)
     CHECK(r.v[1] == 6 && r.v[6] == (int) index && r.v[8] == 0x1234 && r.v[3] == id && !(r.v[2] & 4) && r.v[7] == (int) (TQREC_AREA_PAGES - p - np), "SAVED: state %d, result %d, %d pages free", r.v[1], r.v[6], r.v[7]);
     CHECK(ops - o0 == np + empty && tqrec_a.next == p + np && M.phase == 0u, "%u page operations for %u pages", ops - o0, np);
     block_ok(p, id, t, len, 0, (uint8_t) index);
-    CHECK(tqrec_qw == q0, "PENDING and SAVING queue nothing");
+    CHECK(tqrec.qw == q0, "PENDING and SAVING queue nothing");
     d = leave(REC_SAVED, 60000u);
     CHECK(d == 5000u && rec_card.state == REC_IDLE, "SAVED: %u ms", d);
     r = Q();
     CHECK(r.v[1] == 0 && r.v[6] == (int) index && r.v[3] == id, "IDLE keeps the result and the card");
     ms(50);
-    CHECK(tqrec_qw == q0, "IDLE queues nothing");
+    CHECK(tqrec.qw == q0, "IDLE queues nothing");
 }
 static void t_states(void)
 {
@@ -406,6 +432,25 @@ static void t_pending(void)
         CHECK(rec_card.state == REC_SAVED && Q().v[6] == 1, "then saved");
         block_ok(1, 7, t, 60, TQREC_F_RETRIED, 1);
     }
+    // DROP in SAVING: 2, and the save goes on, whatever its argument
+    for (uint32_t a = 0; a < 2u; a++) {
+        uint32_t t = to_pending(60);
+        (void) leave(REC_PENDING, 5000u);
+        ms(30);
+        rep_t r = C(8, (uint8_t) a, P, 0);
+        CHECK(r.an == 2u && r.v[1] == 5 && rec_card.state == REC_SAVING, "DROP arg %u in SAVING: answer %u, state %u", a, r.an, rec_card.state);
+        if (rec_card.state != REC_SAVING) continue;
+        (void) leave(REC_SAVING, 60000u);
+        CHECK(rec_card.state == REC_SAVED, "the save goes on after DROP: state %u", rec_card.state);
+        block_ok(1, 7, t, 60, 0, 1);
+    }
+    // three moves in SAVING: PENDING, no failed page counted
+    (void) to_pending(60);
+    for (uint32_t i = 1; i <= 3u; i++) {
+        M.still = 1; (void) leave(REC_PENDING, 5000u); ms(60);
+        M.still = 0; (void) leave(REC_SAVING, 5000u);
+        CHECK(rec_card.state == REC_PENDING && rec_card.tries == 0u, "move %u in SAVING: state %u, %u failed pages counted", i, rec_card.state, rec_card.tries);
+    }
     // five moves do not make a failure
     uint32_t t = to_pending(60);
     for (uint32_t i = 0; i < 5u; i++) { M.still = 1; (void) leave(REC_PENDING, 5000u); ms(60); M.still = 0; (void) leave(REC_SAVING, 5000u); }
@@ -470,7 +515,7 @@ static void t_drop(void)
             rep_t r = C(8, (uint8_t) a, P, 0);
             uint32_t want = (a > 1u) ? 4u : ((s == 5u) ? 2u : (((s == 4u) && !a) ? 8u : 0u)), drops = !want && (s >= 1u) && (s <= 4u);
             CHECK(r.an == want && r.v[1] == (int) (drops ? 0u : s) && r.v[6] == (drops ? -1 : 11), "DROP arg %u in state %u: answer %u, state %d, result %d", a, s, r.an, r.v[1], r.v[6]);
-            if (drops) { uint8_t q0 = tqrec_qw; ms(20); CHECK(!tqrec.on && tqrec_qw == q0, "dropped: nothing recorded"); }
+            if (drops) { uint8_t q0 = tqrec.qw; ms(20); CHECK(!tqrec.on && tqrec.qw == q0, "dropped: nothing recorded"); }
         }
     fresh();
     M.still = 0;
@@ -560,9 +605,318 @@ static void t_mailbox(void)
     CHECK(H(1)->epoch == 2u, "in the new epoch: %u", H(1)->epoch);
 }
 
-// ============================================================================================================== M
+// ============================================================================================================== T
 static uint32_t rnd_s = 1;
 static uint32_t rnd(uint32_t n) { rnd_s = rnd_s * 1103515245u + 12345u; return (rnd_s >> 16) % n; }
+static const uint8_t *tcard(uint8_t id, uint8_t pre, uint8_t len, uint8_t sig, uint8_t mode, uint16_t level, uint8_t hold, uint8_t arm_t, uint8_t give)
+{
+    const uint8_t b[16] = { id, 0, 0x2C, 0x01, 1, 0, pre, len, sig, mode, (uint8_t) level, (uint8_t) (level >> 8), hold, arm_t, give, 0 };
+    memcpy(P, b, 16);
+    return P;
+}
+static void set_sig(uint32_t id, int32_t x)
+{
+    switch (id) {
+        case 1: ui16_motor_speed_erps = (uint16_t) x; break;
+        case 2: ui16_g_duty_cycle = (uint16_t) x; break;
+        case 3: ((uint8_t *) motor_isr)[2] = (uint8_t) x; break;
+        case 4: ui8_controller_adc_battery_current_target = (uint8_t) x; break;
+        case 5: ui16_adc_torque_filtered = (uint16_t) x; break;
+        case 6: ui16_adc_pedal_torque_delta = (uint16_t) x; break;
+        case 7: ui8_throttle_adc_in = (uint8_t) x; break;
+        case 8: ui8_pedal_cadence_RPM = (uint8_t) x; break;
+        case 9: ui16_wheel_speed_x10 = (uint16_t) x; break;
+        case 10: ui16_battery_voltage_filtered_x1000 = (uint16_t) x; break;
+        case 11: ui8_motor_enabled = (uint8_t) x; break;
+        case 12: ui8_brake_state = (uint8_t) x; break;
+        case 13: lead_trim_obs[2] = (uint16_t) x; break;
+        case 14: lead_trim_obs[3] = (uint16_t) x; break;
+        case 15: fw_lead_offset_q8_8 = x; break;
+        case 16: ui8_m_system_state = (uint8_t) x; break;
+        case 17: ui8_duty_cycle_target = (uint8_t) x; break;
+        case 18: ui8_riding_mode_parameter = (uint8_t) x; break;
+        default: M.still = (uint8_t) x; break;
+    }
+}
+static int cmp_of(uint32_t c, int32_t x, int32_t l) { return (c == 1u) ? (x > l) : (c == 2u) ? (x < l) : (c == 3u) ? (x != l) : ((x & l) != 0); }
+
+static void t_trigger_rule(void)
+{
+    // every signal, its width and sign, every comparison, at the level's two sides
+    static const uint8_t wide[] = { 1, 2, 5, 6, 9, 10, 13, 14, 15 };
+    for (uint32_t id = 1; id <= 19u; id++) {
+        uint32_t w = 0, sg = (id >= 13u) && (id <= 15u);
+        for (uint32_t i = 0; i < sizeof wide; i++) if (wide[i] == id) w = 1;
+        for (uint32_t k = 0; k < 400u; k++) {
+            uint32_t c = 1u + rnd(4);
+            uint32_t raw = rnd(0x10000), lv = rnd(3) ? raw + rnd(3) - 1u : rnd(0x10000);
+            if (id == 19u) { raw &= 1u; lv &= 1u; } else if (!w) { raw &= 0xFFu; lv &= 0xFFu; }
+            int32_t x = sg ? (int32_t) (int16_t) raw : (int32_t) raw, l = sg ? (int32_t) (int16_t) lv : (int32_t) (uint16_t) lv;
+            for (uint32_t j = 1; j <= 19u; j++) set_sig(j, (int32_t) rnd(0x10000));
+            set_sig(id, x);
+            rec_trig_set(tcard(1, 0, 5, (uint8_t) id, (uint8_t) c, (uint16_t) lv, 0, 0, 0));
+            rec_pass();
+            CHECK(rec_trig.on == (cmp_of(c, x, l) ? REC_TRIG_FIRED : REC_TRIG_WAITS), "signal %u %d, comparison %u with %d: on %u", id, x, c, l, rec_trig.on);
+        }
+    }
+    // AND without a common bit: false, a signed signal too (no sign bias in it)
+    for (uint32_t id = 1; id <= 18u; id++) {
+        set_sig(id, 1);
+        rec_trig_set(tcard(1, 0, 5, (uint8_t) id, REC_CMP_AND, 2, 0, 0, 0));
+        rec_pass();
+        CHECK(rec_trig.on == REC_TRIG_WAITS, "signal %u: 1 AND 2 is true", id);
+        set_sig(id, 2);
+        rec_pass();
+        CHECK(rec_trig.on == REC_TRIG_FIRED, "signal %u: 2 AND 2 is false", id);
+        set_sig(id, 0);
+    }
+    // the arming and the hold: random passes; the rule, in words, over the whole history: it fires at pass f + H for the
+    // smallest f that is armed and has the condition at every pass f ... f + H
+    static uint8_t cond[6000], still[6000];
+    for (uint32_t run = 0; run < 3000u; run++) {
+        uint32_t arming = rnd(3), H = rnd(2) ? 0u : rnd(60), T = rnd(3), N = T * 20u, n = 1200u, late = rnd(2) ? 0u : rnd(300);
+        uint32_t pc = 1u + rnd(80), ps = 1u + rnd(120), want = n, v = rnd(2), sv = rnd(2);
+        for (uint32_t i = 0; i < n; i++) {
+            if (!rnd(pc)) v ^= 1u;
+            if (!rnd(ps)) sv ^= 1u;
+            cond[i] = (uint8_t) v; still[i] = (uint8_t) sv;
+        }
+        (void) late;
+        for (uint32_t f = 0; (f < n) && (want == n); f++) {
+            uint32_t armed = (arming == 0u), hold = 1;
+            if (arming == 1u) {
+                armed = (N == 0u);
+                for (uint32_t i = 0, m = 0; (i < f) && !armed; i++) { m = cond[i] ? 0u : m + 1u; armed = (m >= N); }
+            } else if (arming == 2u) {
+                uint32_t m = N ? N : 1u;
+                armed = (f >= m);
+                for (uint32_t i = 1; armed && (i <= m); i++) if (!still[f - i]) armed = 0;
+            }
+            for (uint32_t i = f; (i <= f + H) && hold; i++) if ((i >= n) || !cond[i]) hold = 0;
+            if (armed && hold) want = f + H;
+        }
+        rec_trig_set(tcard(1, 0, 5, 8, (uint8_t) (1u | (arming << 3)), 0, (uint8_t) H, (uint8_t) T, 0));
+        uint32_t got = n;
+        for (uint32_t i = 0; (i < n) && (got == n); i++) {
+            ui8_pedal_cadence_RPM = cond[i];
+            M.still = still[i];
+            tqrec.ms = 7u * i;
+            ui32_ms_counter = 5u * i + 3u;
+            rec_pass();
+            if (rec_trig.on == REC_TRIG_FIRED) got = i;
+        }
+        CHECK(got == want, "arming %u T %u hold %u: fired at pass %u, not %u", arming, T, H, got, want);
+        if ((got == want) && (got < n)) CHECK(rec_trig.at == 7u * (got - H) && rec_trig.at_ms == 5u * (got - H) + 3u, "the instant is the hold's first pass");
+    }
+}
+
+// a card waiting for the cadence (signal 8 > 0), the condition true from `wait` ms on; then saved
+static void triggered(uint8_t pre, uint8_t len, uint32_t wait, uint8_t hold, uint32_t hole_at, uint32_t flags)
+{
+    fresh();
+    now = now / 5u * 5u;                // (a pass in the ring's first ms)
+    uint32_t t = now;
+    tcard(6, pre, len, 8, 1u | (REC_ARM_AFTER_FALSE << 3), 0, hold, 1, 0);
+    rep_t r = C(7, 0, P, 16);
+    CHECK(r.an == 0u && r.v[1] == 2 && r.v[4] == 0 && r.v[5] == 300, "ARM with a trigger: answer %u, state %d, the give-up %d", r.an, r.v[1], r.v[5]);
+    for (uint32_t i = 0; i < wait; i++) { if (hole_at && (now - t == hole_at)) rec_ring_hole(); ms(1); }
+    r = Q();
+    CHECK(r.v[1] == 2 && r.v[4] == (int) (wait / 1000u) && r.v[5] == (int) (300u - wait / 1000u), "WAITING %u ms: %d s waited, %d s left", wait, r.v[4], r.v[5]);
+    ui8_pedal_cadence_RPM = 60;
+    uint32_t d = leave(REC_WAITING, 5000u);
+    CHECK(d <= hold * 5u + 6u && rec_card.state == REC_RECORDING, "the trigger: %u ms, state %u", d, rec_card.state);
+    uint32_t at = wait + (5u - wait % 5u) % 5u, k = at / 100u, np = (k < pre) ? k : pre, n = np + len;
+    if (hole_at > wait) { ms(hole_at - wait); rec_ring_hole(); }
+    (void) leave(REC_RECORDING, 60000u);
+    uint32_t end = (k + len) * 100u;
+    if (end < at + hold * 5u) end = at + hold * 5u;
+    CHECK(now - t >= end && now - t <= end + 2u, "RECORDING ends %u ms after the start (the trigger %u)", now - t, at);
+    (void) leave(REC_PENDING, 5000u);
+    (void) leave(REC_SAVING, 60000u);
+    const tqrec_hdr_t *h = H(1);
+    CHECK(rec_card.state == REC_SAVED && h->data_len == 28u * n && h->dur == n && h->pre_n == np, "pre %u length %u at %u ms: %u B, dur %u, pre_n %u (want %u, %u)", pre, len, wait, h->data_len, h->dur, h->pre_n, n, np);
+    CHECK(h->flags == flags, "flags %02x, not %02x (the loss at %u, the trigger at %u)", h->flags, flags, hole_at, at);
+    CHECK(h->trig_ms == t + at && h->trig_sig == 8u && h->trig_mode == 9u && !h->trig_level && h->hold == hold && h->arm_t == 1u, "the header's trigger: ms %u (want %u)", h->trig_ms - t, at);
+    uint32_t bad = data_bad(1, t + (k - np) * 100u, n);
+    CHECK(!bad, "pre %u length %u at %u ms, hold %u: %u words wrong", pre, len, wait, hold, bad);
+}
+
+static void t_trigger(void)
+{
+    static const struct { uint16_t recipe, p5, pre, len, frames, bytes, pages, seven; } rows[] = {
+#include "rec_sizing.inc"
+    };
+    for (uint32_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
+        for (uint32_t less = 0; less < 2u; less++) {
+            uint32_t pg = rows[i].pages;
+            if (!rows[i].seven && (pg <= less || pg > 56u)) continue;
+            fresh();
+            tqrec_a.area = TQREC_VALID;
+            if (!rows[i].seven) tqrec_a.next = (uint8_t) (TQREC_AREA_PAGES - pg + less);
+            tcard(1, (uint8_t) rows[i].pre, (uint8_t) rows[i].len, 8, 1, 0, 0, 0, 0);
+            P[4] = (uint8_t) rows[i].recipe; P[5] = (uint8_t) rows[i].p5;
+            uint32_t an = C(7, 0, P, 16).an, want = rows[i].seven ? 7u : (less ? 5u : 0u);
+            if (rows[i].recipe != 1u) want = 7u;                // (E4: no sampled recipe)
+            CHECK(an == want, "the hub's sizing row %u, the pages %u short: answer %u, not %u", i, less, an, want);
+        }
+    // the model's copy is the catalogue the engine is generated from: its recipes, and its sizing on the hub's rows
+    static const struct { uint32_t id, source, frame, bps, pmin, pmax; } cat[] = {
+#define X(id, name, source, frame, bps, pmin, pmax, nsig) { id, source, frame, bps, pmin, pmax },
+        REC_RECIPES(X)
+#undef X
+    };
+    CHECK(rm_nrecipes == sizeof cat / sizeof cat[0], "the model has %u recipes, the catalogue %u", rm_nrecipes, (unsigned) (sizeof cat / sizeof cat[0]));
+    for (uint32_t i = 0; (i < rm_nrecipes) && (i < sizeof cat / sizeof cat[0]); i++)
+        CHECK(rm_recipes[i].id == cat[i].id && rm_recipes[i].source == cat[i].source && rm_recipes[i].frame_or_bps == (cat[i].frame ? cat[i].frame : cat[i].bps)
+              && rm_recipes[i].pmin == cat[i].pmin && rm_recipes[i].pmax == cat[i].pmax, "the model's recipe %u is not the catalogue's", i);
+    for (uint32_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
+        for (uint32_t less = 0; less < 2u; less++) {
+            rm_t m;
+            rm_in_t in = { true, false };
+            uint8_t mrp[24], rx[20] = { 7, 0, 1, 6 }, q0[4] = { 0, 0, 0, 6 };
+            if (!rows[i].seven && rows[i].pages <= less) continue;
+            rm_init(&m, 1, (int16_t) (rows[i].pages - less));
+            rm_request(&m, q0, 4, &in, mrp);
+            tcard(1, (uint8_t) rows[i].pre, (uint8_t) rows[i].len, 8, 1, 0, 0, 0, 0);
+            P[4] = (uint8_t) rows[i].recipe; P[5] = (uint8_t) rows[i].p5;
+            memcpy(&rx[4], P, 16);
+            rm_request(&m, rx, 20, &in, mrp);
+            CHECK(mrp[1] >> 4 == (rows[i].seven ? 7u : (less ? 5u : 0u)), "the model on the hub's sizing row %u, the pages %u short: %u", i, less, mrp[1] >> 4);
+        }
+    CHECK(sizeof rows / sizeof rows[0] >= 27u, "the hub's sizing rows");
+    // the trigger's parameters: every comparison, arming, end flag and signal
+    for (uint32_t x = 0; x < 256u; x++)
+        for (uint32_t sig = 0; sig < 256u; sig++) {
+            fresh();
+            uint32_t c = x & 7u, a = (x >> 3) & 3u, ok = sig ? ((c >= 1u) && (c <= 4u) && (a <= 2u) && !(x >> 5) && (sig <= 19u)) : !x;
+            uint32_t an = C(7, 0, tcard(1, 0, 5, (uint8_t) sig, (uint8_t) x, 0x1234, 5, 5, 5), 16).an;
+            CHECK(an == (ok ? 0u : 7u), "signal %u, mode %02x: answer %u", sig, x, an);
+            if (!an) CHECK(rec_card.state == (sig ? REC_WAITING : REC_RECORDING), "state %u", rec_card.state);
+        }
+    fresh();
+    CHECK(C(7, 0, tcard(1, 5, 0, 8, 1, 0, 0, 0, 0), 16).an == 7u, "time before the trigger alone");
+    for (uint32_t pre = 0; pre < 2u; pre++) { fresh(); CHECK(C(7, 0, tcard(1, (uint8_t) pre, 5, 0, 0, 0, 0, 0, 0), 16).an == (pre ? 7u : 0u), "pre %u without a trigger", pre); }
+    // whole cards: the trigger at every ms of a record; less pre than asked; round the ring; the hold longer than the window
+    for (uint32_t w = 1200; w < 1310u; w++) triggered(10, 15, w, 0, 0, 0);
+    triggered(10, 15, 400, 0, 0, TQREC_F_CUT);
+    triggered(10, 15, 999, 0, 0, 0);            // (the pass at 1,000 ms)
+    triggered(10, 15, 990, 0, 0, TQREC_F_CUT);
+    triggered(0, 15, 990, 0, 0, 0);
+    triggered(100, 183, 95123, 3, 0, 0);
+    triggered(28, 255, 57007, 0, 0, 0);
+    for (uint32_t len = 1; len < 15u; len++) for (uint32_t h = 0; h < 256u; h += 51u) triggered(8, (uint8_t) len, 33337, (uint8_t) h, 0, 0);
+    triggered(8, 1, 27537, 255, 0, 0);          // (cut back over the ring's start)
+    // the record of the trigger's own ms, the last one queued: the pass on a record's last ms
+    fresh();
+    now = now / 5u * 5u + 1u;
+    (void) C(7, 0, tcard(6, 5, 10, 8, 1, 0, 0, 0, 0), 16);
+    ms(1195);
+    ui8_pedal_cadence_RPM = 1;
+    ms(6);
+    CHECK(rec_card.state == REC_RECORDING && rec_trig.at == 1200u && rec_card.trig == 11u, "the trigger at the ms %u: record %u", rec_trig.at, rec_card.trig);
+    // the header's level; without a trigger its fields are 0, whatever the request's bytes hold
+    for (uint32_t on = 0; on < 2u; on++) {
+        fresh();
+        ui16_motor_speed_erps = 0x0200u;
+        tcard(6, 0, 5, on ? 1u : 0u, on ? 1u : 0u, 0x0123, 3, 4, 0);
+        (void) C(7, 0, P, 16);
+        (void) leave(REC_WAITING, 60000u); (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+        const tqrec_hdr_t *h = H(1);
+        CHECK(rec_card.state == REC_SAVED && h->trig_level == (on ? 0x0123u : 0u) && h->hold == (on ? 3u : 0u) && h->arm_t == (on ? 4u : 0u) && h->trig_sig == on && h->trig_mode == on,
+              "the header's trigger %u: level %04x, hold %u, arming time %u", on, h->trig_level, h->hold, h->arm_t);
+        ui16_motor_speed_erps = 0;
+    }
+    // what is lost: a page operation long before the window, in it, in its first and its last record
+    triggered(10, 15, 20050, 0, 3000, 0);
+    triggered(10, 15, 20050, 0, 18700, 0);
+    triggered(10, 15, 20050, 0, 19050, TQREC_F_LOST);
+    triggered(10, 15, 20050, 0, 19950, TQREC_F_LOST);
+    triggered(10, 15, 20050, 0, 21390, TQREC_F_LOST);
+    // the main loop away in WAITING: the ms it lost do not move the window
+    fresh();
+    now = now / 5u * 5u;
+    (void) C(7, 0, tcard(6, 5, 10, 8, 1, 0, 0, 0, 0), 16);
+    ms(1000);
+    for (uint32_t i = 0; i < 400u; i++) { tqrec_tick(0, 0); now++; }
+    ms(2000);
+    uint32_t at = tqrec.ms;
+    CHECK(at < 3100u, "ms were lost (%u)", at);
+    ui8_pedal_cadence_RPM = 1;
+    ms(6);
+    CHECK(rec_card.state == REC_RECORDING && rec_card.trig == (at + 4u) / 100u, "the trigger's record %u, the ms queued %u", rec_card.trig, at);
+    (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(H(1)->pre_n == 5u && H(1)->dur == 15u && !H(1)->flags, "a loss before the window: pre_n %u, dur %u, flags %02x", H(1)->pre_n, H(1)->dur, H(1)->flags);
+    // the delay, then WAITING: a condition of the delay does not count; the trigger's arming 2, the start card
+    fresh();
+    now = now / 5u * 5u;
+    tcard(6, 10, 15, 11, 1u | (REC_ARM_AFTER_STOP << 3), 0, 0, 10, 0);
+    P[1] = 2;
+    ui8_motor_enabled = 0;
+    (void) C(7, 0, P, 16);
+    ms(1000);
+    ui8_motor_enabled = 1; ms(100); ui8_motor_enabled = 0;
+    (void) leave(REC_DELAY, 5000u);
+    CHECK(rec_card.state == REC_WAITING && !tqrec.cnt && !tqrec.n, "the delay's end: WAITING, an empty ring");
+    ms(800);
+    M.still = 0; ui8_motor_enabled = 1; ms(300);
+    CHECK(rec_card.state == REC_WAITING, "a start after 0.8 s of standstill: not armed");
+    ui8_motor_enabled = 0; M.still = 1; ms(1100);
+    M.still = 0; ui8_motor_enabled = 1; ms(6);
+    CHECK(rec_card.state == REC_RECORDING, "a start after 1.1 s: the pass the standstill ends in");
+    ui8_motor_enabled = 0;
+    // arming 2 with a hold: the standstill is asked for before the hold's first pass alone; a hold that breaks on the
+    // move: the arming has lapsed, and counts T again at the next standstill
+    for (uint32_t broken = 0; broken < 2u; broken++) {
+        fresh();
+        now = now / 5u * 5u + 1u;
+        (void) C(7, 0, tcard(6, 10, 15, 11, 1u | (REC_ARM_AFTER_STOP << 3), 0, 20, 10, 0), 16);
+        ms(1100);
+        M.still = 0; ui8_motor_enabled = 1;
+        if (broken) {
+            ms(50); ui8_motor_enabled = 0; ms(10); ui8_motor_enabled = 1; ms(300);
+            CHECK(rec_card.state == REC_WAITING, "a hold broken on the move: no trigger without a new standstill");
+            ui8_motor_enabled = 0; M.still = 1; ms(900);
+            M.still = 0; ui8_motor_enabled = 1; ms(300);
+            CHECK(rec_card.state == REC_WAITING, "T counts again from 0");
+            ui8_motor_enabled = 0; M.still = 1; ms(1100);
+            M.still = 0; ui8_motor_enabled = 1;
+        }
+        ms(95);
+        CHECK(rec_card.state == REC_WAITING, "the hold runs, the bike moving");
+        ms(11);
+        CHECK(rec_card.state == REC_RECORDING, "the hold is whole: state %u", rec_card.state);
+        ui8_motor_enabled = 0;
+    }
+    // the give-up: 10 s units, 0 = 30; a hold not finished does not save it; the trigger in the last pass does
+    for (uint32_t g = 0; g < 4u; g++) {
+        fresh();
+        (void) C(7, 0, tcard(6, 10, 15, 8, 1, 0, 0, 0, (uint8_t) g), 16);
+        uint32_t d = leave(REC_WAITING, 400000u), q0 = tqrec.qw;
+        rep_t r = Q();
+        CHECK(d == (g ? g : 30u) * 10000u && r.v[1] == 7 && r.v[6] == -2 && r.v[4] == 0 && r.v[5] == 0, "the give-up %u: %u ms, state %d, result %d", g, d, r.v[1], r.v[6]);
+        ui8_pedal_cadence_RPM = 9;
+        ms(50);
+        CHECK(tqrec.qw == (uint8_t) q0 && !tqrec.on && !rec_trig.on && rec_card.state == REC_FAILED, "nothing runs after it");
+    }
+    fresh();
+    (void) C(7, 0, tcard(6, 10, 15, 8, 1, 0, 200, 0, 1), 16);
+    ms(9500); ui8_pedal_cadence_RPM = 9; (void) leave(REC_WAITING, 60000u);
+    CHECK(rec_card.state == REC_FAILED, "a hold not finished at the give-up");
+    // DROP in WAITING: nothing runs; a trigger after it does nothing
+    fresh();
+    (void) C(7, 0, tcard(6, 10, 15, 8, 1, 0, 0, 0, 0), 16);
+    ms(500);
+    CHECK(C(8, 0, P, 0).an == 0u && Q().v[6] == -1 && !rec_trig.on && !tqrec.on, "DROP in WAITING");
+    ui8_pedal_cadence_RPM = 9; ms(50);
+    CHECK(rec_card.state == REC_IDLE, "dropped");
+    // moving is no reason not to wait, nor to fire; the save waits for the stop
+    fresh();
+    (void) C(7, 0, tcard(6, 10, 15, 8, 1, 0, 0, 0, 0), 16);
+    M.still = 0; ms(5000); ui8_pedal_cadence_RPM = 9; ms(5000);
+    CHECK(rec_card.state == REC_PENDING, "triggered on the move: PENDING");
+}
+
+// ============================================================================================================== M
 static void t_model(void)
 {
     uint32_t seen[8] = { 0 }, asked = 0;
@@ -576,7 +930,7 @@ static void t_model(void)
         m.session = 0x1234;
         uint8_t q0[4] = { 0, 0, seq, 6 };
         rm_request(&m, q0, 4, &in, mrp);
-        uint32_t s_m = 0, s_r = 0, off = 0;
+        uint32_t off = 0;
         for (uint32_t step = 0; step < 400u; step++) {
             // the motor's SAVING and the model's take different times, so do the ms a command falls into: a command only where both agree
             uint32_t n = 5u * (1u + rnd(60));
@@ -584,16 +938,22 @@ static void t_model(void)
             for (uint32_t t = 0; t < n; t += 5u) { ms(5); rm_pass(&m, &in); }
             if (m.state != rec_card.state) { if (++off > 12u) { CHECK(0, "run %u: the model in %u, the motor in %u", run, m.state, rec_card.state); break; } continue; }
             off = 0;
-            if (((m.state == 5u) || (m.state == 6u)) != 0) { s_m = m.t_ms; s_r = now - rec_card.t0; (void) s_m; (void) s_r; }
+            if (m.cut && (m.state != 4u) && (m.state != 5u) && (m.free >= 0)) { CHECK((int) rec_free() >= m.free, "a cut window takes no more pages"); m.free = (int16_t) rec_free(); }   // (the model saves the pre it did not have)
             uint8_t rx[24] = { 0, 0, seq, 6 };
             uint32_t k = rnd(10), len = 4;
             if (k < 2u) {
                 rx[0] = 7; rx[2] = ++seq; len = 20;
                 memcpy(&rx[4], card((uint8_t) (1u + rnd(250)), (uint8_t) rnd(5), (uint8_t) (1u + rnd(40))), 16);
                 if (rnd(8) == 0u) rx[4 + 9] = (uint8_t) (1u + rnd(255));        // a trigger's mode with no trigger
+                else if (rnd(2)) {                                              // a trigger: the cadence > 0
+                    rx[4 + 8] = 8; rx[4 + 9] = (uint8_t) (1u | (rnd(3) << 3));
+                    rx[4 + 6] = (uint8_t) rnd(40); rx[4 + 13] = (uint8_t) rnd(4); rx[4 + 14] = (uint8_t) (1u + rnd(2));
+                    rx[4 + 12] = (uint8_t) rnd(30);
+                }
                 if (rnd(8) == 0u) len = 4u + rnd(16);
             } else if (k == 2u) { rx[0] = 8; rx[1] = (uint8_t) rnd(3); rx[2] = ++seq; }
             else if (k == 3u) { in.still = !in.still; M.still = in.still; }
+            else if (k == 5u) { in.cond = !in.cond; ui8_pedal_cadence_RPM = in.cond; }
             else if ((k == 4u) && !rnd(4)) { rx[0] = 4; rx[1] = rnd(2) ? 2u : 0u; rx[2] = ++seq; }
             rep_t r = frame(rx, len);
             if ((rx[0] == 4u) && !rx[1] && !r.an) wire_ms = 600;
@@ -603,13 +963,13 @@ static void t_model(void)
             CHECK(r.an == mrp[1] >> 4, "run %u step %u: cmd %u arg %u in state %u: the motor answers %u, the model %u", run, step, rx[0], rx[1], rec_card.state, r.an, mrp[1] >> 4);
             for (uint32_t i = 0; i < 9u; i++) {
                 int x = (int16_t) (uint16_t) (mrp[4u + 2u * i] | (mrp[5u + 2u * i] << 8));
-                if ((i == 4u) && (abs(x - r.v[i]) <= 1)) continue;             // seconds: a pass's difference
+                if (((i == 4u) || (i == 5u)) && (abs(x - r.v[i]) <= 1)) continue;             // seconds: a pass's difference
                 CHECK(x == r.v[i], "run %u step %u: page 6 v%u in state %u: the motor %d, the model %d", run, step, i, rec_card.state, r.v[i], x);
             }
         }
     }
     printf("rec_card_test: %u requests in lockstep with the model; in states 0-7: %u %u %u %u %u %u %u %u\n", asked, seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6], seen[7]);
-    CHECK(seen[0] && seen[1] && seen[3] && seen[4] && seen[6], "the lockstep runs meet the states");
+    CHECK(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[6], "the lockstep runs meet the states");
 }
 
 int main(void)
@@ -623,6 +983,8 @@ int main(void)
     t_lost();
     t_auto();
     t_mailbox();
+    t_trigger_rule();
+    t_trigger();
     t_model();
     CHECK(!gap_bad, "C5: passes over 256 B of checksum, or a page with one: %u", gap_bad);
     CHECK(!still_bad, "page operations while the bike moved: %u", still_bad);
