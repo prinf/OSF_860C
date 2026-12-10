@@ -22,7 +22,7 @@ block holds only the 10 ms means (floored) of the unfiltered ADC and not the cal
 tqbench_gen) the engine is also run on the full input (every ms's ADC, every edge and call at its ms): there the live
 norm, today's output (noExpo) and its delta must equal the firmware's own, every call ("full input: EXACT").
 THE METRICS (Nm at the crank: the delta x 0.669, the linear unit), per candidate; the events from --truth's marks or
---events (block ms):
+--events (block ms on the DECODER'S clock: its CSV's ms column, --reply's t0; the bench subtracts the dropped period 0):
   steady / every block: the mean output against the true mean (truth: the model's Nm; else the block's own t8 through
   the report path's linearisation [est]), the ripple peak to peak / mean, over the pedalling before the event (or 8 s
   from the push on); the first stroke from rest: ms from the push to 50 % / 90 % of that mean (the first crossing:
@@ -315,6 +315,10 @@ def main(argv=None):
         print("  NOT EXACT BY CONSTRUCTION: the live norm is the 1 ms filter of the ADC at the call's ms; the block holds"
               " the 10 ms floored means of the unfiltered ADC (recon %s) and not the call's ms" % a.recon)
         ev_off = t0
+        ms0 = 100 * h.get("p0", 0)                  # the decoder's ms of the bench's sample 0 (2026-12-10): a wrapped,
+        if ms0:                                     # uncut block's period 0 is dropped by tqrec_decode.walk (p0 = 1);
+            print("  period 0 dropped by the decoder (p0 = 1): the bench's ms 0 is the decoder's (--out / --reply) ms %d;"
+                  " --events are given on the decoder's clock" % ms0)
     else:
         d = D.edges_rows(h)
         raw, flags, samples, t = [], [], {}, 0
@@ -336,6 +340,7 @@ def main(argv=None):
         print("block %d EDGES: %d edges; the ring's samples given exactly; the live norm NOT in the block (the interval's"
               " mean held; the call phase unknown: 0)" % (h["seq"], len(samples)))
         ev_off = None
+        ms0 = 0                                     # EDGES: both count from the block's first edge (edges_rows' t)
     ring = list(RING)
     if tr:
         # the full input: every ms's ADC, edge, reset and call at its ms -> must equal the firmware's own, call by call
@@ -379,13 +384,15 @@ def main(argv=None):
         fw_s = [(c[0] - off, c[3] * NM_UNIT) for c in tr["C"]]
     else:
         rpm = a.rpm
-        for kv in filter(None, a.events.split(",")):
+        for kv in filter(None, a.events.split(",")):    # on the decoder's clock (its CSV's ms, --reply's t0)
             k, v = kv.split("=")
-            ev[k] = int(v)
+            ev[k] = int(v) - ms0
+        LAST.update(events=dict(ev), ms0=ms0)
         oc = h["off_clamp"]
         true_nm = [(i, D.nm_of(D.kg_of(r - oc))) for i, r in enumerate(raw)]   # [est]: the block's own, linearised
         fw_s = None
     edge_t = [i for i, f in enumerate(flags) if f & 1]
+    LAST.update(edge_ms=list(edge_t), ms0=ms0, raw=list(raw))   # tqbench_feed_test: the bench's input on its own clock
 
     def cad_of(t):
         k = sum(1 for e in edge_t if e <= t)

@@ -783,6 +783,12 @@ tqbench_replay: tqbench_replay.c tqbench_ref.h tqbench_cand.h $(M47W_INC) $(REPO
 tqbench: tqbench_gen tqbench_replay tqbench.py tqbench_test.py tqrec_decode.py safe_rm.py
 	python3 -I tqbench_test.py ./tqbench_gen ./tqbench_replay --mutants
 .PHONY: tqbench
+# the hub, 2026-12-10: a block read out of the bike goes straight into the bench - the decoder's CLI (--out, --reply) and
+# the bench on the same `tqrec dump` file (the area alone), the real recorder's blocks: the same input on the same clock
+# (a wrapped block's dropped period 0 included); the mutant (no p0 shift) must fail
+tqbench_feed: tqrec_reply_gen tqbench_gen tqbench_replay tqbench.py tqbench_feed_test.py tqrec_decode.py safe_rm.py
+	python3 -I tqbench_feed_test.py ./tqrec_reply_gen ./tqbench_gen ./tqbench_replay --mutants
+.PHONY: tqbench_feed
 # the recorder's mutants (tq_rec.c, diag.c's command code), each on a copy; not in `test` (about 75 s), as m47_mut
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
@@ -1158,7 +1164,7 @@ start_mask: start_mask_cycles.py m0emu.py
 	  python3 -I start_mask_cycles.py $$e | tail -3; done
 .PHONY: start_race start_race_mut start_mask
 
-test: $(REPO)/diag_variant.h isr_equal start_mask fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench capout tqrec_continue tqcode_equal
+test: $(REPO)/diag_variant.h isr_equal start_mask fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed capout tqrec_continue tqcode_equal
 	./capret_test
 	./math_test
 	./ped_test
