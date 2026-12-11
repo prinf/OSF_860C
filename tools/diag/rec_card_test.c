@@ -13,6 +13,7 @@
  *   D  REC_DROP in every state; L what a recording loses; R the ride record's automatic save after a self-save
  *   T  the trigger: the pass against its rule, whole triggered cards, the window's records, the give-up; the hub's sizing rows
  *   F  the sampled recipes: whole cards, every frame's bytes, the trigger, the full ring, a main loop that is away
+ *   L  page 7 and DELETE on the wire
  *   M  in lockstep with the display's stand-in for a card motor (recmodel/, a copy): the same answers, the same page 6
  */
 #define DIAG_HOST 1
@@ -68,6 +69,21 @@ uint32_t tqrec_status_vals(void) { return 0x0A0B0Cu; }
 uint32_t tqrec_app_values(tqrec_hdr_t *h) { h->off_raw = 239; h->off_clamp = 241; h->vbat = 3650; h->level = 7; h->mode = 1; return app_ready; }
 #define BASE 225u
 static const tqrec_hdr_t *H(uint32_t page) { return (const tqrec_hdr_t *) (const void *) DIAG_FLASH_PTR(TQREC_AREA_BASE + page * 256u); }
+// the first page behind the last block (the area's end: none free behind it), from the store's own map
+static uint32_t nxt(void)
+{
+    uint32_t e = 1;
+    for (uint32_t p = 1; p < TQREC_AREA_PAGES; p++) if ((tqrec_a.at[p >> 5] >> (p & 31u)) & 1u) e = p + rec_pages(H(p)->data_len);
+    return e;
+}
+// one block over every page but the last `left`
+static void occupy(uint32_t left)
+{
+    memset(tqrec_a.at, 0, sizeof tqrec_a.at);
+    if (left + 1u >= TQREC_AREA_PAGES) return;
+    tqrec_a.at[0] = 2u;
+    ((tqrec_hdr_t *) (void *) &AREA[256])->data_len = (uint16_t) ((TQREC_AREA_PAGES - 1u - left) * 256u - TQREC_HDR);
+}
 
 // the signals the catalogue names (rec_signals_host.h)
 uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10, ui16_battery_voltage_filtered_x1000;
@@ -101,9 +117,10 @@ static void ms(uint32_t n)
         systick();
         M.now = now;
         gap_bytes = 0;
+        uint32_t deleting = rec_deleting();
         uint8_t on = new_task(&M);
         if (gap_bytes > 256u) gap_bad++;
-        if (on == (rec_card.state == REC_SAVING)) own_bad++;
+        if (on == (rec_card.state == REC_SAVING || deleting)) own_bad++;
         reached += on;
         if (wire_ms && !--wire_ms) { M.state = 6u; M.phase = 0u; }
     }
@@ -222,7 +239,7 @@ static void t_wire(void)
         if (n) CHECK(C(8, 0, P, n).an == 4u, "DROP of %u parameter bytes: 4", n);
     }
     for (uint32_t a = 1; a < 256u; a++) CHECK(C(7, (uint8_t) a, P, 16).an == 4u && rec_card.state == REC_IDLE, "ARM arg %u: 4", a);
-    for (uint32_t c = 9; c < 256u; c++) CHECK(C((uint8_t) c, 0, P, 5).an == 4u && C((uint8_t) c, 0, P, 16).an == 4u && rec_card.state == REC_IDLE, "cmd %u: 4", c);
+    for (uint32_t c = 10; c < 256u; c++) CHECK(C((uint8_t) c, 0, P, 5).an == 4u && C((uint8_t) c, 0, P, 16).an == 4u && rec_card.state == REC_IDLE, "cmd %u: 4", c);
     for (uint32_t a = 0; a < 256u; a++) CHECK(C(6, (uint8_t) a, P, 0).an == 4u, "cmd 6 (retired): 4");
     for (uint32_t b = 0; b < 2u; b++) { M.phase = (uint8_t) b; CHECK(C(4, 2, P, 0).an == 4u && M.state == 0u, "SAVE arg 2 (retired): 4, a Save running or not"); }
     M.phase = 0;
@@ -246,7 +263,7 @@ static void t_wire(void)
     M.sys_state = 0;
     // page 5: ten zeros (an old display: no recorder), page 6's neighbours too
     for (uint32_t pg = 3; pg < 256u; pg++) {
-        if (pg == 6u) continue;
+        if (pg == 6u || pg == 7u) continue;
         uint8_t q[4] = { 0, 0, seq, (uint8_t) pg };
         r = frame(q, 4);
         for (uint32_t i = 0; i < 10u; i++) CHECK(!r.v[i], "page %u: zeros", pg);
@@ -287,7 +304,7 @@ static void t_arm(void)
         if (c & 4u) M.still = 0u;
         if (c & 8u) tqrec_a.area = TQREC_NOT_READY;
         card(9, 2, (c & 16u) ? 0u : 100u);
-        if (c & 32u) { if (!(c & 8u)) tqrec_a.area = TQREC_VALID; tqrec_a.next = (uint8_t) (TQREC_AREA_PAGES - ((c & 16u) ? 0u : 11u)); }  // 100 records: 12 pages
+        if (c & 32u) { if (!(c & 8u)) tqrec_a.area = TQREC_VALID; occupy((c & 16u) ? 0u : 11u); }  // 100 records: 12 pages
         uint32_t want = 0;
         for (uint32_t i = 0; i < 6u; i++) if (c & (1u << i)) { want = order[i]; break; }
         rec_t k = rec_card;
@@ -302,7 +319,7 @@ static void t_arm(void)
         CHECK(arm(1, 1, 10).an == (((s >= 1u) && (s <= 5u)) ? 8u : 0u), "ARM in state %u", s);
     }
     fresh();
-    tqrec_a.area = TQREC_VALID; tqrec_a.next = TQREC_AREA_PAGES - 12u;
+    tqrec_a.area = TQREC_VALID; occupy(12u);
     CHECK(arm(9, 2, 100).an == 0u, "exactly the pages free: accepted");
     fresh();
     tqrec_a.area = TQREC_VALID; tqrec_a.index = 255u;
@@ -351,7 +368,7 @@ static void t_arm(void)
 // ============================================================================================================== S
 static void whole_card(uint8_t id, uint8_t delay, uint8_t len)
 {
-    uint32_t p = tqrec_a.next, index = tqrec_a.index + 1u, t = now, np = (64u + 28u * len + 255u) / 256u, o0 = ops, empty = (tqrec_a.area == TQREC_EMPTY);
+    uint32_t np = (64u + 28u * len + 255u) / 256u, p = rec_runs(np) & 255u, index = tqrec_a.index + 1u, t = now, o0 = ops, empty = (tqrec_a.area == TQREC_EMPTY);
     uint8_t q0 = tqrec.qw;
     rep_t r = arm(id, delay, len);
     CHECK(r.an == 0u && r.v[1] == (delay ? 1 : 3) && r.v[3] == id && r.v[6] == 0, "ARM: answer %u, the reply's page 6 already in state %u", r.an, r.v[1]);
@@ -377,12 +394,12 @@ static void whole_card(uint8_t id, uint8_t delay, uint8_t len)
     d = leave(REC_PENDING, 60000u);
     CHECK(d == 500u && rec_card.state == REC_SAVING, "PENDING at a standstill: %u ms", d);
     r = Q();
-    CHECK(r.v[1] == 5 && (r.v[2] & 4) && r.st == 0u && r.v[7] == (int) (TQREC_AREA_PAGES - p), "SAVING: page 6 says a Save runs, the status nibble stays %u", r.st);
+    CHECK(r.v[1] == 5 && (r.v[2] & 4) && r.st == 0u && r.v[7] == (int) rec_free() && (empty ? r.v[7] == 56 : 1), "SAVING: page 6 says a Save runs, the status nibble stays %u", r.st);
     CHECK(C(4, 0, P, 0).an == 2u && C(8, 1, P, 0).an == 2u && arm(1, 0, 1).an == 8u, "SAVING: SAVE and DROP 2, ARM 8");
     d = leave(REC_SAVING, 60000u);
     r = Q();
-    CHECK(r.v[1] == 6 && r.v[6] == (int) index && r.v[8] == 0x1234 && r.v[3] == id && !(r.v[2] & 4) && r.v[7] == (int) (TQREC_AREA_PAGES - p - np), "SAVED: state %d, result %d, %d pages free", r.v[1], r.v[6], r.v[7]);
-    CHECK(ops - o0 == np + empty && tqrec_a.next == p + np && M.phase == 0u, "%u page operations for %u pages", ops - o0, np);
+    CHECK(r.v[1] == 6 && r.v[6] == (int) index && r.v[8] == 0x1234 && r.v[3] == id && !(r.v[2] & 4) && r.v[7] == (int) (TQREC_AREA_PAGES - nxt()), "SAVED: state %d, result %d, %d pages free", r.v[1], r.v[6], r.v[7]);
+    CHECK(ops - o0 == np + empty && ((tqrec_a.at[p >> 5] >> (p & 31u)) & 1u) && M.phase == 0u, "%u page operations for %u pages", ops - o0, np);
     block_ok(p, id, t, len, 0, (uint8_t) index);
     CHECK(tqrec.qw == q0, "PENDING and SAVING queue nothing");
     d = leave(REC_SAVED, 60000u);
@@ -797,7 +814,7 @@ static void t_trigger(void)
             if (!rows[i].seven && (pg <= less || pg > 56u)) continue;
             fresh();
             tqrec_a.area = TQREC_VALID;
-            if (!rows[i].seven) tqrec_a.next = (uint8_t) (TQREC_AREA_PAGES - pg + less);
+            if (!rows[i].seven) occupy(pg - less);
             tcard(1, (uint8_t) rows[i].pre, (uint8_t) rows[i].len, 8, 1, 0, 0, 0, 0);
             P[4] = (uint8_t) rows[i].recipe; P[5] = (uint8_t) rows[i].p5;
             uint32_t an = C(7, 0, P, 16).an, want = rows[i].seven ? 7u : (less ? 5u : 0u);
@@ -1057,7 +1074,7 @@ static void t_frames(void)
     // STROKES after a sampled card, and a sampled one after STROKES: nothing of the other
     sampled(2, 1, 5, 10, 3000, 0, 0, 0, 0);
     (void) leave(REC_SAVED, 60000u);
-    uint32_t t = now, pg = tqrec_a.next;
+    uint32_t t = now, pg = nxt();
     (void) arm(3, 0, 12);
     (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
     block_ok(pg, 3, t, 12, 0, 2);
@@ -1139,6 +1156,98 @@ static int dump(uint8_t recipe, const char *fn)
     return 0;
 }
 
+// ============================================================================================================== L
+static rep_t Q7(uint8_t n) { uint8_t rx[4] = { 0, n, seq, 7 }; return frame(rx, 4); }
+static rep_t D(uint16_t session, uint8_t index, uint16_t crc)
+{
+    const uint8_t b[5] = { (uint8_t) session, (uint8_t) (session >> 8), index, (uint8_t) crc, (uint8_t) (crc >> 8) };
+    return C(9, 0, b, 5);
+}
+static rep_t DP(uint32_t p) { return D(H(p)->session, H(p)->index, H(p)->crc); }
+
+static void t_list(void)
+{
+    fresh();
+    rep_t r = Q7(0);
+    for (uint32_t i = 0; i < 9u; i++) CHECK(!r.v[i], "an empty area: page 7 v%u %d", i, r.v[i]);
+    CHECK(r.v[9] == 56, "an empty area: %d pages free", r.v[9]);
+    whole_card(5, 0, 20);               // 3 pages
+    whole_card(250, 0, 1);              // 1
+    whole_card(7, 0, 40);               // 5
+    (void) leave(REC_SAVED, 6000u);
+    uint32_t pg[3] = { 5, 4, 1 };
+    for (uint32_t n = 0; n < 256u; n++) {
+        r = Q7((uint8_t) n);
+        CHECK(r.v[8] == 3 && r.v[9] == 47, "page 7, block %u: %d blocks, %d free", n, r.v[8], r.v[9]);
+        if (n >= 3u) { for (uint32_t i = 0; i < 8u; i++) CHECK(!r.v[i], "past the list (%u): v%u %d", n, i, r.v[i]); continue; }
+        const tqrec_hdr_t *h = H(pg[n]);
+        CHECK(r.v[0] == 0x1234 && r.v[1] == (int) (3u - n) && r.v[2] == h->card && h->card == ((n == 0u) ? 7u : (n == 1u) ? 250u : 5u) && r.v[3] == 1, "block %u: session %d index %d card %d recipe %d", n, r.v[0], r.v[1], r.v[2], r.v[3]);
+        CHECK(r.v[4] == ((n == 0u) ? 5 : (n == 1u) ? 1 : 3) && r.v[5] == h->dur && h->dur && (uint16_t) r.v[6] == h->minutes && (uint16_t) r.v[7] == h->crc, "block %u: %d pages, dur %d, minutes %d, crc %04x", n, r.v[4], r.v[5], r.v[6], (uint16_t) r.v[7]);
+    }
+    // every length but 5; each part of the identity
+    for (uint32_t n = 0; n <= 16u; n++) if (n != 5u) CHECK(C(9, 0, P, n).an == 4u, "DELETE of %u parameter bytes: 4", n);
+    for (uint32_t n = 1; n < 256u; n++) CHECK(C(9, n, P, 5).an == 4u, "DELETE with an arg: 4");
+    const tqrec_hdr_t *h = H(4);
+    CHECK(D(h->session ^ 1u, h->index, h->crc).an == 9u && D(h->session, (uint8_t) (h->index + 7u), h->crc).an == 9u && D(h->session, h->index, h->crc ^ 0x100u).an == 9u && !rec_deleting(), "no such block: 9");
+    // the refusals' order: a card in flight, a Save, not still, no such block
+    for (uint32_t c = 0; c < 16u; c++) {
+        rec_card.state = (c & 1u) ? REC_WAITING : REC_IDLE;
+        M.phase = (c & 2u) ? 1u : 0u;
+        M.still = (c & 4u) ? 0u : 1u;
+        r = D(0x1234u, (c & 8u) ? 99u : 2u, h->crc);
+        CHECK(r.an == ((c & 1u) ? 8u : (c & 2u) ? 2u : (c & 4u) ? 1u : (c & 8u) ? 9u : 0u), "DELETE, reasons %x: %u", c, r.an);
+        tqrec_a.del = 0;
+    }
+    M.phase = 0; M.still = 1;
+    for (uint32_t s = 0; s < 8u; s++) {
+        rec_card.state = (uint8_t) s;
+        CHECK(DP(4).an == (((s >= 1u) && (s <= 5u)) ? 8u : 0u), "DELETE in state %u", s);
+        tqrec_a.del = 0;
+    }
+    rec_card.state = REC_IDLE;
+    // accepted: busy at once, "saving" while it runs; the other Saves out; done: the list without it
+    ms(200);
+    uint32_t o0 = ops, busy = 0, on = 0;
+    CHECK(DP(4).an == 0u && ops == o0 && (Q().v[2] & 4), "accepted, nothing erased yet: saving");
+    CHECK(DP(1).an == 2u && arm(3, 0, 5).an == 2u && rec_card.state == REC_IDLE, "a DELETE and an ARM at once: 2");
+    for (uint32_t i = 0; rec_deleting() && i < 1000u; i++) {
+        uint32_t re = reached;
+        systick();
+        M.now = now;
+        gap_bytes = 0;
+        (void) new_task(&M);
+        on += reached - re;
+        if (!rec_deleting()) break;
+        CHECK((Q().v[2] & 4) && DP(1).an == 2u && arm(3, 0, 5).an == 2u && C(4, 0, P, 0).an == 2u, "while it runs: saving, 2, 2, 2");
+        busy++;
+    }
+    CHECK(busy && !on && ops == o0 + 1u && rec_card.state == REC_IDLE && !wire_ms, "one page, %u passes", busy);
+    ms(2);
+    CHECK(!(Q().v[2] & 4) && Q7(0).v[8] == 2 && Q7(0).v[2] == 7 && Q7(1).v[2] == 5 && Q7(0).v[9] == 47 && Q().v[7] == 47 && H(4)->magic == 0xFFFFFFFFu, "gone");
+    // the bike moves before the page: nothing
+    CHECK(DP(5).an == 0u, "accepted");
+    M.still = 0;
+    ms(50);
+    M.still = 1;
+    CHECK(!rec_deleting() && ops == o0 + 1u && Q7(0).v[8] == 2, "the bike moved: the block stays");
+    // a card's SAVED time goes on round a delete; the next card into the hole
+    whole_card(9, 0, 1);
+    CHECK(H(4)->card == 9u, "the next one-page block goes into the hole");
+    rec_card.state = REC_SAVED; rec_card.t0 = now;
+    CHECK(DP(4).an == 0u, "DELETE in SAVED");
+    ms(6000);
+    CHECK(rec_card.state == REC_IDLE && Q7(0).v[8] == 2, "SAVED ended, the block gone");
+    // the room an ARM is asked against is the longest run: 47 free behind; now 24 and 22 round a block
+    occupy(0);
+    tqrec_a.area = TQREC_VALID;
+    memset(tqrec_a.at, 0, sizeof tqrec_a.at);
+    ((tqrec_hdr_t *) (void *) &AREA[256 * 13])->data_len = 33u * 256u - TQREC_HDR;
+    tqrec_a.at[0] = 1u << 13;           // 12 pages free, 33 covered, 11 free
+    CHECK(Q().v[7] == 12 && Q7(0).v[9] == 12 && arm(9, 2, 100).an == 0u && C(8, 0, P, 0).an == 0u && arm(9, 2, 110).an == 5u, "23 pages free, 12 in one run: 12 fit, 13 do not");
+    tqrec_a.area = TQREC_NOT_READY;
+    CHECK(Q7(0).v[9] == -1 && Q().v[7] == -1, "not ready: -1 free");
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);       // (a failed check is out before the sanitizer ends the run)
@@ -1155,6 +1264,7 @@ int main(int argc, char **argv)
     t_trigger_rule();
     t_trigger();
     t_frames();
+    t_list();
     t_model();
     CHECK(!gap_bad, "C5: passes over 256 B of checksum, or a page with one: %u", gap_bad);
     CHECK(!still_bad, "page operations while the bike moved: %u", still_bad);

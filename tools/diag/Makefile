@@ -1360,7 +1360,7 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x2000181E:38 --shift 0x20001826:36 --shift 0x2000183C:34 --shift 0x2000184C:32 --shift 0x2000187A:31 --shift 0x20001883:30 --shift 0x2000188E:28 --shift 0x200018F2:26 --shift 0x20001928:28 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x2000181E:42 --shift 0x20001826:40 --shift 0x2000183C:38 --shift 0x2000184C:36 --shift 0x2000187A:35 --shift 0x20001883:34 --shift 0x2000188E:32 --shift 0x200018F2:30 --shift 0x20001928:32 \
-	    --shift 0x20001B0C:600 --shift 0x20001E00:-672 --shift 0x20001E38:-556 --shift 0x20001E6C:-528 --shift 0x20001F74:-968 --shift 0x20001FD8:96 --shift 0x20003FDC:0 \
+	    --shift 0x20001B0C:612 --shift 0x20001E00:-672 --shift 0x20001E38:-556 --shift 0x20001E6C:-516 --shift 0x20001F74:-968 --shift 0x20001FD8:112 --shift 0x20003FDC:0 \
 	    --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x2000191C:68 --shift 0x20001932:66 --shift 0x20001940:68 \

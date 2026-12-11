@@ -111,7 +111,7 @@ def walk(img, epoch):
             written.append(p)
         p += 1
     if written:
-        notes.append("written, no block: pages %s (a failed or torn save's, or an older block's)" % " ".join(map(str, written)))
+        notes.append("written, no block: pages %s (a deleted block's, a failed or torn save's, an older block's)" % " ".join(map(str, written)))
     return blocks, fails, notes
 
 

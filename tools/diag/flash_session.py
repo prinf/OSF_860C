@@ -44,7 +44,7 @@ def boot(elf, flash, fn, args):
     I.emu.flash[:] = flash.b
     I.emu.call(I.elf.sym(fn), I.sp - 64, regs=args, limit=20000000)
     assert bytes(I.emu.flash) == bytes(flash.b)
-    return tuple(I.emu.rd(I.addr('tqrec_a') + k, 1) for k in range(3))
+    return W.store(I)[:3] if fn == 'rec_boot' else tuple(I.emu.rd(I.addr('tqrec_a') + k, 1) for k in range(3))
 
 
 def main(argv):

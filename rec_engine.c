@@ -21,6 +21,7 @@
 #define TQREC_CODE __attribute__((section(".tqrec_code")))
 #endif
 #define REC_WARM __attribute__((noinline))      // in the main flash: the code pages have no room for it
+#define REC_DELETE_BYTES 5u
 
 rec_t rec_card;
 uint16_t rec_gap;
@@ -128,13 +129,15 @@ static void rec_freeze(void)
 
 static uint32_t rec_giveup_ms(void) { return (R->arm[14] ? R->arm[14] : 30u) * 10000u; }
 
+static uint32_t rec_in_flight(void) { return (R->state >= REC_DELAY) && (R->state <= REC_SAVING); }
+
 TQREC_CODE static uint32_t rec_arm(const volatile uint8_t *rx, uint32_t now_ms, uint8_t still, uint8_t saving)
 {
     uint8_t p[REC_ARM_BYTES];
     tqrec_hdr_t h;
     rec_row_t row;
     for (uint32_t i = 0; i < REC_ARM_BYTES; i++) p[i] = rx[4u + i];
-    if ((R->state >= REC_DELAY) && (R->state <= REC_SAVING)) return REC_ANS_CARD;
+    if (rec_in_flight()) return REC_ANS_CARD;
     if (saving || !tqrec_app_values(&h)) return REC_ANS_BUSY;           // (the torque's zero: the first 3 s)
     if (!still) return REC_ANS_NOT_STILL;
     if (!rec_ready()) return REC_ANS_FULL;
@@ -165,11 +168,22 @@ TQREC_CODE static uint32_t rec_drop(uint32_t arg, uint32_t now_ms)
     return REC_ANS_OK;
 }
 
-TQREC_CODE uint8_t rec_command(const volatile uint8_t *rx, uint32_t n, uint32_t now_ms, uint8_t still, uint8_t saving)
+// accepted: the page is erased in the passes after (rec_poll)
+REC_WARM static uint32_t rec_del(const volatile uint8_t *p, uint8_t still, uint8_t saving)
+{
+    if (rec_in_flight()) return REC_ANS_CARD;
+    if (saving) return REC_ANS_BUSY;
+    if (!still) return REC_ANS_NOT_STILL;
+    return rec_delete(p[0] | ((uint32_t) p[1] << 8), p[2], p[3] | ((uint32_t) p[4] << 8)) ? REC_ANS_OK : REC_ANS_NO_BLOCK;
+}
+
+REC_WARM uint8_t rec_command(const volatile uint8_t *rx, uint32_t n, uint32_t now_ms, uint8_t still, uint8_t saving)
 {
     uint32_t a = REC_ANS_UNKNOWN;
+    if (rec_deleting()) saving = 1u;
     if ((rx[0] == REC_CMD_ARM) && (n == 4u + REC_ARM_BYTES) && !rx[1]) a = rec_arm(rx, now_ms, still, saving);
     else if ((rx[0] == REC_CMD_DROP) && (n == 4u)) a = rec_drop(rx[1], now_ms);
+    else if ((rx[0] == REC_CMD_DELETE) && (n == 4u + REC_DELETE_BYTES) && !rx[1]) a = rec_del(&rx[4], still, saving);
     return (uint8_t) a;
 }
 
@@ -209,6 +223,7 @@ TQREC_CODE uint8_t rec_poll(uint32_t now_ms, uint8_t still, uint8_t saving)
 {
     uint32_t s = R->state, t = now_ms - R->t0;
     rec_ring_poll();
+    if (rec_delete_step(now_ms, still)) return 1u;
     if (s == REC_DELAY) {
         if (t >= R->arm[1] * 1000u) rec_begin(now_ms);
     } else if (s == REC_WAITING) {
@@ -236,12 +251,14 @@ TQREC_CODE uint8_t rec_poll(uint32_t now_ms, uint8_t still, uint8_t saving)
     return (R->state == REC_SAVING) ? 1u : 0u;
 }
 
+static int16_t rec_room(void) { return (int16_t) (rec_ready() ? (int32_t) rec_free() : -1); }
+
 void rec_page6(int16_t v[10], uint32_t now_ms, uint8_t saving)
 {
     uint32_t s = R->state, t = now_ms - R->t0, ready = rec_ready(), of = 0, at = 4u;
     v[0] = REC_LEVEL;
     v[1] = (int16_t) s;
-    v[2] = (int16_t) (1u | (ready << 1) | (saving ? 4u : 0u));
+    v[2] = (int16_t) (1u | (ready << 1) | ((saving || rec_deleting()) ? 4u : 0u));
     v[3] = R->arm[0];
     v[5] = 0;
     if (s == REC_DELAY) of = R->arm[1] * 1000u;
@@ -253,7 +270,25 @@ void rec_page6(int16_t v[10], uint32_t now_ms, uint8_t saving)
     }
     v[at] = (int16_t) ((t < of) ? (of - t + 999u) / 1000u : 0u);       // the whole seconds left, rounded up
     v[6] = R->result;
-    v[7] = (int16_t) (ready ? (int32_t) rec_free() : -1);
+    v[7] = rec_room();
     v[8] = (int16_t) R->session;
     v[9] = (int16_t) ((R->gap * 5000u) >> 14);          // watchdog clock cycles (32,768 Hz) to 0.1 ms
+}
+
+TQREC_CODE void rec_page7(int16_t v[10], uint32_t n)
+{
+    const tqrec_hdr_t *h = rec_nth(n);
+    memset(v, 0, 10u * sizeof *v);
+    if (h) {
+        v[0] = (int16_t) h->session;
+        v[1] = h->index;
+        v[2] = h->card;
+        v[3] = h->recipe;
+        v[4] = (int16_t) rec_pages(h->data_len);
+        v[5] = (int16_t) h->dur;
+        v[6] = (int16_t) h->minutes;
+        v[7] = (int16_t) h->crc;
+    }
+    v[8] = (int16_t) rec_blocks();
+    v[9] = rec_room();
 }

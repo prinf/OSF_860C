@@ -3,8 +3,8 @@
  * The guided recordings: THE AREA AND ITS BLOCKS (rec_store.c; TQ_WAVE_REC builds alone). ebike-docs
  * specs/recording-cards-contract.md section 7 is the contract; research/g1-engine-design-2026-12-10.md the design.
  *
- * THE BORDER. This unit owns the recording area: its area page, the boot scan, the free pages, the 64 B block header
- * and the block write. It is the only one that writes the recorder's flash, and only through tqrec_flash (the guard).
+ * THE BORDER. This unit owns the recording area: its area page, the boot scan, the free pages, the 64 B block header,
+ * the block write and its delete. It is the only one that writes the recorder's flash, and only through tqrec_flash (the guard).
  * It reads the data to save through tqrec_seg() (the ring's unit, rec_ring.c) and the checksum through diag_slice()
  * (at most 256 B a watchdog gap). It knows no state, no recipe, no command. Called by the main loop alone.
  *
@@ -20,8 +20,14 @@
  * each page after DIAG_SAVE_PAGE_GAP_MS, at a standstill, and read back. A page operation has its watchdog gap to
  * itself (diag_flash_page serves the watchdog before and after the page).
  * THE BOOT SCAN goes over EVERY page: a block counts with its magic, form, this epoch, its length inside the area and
- * its crc; the next block goes behind the LAST one that counts, so never over a page of a block that counts. Headers
- * that claim more pages together than the area has (a damaged flash: the scan's time) make it NOT READY.
+ * its crc, and no other such header in its pages: so a damaged header never hides a good block, and no page is read
+ * for two blocks' crcs, whatever the flash holds (the scan's time).
+ * THE FREE PAGES are those no block that counts covers. A block goes into the first run of them that is long enough;
+ * nothing is moved. So the room for a block is the LONGEST run.
+ * A DELETE erases the block's header page, at a standstill, and reads it back: its pages are free, the data still in
+ * them nobody's. Not erased after REC_DEL_TRIES, or the bike moved: it stays a block that counts until the next boot's
+ * crc. A block is named by its session, index AND crc: a session's number can come twice, and an index again after a
+ * delete and a power-on.
  *
  * THE CODE PAGES (flash 0x1000C000 ... 0x1000C8FF, 9 pages; linker.ld's section .tqrec_code, the recorder's images
  * only): the cold code, so that the image fits (the hub's rulings of 2026-12-09 and 12-10). Nothing writes them at run
@@ -117,13 +123,15 @@ typedef char tqrec_hdr_check[(sizeof(tqrec_hdr_t) == TQREC_HDR) ? 1 : -1];
 
 typedef struct {
     uint8_t  area;              // TQREC_NOT_READY / EMPTY / VALID
-    uint8_t  next;              // the append page (1 ... TQREC_AREA_PAGES)
-    uint8_t  blocks;            // that count since the area was made ready
+    uint8_t  sv_p;              // the page the block being saved begins at
+    uint8_t  blocks;            // that count
     uint8_t  index;             // the highest index saved in this session (0: none)
     uint8_t  sv_step, sv_np;
     uint16_t epoch;
+    uint32_t at[2];             // a bit a page: a block that counts begins there
     uint16_t sv_crc;
     uint8_t  sv_sub, er;        // where inside the step (REC_SV_...); the mailbox's erase (REC_ER_...)
+    uint8_t  del, del_n;        // the page being deleted (0: none), and its passes: even, an erase next; odd, its read-back
     uint32_t sv_last_ms;
     tqrec_hdr_t hdr;            // the block being saved: its caller fills it between rec_save_hdr and rec_save_start
 } tqrec_area_t;
@@ -133,13 +141,20 @@ void rec_store_boot(uint16_t session);      // the boot scan
 static inline uint32_t rec_ready(void) { return tqrec_a.area != TQREC_NOT_READY; }
 static inline uint8_t rec_index(void) { return tqrec_a.index; }         // the last block saved in this session
 static inline tqrec_hdr_t *rec_hdr(void) { return &tqrec_a.hdr; }       // the header rec_save_hdr has begun
-uint32_t rec_free(void);                    // pages free for blocks (0: not ready)
+uint32_t rec_runs(uint32_t np);             // the free pages: the longest run << 8 | the first page of the first run of np (0: none)
+uint32_t rec_free(void);                    // the longest run of free pages (0: not ready)
 uint8_t rec_fits(uint32_t np);              // a block of np pages can be saved: room for it, an index left in this session
 uint32_t rec_pages(uint32_t len);           // the pages of a block of len data bytes
 tqrec_hdr_t *rec_save_hdr(uint16_t session);            // the header of the next block, cleared, this unit's fields in it
 void rec_save_start(uint32_t now_ms);       // refused (the step then answers DONE_FAIL, no page operation): the area not ready,
                                             //   no data, more pages than are free, no index left in this session
 uint8_t rec_save_step(uint32_t now_ms, uint8_t still);  // one pass: TQREC_RUNNING / DONE_OK / DONE_...
+const tqrec_hdr_t *rec_nth(uint32_t n);     // the header of the n-th block that counts, 0 the newest; 0: none
+uint8_t rec_delete(uint32_t session, uint32_t index, uint32_t crc);     // a delete begins; 0: no such block
+uint8_t rec_delete_step(uint32_t now_ms, uint8_t still);    // one pass; 0: no delete runs
+static inline uint32_t rec_blocks(void) { return tqrec_a.blocks; }
+static inline uint32_t rec_deleting(void) { return tqrec_a.del; }
+#define REC_DEL_TRIES           3u
 uint8_t tqrec_flash(uint32_t addr, const uint32_t *src);    // every page operation of the recorder: the area only
 void tqrec_erase_poll(uint8_t still, uint8_t saving);       // the erase mailbox (above), every main-loop pass
 

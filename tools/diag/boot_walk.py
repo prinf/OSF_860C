@@ -13,7 +13,7 @@ reads them (its constants), and rec_boot is called. Cases:
   - as the first, the FIRST block's crc broken: the scan goes on past it (55 blocks, the append point at page 57);
   - an erased area page with 56 stale headers behind it: an empty area, nothing counted;
   - an area page of another form (473's): empty; with blocks of form 3 behind it not ready, nothing counted;
-  - a damaged flash (the review of E2, S4): headers that each claim the whole area: the scan ends, not ready.
+  - a damaged flash (the review of E2, S4): headers that each claim the whole area: no block; no page is read twice.
 Asserted: the area state, the blocks counted, the append point and the session's highest index per case; the cycles at
 most BOUND. m0emu counts no flash wait states: the real-flash time is an ESTIMATE from the flash accesses counted
 (instruction fetches from flash and the area's loads) at 1 ... 3 wait states. The scan runs before the main loop and
@@ -85,7 +85,7 @@ CASES = (('56 one-page blocks', ONES, None, area_page(5), (2, 56, 57, 56)),
          ("473's area page, no block", (), None, area_page(5, 1), (1, 0, 1, 0)),
          ("473's area page over 56 blocks", ONES, None, area_page(5, 1), (0, 0, 1, 0)),
          ('a damaged flash: 1 header of it all', 1, None, None, (2, 0, 1, 0)),
-         ('a damaged flash: 56 such headers', 56, None, None, (0, 0, 1, 0)))
+         ('a damaged flash: 56 such headers', 56, None, None, (2, 0, 1, 0)))
 
 
 def watchdog_after(repo):
@@ -95,6 +95,16 @@ def watchdog_after(repo):
     gen = code('bsps/TARGET_tsdz8_for_GPIO_TEST/config/GeneratedSource/cycfg_peripherals.c')
     return (main_c.count('diag_boot();') == 1 and main_c.count('XMC_WDT_Start();') == 1 and 'XMC_WDT_Start' not in gen
             and main_c.index('diag_boot();') < main_c.index('XMC_WDT_Start();'))
+
+
+def store(I):
+    """(area, the page behind the last block, the blocks, the index) as the image's own boot left them (rec_store.h tqrec_area_t)"""
+    a, e = I.addr('tqrec_a'), 1
+    at = I.emu.rd(a + 8, 4) | I.emu.rd(a + 12, 4) << 32
+    for p in range(1, N.AREA_PAGES):
+        if at >> p & 1:
+            e = p + (I.emu.rd(N.AREA_BASE + p * N.PAGE + 14, 2) + N.HDR + N.PAGE - 1) // N.PAGE
+    return I.emu.rd(a, 1), e, I.emu.rd(a + 2, 1), I.emu.rd(a + 3, 1)
 
 
 def main(argv):
@@ -121,8 +131,7 @@ def main(argv):
         f0 = I.emu.flash_instr
         cyc = I.emu.call(I.elf.sym('rec_boot'), I.sp - 64, regs={0: SESSION}, limit=20000000)
         fetch = I.emu.flash_instr - f0                  # instructions fetched from flash (m0emu: pc in flash)
-        a = I.addr('tqrec_a')
-        area, nxt, blocks, index = (I.emu.rd(a + k, 1) for k in range(4))      # rec_store.h tqrec_area_t
+        area, nxt, blocks, index = store(I)
         acc = fetch + loads[0]
         worst = max(worst, cyc)
         got = (area, blocks, nxt, index)

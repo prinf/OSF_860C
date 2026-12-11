@@ -265,8 +265,8 @@ void PendSV_Handler(void)
 #define CMD_SAVE        4u
 #define CMD_CANCEL      5u
 #if TQ_WAVE_REC
-// the guided recordings (rec_engine.h): cmd 7 REC_ARM, 8 REC_DROP, page 6. Retired, answered 4: cmd 6 and SAVE arg 2
-#define DIAG_REC_PHASE  3u      // diag_sv.phase while a card's self-save runs (every "a Save runs" test sees it)
+// the guided recordings (rec_engine.h): cmd 7 REC_ARM, 8 REC_DROP, 9 REC_DELETE, pages 6 and 7. Retired, answered 4: cmd 6 and SAVE arg 2
+#define DIAG_REC_PHASE  3u      // diag_sv.phase while a card's self-save or a delete runs (every "a Save runs" test sees it)
 typedef char diag_rec_ans_check[((REC_ANS_OK == ANS_ACCEPTED) && (REC_ANS_NOT_STILL == ANS_NOT_STILL)
                                  && (REC_ANS_BUSY == ANS_BUSY) && (REC_ANS_UNKNOWN == ANS_UNKNOWN)) ? 1 : -1];
 #endif
@@ -1369,6 +1369,10 @@ uint8_t diag_frame(const volatile uint8_t *rx, uint8_t rx_len, volatile uint8_t 
     if (fresh == DIAG_SEQ_EXECUTE) diag_answer = diag_execute(cmd, arg);
     else if (fresh == DIAG_SEQ_REFUSE) diag_answer = ANS_BUSY;
     int16_t v[DIAG_PAGE_VALUES];
+#if TQ_WAVE_REC
+    if (page == REC_LIST_PAGE) rec_page7(v, arg);
+    else
+#endif
     diag_page(page, v);
     tx[0] = seq;
     tx[1] = (uint8_t) ((diag_state & 0x0Fu) | (diag_answer << 4));

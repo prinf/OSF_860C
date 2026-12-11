@@ -68,7 +68,7 @@ TQREC_CODE static void rec_boot_area(void)
 }
 
 // the pages the header at page p claims, inside the area; 0: no header of this area
-TQREC_CODE static uint32_t rec_claim(uint32_t p)
+TQREC_CODE static uint32_t rec_header(uint32_t p)
 {
     const tqrec_hdr_t *h = TQREC_HPTR(p);
     uint32_t np = rec_pages(h->data_len);
@@ -77,33 +77,64 @@ TQREC_CODE static uint32_t rec_claim(uint32_t p)
     return np;
 }
 
+// the pages of what may be a block at page p: no other header stands in them. So no two overlap, whatever the flash holds
+TQREC_CODE static uint32_t rec_claim(uint32_t p)
+{
+    uint32_t np = rec_header(p);
+    for (uint32_t q = p + 1u; q < p + np; q++) if (rec_header(q)) return 0;
+    return np;
+}
+
+static inline __attribute__((always_inline)) uint32_t rec_at(uint32_t p) { return (A->at[p >> 5] >> (p & 31u)) & 1u; }
+__attribute__((noinline)) static void rec_at_change(uint32_t p) { A->at[p >> 5] ^= 1u << (p & 31u); }
+
+// the area holds no block (a boot's scan begins; the mailbox has emptied it)
+__attribute__((noinline)) static void rec_no_block(void)
+{
+    A->at[0] = 0;
+    A->at[1] = 0;
+    A->blocks = 0;
+    A->del = 0;
+}
+
 TQREC_CODE void rec_store_boot(uint16_t session)
 {
-    A->next = 1u;
-    A->blocks = 0;
+    rec_no_block();
     A->index = 0;
     rec_boot_area();
     if (A->area != TQREC_VALID) return;
-    for (uint32_t p = 1u, np, sum = 0; p < TQREC_AREA_PAGES; p += np) {
+    for (uint32_t p = 1u, np; p < TQREC_AREA_PAGES; p += np) {
         const tqrec_hdr_t *h = TQREC_HPTR(p);
         np = rec_claim(p);
-        sum += np;
-        if (sum >= TQREC_AREA_PAGES) { A->area = TQREC_NOT_READY; return; }     // (no area of this unit's claims so much)
         diag_flash_read_begin();
         if (!np || (diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, TQREC_H_CRC), (const uint8_t *) h + TQREC_HDR, h->data_len) != h->crc)
                 || !diag_flash_read_ok()) { np = 1u; continue; }
         A->blocks++;
-        A->next = (uint8_t) (p + np);
+        rec_at_change(p);
         if ((h->session == session) && (h->index > A->index)) A->index = h->index;
     }
 }
 
-TQREC_CODE uint32_t rec_free(void)
+// the pages no block covers, in runs: the longest run << 8 | the first page of the first run of np (0: none so long)
+uint32_t rec_runs(uint32_t np)
 {
-    return (A->area == TQREC_NOT_READY) ? 0u : (uint32_t) (TQREC_AREA_PAGES - A->next);
+    uint32_t run = 0, longest = 0, first = 0, in = 0;              // in: the pages of a block still to come
+    for (uint32_t p = 1u; rec_ready() && (p < TQREC_AREA_PAGES); p++) {
+        if (rec_at(p)) in = rec_pages(TQREC_HPTR(p)->data_len);     // (a block's first page, whatever the one before says)
+        if (in) {
+            in--;
+            run = 0;
+            continue;
+        }
+        if (++run > longest) longest = run;
+        if ((run == np) && !first) first = p + 1u - run;
+    }
+    return (longest << 8) | first;
 }
 
-TQREC_CODE uint8_t rec_fits(uint32_t np)
+uint32_t rec_free(void) { return rec_runs(0) >> 8; }
+
+uint8_t rec_fits(uint32_t np)
 {
     return ((np <= rec_free()) && (A->index < 255u)) ? 1u : 0u;      // (an area not ready has no free page)
 }
@@ -127,6 +158,7 @@ TQREC_CODE void rec_save_start(uint32_t now_ms)
     uint32_t np = rec_pages(A->hdr.data_len);
     if (!A->hdr.data_len || !rec_fits(np)) np = 0;
     A->sv_np = (uint8_t) np;
+    A->sv_p = (uint8_t) rec_runs(np);
     A->sv_step = (A->area == TQREC_EMPTY) ? 0u : 1u;      // 0: the area page first
     A->sv_last_ms = now_ms - DIAG_SAVE_PAGE_GAP_MS;
     A->sv_sub = 0;                       // REC_SV_MAKE
@@ -155,7 +187,7 @@ enum { REC_SV_MAKE, REC_SV_PAGE, REC_SV_CHECK, REC_SV_BAD };
 TQREC_CODE uint8_t rec_save_step(uint32_t now_ms, uint8_t still)
 {
     uint32_t s = A->sv_step, k = s - 1u;                                // k: the block's page (np: the header's, last)
-    uint32_t p = (s == 0u) ? 0u : (A->next + ((k < A->sv_np) ? k : 0u)); // the area's page
+    uint32_t p = (s == 0u) ? 0u : (A->sv_p + ((k < A->sv_np) ? k : 0u)); // the area's page
     if (!A->sv_np || (s > A->sv_np + 1u)) return TQREC_DONE_FAIL;       // refused (rec_save_start), or at its end
     if (A->sv_sub == REC_SV_PAGE) {
         if ((uint32_t) (now_ms - A->sv_last_ms) < DIAG_SAVE_PAGE_GAP_MS) return TQREC_RUNNING;
@@ -176,7 +208,7 @@ TQREC_CODE uint8_t rec_save_step(uint32_t now_ms, uint8_t still)
         diag_flash_read_begin();
         if (!ok || memcmp(DIAG_FLASH_PTR(TQREC_PAGE(p)), tqrec_buf, 256u) || !diag_flash_read_ok()) return TQREC_DONE_FAIL;
         if (k != A->sv_np) return TQREC_RUNNING;
-        A->next = (uint8_t) (A->next + A->sv_np);
+        rec_at_change(A->sv_p);
         A->blocks++;
         A->index = A->hdr.index;
         return TQREC_DONE_OK;
@@ -207,6 +239,63 @@ TQREC_CODE uint8_t rec_save_step(uint32_t now_ms, uint8_t still)
     return TQREC_RUNNING;
 }
 
+// the blocks by age: a later session's, then a higher index's, is the newer
+static inline __attribute__((always_inline)) uint32_t rec_age(uint32_t p)
+{
+    const tqrec_hdr_t *h = TQREC_HPTR(p);
+    return ((uint32_t) h->session << 14) | ((uint32_t) h->index << 6) | p;
+}
+
+const tqrec_hdr_t *rec_nth(uint32_t n)
+{
+    for (uint32_t p = 1u; p < TQREC_AREA_PAGES; p++) {
+        if (!rec_at(p)) continue;
+        uint32_t newer = 0, age = rec_age(p);
+        for (uint32_t q = 1u; q < TQREC_AREA_PAGES; q++) if (rec_at(q) && (rec_age(q) > age)) newer++;
+        if (newer == n) return TQREC_HPTR(p);
+    }
+    return 0;
+}
+
+uint8_t rec_delete(uint32_t session, uint32_t index, uint32_t crc)
+{
+    for (uint32_t p = 1u; rec_ready() && (p < TQREC_AREA_PAGES); p++) {
+        const tqrec_hdr_t *h = TQREC_HPTR(p);
+        if (!rec_at(p) || (h->session != session) || (h->index != index) || (h->crc != crc)) continue;
+        A->del = (uint8_t) p;
+        A->del_n = 0;
+        return 1u;
+    }
+    return 0;
+}
+
+// one main-loop pass of a delete: its page operation (the gap as a Save's), and in a pass of its own what the page reads
+// then. Not erased: again, REC_DEL_TRIES in all; the bike moves first: no (more) page
+TQREC_CODE uint8_t rec_delete_step(uint32_t now_ms, uint8_t still)
+{
+    uint32_t p = A->del, erased = 0xFFFFFFFFu;
+    if (!p) return 0;
+    if (A->del_n & 1u) {
+        const uint32_t *w = (const uint32_t *) (const void *) DIAG_FLASH_PTR(TQREC_PAGE(p));
+        diag_flash_read_begin();
+        for (uint32_t i = 0; i < 64u; i++) erased &= w[i];
+        if ((erased == 0xFFFFFFFFu) && diag_flash_read_ok()) {
+            rec_at_change(p);
+            A->blocks--;
+            A->del = 0;
+        } else if (++A->del_n >= 2u * REC_DEL_TRIES) {
+            A->del = 0;
+        }
+    } else if (!still) {
+        A->del = 0;
+    } else if ((uint32_t) (now_ms - A->sv_last_ms) >= DIAG_SAVE_PAGE_GAP_MS) {
+        A->sv_last_ms = now_ms;
+        A->del_n++;
+        (void) tqrec_flash(TQREC_PAGE(p), 0);
+    }
+    return 1u;
+}
+
 // the erase mailbox (rec_store.h; the hub's ruling of 2026-12-09), in passes as the Save's: the request checked against
 // the page as flash holds it NOW; the page operation (the area not ready from there on: no Save starts on it); what the
 // page reads then
@@ -220,8 +309,7 @@ TQREC_CODE void tqrec_erase_poll(uint8_t still, uint8_t saving)
         diag_flash_read_begin();
         rec_boot_area();                // erased = EMPTY (a new epoch); what it reads decides, as at a boot
         if ((er == REC_ER_DONE) && diag_flash_read_ok() && (A->area == TQREC_EMPTY)) {
-            A->next = 1u;
-            A->blocks = 0;
+            rec_no_block();
             a = TQREC_ERASE_DONE;
         }
     } else if (!key) {
