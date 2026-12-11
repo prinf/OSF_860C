@@ -94,6 +94,10 @@ static int sector_of(double th) { return sector_at(th, hall_err); }
 
 // F2b's retry: the bridge open. The diodes carry what current is left, and what the rotor drives above the battery's voltage
 static int g_off;
+static unsigned long long s_rng = 1;   // f2v: the bus reading's noise (F2_NOISE), its own sequence per F2_SEED (not the model's g_rng)
+static void gauss_seed(int k) { s_rng = 0x9E3779B97F4A7C15ull * (unsigned) (k + 1); }
+static double unif1(void) { s_rng = s_rng * 6364136223846793005ull + 1442695040888963407ull; return ((s_rng >> 11) + 0.5) / 9007199254740992.0; }
+static double gauss1(void) { return sqrt(-2 * log(unif1())) * cos(TWO_PI * unif1()); }
 static int g_short;                // F2_BRAKE: the bridge held in a high-side short (no switching, so no dead time)
 static cplx open_bridge(const plant_t *p, cplx i, cplx e, double dt)
 {
@@ -512,6 +516,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     // f2v (the review of C, 2026-12-11): F2_BOFF=A the battery reading that much LOW (C reads ib - BOFF); F2_RTRUE=ohm the pack's
     // true resistance (0.1 unless set); F2_LIM=G the ruled limiter; F2_FWOFF the weakening off once the line is passed
     const double boff = getenv("F2_BOFF") ? atof(getenv("F2_BOFF")) : 0, rtrue = getenv("F2_RTRUE") ? atof(getenv("F2_RTRUE")) : 0.1;
+    double sv_hist[64] = {0}, sv_on = -1; int sv_run = 0; gauss_seed(getenv("F2_SEED") ? atoi(getenv("F2_SEED")) : 1);
     int lim_seen = 0; double lim_prev = 0; r.drive_j = 0; r.erps_end = 0; r.stop_ms = -1;
     const long n_brk = getenv("F2_BRAKE") ? (long) ((T_DIST + atof(getenv("F2_BRAKE")) * 1e-3) / PWM_T) : -1;   // F2_BRAKE=ms: the brake at the event, the stop (a high-side short) ms later     // F2_ZERO: the bus current's mean over the last ms, with its sign
     double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0, quick_now = 0;       // the speed each ms, and how long it still counts as quick
@@ -727,6 +732,11 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         ms_acc += PWM_T;
         if (ms_acc >= 1e-3) {
             ms_acc -= 1e-3; ms_count++;
+            {   // f2v: the bus reading each ms (true bus x (1 + berr) + noise), kept 64 ms for S's late reading
+                double nz = getenv("F2_NOISE") ? atof(getenv("F2_NOISE")) * gauss1() : 0;
+                sv_hist[ms_count % 64] = VDC * (1 + berr) + nz;
+                if (sv_on < 0) sv_on = vpack * (1 + berr) + (getenv("F2_NOISE") ? atof(getenv("F2_NOISE")) * gauss1() : 0);
+            }
             if (g_off) app.enabled = 0;
             elp += ((double) pll_w_el() / TWO_PI - elp) * 0.2;
             quick_now = n >= n_settle + 400 && fabs(elp - ew[ms_count % 10]) > 5.0;      // 500 erps/s over 10 ms
@@ -770,6 +780,17 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                     lim_prev = rd;
                     // F2_LIMS=erps: over the line with the rotor under it, the bridge stopped as the brake stops it (motor_disable_pwm: the short)
                     if (getenv("F2_LIMS") && rd > line && pll_get_erps() < atof(getenv("F2_LIMS")) && !g_short) { g_short = 1; r.stop_ms = (n - n_d) * PWM_T * 1000; }
+                }
+                if (getenv("F2_STOP") && n >= n_d && sc->dist == D_RELEASE && !g_short) {     // f2v S (hub 22:26): with the target 0, the reading over the
+                    // line -> today's stop (motor_disable_pwm, as the brake) at any speed. F2_STOP=L: the reading L ms late; F2_STOPN=k: k readings
+                    // running over the line; F2_NOISE=V: the reading's noise, V rms, each ms and in the power-on reading (the line's base)
+                    int late = atoi(getenv("F2_STOP")), need = getenv("F2_STOPN") ? atoi(getenv("F2_STOPN")) : 1;
+                    int avg = getenv("F2_STOPAVG") ? atoi(getenv("F2_STOPAVG")) : 1;      // F2_STOPAVG=k: the mean of k readings (k <= 32)
+                    double rd = 0, line = fmin(sv_on + 1.5, 57.0);
+                    for (int q = 0; q < avg; q++) rd += sv_hist[(ms_count + 64 - late - q) % 64] / avg;
+                    sv_run = rd > line ? sv_run + 1 : 0;
+                    if (getenv("F2_SDBG") && sv_run >= need) fprintf(stderr, "S stop: ms %d rd %.3f line %.3f on %.3f\n", ms_count, rd, line, sv_on);
+                    if (sv_run >= need) { g_short = 1; r.stop_ms = (n - n_d) * PWM_T * 1000; }
                 }
                 if (getenv("F2_FWOFF") && lim_seen && l1w_fw()) { l1w_set_lead((uint16_t) (l1w_lead() - l1w_fw())); l1w_set_fw(0); }
                 z_prev = l1w_duty();
