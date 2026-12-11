@@ -92,6 +92,44 @@ static int sector_at(double th, const double err[6])
 static double hall_err[6];         // F2_HALL: each front's own error, degrees
 static int sector_of(double th) { return sector_at(th, hall_err); }
 
+// F2b's retry: the bridge open. The diodes carry what current is left, and what the rotor drives above the battery's voltage
+static int g_off;
+static cplx open_bridge(const plant_t *p, cplx i, cplx e, double dt)
+{
+    const cplx ax[3] = { 1, A1, conj(A1) };
+    double lim = VDC / 2 + 0.9, ik[3], ek[3], vk[3], vn = 0;
+    int on[3], n = 0;
+    for (int k = 0; k < 3; k++) {
+        ik[k] = creal(i * conj(ax[k])); ek[k] = creal(e * conj(ax[k]));
+        on[k] = fabs(ik[k]) > 1e-6; n += on[k];
+        vk[k] = ik[k] > 0 ? -lim : lim;            // a current into the motor comes up through the lower diode
+    }
+    if (n < 2) {
+        int hi = 0, lo = 0;
+        for (int k = 1; k < 3; k++) { if (ek[k] > ek[hi]) hi = k; if (ek[k] < ek[lo]) lo = k; }
+        if (ek[hi] - ek[lo] <= 2 * lim) return 0;
+        for (int k = 0; k < 3; k++) { ik[k] = 0; on[k] = k == hi || k == lo; vk[k] = k == hi ? lim : -lim; }
+        n = 2;
+    }
+    for (int k = 0; k < 3; k++) if (on[k]) vn += (vk[k] - ek[k]) / n;
+    if (n == 2)
+        for (int k = 0; k < 3; k++) if (!on[k] && fabs(vn + ek[k]) > lim) {
+            vk[k] = vn + ek[k] > 0 ? lim : -lim; on[k] = 1; n = 3; vn = 0;
+            for (int q = 0; q < 3; q++) vn += (vk[q] - ek[q]) / 3;
+            break;
+        }
+    int live[3], nl = 0;
+    for (int k = 0; k < 3; k++) {
+        double x = on[k] ? ik[k] + dt * (vk[k] - ek[k] - vn - p->R * ik[k]) / p->L : 0;
+        if ((vk[k] > 0 && x > 0) || (vk[k] < 0 && x < 0)) x = 0;          // a diode does not turn its current round
+        ik[k] = x; live[k] = fabs(x) > 1e-6; nl += live[k];
+    }
+    if (nl < 2) return 0;
+    double sum = (ik[0] + ik[1] + ik[2]) / nl;
+    for (int k = 0; k < 3; k++) if (live[k]) ik[k] -= sum;
+    return (2.0 / 3.0) * (ik[0] + ik[1] * A1 + ik[2] * conj(A1));
+}
+
 // one PWM period with the compare offsets (counts about the middle, per LEG); returns the current at ISR1's instant
 static cplx plant_period(const plant_t *p, pstate_t *s, const int off_leg[3], const mech_in_t *m, double *ipeak,
                          int *edges_out, double *edge_t, int *edge_sector, double t0)
@@ -116,7 +154,7 @@ static cplx plant_period(const plant_t *p, pstate_t *s, const int off_leg[3], co
         cplx ej7 = ej * ej * ej * ej * ej * ej * ej;
         cplx ef = p->psi1 * I * ej + (p->c5 + p->k5 * cabs(i)) * ej5 + p->c7 * ej7;   // e / w_el
         cplx e = w_el * ef;
-        s->i = i + dt * (v - p->R * i - e) / p->L;
+        if (g_off) { s->i = open_bridge(p, i, e, dt); v = 0; } else s->i = i + dt * (v - p->R * i - e) / p->L;
         double te = 1.5 * POLE_PAIRS * creal(ef * conj(i));                          // P_mech / w_mech
         s->te_sum += te; s->te_n++;
         s->pdc_sum += 1.5 * creal(v * conj(i)) + 0;                                // (the inverter's output power)
@@ -333,6 +371,7 @@ static const char *d_name[D_COUNT] = {
 #define T_DIST   1.00
 static double T_END = 1.20;
 static int f2_on;
+static double f2b_border;      // F2b (f2b-2026-12-11.md): the duty at which the loop hands over to today's drive, 0: no F2b
 
 typedef struct { int dist; double erps0, iq0; double slip_s; int fault; } scen_t;     // fault (f2.h): the loop's angle or a reading, from the event on
 
@@ -347,6 +386,8 @@ typedef struct {
     double swing;                        // the ripple-mean error's rms about its own mean, the last 50 ms
     double fire_ms;                      // the failure rule: ms after the event, -1 never, -2 before the event
     int fire_why;
+    double jump;                         // F2b: the ripple-mean current's largest change in 10 ms
+    int hands, loop_at, loop_100; double off_ms; int off_why;                  // F2b: hand-overs after the event; 1: the loop drives at the event
     double trip_ms;                      // F2_TRIP: the phase trip, ms after the event (-1 never); the peak is then the one up to it
 } result_t;
 
@@ -423,7 +464,11 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     if (sc->dist == D_HELD_STEP && getenv("L1W_HELD245")) { app.lever = 1; app.ped_dem = 0; app.batt_target = 29; }
     // the power-on: 1.2 s of SysTick at standstill with the drive off, so that 409's power-on actions have happened
     // (the torque law's mode 3 and the Id regulator armed one second after the start: foc_act.h, tq_lim.h)
-    if (ctrl == 0) {
+    int f2b = ctrl && f2b_border > 0, drv = ctrl != 0, gone = 0;      // drv: the loop drives; gone: the rule has handed back
+    long n_hand = -1000000; double fade = 0; int at_border = 0, inside = 0;
+    cplx idq_lp = 0, i_start = 0;
+    double jw[256] = { 0 };
+    if (ctrl == 0 || f2b) {
         l1w_power_on();
         l1w_app_t off = app; off.enabled = 0; off.ped_dem = 0; off.batt_target = 0;
         for (int k = 0; k < 1200; k++) { if (k % 25 == 0) l1w_ebike_speed_tick(); l1w_today_ms(&off); }
@@ -434,7 +479,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         cplx i0 = I * sc->iq0;
         cplx v = p->R * i0 + I * w_el * p->L * i0 + I * w_el * p->psi1;
         double dv = cabs(v) + (sc->iq0 > 0 ? 2.0 : 0);
-        if (ctrl == 0 && app.enabled) l1w_set_duty((uint16_t) (sat(dv / V_PER_DUTY, 0, 254) * 256));
+        if ((ctrl == 0 || f2b) && app.enabled) l1w_set_duty((uint16_t) (sat(dv / V_PER_DUTY, 0, 254) * 256));
     }
     fast_t f; memset(&f, 0, sizeof(f));
     f.w_fw = f.w_ff = TWO_PI * sc->erps0;
@@ -452,7 +497,10 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     double f2_turn = 0, fr_iq = 0; long fr_n = 0;
     if (getenv("F2_HALL")) { double *h = hall_err; sscanf(getenv("F2_HALL"), "%lf,%lf,%lf,%lf,%lf,%lf", h, h + 1, h + 2, h + 3, h + 4, h + 5); for (int k = 0; k < 6; k++) h[k] *= 65536.0 / 360; }
     double sw1 = 0, sw2 = 0;
-    r.fire_ms = -1; r.trip_ms = -1;
+    r.fire_ms = -1; r.trip_ms = -1; r.off_ms = -1;
+    static int retry = -1; if (retry < 0) retry = getenv("F2_RETRY") != NULL;
+    g_off = 0;
+    double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0;       // the speed each ms, and how long it still counts as quick
     int over = 0, tripped = 0;
     mech_in_t m; memset(&m, 0, sizeof(m));
     m.locked_speed = 1; m.w_set = w0_mech;
@@ -489,6 +537,11 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             s.ww = s.wb;
         }
         double iq_ref = sc->iq0, id_ref = 0;
+        if (sc->fault == F2_RAMP && n >= n_d) {        // the speed forced 80 erps up and down again
+            double u = (t - T_DIST) / 0.5;
+            m.locked_speed = 1;
+            m.w_set = w0_mech + TWO_PI * 80 / POLE_PAIRS * (u < 1 ? u : u < 2 ? 2 - u : 0);
+        }
         if (sc->dist == D_RELEASE && n >= n_d) iq_ref = 0;
         if (sc->dist == D_HELD_STEP) iq_ref = (n >= n_d) ? sc->iq0 : 0;
         if (sc->dist == D_FIXED_VECTOR) { iq_ref = 0; id_ref = (n >= n_d) ? sc->iq0 : 0; }
@@ -505,8 +558,9 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             // the firmware's 33 deg), at R I + 1.75 V (the dead time assumed), as the first run
             double mag = drive_on ? (p->R * sc->iq0 + 1.75) : 0;
             compares16(ang / 65536.0 + 33.0 / 360.0 - IDX_TO_V, mag / V_PER_DUTY, off_next);
-        } else if (ctrl == 0) {
-            if (drive_on) isr0_compares((uint16_t) (ang + l1w_lead()), l1w_duty(), off_next);
+        } else if (!drv) {
+            double left = f2b ? fmax(0, 1 - (n - n_hand) * PWM_T / 0.020) : 0;
+            if (drive_on) isr0_compares((uint16_t) (ang + l1w_lead() + (int) lround(fade * left * 65536)), l1w_duty(), off_next);
             else off_next[0] = off_next[1] = off_next[2] = 0;
         } else if (!cfg->write_isr1) {
             if (f.pend_valid) memcpy(off_next, f.pend_off, sizeof(off_next));
@@ -559,8 +613,9 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             for (int k = 0; k < 3; k++) o1 |= fabs(f2_read[k] - fm) > TRIP_A;
             over = o1 ? over + 1 : 0;
             if (n >= n_d && over >= 2 && r.trip_ms < 0) { r.trip_ms = (n - n_d) * PWM_T * 1000; tripped = getenv("F2_TRIP") != NULL; }
+            if (retry && n >= n_d && over >= 2 && !g_off) { g_off = 1; r.off_ms = (n - n_d) * PWM_T * 1000; r.off_why = 3; }
         }
-        if (ctrl == 0) {
+        if (ctrl == 0 || f2b) {
             // motor.c:1208-1219: the raw frame, 15-bit (counts x 8); counts = -25 x amps (the S2 fit's polarity),
             // Park at the ISR0 angle + 180 deg: 200 x i x e^(-j angle)
             if (ui8_id_iq_counter) {
@@ -576,7 +631,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             double avg = bat_sum / 64; if (avg > 255 * 32) avg = 255 * 32;
             l1w_set_battery((uint8_t) (avg / 32));
             if (f2_on) l1w_set_battery_15b((uint32_t) rd);
-        } else if ((n % cfg->every) == 0) {
+        }
+        if (ctrl && (n % cfg->every) == 0) {
             double th_hat, w_hat;
             double t_samp = SAMPLE_FRAC * PWM_T;
             if (cfg->true_angle) {
@@ -592,22 +648,67 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             double delay_mid = (1.0 - SAMPLE_FRAC) * PWM_T + (cfg->write_isr1 ? 0 : PWM_T) + 0.5 * cfg->every * PWM_T;
             int o[3];
             th_hat += f2_turn;
+            if (f2b) idq_lp += (im * cexp(-I * th_hat) - idq_lp) * (cfg->every * PWM_T / 2e-3);
+            if (f2b && !drv && !gone) {         // today's drive to the loop: with today's voltage and current
+                // the voltage the loop would need at this speed, for what it is asked: today's duty may fall at a high speed
+                double need = hypot(w_hat * cfg->L * iq_ref, fabs(w_hat) * cfg->psi + cfg->R * iq_ref) + 4.0 / M_PI * FW_VDT;
+                inside = need / V_PER_DUTY <= f2b_border - 20 ? inside + cfg->every : 0;
+                if (inside * PWM_T >= 0.020) {
+                    double left = fmax(0, 1 - (n - n_hand) * PWM_T / 0.020);
+                    double chi = TWO_PI * ((ang + l1w_lead()) / 65536.0 + fade * left + IDX_TO_V) - (th_hat + w_hat * (1.5 - SAMPLE_FRAC) * PWM_T);
+                    cplx v = l1w_duty() / 256.0 * V_PER_DUTY * cexp(I * chi);
+                    memset(&f, 0, sizeof f);
+                    f.w_fw = f.w_ff = w_hat; f.wm_lp = f.wm_f = w_hat / POLE_PAIRS;
+                    f.xd = creal(v) + w_hat * cfg->L * cimag(idq_lp);
+                    f.xq = cimag(v) - w_hat * (cfg->L * creal(idq_lp) + cfg->psi);
+                    i_start = idq_lp;
+                    drv = 1; n_hand = n; at_border = 0; r.hands += n >= n_d;
+                }
+            }
+            if (f2b && drv) {
+                double left = fmax(0, 1 - (n - n_hand) * PWM_T / 0.050);
+                iq_ref += (cimag(i_start) - iq_ref) * left; id_ref += creal(i_start) * left;
+            }
+            if (drv && !g_off) {
             fast_step(cfg, &f, im, th_hat, w_hat, iq_ref, id_ref, delay_mid, o, &fast_ang, &fast_duty);
             if (n >= n_settle && !r.fire_why && f2_rule(cfg, &f, im * cexp(-I * th_hat))) {
                 r.fire_why = f.rule_why; r.fire_ms = (n >= n_d) ? (n - n_d) * PWM_T * 1000 : -2;
                 if (getenv("F2_TRIP")) tripped = 1;        // (the peak is the one up to the hand-back)
+                gone = f2b;
+            }
+            if (retry && (gone || (at_border * PWM_T >= 0.003 - cfg->every * PWM_T && quick_ms > 0 && n >= n_d && fast_duty >= 0 && (fast_duty >= f2b_border || f.id_ref_now < fmin(0, id_ref) - 3.0)))) {
+                g_off = 1; r.off_ms = n >= n_d ? (n - n_d) * PWM_T * 1000 : -2; r.off_why = gone ? 1 : 2; gone = 0;
+            }
+            at_border = fast_duty >= f2b_border || f.id_ref_now < fmin(0, id_ref) - 3.0 ? at_border + cfg->every : 0;
+            if (f2b && !g_off && (gone || at_border * PWM_T >= 0.003)) {      // the loop to today's drive: with the loop's duty and voltage angle
+                fade = fmod(fast_ang - 0.5 * w_hat * PWM_T / TWO_PI - (ang + l1w_lead()) / 65536.0 - w_hat * PWM_T / TWO_PI, 1.0);
+                if (fade > 0.5) fade -= 1;
+                if (fade < -0.5) fade += 1;
+                l1w_set_duty((uint16_t) sat(lround(fast_duty * 256), 0, 254 * 256));
+                if (getenv("F2_HANDS")) printf("HAND %.1f ms, why %d, erps %.0f: duty %.0f, the angle's difference %.1f deg; today's lead %.1f = regulator %.1f (state %08x) + law %.1f + weakening %.1f; tq mode %u flags %02x\n", (t - T_DIST) * 1000, r.fire_why, s.wr * POLE_PAIRS / TWO_PI, fast_duty,
+                                                fade * 360, l1w_lead() * 360.0 / 65536, l1w_reg() * 360.0 / 65536, l1w_reg_state(), l1w_r() * 360.0 / 65536, l1w_fw() * 360.0 / 65536, l1w_tq_mode(), l1w_tq_flags());
+                drv = 0; n_hand = n; inside = 0; f.pend_valid = 0; r.hands += n >= n_d;
             }
             if (!drive_on) { o[0] = o[1] = o[2] = 0; f.xd = f.xq = 0; }
             if (cfg->write_isr1) memcpy(off_now, o, sizeof(off_now));    // before the transfer request
             else { memcpy(f.pend_off, o, sizeof(o)); f.pend_valid = 1; }
+            }
         }
+        if (n == n_d) r.loop_at = drv;
+        if (n == n_d + (long) (0.1 / PWM_T)) r.loop_100 = drv;
         // ---- SysTick at 1 kHz (today); ebike_app.c's 25 ms cycle for the speed
         ms_acc += PWM_T;
         if (ms_acc >= 1e-3) {
             ms_acc -= 1e-3; ms_count++;
-            if (ctrl == 0) {
+            if (g_off) app.enabled = 0;
+            elp += ((double) pll_w_el() / TWO_PI - elp) * 0.2;
+            quick_ms = n >= n_settle + 400 && fabs(elp - ew[ms_count % 10]) > 5.0 ? 50 : quick_ms > 0 ? quick_ms - 1 : 0;       // 500 erps/s over 10 ms
+            ew[ms_count % 10] = elp;
+            f2_quiet = retry && quick_ms > 0;
+            if (ctrl == 0 || f2b) {
                 if (ms_count % 25 == 0) l1w_ebike_speed_tick();
                 l1w_today_ms(&app);
+                if (drv && f2b) l1w_set_duty((uint16_t) sat(lround(fast_duty * 256), 0, 254 * 256));
             }
             if (getenv("F2_FRAMES") && ctrl == 0 && ms_count % 5 == 0 && n >= n_settle) {
                 printf("FR %u %.6f %.3f %u %.3f %.1f\n", (unsigned) ang, s.phi, fr_n ? fr_iq / fr_n : 0, (unsigned) l1w_duty(), s.wr * POLE_PAIRS / TWO_PI, (double) l1w_lead());
@@ -636,7 +737,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         double tgt = (sc->dist == D_FIXED_VECTOR) ? id_ref : iq_ref;
         // today has no current reference of its own (the law sets a level, the duty follows): its error is taken
         // against its own mean over the 20 ms before the disturbance, except where the reference itself steps
-        if (ctrl == 0 && n >= n_d && n_pre && sc->dist != D_RELEASE && sc->dist != D_HELD_STEP && sc->dist != D_FIXED_VECTOR)
+        if ((f2b ? !r.loop_at : ctrl == 0) && n >= n_d && n_pre && sc->dist != D_RELEASE && sc->dist != D_HELD_STEP && sc->dist != D_FIXED_VECTOR)
             tgt = sum_pre / n_pre;
         double val = (sc->dist == D_FIXED_VECTOR) ? id : iq;
         if (n >= n_d - (long) (0.02 / PWM_T) && n < n_d) {
@@ -669,6 +770,9 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                     r.excess = mm;
                 if (fabs(mm) > fmax(0.1 * ref_scale, 1.0)) t_last_out = n;
                 if (fabs(mm) > r.err_max_f) r.err_max_f = fabs(mm);
+                double mi = mm + tgt; int jn = (int) (n_in & 255);       // 10 ms = 190 cycles
+                if (n_in > W + 190 && fabs(mi - jw[(jn - 190) & 255]) > r.jump) r.jump = fabs(mi - jw[(jn - 190) & 255]);
+                jw[jn] = mi;
             }
         }
         (void) true_turns;
@@ -815,6 +919,7 @@ int main(int argc, char **argv)
         return 0;
     }
     if (!strcmp(mode, "f2")) return f2_main(atoi(argv[2]), atoi(argv[3]));
+    if (!strcmp(mode, "f2b")) return f2b_main(atoi(argv[2]), atoi(argv[3]));
     if (!strcmp(mode, "plants")) {
         for (int ip = 0; ip < npl; ip++) printf("%3d %s\n", ip, plants[ip].name);
         return 0;

@@ -2,7 +2,7 @@
 // f2.h - F2 (ebike-docs research/f2-loop-2026-12-11.md): the loop against 537's drive over every motor that fits. Included
 // twice by l1w.c: the loop's failure rule and the faults it must see; then (F2_MAIN) the motors, the events, the runs
 #ifndef F2_MAIN
-enum { F2_NO_FAULT, F2_ANGLE, F2_READING, F2_PUSH_GONE };
+enum { F2_NO_FAULT, F2_ANGLE, F2_READING, F2_PUSH_GONE, F2_RAMP };
 // F2_BLIND=STEPS[,recompute]: a leg that stands over STEPS counts from the middle (of 840) has too short a window to be read:
 // its reading is 0, or (recompute) the largest such is computed from the other two and the sum is looked at only in the rest
 static double f2_sum; static int f2_sum_valid;           // the three readings' sum, A (0 in truth)
@@ -25,6 +25,7 @@ static double f2_fault(int fault, cplx *im, const int off[3])      // returns wh
     if (fault == F2_READING || ph[most] > at || gain != 1) *im = (2.0 / 3.0) * (i[0] + i[1] * A1 + i[2] * conj(A1));
     return (fault == F2_ANGLE) ? 30.0 * DEG : 0;
 }
+static int f2_quiet;      // F2b's retry: the rotor's speed changes as in a slip: only the sum counts
 // the failure rule: 1 = hand back
 static int f2_rule(const fast_cfg_t *c, fast_t *f, cplx idq)
 {
@@ -44,6 +45,7 @@ static int f2_rule(const fast_cfg_t *c, fast_t *f, cplx idq)
     if (sum_on && f->rule_sum == 0) sscanf(getenv("F2_SUM"), "%lf,%lf,%lf", &sum_a, &sum_hold, &sum_tau);
     if (f2_sum_valid) f->rule_sum += (Ts / sum_tau < 1 ? Ts / sum_tau : 1) * (fabs(f2_sum) - f->rule_sum);
     f->rule_sum_s = sum_on && f->rule_sum > sum_a ? f->rule_sum_s + Ts : 0;
+    if (f2_quiet) f->rule_err_s = f->rule_sat_s = f->rule_v_s = 0;
     f->rule_why = f->rule_err_s >= 0.010 ? 1 : f->rule_sat_s >= 0.020 ? 2 : f->rule_v_s >= 0.010 ? 3 : f->rule_sum_s >= sum_hold ? 4 : 0;
     return f->rule_why;
 }
@@ -98,6 +100,45 @@ static int f2_main(int from, int to)
                    r.iq_pre, r.excess, r.ipeak, r.swing, r.t_rec_ms, r.id_max, r.fire_ms, r.fire_why, r.ok);
             if (getenv("F2_TRIP")) printf("TRIP,%s,%s,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f\n", ev[e].name, drive[c], erps[w], amps[a], c ? ang[d] : 0, r.ipeak, r.trip_ms, r.fire_ms);
         }
+    return 0;
+}
+// F2b (ebike-docs research/f2b-2026-12-11.md): V,kc,margin, then F2's line, jump,hands,loop_at. FROM TO: of the 20 motors
+static int f2b_main(int from, int to)
+{
+    static const struct { const char *name; scen_t s; int cure; double end; } ev[] = {
+        { "up", { D_LOAD_UP }, 0, 1.2 }, { "down", { D_LOAD_DOWN }, 0, 1.2 }, { "zero", { D_RELEASE }, 0, 1.2 },
+        { "slip15", { D_SLIP, 0, 0, 0.015 }, 0, 1.2 }, { "slip150", { D_SLIP, 0, 0, 0.150 }, 0, 1.5 },
+        { "slipgone", { D_SLIP, 0, 0, 0.150, F2_PUSH_GONE }, 0, 1.5 }, { "false", { D_GLITCH_CURE }, 1, 1.2 },
+        { "ramp", { D_LOAD_UP, 0, 0, -1, F2_RAMP }, 0, 2.1 },
+        { "still", { D_LOAD_UP, 0, 0, -1 }, 0, 1.2 }, { "wrong30", { D_LOAD_UP, 0, 0, -1, F2_ANGLE }, 0, 1.2 }, { "dead", { D_LOAD_UP, 0, 0, -1, F2_READING }, 0, 1.2 },
+    };
+    static const double volts[4] = { 42, 46, 50, 54 }, erps[7] = { 60, 100, 150, 180, 200, 230, 260 }, amps[3] = { 5, 15, 25 };
+    static const double ang[3] = { -6, 0, 6 }, margin[2] = { 0.92, 1.0 };
+    int list[32], nl = 0;
+    for (int l = 1; l < 5; l++) for (int k = 0; k < 4; k++) for (int j = 0; j < 3; j++)
+        if (l != 2 && (k == 0 || k == 3 || (l == 3 && j == 1))) list[nl++] = (((l * 3 + 1) * 3 + 1) * 4 + k) * 3 + j;
+    f2_on = 1;
+    f2_plants();
+    for (int q = from; q < to && q < nl; q++) for (int iv = 0; iv < 4; iv++) for (int kc = 25; kc >= 10; kc -= 15)
+        for (unsigned e = 0; e < sizeof ev / sizeof ev[0]; e++) for (int w = 0; w < 7; w++) for (int a = 0; a < 3; a++)
+            for (int mg = -1; mg < 2; mg++) for (int d = 0; d < (mg < 0 ? 1 : 3); d++) {
+                if (getenv("F2_ONLY") && strcmp(getenv("F2_ONLY"), ev[e].name)) continue;
+                plant_t p = plants[list[q]];
+                p.kc = kc; p.cc = 2 * g_zeta * sqrt(kc * p.Jr);
+                VDC = volts[iv]; frames_init();
+                scen_t s = ev[e].s;
+                s.erps0 = erps[w]; s.iq0 = amps[a];
+                double mm = mg < 0 ? 0.92 : margin[mg];
+                char b[16]; snprintf(b, sizeof b, "%.2f", mm); setenv("L1W_FW_MARGIN", b, 1);
+                f2b_border = 0.97 * 0.97 * 255 * mm;
+                fast_cfg_t cfg = { 2, 0, 0, 0, 600, 210e-6, 0.068, 0.0150, (33.0 + (mg < 0 ? 0 : ang[d])) * DEG };
+                T_END = ev[e].end;
+                result_t r = run_forked(&p, &s, mg >= 0, &cfg, ev[e].cure);
+                printf("%.0f,%d,%.2f,%s,%.0f,%s,%.0f,%.0f,%s,%.2f,%.2f,%.1f,%.2f,%.0f,%.1f,%.1f,%d,%d,%.2f,%d,%d,%d", VDC, kc, mm, p.name, mg < 0 ? 0 : ang[d], ev[e].name, erps[w], amps[a], mg < 0 ? "today" : "loop",
+                       r.iq_pre, r.excess, r.ipeak, r.swing, r.t_rec_ms, r.id_max, r.fire_ms, r.fire_why, r.ok, r.jump, r.hands, r.loop_at, r.loop_100);
+                if (getenv("F2_RETRY")) printf(",%.1f,%d", r.off_ms, r.off_why);
+                printf("\n");
+            }
     return 0;
 }
 #endif
