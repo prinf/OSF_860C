@@ -1210,6 +1210,8 @@ static void t_list(void)
     uint32_t o0 = ops, busy = 0, on = 0;
     CHECK(DP(4).an == 0u && ops == o0 && (Q().v[2] & 4), "accepted, nothing erased yet: saving");
     CHECK(DP(1).an == 2u && arm(3, 0, 5).an == 2u && rec_card.state == REC_IDLE, "a DELETE and an ARM at once: 2");
+    uint32_t dl = rec_deleting();
+    CHECK(dl == 4u && C(8, 0, P, 0).an == 0u && C(8, 1, P, 0).an == 0u && rec_deleting() == dl, "a DROP in a delete: 0, the delete goes on");
     for (uint32_t i = 0; rec_deleting() && i < 1000u; i++) {
         uint32_t re = reached;
         systick();

@@ -42,7 +42,7 @@
  * (NOT_STILL), no Save of any kind runs (SAVING), and the check value recomputed FROM FLASH NOW equals the request's
  * (CHANGED); then it erases exactly the area page through tqrec_flash (its guard), reads the area as a boot does (else
  * than EMPTY: FAILED)
- * and starts an empty area (a new epoch: next 1, blocks 0) without touching the ring. Every use, accepted or refused,
+ * and starts an empty area (a new epoch, no block) without touching the ring. Every use, accepted or refused,
  * zeroes the key and the check value and leaves the answer word: TQREC_ERASE_ANS | the reason (below), read back by
  * hubmon2.
  * THE CHECK VALUE = diag_crc(diag_crc(0xFFFF, page + 128, 128), page, 128): the crc of the page with its halves

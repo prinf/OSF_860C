@@ -1380,7 +1380,32 @@ static void t_delete(void)
     for (uint32_t i = 0; rec_deleting() && i < 100000u; i++) { lie_op = ops + 1u; now++; (void) rec_delete_step(now, 1); }
     lie_op = 0;
     CHECK(ops == o0 + 3u && starts(q) && rec_blocks() == 2u, "never erased: three tries, the block stays");
+    for (uint32_t i = o0 + 1u; i < ops; i++) CHECK(op_ms[i] - op_ms[i - 1u] >= DIAG_SAVE_PAGE_GAP_MS, "the gap between two tries of a delete: %u ms", op_ms[i] - op_ms[i - 1u]);
     block(q, blk);
+    // a try that failed, then the bike moves: no second one, the block stays
+    now += 1000u;
+    o0 = ops;
+    fail_op = ops + 1u;
+    CHECK(del_of(q), "a delete begins");
+    for (uint32_t i = 0; (ops == o0) && i < 1000u; i++) { now++; (void) rec_delete_step(now, 1); }
+    (void) del_run(1);
+    fail_op = 0;
+    CHECK(ops == o0 + 1u && starts(q) && rec_blocks() == 2u, "a failed try, then moving: the block stays (%u page operations)", ops - o0);
+    block(q, blk);
+    // two blocks of one session and index (a Save that failed, its block found good at the next power-on): both listed, and
+    // each deleted by its own crc
+    tqrec_hdr_t two;
+    for (uint32_t k = 0; k < 2u; k++) {
+        hdr_of(&two, tqrec_a.epoch, 100u + k);
+        two.session = 0x4321u;
+        two.index = 5u;
+        put_block(40u + 3u * k, &two);
+    }
+    rh_boot_keep();
+    CHECK(rec_blocks() == 4u && starts(40) && starts(43) && rec_nth(0) == H(43) && rec_nth(1) == H(40) && H(40)->crc != H(43)->crc, "two of one session and index: both listed");
+    CHECK(del_of(40), "a delete begins"); (void) del_run(0);
+    CHECK(!starts(40) && starts(43) && rec_nth(0) == H(43), "the one the crc names is gone");
+    CHECK(del_of(43), "a delete begins"); (void) del_run(0);
     // the mailbox empties the area under a delete: none runs, no block (one of them behind page 32)
     (void) put(30u * 256u); (void) put(100);
     CHECK(tqrec_a.at[1] != 0u, "a block behind page 32");
