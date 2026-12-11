@@ -854,7 +854,7 @@ static int m47_main(int argc, char **argv)
 #ifdef GLUE_IMAGE1
     m47w_boot(); m47w_on = 1;
     if (argc >= 2 && !strcmp(argv[1], "kerb")) { i1_kerb(); return 0; }
-    if (argc >= 2 && !strcmp(argv[1], "slip")) { i1_slip(); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "slip")) { if (argc >= 3) m47_cad_rp = atof(argv[2]); i1_slip(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "rest")) { i1_rest(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "light")) { i1_light = 1; i1_kerb(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "early")) { i1_early(); return 0; }

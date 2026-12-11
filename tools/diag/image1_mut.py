@@ -72,6 +72,8 @@ MUTANTS = [
     ('old-samples-count-again', E, '\t\tui8_effort_samples = 0;\n', ''),
     ('one-old-sample-counts-again', E, '\t\tui8_effort_samples = 0;\n', '\t\tui8_effort_samples = 1;\n'),
     ('one-new-push-alone', E, 'if (n > held) n = held;', 'if (n > held) n = held; if (ui8_effort_samples && (n > ui8_effort_samples)) n = ui8_effort_samples;'),
+    ('the-count-comes-round', E, 'if (ui8_effort_samples < 20u) ui8_effort_samples++;', 'ui8_effort_samples++;'),
+    ('cleared-at-a-pedal-stop', E, '    if (ui8_pas_new_transition & 0x80) {', '    if (ui8_pas_new_transition & 0x80) {\n        ui8_effort_samples = 0; ui16_adc_pedal_torque_filtered_noExpo = 0;'),
     ('samples-never-again', E, 'if (ui8_effort_samples < 20u) ui8_effort_samples++;', ''),
     ('effort-after-the-boost', E, '\tif (ui8_startup_boost_enabled) {\n\t\tapply_startup_boost();\n\t}\n#endif\n\t\n\tif ((ui8_pedal_cadence_RPM)||(ui8_startup_assist',
      '\tif (ui8_startup_boost_enabled) {\n\t\tapply_startup_boost();\n\t}\n#endif\n\tui16_adc_pedal_torque_delta = power_effort();\n\tif ((ui8_pedal_cadence_RPM)||(ui8_startup_assist'),

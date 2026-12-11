@@ -2445,8 +2445,8 @@ static inline uint16_t assist_curve(uint16_t ui16_norm)
 //  - the push of the moment over 1.5 (at 60 rpm and above; falling to 1.2 at 30 rpm), while the crank has moved forward
 //    in the last 0.1 s: a stopped crank keeps its cadence for up to 224 ms, and a foot may stand on it
 // Each through the curve before it is divided. With no sample held (a start, until the crank has turned 18 degrees): today's.
-// Today's too while that is under its own turn's mean: get_pedal_torque has dropped it, the push is gone (a chain that slips,
-// a foot lifted in the first turn). After it the samples from before it count as 0: neither they nor one new push alone
+// Today's too while that is under its own turn's mean: get_pedal_torque has dropped it, the push is gone (a slip near the top of
+// a stroke of over about 42 Nm, not every slip; a foot lifted in the first turn). After it the samples from before it count as 0: neither they nor one new push alone
 static uint16_t power_effort(void)
 {
 	uint32_t held = ui8_TSamplesNum, rpm = ui8_pedal_cadence_RPM;

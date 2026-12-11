@@ -8,7 +8,8 @@
             the last crank edge 0 to 150 ms ago; with none held it is OLD's
   slip      the crank turned by the chip's own new_torque_sample, strokes of any height, and the push gone from any place of the
             turn for 0.15 or 0.6 s (a chain that slips), or a foot lifted in the first turn: where OLD drops the help the effort
-            is OLD's number, and until a push is back nothing of before the drop counts
+            is OLD's number, and until a push is back nothing of before the drop counts. Also after a pedal stop (the code
+            0x80), and over 300 places with no stop
   order     after "assist without rotation" has looked at OLD's number, before the startup boost
   edges     SysTick's own time of the last crank edge: a forward edge of another code, nothing else
   stopped   a crank that stops under a hard push: the effort is back at the mean within 0.1 s
@@ -116,9 +117,9 @@ def effort(N, O, c, n, seed=1):
     return bad
 
 
-def turned(N, O, what, cycles, push, gone, rest):
+def turned(N, O, what, cycles, push, gone, rest, stop=None):
     """60 rpm, 25 ms cycles, a place of the turn every other cycle; push(place): the reading; gone: the cycles it is at `rest`.
-    While OLD's push is under its turn's mean the effort is OLD's; after it the rule's, without the samples from before"""
+    stop: the cycle of a pedal stop. While OLD's push is under its turn's mean the effort is OLD's; after it the rule's, without the samples from before"""
     for B in (N, O):
         B.mode(1)
         B.put(ui8_TSamplesNum=0, ui16_TSum=0, ui8_TSamplesPos=0, ui16_adc_pedal_torque_filtered_noExpo=0)
@@ -126,16 +127,20 @@ def turned(N, O, what, cycles, push, gone, rest):
     for k in range(cycles):
         v = rest if k in gone else push((k // 2) % 20)
         for B in (N, O):
-            if k % 2 == 0: B.sample(v)
+            if k == stop:
+                B.put(ui8_pas_new_transition=0x80); B.R.I.emu.call(B.R.I.elf.sym('new_torque_sample'), B.R.I.sp - 64, limit=4000)
+                if B.get('ui8_TSamplesNum'): return '%s: the pedal stop leaves samples' % what, 0
+            elif k % 2 == 0: B.sample(v)
             B.ride(push=v, rpm=60, ui8_assist_level_flag=1)
-        if k % 2 == 0: new = min(20, new + 1)
-        held, dropped = N.get('ui8_TSamplesNum'), O.dropped()
+        if k % 2 == 0 and k != stop: new = min(20, new + 1)
+        held = N.get('ui8_TSamplesNum')
+        dropped = held > 0 and O.dropped()
         if dropped: new = 0
         drops += dropped and k in gone
-        want = O.effort() if dropped else rule(O.c, N.get('ui8_pedal_cadence_RPM'), held, N.get('ui8_TSamplesPos'), [N.R.I.r('ui16_TSamples', 2 * i, 2) for i in range(20)],
+        want = O.effort() if dropped or not held else rule(O.c, N.get('ui8_pedal_cadence_RPM'), held, N.get('ui8_TSamplesPos'), [N.R.I.r('ui16_TSamples', 2 * i, 2) for i in range(20)],
                                                (N.norm(v) + N.norm(before)) >> 1, 0, new)
         before = v
-        if not over and (not held or N.effort() != want): over = '%s, cycle %d, %d samples held, %d of them new: the effort is %d, not %d' % (what, k, held, new, N.effort(), want)
+        if not over and N.effort() != want: over = '%s, cycle %d, %d samples held, %d of them new: the effort is %d, not %d' % (what, k, held, new, N.effort(), want)
     return over, drops
 
 
@@ -154,6 +159,12 @@ def slip(N, O, c):
         dropped += n
         if not n: bad.append('a foot lifted after %d places: OLD does not drop the help' % held)
         if over: bad.append(over)
+    wave = lambda place: 28 + int(150 * abs(math.sin(math.pi * place / 10)))
+    for stop in (61, 62, 70, 76):                   # a pedal stop, and the pedals on (a stop between two places: no sample yet)
+        over, n = turned(N, O, 'a pedal stop', 110, wave, (), 0, stop)
+        if over: bad.append(over)
+    over, n = turned(N, O, '300 places', 600, wave, (), 0)
+    if over: bad.append(over)
     return bad if dropped > 100 else bad + ['the slip: OLD drops the help in %d cycles only' % dropped]
 
 

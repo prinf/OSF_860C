@@ -115,7 +115,7 @@ static void i1_lag(void)
     }
 }
 
-// the chain slips: off for 150 to 700 ms at 25 km/h, the cranks turning and the sensor at no force, then it bites; 42 moments of a
+// `slip [RPM]` (56): the chain slips: off for 150 to 700 ms at 25 km/h, the cranks turning and the sensor at no force, then it bites; 42 moments of a
 // stroke. How often the bite reaches the trip, and the mean peak. (525, the image without the drop: 83 % at level 20, 40 Nm, 150 ms)
 static void i1_slip(void)
 {
@@ -127,7 +127,7 @@ static void i1_slip(void)
             double n = 0, trips = 0, peak = 0;
             i1_set(&i1_vars[v]);
             for (uint32_t k = 0; k < 42u; k++) for (unsigned p = 0; p < M47_NPLANT; p++) for (uint32_t ph = 0; ph < 25u; ph += 5u) for (uint32_t lag = 1; lag <= 2u; lag++) {
-                m47_event_ms = 1500u + k * 13u;
+                m47_event_ms = 1500u + (uint32_t) (k * 728u / m47_cad_rp);
                 m47_run(&m47_tr[BM3], BM3, SC_REGRIP, lvs[li], nms[ni], &m47_plants[p], ph, lag);
                 n++; trips += m47_tr[BM3].peak_event >= 1400.0; peak += m47_tr[BM3].peak_event;
             }
