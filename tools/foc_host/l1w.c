@@ -94,6 +94,7 @@ static int sector_of(double th) { return sector_at(th, hall_err); }
 
 // F2b's retry: the bridge open. The diodes carry what current is left, and what the rotor drives above the battery's voltage
 static int g_off;
+static int g_short;                // F2_BRAKE: the bridge held in a high-side short (no switching, so no dead time)
 static cplx open_bridge(const plant_t *p, cplx i, cplx e, double dt)
 {
     const cplx ax[3] = { 1, A1, conj(A1) };
@@ -147,7 +148,7 @@ static cplx plant_period(const plant_t *p, pstate_t *s, const int off_leg[3], co
         cplx i = s->i;
         double ik[3] = { creal(i), creal(i * conj(A1)), creal(i * A1) };
         double vk[3];
-        for (int k = 0; k < 3; k++) vk[k] = vph[k] - p->Vdt * sat(ik[k] / p->I0, -1, 1);
+        for (int k = 0; k < 3; k++) vk[k] = vph[k] - (g_short ? 0 : p->Vdt * sat(ik[k] / p->I0, -1, 1));
         cplx v = (2.0 / 3.0) * (vk[0] + vk[1] * A1 + vk[2] * conj(A1));
         cplx ej = cexp(I * th);
         cplx ej5 = conj(ej * ej * ej * ej * ej);
@@ -507,7 +508,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     const double vpack = VDC, cap = getenv("F2_CAP") ? atof(getenv("F2_CAP")) * 1e-3 : 0, berr = getenv("F2_BERR") ? atof(getenv("F2_BERR")) : 0;
     const int block = getenv("F2_BLOCK") != NULL;    // F2_CAP: the bus a capacitor (mF) behind 0.1 ohm to the pack; F2_BLOCK: the pack takes no current
     r.vbus_max = VDC;
-    double ib_ms = 0; long ib_ms_n = 0; uint16_t z_prev = 0; double v_stop = -1;     // F2_ZERO: the bus current's mean over the last ms, with its sign
+    double ib_ms = 0; long ib_ms_n = 0; uint16_t z_prev = 0; double v_stop = -1; int lead_stop = -1; g_short = 0;
+    const long n_brk = getenv("F2_BRAKE") ? (long) ((T_DIST + atof(getenv("F2_BRAKE")) * 1e-3) / PWM_T) : -1;   // F2_BRAKE=ms: the brake at the event, the stop (a high-side short) ms later     // F2_ZERO: the bus current's mean over the last ms, with its sign
     double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0, quick_now = 0;       // the speed each ms, and how long it still counts as quick
     int over = 0, tripped = 0;
     mech_in_t m; memset(&m, 0, sizeof(m));
@@ -568,7 +570,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             compares16(ang / 65536.0 + 33.0 / 360.0 - IDX_TO_V, mag / V_PER_DUTY, off_next);
         } else if (!drv) {
             double left = f2b ? fmax(0, 1 - (n - n_hand) * PWM_T / 0.020) : 0;
-            if (drive_on) isr0_compares((uint16_t) (ang + l1w_lead() + (int) lround(fade * left * 65536)), l1w_duty(), off_next);
+            if (g_short) off_next[0] = off_next[1] = off_next[2] = CNT_MAX;
+            else if (drive_on) isr0_compares((uint16_t) (ang + l1w_lead() + (int) lround(fade * left * 65536)), l1w_duty(), off_next);
             else off_next[0] = off_next[1] = off_next[2] = 0;
         } else if (!cfg->write_isr1) {
             if (f.pend_valid) memcpy(off_next, f.pend_off, sizeof(off_next));
@@ -589,7 +592,9 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         }
         if (n >= n_d) { double tcn = s.d > 0 ? p->kc * s.d : 0; if (tcn > 0.1) r.chain_ms = (n - n_d) * PWM_T * 1000; r.chain_ns += tcn * PWM_T; }
         if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; }
-        if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }      // the bridge opened at the event (a brake, a fault)
+        if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }
+        if (n == n_d && n_brk >= 0) app.brake = 1;
+        if (n == n_brk) g_short = 1;      // the bridge opened at the event (a brake, a fault)
         double te = s.te_n ? s.te_sum / s.te_n : 0;
         if (!m.slip && s.d > 0) { if (n >= n_settle - (long) (0.02 / PWM_T) && n < n_settle) { tc_sum += p->kc * s.d; tc_n++; } }
         // hall edges of this period, with their own time stamps (the POSIF capture)
@@ -738,13 +743,15 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                 }
                 if (getenv("F2_ZL") && n >= n_d && sc->dist == D_RELEASE) {       // cure C: with the target 0 the lead's speed part, and the duty
                     double ib = ib_ms_n ? ib_ms / ib_ms_n : 0, thr = atof(getenv("F2_ZL"));     // never falls while the battery current is
-                    if (v_stop < 0) v_stop = VDC * (1 + berr);                                   // the bus reading at the stop
+                    if (v_stop < 0) v_stop = VDC * (1 + berr) + (getenv("F2_ZLR") ? atof(getenv("F2_ZLR")) * ib : 0);   // the bus reading at the stop (F2_ZLR=ohm: + the current x the pack's resistance, the pack at rest)
                     int over_line = getenv("F2_ZLB") && VDC * (1 + berr) > v_stop + atof(getenv("F2_ZLB"));
                     if (ib < thr || over_line) {                                                 // under thr A; under 0 it rises 0.5 step an A a ms;
                         double up = z_prev + (ib < 0 ? -ib * 0.5 * 256 : 0) + (over_line ? (getenv("F2_ZLBG") ? atof(getenv("F2_ZLBG")) * (VDC * (1 + berr) - v_stop - atof(getenv("F2_ZLB"))) : 0.5) * 256 : 0);   // F2_ZLB: over the line, half a step a ms
                         if (l1w_duty() < up) l1w_set_duty((uint16_t) sat(up, 0, 254 * 256));
                     }
                     if (!getenv("F2_ZLKEEP")) l1w_set_lead(l1w_lead_rpm());     // F2_ZLKEEP: today's lead kept
+                    if (lead_stop < 0) lead_stop = l1w_lead();
+                    if (getenv("F2_ZLW") && l1w_duty() >= atof(getenv("F2_ZLW")) * 256 && l1w_lead() < lead_stop) l1w_set_lead((uint16_t) lead_stop);   // F2_ZLW=duty: the weakening held near the duty's top
                 }
                 z_prev = l1w_duty();
                 if (getenv("F2_FLOOR") && n >= n_d && sc->dist == D_RELEASE) {      // the overvoltage design's prevention: with the target 0 the duty
