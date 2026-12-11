@@ -14,7 +14,7 @@
  *   T  the trigger: the pass against its rule, whole triggered cards, the window's records, the give-up; the hub's sizing rows
  *   F  the sampled recipes: whole cards, every frame's bytes, the trigger, the full ring, a main loop that is away
  *   L  page 7 and DELETE on the wire
- *   M  in lockstep with the display's stand-in for a card motor (recmodel/, a copy): the same answers, the same page 6
+ *   M  in lockstep with the display's stand-in for a card motor (recmodel/, a copy): the same answers, the same pages 6 and 7
  */
 #define DIAG_HOST 1
 #include <stdio.h>
@@ -149,6 +149,7 @@ static rep_t C(uint8_t cmd, uint8_t arg, const uint8_t *p, uint32_t n)
     if (n) memcpy(&rx[4], p, n);
     return frame(rx, 4u + n);
 }
+static rep_t Q7(uint8_t n) { uint8_t rx[4] = { 0, n, seq, 7 }; return frame(rx, 4); }
 static uint8_t P[20];           // (the wire test sends up to 20 of them)
 static const uint8_t *card(uint8_t id, uint8_t delay, uint8_t len)
 {
@@ -1093,7 +1094,7 @@ static void t_frames(void)
 // ============================================================================================================== M
 static void t_model(void)
 {
-    uint32_t seen[8] = { 0 }, asked = 0;
+    uint32_t seen[8] = { 0 }, asked = 0, dels = 0, moved = 0, rows = 0, holes = 0;
     for (uint32_t run = 0; run < 60u; run++) {
         rm_t m;
         rm_in_t in = { true, false };
@@ -1101,6 +1102,7 @@ static void t_model(void)
         rnd_s = 1000u + run;
         fresh();
         rm_init(&m, 1, 56);
+        rm_g2(&m);
         m.session = 0x1234;
         uint8_t q0[4] = { 0, 0, seq, 6 };
         rm_request(&m, q0, 4, &in, mrp);
@@ -1111,10 +1113,20 @@ static void t_model(void)
             if (rnd(12) == 0u) n = 5000u + 5u * rnd(1500);
             for (uint32_t t = 0; t < n; t += 5u) { ms(5); rm_pass(&m, &in); }
             if (m.state != rec_card.state) { if (++off > 12u) { CHECK(0, "run %u: the model in %u, the motor in %u", run, m.state, rec_card.state); break; } continue; }
+            // a delete's end, too: a pass of it already done in the motor alone is not one the bike's moving can stop
+            if (!m.del_ms != !rec_deleting() || (rec_deleting() && tqrec_a.del_n)) { if (++off > 12u) { CHECK(0, "run %u: a delete, the model's %u ms, the motor's page %u", run, m.del_ms, rec_deleting()); break; } continue; }
             off = 0;
+            if (m.cut && m.nblk && (m.nblk == rec_blocks()) && (m.blk[m.nblk - 1u].index == rec_nth(0)->index)) {      // its pages and place, and how long
+                rm_block_t *b = &m.blk[m.nblk - 1u];
+                b->pages = (uint8_t) rec_pages(rec_nth(0)->data_len);
+                b->at = (uint8_t) (((uintptr_t) rec_nth(0) - (uintptr_t) H(0)) / 256u);
+                b->dur = rec_nth(0)->dur;
+            }
             if (m.cut && (m.state != 4u) && (m.state != 5u) && (m.free >= 0)) { CHECK((int) rec_free() >= m.free, "a cut window takes no more pages"); m.free = (int16_t) rec_free(); }   // (the model saves the pre it did not have)
             uint8_t rx[24] = { 0, 0, seq, 6 };
-            uint32_t k = rnd(10), len = 4;
+            uint32_t k = rnd(10), len = 4, hit = 0;
+            uint32_t old_crc = 0;
+            rm_block_t old = { 0 };
             if (k < 2u) {
                 rx[0] = 7; rx[2] = ++seq; len = 20;
                 memcpy(&rx[4], card((uint8_t) (1u + rnd(250)), (uint8_t) rnd(5), (uint8_t) (1u + rnd(40))), 16);
@@ -1122,17 +1134,37 @@ static void t_model(void)
                 else if (rnd(2)) {                                              // a trigger: the cadence > 0
                     rx[4 + 8] = 8; rx[4 + 9] = (uint8_t) (1u | (rnd(3) << 3));
                     rx[4 + 6] = (uint8_t) rnd(40); rx[4 + 13] = (uint8_t) rnd(4); rx[4 + 14] = (uint8_t) (1u + rnd(2));
-                    rx[4 + 12] = (uint8_t) ((rx[4 + 9] >> 3 == REC_ARM_AFTER_STOP) ? 0u : rnd(30));     // (arming 2 with a hold: refused, the model not yet)
+                    rx[4 + 12] = (uint8_t) (((rx[4 + 9] >> 3 == REC_ARM_AFTER_STOP) && rnd(4)) ? 0u : rnd(30));
                 }
                 if (rnd(8) == 0u) len = 4u + rnd(16);
             } else if (k == 2u) { rx[0] = 8; rx[1] = (uint8_t) rnd(3); rx[2] = ++seq; }
             else if (k == 3u) { in.still = !in.still; M.still = in.still; }
             else if (k == 5u) { in.cond = !in.cond; ui8_pedal_cadence_RPM = in.cond; }
+            else if ((k >= 6u) && m.nblk) {                                     // DELETE: one of them, a part of its identity wrong, a wrong length
+                uint32_t n7 = rnd(m.nblk), wrong = rnd(16);
+                const tqrec_hdr_t *h = rec_nth(n7);
+                if (h) {
+                    old = m.blk[m.nblk - 1u - n7];
+                    old_crc = h->crc;
+                    const uint8_t b[5] = { (uint8_t) h->session, (uint8_t) (h->session >> 8), h->index, (uint8_t) h->crc, (uint8_t) (h->crc >> 8) };
+                    rx[0] = 9; rx[2] = ++seq; len = 9;
+                    memcpy(&rx[4], b, 5);
+                    if (wrong < 5u) rx[4u + wrong] ^= (uint8_t) (1u << rnd(8));
+                    else if (wrong == 5u) len = 4u + rnd(5);
+                    else if (wrong == 6u) rx[1] = (uint8_t) (1u + rnd(255));
+                    else hit = 1;
+                }
+            }
             else if ((k == 4u) && !rnd(4)) { rx[0] = 4; rx[1] = rnd(2) ? 2u : 0u; rx[2] = ++seq; }
             rep_t r = frame(rx, len);
             if ((rx[0] == 4u) && !rx[1] && !r.an) wire_ms = 600;
+            if (rx[0] == 9u) {               // (the model's crc is its own: the motor's difference kept)
+                uint32_t x = (rx[7] | (uint32_t) rx[8] << 8) ^ old_crc ^ old.crc;
+                rx[7] = (uint8_t) x; rx[8] = (uint8_t) (x >> 8);
+            }
             rm_request(&m, rx, (uint8_t) len, &in, mrp);
             asked++;
+            if ((rx[0] == 9u) && !r.an) { dels++; CHECK(hit, "a DELETE with a wrong part is accepted"); }
             seen[rec_card.state & 7u]++;
             CHECK(r.an == mrp[1] >> 4, "run %u step %u: cmd %u arg %u in state %u: the motor answers %u, the model %u", run, step, rx[0], rx[1], rec_card.state, r.an, mrp[1] >> 4);
             for (uint32_t i = 0; i < 9u; i++) {
@@ -1140,9 +1172,32 @@ static void t_model(void)
                 if (((i == 4u) || (i == 5u)) && (abs(x - r.v[i]) <= 1)) continue;             // seconds: a pass's difference
                 CHECK(x == r.v[i], "run %u step %u: page 6 v%u in state %u: the motor %d, the model %d", run, step, i, rec_card.state, r.v[i], x);
             }
+            if ((rx[0] == 9u) && !r.an) {            // a command before the delete's first pass: a DELETE again, a DROP (no SAVE: main.c runs
+                                                     // diag_task behind the frame in the same pass, so none is read here on the bike)
+                static const uint8_t cmds[2] = { 9, 8 };
+                rx[0] = cmds[rnd(2)]; rx[2] = ++seq; len = (rx[0] == 9u) ? 9u : 4u;
+                uint32_t an = frame(rx, len).an;
+                rm_request(&m, rx, (uint8_t) len, &in, mrp);
+                CHECK(an == mrp[1] >> 4, "run %u step %u: cmd %u in a delete: the motor answers %u, the model %u", run, step, rx[0], an, mrp[1] >> 4);
+                rx[0] = 9u;
+            }
+            if ((rx[0] == 9u) && !r.an && !rnd(6)) { in.still = !in.still; M.still = in.still; moved++; }        // the bike moves before the page
+            // page 7, every row and one past the last, while page 6 does not say "saving" (but v3 and v7: the model's recipe and crc are its own)
+            if (r.v[2] & 4) continue;
+            for (uint32_t n7 = 0; n7 <= m.nblk; n7++) {
+                int16_t w[10];
+                rep_t r7 = Q7((uint8_t) n7);
+                rm_page7(&m, (uint8_t) n7, w);
+                for (uint32_t i = 0; i < 10u; i++)
+                    if ((i != 3u) && (i != 7u)) CHECK(w[i] == r7.v[i], "run %u step %u: page 7, row %u, v%u: the motor %d, the model %d", run, step, n7, i, r7.v[i], w[i]);
+                rows++;
+            }
+            if (rec_free() + 1u < TQREC_AREA_PAGES) { uint32_t sum = 0; for (uint32_t n7 = 0; n7 < m.nblk; n7++) sum += rec_pages(rec_nth(n7)->data_len); if (sum + rec_free() < 56u) holes++; }
         }
     }
     printf("rec_card_test: %u requests in lockstep with the model; in states 0-7: %u %u %u %u %u %u %u %u\n", asked, seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6], seen[7]);
+    printf("rec_card_test: %u deletes (the bike moved at %u), %u rows of page 7, %u times with a hole\n", dels, moved, rows, holes);
+    CHECK(dels > 300u && moved > 40u && rows > 5000u && holes > 300u, "the lockstep runs meet the deletes");
     CHECK(seen[0] && seen[1] && seen[2] && seen[3] && seen[4] && seen[6], "the lockstep runs meet the states");
 }
 
@@ -1157,7 +1212,6 @@ static int dump(uint8_t recipe, const char *fn)
 }
 
 // ============================================================================================================== L
-static rep_t Q7(uint8_t n) { uint8_t rx[4] = { 0, n, seq, 7 }; return frame(rx, 4); }
 static rep_t D(uint16_t session, uint8_t index, uint16_t crc)
 {
     const uint8_t b[5] = { (uint8_t) session, (uint8_t) (session >> 8), index, (uint8_t) crc, (uint8_t) (crc >> 8) };

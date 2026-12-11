@@ -16,7 +16,7 @@ const uint8_t rm_nrecipes = sizeof(rm_recipes) / sizeof(rm_recipes[0]);
 #define RM_HEADER    64
 #define RM_PAGE      256
 #define RM_SIGNALS   19    // the catalogue's ids 1 .. 19, none retired
-#define RM_PAGE_MS   20    // a page written and read back (the model's figure)
+#define RM_PAGE_MS   60    // a page written and read back, in whole passes (contract section 4: about 62 ms; the whole at most 2.0 s)
 #define RM_PENDING_MS 500  // 4 -> 5: the standstill without a break, no Save running
 #define RM_SAVED_MS  5000  // 6 -> 0 (10 s if no stop was needed)
 #define RM_FAILED_MS 10000 // 7 -> 0
@@ -31,6 +31,46 @@ void rm_init(rm_t *m, int16_t level, int16_t free_pages) {
   m->session = 0x1234;
 }
 
+// the first run of at least want free pages, or the longest (want 0): its length in *len; the page it starts at
+static uint8_t rmRun1(const rm_t *m, uint8_t want, uint8_t *len) {
+  uint8_t at = 0, best = 0, best_at = 0;
+  bool used[RM_AREA] = { true };
+  for (uint8_t b = 0; b < m->nblk; b++)
+    for (uint8_t p = 0; p < m->blk[b].pages; p++)
+      used[m->blk[b].at + p] = true;
+  for (uint8_t p = 0; p <= RM_AREA; p++)
+    if ((p == RM_AREA) || used[p]) {
+      if ((uint8_t) (p - at) > best) { best = (uint8_t) (p - at); best_at = at; }
+      if (want && (best >= want)) break;
+      at = (uint8_t) (p + 1);
+    }
+  *len = best;
+  return best_at;
+}
+
+static void rmFree(rm_t *m) {
+  uint8_t len;
+  rmRun1(m, 0, &len);
+  m->free = len;
+}
+
+void rm_g2(rm_t *m) {
+  m->g2 = true;
+  m->erase_ms = 60;
+  rmFree(m);
+}
+
+bool rm_block(rm_t *m, uint8_t card, uint8_t pages, uint16_t dur, uint16_t minutes) {
+  uint8_t len, at = rmRun1(m, pages, &len);
+  if ((len < pages) || (m->nblk >= RM_AREA))
+    return false;
+  m->block++;
+  m->blk[m->nblk++] = (rm_block_t) { (uint16_t) m->session, (uint16_t) (0xA000 + 7 * m->block), dur, minutes,
+    (uint8_t) m->block, card, 2, pages, at };
+  rmFree(m);
+  return true;
+}
+
 static const rm_recipe_t *rmRecipe(uint8_t id) {
   for (uint8_t i = 0; i < rm_nrecipes; i++)
     if (rm_recipes[i].id == id)
@@ -39,11 +79,22 @@ static const rm_recipe_t *rmRecipe(uint8_t id) {
 }
 
 static bool rmSaveRuns(const rm_t *m) {
-  return (m->save_ms > 0) || (m->state == 5);
+  return (m->save_ms > 0) || (m->state == 5) || (m->del_ms > 0);
+}
+
+// section 5, "sizing": whole frames of F bytes, one each T ms, the pre and the length each by itself; 0: no frame, or
+// more than the ring holds
+static uint16_t rmPages(uint8_t recipe, uint8_t period, uint32_t pre_ms, uint8_t len) {
+  const rm_recipe_t *r = rmRecipe(recipe);
+  uint32_t t_ms = (r->source == 2) ? 100 : 5u * period, f = (r->source == 2) ? r->frame_or_bps / 10 : r->frame_or_bps;
+  uint32_t frames = pre_ms / t_ms + len * 100u / t_ms;
+  if (!frames || (frames > RM_RING / f))
+    return 0;
+  return (uint16_t) ((RM_HEADER + frames * f + RM_PAGE - 1) / RM_PAGE);
 }
 
 // section 3: the parameters P4-P15 valid; the window's pages into *pages
-static bool rmParamsOk(const uint8_t *p, uint16_t *pages) {
+static bool rmParamsOk(const rm_t *m, const uint8_t *p, uint16_t *pages) {
   const rm_recipe_t *r = rmRecipe(p[4]);
   uint8_t period = p[5], pre = p[6], len = p[7], sig = p[8], cmp = p[9] & 7, arming = (p[9] >> 3) & 3, end = p[9] >> 5;
   if (!r || (period < r->pmin) || (period > r->pmax) || (len < 1) || (end != 0) || (arming > 2) || (cmp > 4) || (p[15] != 0))
@@ -52,13 +103,10 @@ static bool rmParamsOk(const uint8_t *p, uint16_t *pages) {
     return false;
   if ((pre > 0) && (sig == 0))
     return false;
-  // section 5, "sizing": whole frames of F bytes, one each T ms, the pre and the length each by itself
-  uint32_t t_ms = (r->source == 2) ? 100 : 5u * period, f = (r->source == 2) ? r->frame_or_bps / 10 : r->frame_or_bps;
-  uint32_t frames = pre * 100u / t_ms + len * 100u / t_ms;
-  if (!frames || (frames > RM_RING / f))
+  if ((arming == 2) && p[12] && !m->arm2_hold) // refused in G1 (the hub, 2026-12-10); its rule stays in rmTrigger()
     return false;
-  *pages = (uint16_t) ((RM_HEADER + frames * f + RM_PAGE - 1) / RM_PAGE);
-  return true;
+  *pages = rmPages(p[4], period, pre * 100u, len);
+  return *pages > 0;
 }
 
 static void rmEnter(rm_t *m, uint8_t s) {
@@ -74,7 +122,7 @@ static void rmArm(rm_t *m, const uint8_t *p, bool still) {
   else if (rmSaveRuns(m)) m->ans = 2;
   else if (!still) m->ans = 1;
   else if (m->free < 0) m->ans = 5;
-  else if (!rmParamsOk(p, &pages)) m->ans = 7;
+  else if (!rmParamsOk(m, p, &pages)) m->ans = 7;
   else if ((pages > m->free) || (m->block >= RM_BLOCKS)) m->ans = 5;
   else {
     m->ans = 0;
@@ -82,6 +130,7 @@ static void rmArm(rm_t *m, const uint8_t *p, bool still) {
     m->sig = p[8]; m->mode = p[9]; m->level_cmp = (uint16_t) (p[10] | (p[11] << 8)); m->hold = p[12];
     m->arm_t = p[13]; m->giveup = p[14]; m->p1 = p[15];
     m->pages = pages;
+    m->minutes = (uint16_t) (p[2] | (p[3] << 8));
     m->result = 0;    // cleared by the next accepted ARM
     m->fails = 0;
     m->cut = false;
@@ -103,6 +152,18 @@ static void rmDrop(rm_t *m, uint8_t arg) {
   }
 }
 
+// REC_DELETE: session, index, the header's crc
+static void rmDelete(rm_t *m, const uint8_t *p, bool still) {
+  uint8_t i = 0;
+  while ((i < m->nblk) && ((m->blk[i].session != (p[0] | (p[1] << 8))) || (m->blk[i].index != p[2]) || (m->blk[i].crc != (p[3] | (p[4] << 8)))))
+    i++;
+  if ((m->state >= 1) && (m->state <= 5)) m->ans = 8;
+  else if (rmSaveRuns(m)) m->ans = 2;
+  else if (!still) m->ans = 1;
+  else if (i >= m->nblk) m->ans = 9;
+  else { m->ans = 0; m->del_i = i; m->del_ms = m->erase_ms; } // taken: erased in rm_pass()
+}
+
 static void rmRun(rm_t *m, const uint8_t *rq, uint8_t n, bool still) {
   uint8_t cmd = rq[0], arg = rq[1];
   bool cards = m->level > 0;
@@ -121,7 +182,11 @@ static void rmRun(rm_t *m, const uint8_t *rq, uint8_t n, bool still) {
       if (!cards || (n != 4)) m->ans = 4;
       else rmDrop(m, arg);
       return;
-    default: // REC_KIND (retired in a card image), REC_DELETE (G2), anything else
+    case RM_CMD_DEL:
+      if (!cards || !m->g2 || (n != 4 + 5) || (arg != 0)) m->ans = 4;
+      else rmDelete(m, &rq[4], still);
+      return;
+    default: // REC_KIND (retired in a card image), anything else
       m->ans = 4;
       return;
   }
@@ -145,6 +210,8 @@ uint8_t rm_request(rm_t *m, const uint8_t *rq, uint8_t n, const rm_in_t *in, uin
   int16_t v[10] = { 0 };
   if ((page == 6) && (m->level > 0))
     rm_page6(m, v);
+  if ((page == 7) && (m->level > 0) && m->g2)
+    rm_page7(m, cmd ? 0 : rq[1], v);
   for (int i = 0; i < 10; i++) {
     reply[4 + 2 * i] = (uint8_t) (v[i] & 0xff);
     reply[5 + 2 * i] = (uint8_t) ((uint16_t) v[i] >> 8);
@@ -181,11 +248,20 @@ void rm_pass(rm_t *m, const rm_in_t *in) {
   m->t_ms += 5;
   if (m->save_ms && ((m->save_ms -= 5) == 0))
     m->save_state = 6;
+  if (m->del_ms) { // a delete: the bike moves first, nothing is erased
+    m->del_ms = (m->del_ms > 5) ? m->del_ms - 5 : 0;
+    if (!in->still)
+      m->del_ms = 0;
+    else if (!m->del_ms) {
+      memmove(&m->blk[m->del_i], &m->blk[m->del_i + 1], (size_t) (m->nblk - m->del_i - 1) * sizeof(m->blk[0]));
+      m->nblk--;
+      rmFree(m);
+    }
+  }
   switch (m->state) {
     case 1: // DELAY: samples nothing
       if (m->t_ms >= (uint32_t) m->delay * 1000) {
-        rmEnter(m, m->sig ? 2 : 3);
-        m->prev_still = in->still; // the standstill seen in the delay's last pass counts as the previous pass
+        rmEnter(m, m->sig ? 2 : 3); // (a standstill in the delay does not count: arming is WAITING's own passes)
       }
       return;
     case 2: { // WAITING
@@ -193,6 +269,8 @@ void rm_pass(rm_t *m, const rm_in_t *in) {
       if (rmTrigger(m, in)) {
         uint32_t waited = m->t_ms - 5 * m->hold; // the trigger instant: the hold's first pass
         m->cut = waited < (uint32_t) m->pre * 100;
+        if (m->cut) // the block holds what was recorded, and takes that from the area
+          m->pages = rmPages(m->recipe, m->period, waited, m->length);
         rmEnter(m, 3);
         m->t_ms = 5 * m->hold; // the length counts from the instant, not from the hold's end
       } else if (m->t_ms >= give) {
@@ -223,9 +301,14 @@ void rm_pass(rm_t *m, const rm_in_t *in) {
         else rmEnter(m, 4);
         return;
       }
-      if (++m->page_i >= m->pages) {
-        m->free = (int16_t) (m->free - m->pages);
-        m->result = ++m->block;
+      if (++m->page_i >= m->pages + 1) { // the block's pages and the area page
+        if (m->g2) {
+          rm_block(m, m->card, (uint8_t) m->pages, (uint16_t) (m->pre + m->length), m->minutes);
+          m->result = m->block;
+        } else {
+          m->free = (int16_t) (m->free - m->pages);
+          m->result = ++m->block;
+        }
         rmEnter(m, 6);
       }
       return;
@@ -259,4 +342,16 @@ void rm_page6(const rm_t *m, int16_t v[10]) {
   v[7] = m->free;
   v[8] = m->session;
   v[9] = m->wd_gap;
+}
+
+void rm_page7(const rm_t *m, uint8_t n, int16_t v[10]) {
+  memset(v, 0, 10 * sizeof(int16_t));
+  if (n < m->nblk) {
+    const rm_block_t *b = &m->blk[m->nblk - 1 - n];
+    const uint16_t w[8] = { b->session, b->index, b->card, b->recipe, b->pages, b->dur, b->minutes, b->crc };
+    for (int i = 0; i < 8; i++)
+      v[i] = (int16_t) w[i];
+  }
+  v[8] = m->nblk;
+  v[9] = m->free;
 }
