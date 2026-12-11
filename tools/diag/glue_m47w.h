@@ -197,6 +197,11 @@ static uint32_t m47w_cycle(uint32_t *cad)
     get_pedal_torque();
     if (ui8_TSamplesNum == 20 && ui16_adc_pedal_torque_filtered_noExpo != ui16_TSum / 20u) m47w_branch_n++;
     *cad = m47w.cad_read;
+#ifdef GLUE_IMAGE1
+    ui8_pedal_cadence_RPM = (uint8_t) m47w.cad_read;
+    ui32_last_cadence_ms = m47w.last_fwd_ms ? 100000u + m47w.last_fwd_ms - 1u : 0u;
+    if (i1_effort) return ui16_adc_pedal_torque_delta = power_effort();
+#endif
     return ui16_adc_pedal_torque_delta;
 }
 

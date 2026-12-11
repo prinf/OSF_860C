@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""image1_test.py - image 1's effort, on built images' own code (m0emu), whole 25 ms passes of the application.
+"""image1_test.py - image 1's effort and catch-up, on built images' own code (m0emu), whole 25 ms passes of the application.
 
   image1_test.py NEW.elf [NEW.elf ...] --old OLD.elf
     OLD: an image with the whole turn's mean (469, or 501 / 509): the push's curve and "as before" are taken from it
   effort    Power mode's effort is the rule written HERE a second time, at 0 to 20 samples held, 7 to 120 rpm, any push,
             the last crank edge 0 to 150 ms ago; with none held it is OLD's
   stopped   a crank that stops under a hard push: the effort is back at the mean within 0.1 s
+  catch_up  the speed it may act up to: each guard one under, on and one over its line; the first 40 passes after the target
+            left 0; never with the throttle, the startup assist, another mode, the brake
+  ramp      the 200 Hz pass and the duty's ms: 202 a ms under that speed and not slowing, else today's
   others    eMTB, OFF, walk, cruise: what reaches the motor is OLD's pass by pass; in Power the screen's torque is
   OLD itself must FAIL effort (the control)
 """
@@ -105,6 +108,77 @@ def stopped(N, c):
     return [] if got[1] > 2 * c[40] else ['a stopped crank: the push is never seen: %s' % got]
 
 
+PULSE = 64000000 // (1680 * 2) * 8 // 5         # 1.6 s of PWM cycles
+
+
+def catch_up(N):
+    bad = []
+
+    def case(what, want, passes=1, m=1, **v):
+        """two passes with no target, then `passes` with a push; v over a case that acts (30 rpm, 8 km/h, a fresh pulse)"""
+        w = dict(push=200, rpm=30, speed=80, age=0, ui8_riding_mode=m, ui8_m_system_state=0, ui8_assist_level_flag=1, ui8_adc_battery_current_max=100)
+        w.update(v)
+        N.mode(m, 100)
+        out = []
+        for k in range(2 + passes):
+            x = dict(w)
+            speed, age = x.pop('speed'), x.pop('age')
+            if k < 2: x['push'] = 0
+            N.samples(20, 0, [40] * 20 if x['push'] else [0] * 20)
+            N.put(ui16_wheel_speed_x10=speed + 1, ui16_wheel_speed_sensor_ticks=0, ui32_pwm_ticks=5000000, ui32_wheel_last_pwm_ticks=5000000 - age)  # (a pass takes 0.1 km/h off)
+            N.ride(**x)
+            out.append(N.get('ui16_controller_catch_up_erps'))
+        if out[2:] != want: bad.append('catch-up, %s: %s, not %s' % (what, out[2:], want))
+
+    on = lambda rpm: [N_rpm(rpm) * 518 >> 8]
+    N_rpm = lambda rpm: min(120, 57142 // (57142 // rpm))
+    for rpm in (20, 21, 30, 60, 120): case('%d rpm' % rpm, on(rpm), rpm=rpm)
+    for rpm in (0, 7, 19): case('%d rpm' % rpm, [0], rpm=rpm)
+    for speed in (50, 51, 250): case('%.1f km/h' % (speed / 10), on(30), speed=speed)
+    for speed in (0, 49): case('%.1f km/h' % (speed / 10), [0], speed=speed)
+    for age in (1, PULSE - 1): case('a pulse %d cycles ago' % age, on(30), age=age)
+    for age in (PULSE, 4000000): case('a pulse %d cycles ago' % age, [0], age=age)
+    case('50 passes', on(30) * 40 + [0] * 10, passes=50)
+    for what, v in (('the virtual throttle', dict(ui8_throttle_feature_enabled=1, ui8_throttle_virtual=250)), ('the startup assist', dict(ui8_startup_assist_flag=1)),
+                    ('the brake', dict(ui8_brake_state=1)), ('no level', dict(ui8_assist_level_flag=0)), ('an error', dict(ui8_m_system_state=64)),
+                    ('eMTB', dict(m=4)), ('walk', dict(m=6)), ('cruise', dict(m=7)), ('the testing mode', dict(ui8_test_mode_flag=1))):
+        case(what, [0], **v)
+    return bad
+
+
+def ramp(N):
+    bad, I = [], N.R.I
+    step = lambda inv: (64000000 // (1680 * 2) // 1000 << 8) // inv
+    hall = lambda erps: next(x for x in range(erps * 55 << 12, (erps * 55 + 200) << 12, 1 << 12) if ((x >> 12) * 1187 >> 16) == erps)
+    for up_to, last, now in ((0, 0, 0), (0, 50, 50), (60, 0, 0), (60, 50, 50), (60, 40, 59), (60, 60, 60), (60, 59, 60), (60, 50, 49), (60, 80, 59), (1, 0, 0), (60, 0, 59)):
+        N.mode(1)
+        N.put(ui8_motor_enabled=1, ui8_controller_adc_battery_current_target=100, ui8_controller_duty_cycle_target=N.get('ui8_pwm_duty_cycle_max'), ui16_g_duty_cycle=60 << 8,
+              ui8_controller_duty_cycle_ramp_up_inverse_step=186, ui16_controller_catch_up_erps=up_to, ui16_adc_motor_phase_current=0, ui16_adc_voltage=600, ui8_brake_state=0,
+              ui8_riding_mode=1, tq_lim_fresh=1, tq_ped_dem=400, ui16_motor_speed_erps=now)
+        I.w('motor_isr', 2, 1, 0); I.w('foc_rel', 0, N.R.size('foc_rel'), 0) if N.R.size('foc_rel') <= 4 else None
+        I.emu.call(I.elf.sym('update_duty_cycle'), I.sp - 64, limit=4000)       # (the ramp's step taken over)
+        for e in (last, now):
+            I.w('tq_lim', 0, 4, 2 | 10 << 8 | 900 << 16)                        # the law's step: (900 x 8 - 2,080) x 10 / 512 = 100
+            I.w('lead_trim_obs', 4, 4, 2080 << 16)                              # (Id 0, Iq)
+            I.w('pll', 12, 4, hall(e) if e else 0)
+            N.put(tq_lim_fresh=1)
+            I.emu.call(I.elf.sym('tq_lim_pass'), I.sp - 64, limit=4000)
+        flags = I.r('tq_lim', 8, 1)
+        d = N.get('ui16_g_duty_cycle')
+        I.emu.call(I.elf.sym('update_duty_cycle'), I.sp - 64, limit=4000)
+        fast = now < up_to and now >= last
+        got, want = N.get('ui16_g_duty_cycle') - d, 100 if fast else step(186)  # (the law alone would give 100: it must bind only when the ramp is above)
+        if not flags & 1: bad.append('the ramp: the law is not in force, the test does not see it')
+        if bool(flags & 2) != fast or got != want:
+            bad.append('the ramp, up to %d erps, %d then %d: %d a ms, not %d; the law says binding: %s' % (up_to, last, now, got, want, bool(flags & 2)))
+        I.w('tq_lim', 0, 1, 0); I.emu.call(I.elf.sym('tq_lim_pass'), I.sp - 64, limit=4000)     # (the same without the law)
+        d = N.get('ui16_g_duty_cycle')
+        I.emu.call(I.elf.sym('update_duty_cycle'), I.sp - 64, limit=4000)
+        got, want = N.get('ui16_g_duty_cycle') - d, step(24) if now < up_to else step(186)      # (this pass is not slower than the last)
+        if got != want: bad.append('the ramp, up to %d erps, %d steady: %d a ms, not %d' % (up_to, now, got, want))
+    return bad
+
+
 # (the mode, what is set, the pushes): eMTB, OFF, walk, cruise; Power with the feet off and the virtual throttle, and the lever
 OTHERS = [(4, {}, (0, 15, 60, 120, 240)), (0, {}, (0, 120)), (6, {}, (0, 120)), (7, {}, (0, 120)),
           (1, dict(ui8_throttle_feature_enabled=1, ui8_throttle_virtual=90), (0,)), (1, dict(ui8_throttle_feature_enabled=1, ui8_optional_ADC_function=2, ui8_throttle_min=40, ui8_throttle_max=180), (0,))]
@@ -142,9 +216,9 @@ def main():
     c, fails = curve(O), 0
     for path in a.new:
         N = Bike(path)
-        bad = effort(N, O, c, a.n) + stopped(N, c) + others(N, O, 40)
+        bad = effort(N, O, c, a.n) + stopped(N, c) + catch_up(N) + ramp(N) + others(N, O, 40)
         for b in bad[:8]: print('  FAIL ' + b)
-        print('image1_test: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else 'OK - the effort is the rule, a stopped crank falls back, the other modes are as before'))
+        print('image1_test: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else 'OK - the effort is the rule, a stopped crank falls back, the catch-up acts where it may, the other modes are as before'))
         fails += len(bad)
     if not effort(O, O, c, 40): fails += 1; print('image1_test: the control does NOT fail')
     return 1 if fails else 0

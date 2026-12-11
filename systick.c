@@ -787,6 +787,24 @@ static inline uint32_t tq_lim_mode_ok(void)
 extern uint8_t ui8_throttle_min, ui8_throttle_max;     // ebike_app.c (reg-rel, M28): the lever's settings, read only
 extern uint16_t ui16_controller_duty_cycle_ramp_up_step;      // (defined further down, with the duty controller)
 static uint8_t tq_lim_fresh;                // the pass's fresh flag (lead_trim_fresh), noted by update_lead_angle
+#if DIAG_CATCH_UP
+// image 1: the catch-up's ramp. ebike_app.c says each 25 ms up to what speed it may act (0: not); the 200 Hz pass looks at
+// the motor: under it and not slowing (a kerb leaves it under, and falling)
+uint16_t ui16_controller_catch_up_erps;
+static uint8_t catch_up_on;
+static void catch_up_pass(void)
+{
+    static uint16_t last;
+    uint16_t erps = pll_get_erps();
+    catch_up_on = (erps < ui16_controller_catch_up_erps) && (erps >= last);
+    last = erps;
+}
+#define DUTY_UP_STEP_MAX        ((((uint32_t) PWM_CYCLES_SECOND / 1000u) << 8) / PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN)
+// the ramp-up in force, 1/256 of duty a ms: for the duty and for the law that judges it
+static inline uint16_t duty_up_step(void) { return catch_up_on ? DUTY_UP_STEP_MAX : ui16_controller_duty_cycle_ramp_up_step; }
+#else
+#define duty_up_step()          ui16_controller_duty_cycle_ramp_up_step
+#endif
 static uint8_t tq_lim_spd_prev;             // M27: the filtered speed of the last pass, clamped to 255 (the record's fall)
 uint8_t tq_lim_thr_cmd;                     // M28: bit 0: the ADC lever set the battery target in the last cycle (written
                                             // by ebike_app.c only; bit 1 its working copy)
@@ -800,11 +818,14 @@ static void __attribute__((noinline)) tq_lim_pass(void)
     uint32_t fresh = tq_lim_fresh;
     uint32_t erps_f = (uint32_t) clamp32(i32_pll_velocity_filt_q8_8X1024 / LEAD_TRIM_VEL_PER_ERPS, 0, 65535);
     tq_lim_in_t in;
+#if DIAG_CATCH_UP
+    catch_up_pass();
+#endif
     in.id = lead_trim_obs.id_corr;
     in.iq = lead_trim_obs.iq_corr;
     in.erps = ui16_motor_speed_erps;
     in.erps_f = (uint16_t) erps_f;
-    in.up_step = ui16_controller_duty_cycle_ramp_up_step;
+    in.up_step = duty_up_step();
     in.fresh = (uint8_t) fresh;
     in.enabled = ui8_motor_enabled;
     in.brake = ui8_brake_state;
@@ -1889,7 +1910,7 @@ void update_duty_cycle(void){
         if ((ui8_controller_duty_cycle_target > (ui16_g_duty_cycle >> 8))                     // requested duty cycle is higher than actual
                 && (ui8_controller_adc_battery_current_target > ui8_adc_battery_current_filtered)) { //Requested current is higher than actual
 #if TQ_LIM_ON
-            uint32_t up = ui16_controller_duty_cycle_ramp_up_step;
+            uint32_t up = duty_up_step();
 #if TQ_LIM_EXCESS
             if (tq_lim_excess(&tq_lim, tq_lim_thr_cmd, tq_ped_dem)) tq_step = TQ_LIM_NO_LIMIT;   // M47: (i) no law on a rise
 #if TQ_LIM_EXCESS_373

@@ -164,6 +164,12 @@ static uint16_t torque_assist_linearize(uint16_t ui16_norm_old);
 extern uint32_t ui32_last_cadence_ms;   // systick.c: the ms of the last forward crank edge
 static uint16_t power_effort(void);
 #endif
+#if DIAG_CATCH_UP
+extern uint16_t ui16_controller_catch_up_erps;  // systick.c: up to what motor speed the quickest ramp may act, 0: not
+static uint16_t ui16_catch_up_erps;             // this cycle's, set by Power mode's pedals, 0 when the throttle sets the target
+static uint8_t ui8_target_cycles;               // how many cycles ago the target left 0
+static uint16_t catch_up_erps(void);
+#endif
 static uint16_t ui16_adc_pedal_torque_delta_no_boost = 0;
 static uint8_t ui8_torque_sensor_calibration_enabled = 0;
 #if !DIAG_PAIR_ONLY
@@ -572,6 +578,11 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     ui8_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT;
     ui8_adc_battery_current_target = 0;
     ui8_duty_cycle_target = 0;
+#if DIAG_CATCH_UP
+	if (!ui8_controller_adc_battery_current_target) ui8_target_cycles = 0;
+	else if (ui8_target_cycles < 255u) ui8_target_cycles++;
+	ui16_catch_up_erps = 0;
+#endif
 	
 	// field weakening enable
 	// 2026-08-26, option C of the regime-map report (Ivan's pick): the flag is
@@ -787,6 +798,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 		ui8_controller_duty_cycle_ramp_down_inverse_step = PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN;
 		ui8_controller_adc_battery_current_target = 0;
 		ui8_controller_duty_cycle_target = 0;
+#if DIAG_CATCH_UP
+		ui16_controller_catch_up_erps = 0;
+#endif
     }
 	else { // motor can run (no safety issue)
         // limit max current if higher than configured hardware limit (safety)
@@ -825,6 +839,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 
         // set target duty cycle in controller
         ui8_controller_duty_cycle_target = ui8_duty_cycle_target;
+#if DIAG_CATCH_UP
+        ui16_controller_catch_up_erps = ui16_catch_up_erps;
+#endif
 	}
 	
     // check if the motor should be enabled or disabled
@@ -922,6 +939,19 @@ static void set_motor_ramp(void)
     }
 }
 
+
+#if DIAG_CATCH_UP
+// image 1: up to what motor speed (erps) the ramp may be the quickest: 0.8 of the cranks' (2.53 erps a rpm), or 0. Only in the
+// first second after the target left 0, and only when the bike rolls: 5 km/h, a wheel pulse in the last 1.6 s (the speed
+// reads on for seconds after a stop) and cranks turning at 20 rpm or more (7 is a start's placeholder)
+static uint16_t catch_up_erps(void)
+{
+	uint32_t pulse = ui32_wheel_last_pwm_ticks;
+	if ((ui8_target_cycles >= 40u) || (ui8_pedal_cadence_RPM < 20u) || (ui16_wheel_speed_x10 < 50u)
+	  || ((ui32_pwm_ticks - pulse) >= (PWM_CYCLES_SECOND * 8U) / 5U)) return 0;
+	return (uint16_t) ((ui8_pedal_cadence_RPM * 518u) >> 8);    // 0.8 x 2.53 x 256
+}
+#endif
 
 // calculate startup boost & new pedal torque delta
 #if !DIAG_STAND_LEAN
@@ -1062,6 +1092,9 @@ static void apply_power_assist(void)
 		else {
 			ui8_startup_assist_adc_battery_current_target = 0;
 		}
+#if DIAG_CATCH_UP
+		if (!ui8_startup_assist_flag) ui16_catch_up_erps = catch_up_erps();
+#endif
 #if TQ_LIM_ON && !DIAG_PAIR_ONLY
 		// M34 commit 2 (form B, condition 2a): the same formula with the cadence in the product raised below 80 rpm to
 		// min(cadence + 12, 80) - in a copy; ui8_pedal_cadence_RPM is not written. With the startup assist on, its target
@@ -1912,6 +1945,9 @@ static void apply_throttle(void)
 
 				// set duty cycle target
 				ui8_duty_cycle_target = ui8_pwm_duty_cycle_max;
+#if DIAG_CATCH_UP
+				ui16_catch_up_erps = 0;         // (the virtual throttle too)
+#endif
 #if TQ_LIM_ON
 				if (!ui8_throttle_virtual) tq_lim_thr_cmd |= 2u;  // M28: the ADC lever (not the virtual one) set the target
 #endif

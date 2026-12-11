@@ -62,11 +62,17 @@ static uint32_t m47_rng = 1u;
 static uint32_t m47_level_set = TQ_LIM_LEVEL_MAX;      // the law's level setting (300 ... 900; 373's and the runs': 900)
 static double m47_over_line = (double) TQ_LIM_EXCESS_MARGIN;  // `over [LINE]`: the line above the demand the overshoot is measured from
 static double m47_unif(void) { m47_rng = m47_rng * 1103515245u + 12345u; return ((m47_rng >> 8) & 0xFFFFu) / 32767.5 - 1.0; }
-#define M47_EVENT_MS    2000u   // kerb / regrip: the event; above: the torque step at 1000
+#define M47_EVENT_DEFAULT 2000u   // kerb / regrip: the event; above: the torque step at 1000
+static uint32_t m47_event_ms = M47_EVENT_DEFAULT;
+#define M47_EVENT_MS    m47_event_ms
 
 // the scenario at ms t: the cadence reading (rpm, 0 = none), the torque (Nm), the wheel (km/h), the chainring (erps; -1:
 // the chain is off - no constraint), held
 typedef struct { double cad, nm, kmh, c; int slip; } m47_in_t;
+#ifdef GLUE_M47W
+static int m47w_on;                     // (glue_m47w.h)
+#endif
+static int m47_steep;                  // SC_START's cranks as the first recorded start's: 60 rpm in 1.4 s, not 4
 static double m47_ripple = 0.04;        // the chainring's speed ripple at twice the cadence (+-, a share)
 static m47_in_t m47_scene(int sc, uint32_t t, double nm)
 {
@@ -80,6 +86,7 @@ static m47_in_t m47_scene(int sc, uint32_t t, double nm)
     switch (sc) {
     case SC_START: {                                    // 0 -> 60 rpm and 0 -> 20 km/h in 4 s; the reading 7 rpm first
         double cad = 60.0 * t / 4000.0;
+        if (m47_steep) { cad = 43.0 * t / 1000.0; if (cad > 60.0) cad = 60.0; }
         s.cad = (cad < 7.0) ? 7.0 : cad; s.kmh = 20.0 * t / 4000.0; s.c = cad * 2.6;
         ripple = 1.0 + m47_ripple * sin(2.0 * M_PI * (2.0 * cad / 60.0) * t / 1000.0);
         s.c *= ripple;
@@ -96,6 +103,9 @@ static m47_in_t m47_scene(int sc, uint32_t t, double nm)
             s.c = (k >= 1.0) ? 0.0 : s.c * (1.0 - k);
             s.kmh = (k >= 1.0) ? 0.0 : 12.0 * (1.0 - k);
             s.cad = (t >= M47_EVENT_MS + 100u + 224u) ? 0.0 : m47_cad_rp;
+#ifdef GLUE_M47W
+            if (m47w_on) s.cad = (k >= 1.0) ? 0.0 : m47_cad_rp * (1.0 - k);     // (the crank itself: the reading times out in m47w_ms)
+#endif
         }
         if (sc == SC_REGRIP && t >= M47_EVENT_MS && t < M47_EVENT_MS + 150u) {   // the chain off 150 ms
             s.slip = 1;
@@ -156,6 +166,9 @@ typedef struct {
 
 static m47_trace_t m47_tr[B_N];
 #ifdef GLUE_M47W
+#ifdef GLUE_IMAGE1
+#include "glue_image1.h"    // image 1: the effort and the catch-up
+#endif
 #include "glue_m47w.h"      // Part A: the torque wave through 433's torque code
 #endif
 
@@ -241,6 +254,9 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
     uint32_t m49_k = 0, m49_was_on = 0;
 #endif
     tq_lim.mode = (b == B369) ? TQ_LIM_MODE_OFF : ((b == B373) ? TQ_LIM_MODE_ACT : TQ_LIM_MODE_ACT_SCALED);
+#ifdef GLUE_IMAGE1
+    ui8_target_cycles = 0; ui16_controller_catch_up_erps = 0; catch_up_on = 0; g_erps = 0;
+#endif
     tq_lim.path = TQ_LIM_PATH_FF; tq_lim.level = (b == BM3) ? m47_level_set : TQ_LIM_LEVEL_MAX; tq_lim.start2 = TQ_LIM_START_TODAY;
     z_tq_start3 = 18; tq_lim_thr_cmd = 0; tq_ped_dem = 0; ui16_adc_throttle = 0;
 #if TQ_LIM_EXCESS
@@ -278,6 +294,9 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
 #endif
     for (uint32_t t = 0; t < len; t++) {
         m47_in_t s = m47_scene(sc, t, nm);
+#ifdef GLUE_IMAGE1
+        ui32_ms_counter = 100000u + t;
+#endif
 #ifdef GLUE_M47W
         if (m47w_on) m47w_ms(&s, t);
 #endif
@@ -289,6 +308,9 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
             if (m47w_on) delta = m47w_cycle(&cad);
 #endif
             uint32_t tgt = cad ? m47_batt_target(level_v, delta, cad) : 0u;
+#ifdef GLUE_IMAGE1
+            i1_cycle(cad, s.kmh, ui8_controller_adc_battery_current_target, tgt);
+#endif
             uint32_t dem = cad ? m47_ped_dem(level_v, delta) : 0u;
             uint8_t up, down; m47_ramps(s.kmh, (uint8_t) cad, &up, &down);
             ui8_controller_duty_cycle_ramp_up_inverse_step = up; ui8_controller_duty_cycle_ramp_down_inverse_step = down;
@@ -316,6 +338,9 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
             mean[2] = mean[1]; mean[1] = mean[0]; mean[0] = win / 5.0; win = 0.0;
             double mq = mean[lag - 1u] + ((m47_noise > 0.0) ? m47_noise * m47_unif() : 0.0);
             lead_trim_obs.iq_corr = (int16_t) (mq * 8.0); lead_trim_obs.id_corr = 0;
+#ifdef GLUE_IMAGE1
+            g_erps = (uint32_t) m;
+#endif
             ui16_motor_speed_erps = (uint16_t) (m + 0.5);
 #if TQ_LIM_EXCESS
             uint32_t sp0 = tq_lim_spd_prev;
@@ -355,7 +380,7 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
         }
         o->down_seen[t] = (uint8_t) down_run;
         o->pass_below[t] = (uint8_t) below;
-        o->up[t] = ui16_controller_duty_cycle_ramp_up_step;
+        o->up[t] = duty_up_step();
         // the readings for this ms
         batt += ((q > 0 ? q * (ui16_g_duty_cycle / 256.0) / 1016.0 : 0.0) - batt) / 8.0;
         ui8_adc_battery_current_filtered = (uint8_t) ((batt > 255.0) ? 255.0 : batt);
@@ -374,7 +399,7 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
             if ((int32_t) (ui16_g_duty_cycle - d0) > ((s3now > 0) ? s3now : 0)) m47_up373_bad++;
         }
 #endif
-        o->up[t] = ui16_controller_duty_cycle_ramp_up_step;
+        o->up[t] = duty_up_step();
         if (b == B373 && ((tq_lim.acted != acted0) || ff0)) { below = 0; o->pass_below[t] = 0; }   // 373's law limited in this ms
         // the plant
         double v = ui16_g_duty_cycle / 256.0 - pl->D0; if (v < 0.0) v = 0.0;
@@ -816,9 +841,19 @@ static int l1_dump(void)
     return 0;
 }
 #endif
+#ifdef GLUE_IMAGE1
+#include "glue_image1_main.h"
+#endif
 static int m47_main(int argc, char **argv)
 {
     if (getenv("M47_FREE_A")) m47_free_a = atof(getenv("M47_FREE_A"));
+#ifdef GLUE_IMAGE1
+    m47w_boot(); m47w_on = 1;
+    if (argc >= 2 && !strcmp(argv[1], "kerb")) { i1_kerb(); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "rest")) { i1_rest(); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "lag")) { i1_lag(); return 0; }
+    if (argc >= 3 && !strcmp(argv[1], "sweep")) { i1_set(&i1_vars[atoi(argv[2]) % 5]); argv += 2; argc -= 2; }
+#endif
 #if defined(GLUE_L1X) || (defined(GLUE_M49) && DIAG_LATCH373)
     if (argc >= 2 && !strcmp(argv[1], "l1dump")) return l1_dump();
 #endif

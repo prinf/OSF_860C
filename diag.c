@@ -89,9 +89,14 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #define DIAG_STR(x) DIAG_STR2(x)
 // image 1's parts, said in the identity of every ride image
 #if DIAG_EFFORT
-#define IMAGE1_TEXT " effort=HALF-SECOND+PUSH(1.2 at 30 rpm, 1.5 at 60; Power mode)"
+#define EFFORT_TEXT " effort=HALF-SECOND+PUSH(1.2 at 30 rpm, 1.5 at 60; Power mode)"
 #else
-#define IMAGE1_TEXT ""
+#define EFFORT_TEXT ""
+#endif
+#if DIAG_CATCH_UP
+#define IMAGE1_TEXT EFFORT_TEXT " catch_up=QUICK-RAMP(to 0.8 of crank speed, first 1 s; 20 rpm, 5 km/h)"
+#else
+#define IMAGE1_TEXT EFFORT_TEXT
 #endif
 // read back by tools/diag/ident.py from a hex or elf; read once at boot through a
 // volatile pointer so that neither the compiler nor the linker drops it

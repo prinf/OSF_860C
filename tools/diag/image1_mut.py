@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""image1_mut.py - the mutants of image 1's effort, with rail_latch_mut.py's runner: each is built as an image and
+"""image1_mut.py - the mutants of image 1's effort and catch-up, with rail_latch_mut.py's runner: each is built as an image and
 image1_test.py must FAIL on it; the unmutated copy runs first and must pass.
 
 usage: MTB_SHARED=... image1_mut.py OLD.elf     (OLD.elf: an image with the whole turn's mean)
@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rail_latch_mut  # noqa: E402
 
 E = 'ebike_app.c'
+S = 'systick.c'
 MUTANTS = [
     ('effort-off', 'diag.h', '#define DIAG_EFFORT             (DIAG_START_SAFE && !DIAG_FV)', '#define DIAG_EFFORT             0'),
     ('none-held-not-today', E, 'if (!held) return ui16_adc_pedal_torque_delta;', 'if (!held) held = 1u;'),
@@ -39,6 +40,28 @@ MUTANTS = [
     ('effort-for-the-screen', E, 'torque_report_linearize(ui16_adc_pedal_torque_filtered_noExpo);\n', 'power_effort();\n'),
     ('effort-in-emtb', E, 'case eMTB_ASSIST_MODE: apply_emtb_assist(); break;',
      'case eMTB_ASSIST_MODE: ui16_adc_pedal_torque_delta = power_effort(); apply_emtb_assist(); break;'),
+    ('catch-up-off', 'diag.h', '#define DIAG_CATCH_UP           (DIAG_START_SAFE && !DIAG_FV)', '#define DIAG_CATCH_UP           0'),
+    ('no-cadence-guard', E, '(ui8_pedal_cadence_RPM < 20u) || ', ''),
+    ('cadence-over-20', E, 'ui8_pedal_cadence_RPM < 20u', 'ui8_pedal_cadence_RPM <= 20u'),
+    ('no-pulse-guard', E, '(ui32_pwm_ticks - pulse) >= (PWM_CYCLES_SECOND * 8U) / 5U', '0'),
+    ('pulse-one-later', E, '(ui32_pwm_ticks - pulse) >= (PWM', '(ui32_pwm_ticks - pulse) > (PWM'),
+    ('no-speed-guard', E, ' || (ui16_wheel_speed_x10 < 50u)', ''),
+    ('speed-over-5', E, '(ui16_wheel_speed_x10 < 50u)', '(ui16_wheel_speed_x10 <= 50u)'),
+    ('no-first-second', E, '(ui8_target_cycles >= 40u) || ', ''),
+    ('first-second-41', E, 'ui8_target_cycles >= 40u', 'ui8_target_cycles > 40u'),
+    ('to-0.9', E, '(ui8_pedal_cadence_RPM * 518u) >> 8', '(ui8_pedal_cadence_RPM * 583u) >> 8'),
+    ('with-the-throttle', E, 'ui16_catch_up_erps = 0;         // (the virtual throttle too)', '; // (the virtual throttle too)'),
+    ('with-the-startup-assist', E, 'if (!ui8_startup_assist_flag) ui16_catch_up_erps', 'ui16_catch_up_erps'),
+    ('kept-over-the-cycle', E, '\tui16_catch_up_erps = 0;\n', '\n'),
+    ('kept-by-the-reset', E, '\t\tui16_controller_catch_up_erps = 0;', ''),
+    ('not-handed-over', E, 'ui16_controller_catch_up_erps = ui16_catch_up_erps;', ''),
+    ('ramp-while-slowing', S, ' && (erps >= last);', ';'),
+    ('ramp-only-rising', S, '(erps >= last)', '(erps > last)'),
+    ('ramp-up-to-it', S, '(erps < ui16_controller_catch_up_erps)', '(erps <= ui16_controller_catch_up_erps)'),
+    ('ramp-last-kept', S, '    last = erps;\n', ''),
+    ('pass-left-out', S, '    catch_up_pass();\n', ''),
+    ('the-duty-left-out', S, 'DUTY_UP_STEP_MAX : ui16', 'ui16_controller_duty_cycle_ramp_up_step : ui16'),
+    ('the-law-left-out', S, 'in.up_step = duty_up_step();', 'in.up_step = ui16_controller_duty_cycle_ramp_up_step;'),
     # (the edge's time itself is written by SysTick_Handler, which image1_test.py does not run)
 ]
 

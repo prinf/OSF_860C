@@ -341,6 +341,12 @@ M47W_DEPS = glue_rel_test.c glue_m47.h glue_m47w.h glue_test frame_extract.inc c
 M47W_CC = $(CC) -O1 -g -w -DDIAG_HOST -DDIAG_TQ_BOOT=4 -DGLUE_M47 -DGLUE_M47W -I . -I ../lead_sim/stubs -I $(REPO)
 glue_rel_m47w: $(M47W_DEPS)
 	$(M47W_CC) -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_MARGIN=60u -o $@ glue_rel_test.c glue_ride.o -lm
+# image 1: both parts in the same loop, the composition of 469 (glue_image1.h)
+i1_catch_extract.inc: $(REPO)/ebike_app.c
+	awk '/^static uint16_t catch_up_erps\(void\)$$/{f=1} f{print} f&&/^}/{exit}' $< > $@
+	@grep -q "ui8_target_cycles" $@ || (echo "ERROR: the catch-up's extraction failed"; rm -f $@; exit 1)
+glue_rel_image1: $(M47W_DEPS) glue_image1.h glue_image1_main.h i1_catch_extract.inc
+	$(M47W_CC) -O2 -DGLUE_IMAGE1 -DDIAG_EFFORT=1 -DDIAG_CATCH_UP=1 -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_373=1 -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m47w_m40: $(M47W_DEPS)
 	$(M47W_CC) -DTQ_LIM_EXCESS=1 -DTQ_LIM_EXCESS_MARGIN=40u -o $@ glue_rel_test.c glue_ride.o -lm
 glue_rel_m47w_433: $(M47W_DEPS)
@@ -1351,7 +1357,7 @@ ref_check: ref_check.py osftools.py
 # rec_sample.c's and rec_store.c's, linked before the objects from at_stop_passes on; the capture phase out; fault_mark
 # fixed. 513 / 457: the hold count's byte fv_hold_exp. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 # B3: the temperature path's four variables gone, each shift after one of them 2 B less (and their alignment given back)
-# image 1: the FOC shadow gone from the three ride images
+# image 1: the FOC shadow gone from the three ride images; the effort's and the catch-up's seven variables
 # G2: the modes' variables and the raise's two bytes gone
 # D3: E07's delay gone from .data (its 3 neighbours move, all after it 4 B less), the received cut-off kept in a variable
 ram_equal: ram_equal.py bss_tail.py osftools.py
@@ -1362,15 +1368,14 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  g="$$g --gone ui8_smooth_start_counter_set --gone ui8_smooth_start_counter_set_temp --gone ui8_smooth_start_enabled --gone ui8_smooth_start_counter"; \
 	  g="$$g --gone ui8_smooth_start_flag --gone ui16_adc_pedal_torque_delta_temp --gone ui8_coaster_brake_enabled --gone ui8_hybrid_torque_parameter"; \
 	  g="$$g --gone z_tq_up --gone z_tq_up_target"; sh="--gone foc_shadow --gone latch_stale"; \
+	  for x in catch_up_on last ui16_catch_up_erps ui16_controller_catch_up_erps ui16_norm_last ui16_push_norm ui8_target_cycles; do sh="$$sh --new $$x"; done; \
 	  g="$$g --shift 0x20000624:2 --shift 0x2000062C:0 --shift 0x20000635:-1 --shift 0x20000645:-4"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x200017E2:-86 --shift 0x2000181E:-88 --shift 0x20001826:-90 --shift 0x2000183C:-92 --shift 0x2000187A:-93 --shift 0x20001883:-94 --shift 0x2000188E:-96 --shift 0x200018F2:-98 --shift 0x20001928:-96 --shift 0x20003FDC:0 $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x200017E2:-86 --shift 0x2000181E:-88 --shift 0x20001826:-90 --shift 0x20001830:-88 --shift 0x2000183E:-86 --shift 0x2000184C:-88 --shift 0x2000187A:-89 --shift 0x20001883:-90 --shift 0x2000188E:-92 --shift 0x200018F2:-94 --shift 0x200018FB:-93 --shift 0x20001926:-94 --shift 0x20001928:-92 --shift 0x20001D58:-90 --shift 0x20001D6C:-92 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x200017E2:-94 --shift 0x2000181E:-96 --shift 0x20001826:-98 --shift 0x2000183C:-100 --shift 0x2000187A:-101 --shift 0x20001883:-102 --shift 0x2000188E:-104 --shift 0x200018F2:-106 --shift 0x20001928:-104 --shift 0x20003FDC:0 $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:40 --shift 0x200017E2:-94 --shift 0x2000181E:-96 --shift 0x20001826:-98 --shift 0x20001830:-96 --shift 0x2000183E:-94 --shift 0x2000184C:-96 --shift 0x2000187A:-97 --shift 0x20001883:-98 --shift 0x2000188E:-100 --shift 0x200018F2:-102 --shift 0x200018FB:-101 --shift 0x20001926:-102 --shift 0x20001928:-100 --shift 0x20001D54:-98 --shift 0x20001D68:-100 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x200017E2:-90 --shift 0x2000181E:-92 --shift 0x20001826:-94 --shift 0x2000183C:-96 --shift 0x2000187A:-97 --shift 0x20001883:-98 --shift 0x2000188E:-100 --shift 0x200018F2:-102 --shift 0x20001928:-100 \
-	    --shift 0x20001B0C:480 --shift 0x20001E00:-804 --shift 0x20001E38:-688 --shift 0x20001E6C:-648 --shift 0x20001F74:-1100 --shift 0x20001FD8:-24 --shift 0x20003FDC:0 \
-	    --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x200017E2:-90 --shift 0x2000181E:-92 --shift 0x20001826:-94 --shift 0x20001830:-92 --shift 0x2000183E:-90 --shift 0x2000184C:-92 --shift 0x2000187A:-93 --shift 0x20001883:-94 --shift 0x2000188E:-96 --shift 0x200018F2:-98 --shift 0x200018FB:-97 --shift 0x20001926:-98 --shift 0x20001928:-96 --shift 0x20001B0C:484 --shift 0x20001D58:486 --shift 0x20001D6C:484 --shift 0x20001E00:-800 --shift 0x20001E38:-684 --shift 0x20001E6C:-644 --shift 0x20001F74:-1096 --shift 0x20001FD8:-16 --shift 0x20003FDC:0 --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x2000191C:68 --shift 0x20001932:66 --shift 0x20001940:68 \
 	    --shift 0x2000196E:67 --shift 0x20001977:66 --shift 0x20001982:64 --shift 0x200019E6:62 --shift 0x20001E63:63 --shift 0x20001E68:60 --shift 0x20002380:64 --shift 0x20003FDC:0 $$g --new fv_hold_exp

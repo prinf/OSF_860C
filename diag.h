@@ -404,6 +404,11 @@
 #ifndef DIAG_EFFORT
 #define DIAG_EFFORT             (DIAG_START_SAFE && !DIAG_FV)
 #endif
+// image 1: the CATCH-UP (ebike_app.c, catch_up_erps; systick.c, duty_up_step): in the first second after the target has left
+// 0, rolling and pedalled, the quickest ramp until the motor is at 0.8 of the cranks' speed
+#ifndef DIAG_CATCH_UP
+#define DIAG_CATCH_UP           (DIAG_START_SAFE && !DIAG_FV)
+#endif
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)
