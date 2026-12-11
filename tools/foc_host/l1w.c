@@ -154,7 +154,7 @@ static cplx plant_period(const plant_t *p, pstate_t *s, const int off_leg[3], co
         cplx ej7 = ej * ej * ej * ej * ej * ej * ej;
         cplx ef = p->psi1 * I * ej + (p->c5 + p->k5 * cabs(i)) * ej5 + p->c7 * ej7;   // e / w_el
         cplx e = w_el * ef;
-        if (g_off) { s->i = open_bridge(p, i, e, dt); v = 0; } else s->i = i + dt * (v - p->R * i - e) / p->L;
+        if (g_off) { s->i = open_bridge(p, i, e, dt); { const cplx ax[3] = { 1, A1, conj(A1) }; double lim = VDC / 2 + 0.9; v = 0; for (int k = 0; k < 3; k++) { double ik = creal(s->i * conj(ax[k])); if (fabs(ik) > 1e-6) v += (2.0 / 3.0) * (ik > 0 ? -lim : lim) * ax[k]; } } } else s->i = i + dt * (v - p->R * i - e) / p->L;
         double te = 1.5 * POLE_PAIRS * creal(ef * conj(i));                          // P_mech / w_mech
         s->te_sum += te; s->te_n++;
         s->pdc_sum += 1.5 * creal(v * conj(i)) + 0;                                // (the inverter's output power)
@@ -388,6 +388,7 @@ typedef struct {
     int fire_why;
     double jump;                         // F2b: the ripple-mean current's largest change in 10 ms
     int hands, loop_at, loop_100; double off_ms; int off_why;                  // F2b: hand-overs after the event; 1: the loop drives at the event
+    double ib_min, regen_j;              // F2_REGEN: the inverter's least current from the bus (A, < 0: back into it), the energy back (J)
     double trip_ms;                      // F2_TRIP: the phase trip, ms after the event (-1 never); the peak is then the one up to it
 } result_t;
 
@@ -524,7 +525,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             if (sc->dist == D_LOAD_UP && sc->slip_s >= 0) m.Tload *= 1.5;       // (f2's undisturbed runs: slip_s -1)
             if (sc->dist == D_LOAD_DOWN) m.Tload *= 0.5;
             if (sc->dist == D_SLIP) { m.slip = 1; slip_until = t + (sc->slip_s > 0 ? sc->slip_s : 0.015); }
-            if (sc->dist == D_RELEASE) { app.batt_target = 0; app.ped_dem = 0; }
+            if (sc->dist == D_RELEASE) { app.batt_target = 0; app.ped_dem = 0; if (getenv("F2_DUTY0")) app.duty_target = 0; }   // F2_DUTY0: ebike_app.c:1122-1126, the duty target 0 with the current target
             if (sc->dist == D_HELD_STEP || sc->dist == D_FIXED_VECTOR) {
                 app.enabled = 1;
                 if (ctrl == 0) l1w_set_duty(0);    // motor.c:810-813: ISR0's first pass after motor_enable
@@ -573,6 +574,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         int ne; double et[4]; int es[4];
         cplx im = plant_period(p, &s, off_now, &m, pk, &ne, et, es, t);
         double pdc = s.pdc_sum / SUB;
+        if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; }
+        if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }      // the bridge opened at the event (a brake, a fault)
         double te = s.te_n ? s.te_sum / s.te_n : 0;
         if (!m.slip && s.d > 0) { if (n >= n_settle - (long) (0.02 / PWM_T) && n < n_settle) { tc_sum += p->kc * s.d; tc_n++; } }
         // hall edges of this period, with their own time stamps (the POSIF capture)
@@ -900,6 +903,7 @@ static int plant_selected(int ip)
 
 int main(int argc, char **argv)
 {
+    if (getenv("F2_VDC")) VDC = atof(getenv("F2_VDC"));     // the pack's voltage (49 V unless set)
     frames_init();
     if (getenv("L1W_JR")) g_Jr = atof(getenv("L1W_JR"));
     if (getenv("L1W_JB")) g_Jb = atof(getenv("L1W_JB"));
