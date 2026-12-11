@@ -1045,12 +1045,14 @@ bsp_guard_test: $(REPO)/tools/bsp_guard.sh $(REPO)/tools/bsp_generated.sha256
 # M30 (M24 item 1): the rx[8] range check - the chain-lube host check compiles ebike_app.c's frame half verbatim and runs
 # every value 0 ... 255 through it (section [0]); and the reply's status bits wired into the frame (by text)
 lube_rx8: $(REPO)/ebike_app.c ../lube_sim/harness.c ../lube_sim/Makefile
-	$(MAKE) -s -C ../lube_sim lube_sim
+	$(MAKE) -s -C ../lube_sim lube_sim lube_sim_pair
 	mkdir -p ../lube_sim/out && cd ../lube_sim && ./lube_sim out > out/m30_rx8.txt || (cat out/m30_rx8.txt; echo "ERROR: lube_sim (with the M30 rx[8] vectors) failed"; exit 1)
 	grep -q '1 ... 5 kept, 9 the lube request (mode kept), all else OFF *ok' ../lube_sim/out/m30_rx8.txt
 	grep -q 'the decision: never 8; 6 / 7 only by cruise / walk; else 1 ... 5 or OFF *ok' ../lube_sim/out/m30_rx8.txt
+	cd ../lube_sim && ./lube_sim_pair out > out/pair_rx8.txt || (cat out/pair_rx8.txt; echo "ERROR: lube_sim_pair (G2: the two modes) failed"; exit 1)
+	grep -q '1 and 4 kept, 9 the lube request (mode kept), all else OFF *ok' ../lube_sim/out/pair_rx8.txt
 	grep -qF 'ui8_riding_mode_normal = ((uint8_t) (ui8_rx_riding_mode - POWER_ASSIST_MODE) <= (HYBRID_ASSIST_MODE - POWER_ASSIST_MODE))' $(REPO)/ebike_app.c && \
-	 [ $$(grep -c 'ui8_riding_mode_normal = ' $(REPO)/ebike_app.c) = 2 ] && \
+	 [ $$(grep -c 'ui8_riding_mode_normal = ' $(REPO)/ebike_app.c) = 3 ] && \
 	 grep -A3 'uint8_t ui8_st = (uint8_t) foc_tx_status();' $(REPO)/ebike_app.c | grep -qF 'ui8_tx_buffer[4] |= ui8_st & 0x07;' && \
 	 grep -A3 'uint8_t ui8_st = (uint8_t) foc_tx_status();' $(REPO)/ebike_app.c | grep -qF 'ui8_tx_buffer[7] |= ui8_st & 0x38;' && \
 	 [ $$(cat $(REPO)/*.c | grep -c 'foc_tx_status()') = 1 ] || \
@@ -1129,7 +1131,7 @@ rail_quiet: rail_quiet_test.c $(REPO)/diag_peak.c $(REPO)/diag_peak.h
 # own receive path; 469, which has the path, the control. Its mutants: rx_path_mut.py
 # DISPLAY_FRAMES: the frames file the display generates for its settings (its tools/frames-2026-12-10/run.sh at the commit
 # rx_path.py's FRAMES_OF names; any other file, or none, fails)
-DISPLAY_FRAMES ?= $(HOME)/.cache/cc-display/frames-f045f544/frames.txt
+DISPLAY_FRAMES ?= $(HOME)/.cache/cc-display/frames-b27e9990/frames.txt
 rx_path: rx_path.py isr_cycles.py m0emu.py emtb_test
 	@set -e; s="ebike_app.c diag.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); l=""; \
 	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
@@ -1154,8 +1156,8 @@ cutoff.inc: $(REPO)/ebike_app.c $(REPO)/main.h Makefile
 	awk '/\/\/ battery low voltage cut-off x10$$/ {f=1} f {print} f && /ui16_adc_voltage_shutdown =/ {exit}' $(REPO)/ebike_app.c >> $@
 	@grep -q 'ui16_adc_voltage_shutdown =' $@ || (echo "ERROR: the cut-off not found for cutoff.inc"; rm -f $@; exit 1)
 emtb_test: emtb_test.c emtb.inc cutoff.inc Makefile
-	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=1 -o $@ emtb_test.c
-	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=0 -o emtb_ctl emtb_test.c
+	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=1 -DDIAG_PAIR_ONLY=1 -o $@ emtb_test.c
+	$(CC) $(CFLAGS) -Wno-int-in-bool-context -fsanitize=undefined -fno-sanitize-recover=all -DDIAG_RX_BOUNDS=0 -DDIAG_PAIR_ONLY=0 -o emtb_ctl emtb_test.c
 
 # M46 (the hub, 2026-12-09; safety review C1): build 457 writes no flash - no flash writer linked, no reach to the ROM's flash
 # routines or NVMPROG - on the newest 457 elf, with the newest 441 as the control (the scan must find 441's); like isr_equal,
@@ -1341,24 +1343,28 @@ ref_check: ref_check.py osftools.py
 # rec_sample.c's and rec_store.c's, linked before the objects from at_stop_passes on; the capture phase out; fault_mark
 # fixed. 513 / 457: the hold count's byte fv_hold_exp. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 # B3: the temperature path's four variables gone, each shift after one of them 2 B less (and their alignment given back)
+# G2: the modes' variables and the raise's two bytes gone
 # D3: E07's delay gone from .data (its 3 neighbours move, all after it 4 B less), the received cut-off kept in a variable
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
 	  g="--gone ui16_adc_motor_temperature_filtered --gone ui16_motor_temperature_filtered_x10"; \
 	  g="$$g --gone ui8_motor_temperature_max_value_to_limit --gone ui8_motor_temperature_min_value_to_limit"; \
 	  g="$$g --gone ui8_battery_overcurrent_delay --new ui16_battery_low_voltage_cut_off_x10"; \
-	  g="$$g --shift 0x20000624:2 --shift 0x2000062C:0 --shift 0x20000635:-1 --shift 0x2000064C:-4"; \
+	  g="$$g --gone ui8_smooth_start_counter_set --gone ui8_smooth_start_counter_set_temp --gone ui8_smooth_start_enabled --gone ui8_smooth_start_counter"; \
+	  g="$$g --gone ui8_smooth_start_flag --gone ui16_adc_pedal_torque_delta_temp --gone ui8_coaster_brake_enabled --gone ui8_hybrid_torque_parameter"; \
+	  g="$$g --gone z_tq_up --gone z_tq_up_target"; \
+	  g="$$g --shift 0x20000624:2 --shift 0x2000062C:0 --shift 0x20000635:-1 --shift 0x20000645:-4"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x2000181E:46 --shift 0x2000183C:44 --shift 0x2000188E:42 --shift 0x20001928:44 --shift 0x20003FDC:0 $$g; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x2000181E:46 --shift 0x20001826:44 --shift 0x2000183C:42 --shift 0x2000184C:40 --shift 0x2000187A:39 --shift 0x20001883:38 --shift 0x2000188E:36 --shift 0x200018F2:34 --shift 0x20001928:36 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x2000181E:38 --shift 0x2000183C:36 --shift 0x2000188E:34 --shift 0x20001928:36 --shift 0x20003FDC:0 $$g; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x2000181E:38 --shift 0x20001826:36 --shift 0x2000183C:34 --shift 0x2000184C:32 --shift 0x2000187A:31 --shift 0x20001883:30 --shift 0x2000188E:28 --shift 0x200018F2:26 --shift 0x20001928:28 --shift 0x20003FDC:0 $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x2000181E:42 --shift 0x2000183C:40 --shift 0x2000188E:38 --shift 0x20001928:40 \
-	    --shift 0x20001B0C:608 --shift 0x20001E00:-664 --shift 0x20001E38:-548 --shift 0x20001E6C:-520 --shift 0x20001F74:-960 --shift 0x20001FD8:104 --shift 0x20003FDC:0 \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x2000181E:42 --shift 0x20001826:40 --shift 0x2000183C:38 --shift 0x2000184C:36 --shift 0x2000187A:35 --shift 0x20001883:34 --shift 0x2000188E:32 --shift 0x200018F2:30 --shift 0x20001928:32 \
+	    --shift 0x20001B0C:600 --shift 0x20001E00:-672 --shift 0x20001E38:-556 --shift 0x20001E6C:-528 --shift 0x20001F74:-968 --shift 0x20001FD8:96 --shift 0x20003FDC:0 \
 	    --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x20001932:68 --shift 0x20001982:66 \
-	    --shift 0x20001E63:67 --shift 0x20001E68:64 --shift 0x20002380:72 --shift 0x20003FDC:0 $$g --new fv_hold_exp
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x2000191C:68 --shift 0x20001932:66 --shift 0x20001940:68 \
+	    --shift 0x2000196E:67 --shift 0x20001977:66 --shift 0x20001982:64 --shift 0x200019E6:62 --shift 0x20001E63:63 --shift 0x20001E68:60 --shift 0x20002380:64 --shift 0x20003FDC:0 $$g --new fv_hold_exp
 .PHONY: ram_equal
 # next-base C1 (E2): diag_standstill() also asks that slice U is stopped, in the START_SAFE images (the newest elf of each
 # that keeps the function; 497' writes no flash and has none); two plain images as controls (the timer ignored)

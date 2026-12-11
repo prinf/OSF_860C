@@ -389,6 +389,11 @@
 // next base, D3 (the hub's ruling of 2026-12-10): a received value past its range acts as the least permissive one, or as
 // the display's default (ebike_app.c, at each byte); E07's delay is a constant, its byte is not read
 #define DIAG_RX_BOUNDS          DIAG_START_SAFE
+// G2 (the hub's ruling of 2026-12-10): what the matched display (its two-mode firmware) never asks for is OUT: the Torque,
+// Cadence and Hybrid modes (their numbers act as OFF) with the smooth start and the coaster brake that only they read, the
+// calibration mode, the raise at low cadence (z_tq_up), and what served other displays: eMTB's scaling of a parameter
+// under 21, configurations [56] and [81]
+#define DIAG_PAIR_ONLY          DIAG_START_SAFE
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)

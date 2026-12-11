@@ -692,8 +692,10 @@ uint8_t z_tq_start3;
 // M34 commit 2: the raised battery target at low cadence (tq_lim.h). z_tq_up = the setting, 0 at power-on (.bss) = off,
 // any other byte = on, a byte over the link; z_tq_up_target = Power mode's raised target of this cycle (ebike_app.c only).
 // Their names sort after z_tq_start3: they take the end of .bss's padding, no RAM address moves
+#if !DIAG_PAIR_ONLY
 uint8_t z_tq_up;
 uint8_t z_tq_up_target;
+#endif
 #if DIAG_MATH_CHECK
 #include "diag_math.h"
 diag_math_t z_zmath __attribute__((aligned(4)));    // M35 part 3 (diag_math.c): last in .bss, after the z_tq_ objects

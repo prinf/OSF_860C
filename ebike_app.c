@@ -143,22 +143,28 @@ static uint8_t ui8_adc_pedal_torque_range_adj = 0;
 static uint16_t ui16_adc_pedal_torque_range = 160;
 static uint8_t ui8_adc_pedal_torque_angle_adj = 0;
 //static uint16_t ui16_adc_pedal_torque_range_target_max = 0; // mstrens not used anymore 
+#if !DIAG_PAIR_ONLY
 uint16_t ui16_adc_coaster_brake_threshold = 0;
 uint8_t ui8_coaster_brake_enabled = 0;
+#endif
 static uint16_t ui16_adc_pedal_torque = 0;
 #if DIAG_BUILD && TQ_WAVE_REC
 uint16_t ui16_adc_pedal_torque_delta = 0;       // not static in 509 (rec_sample.c reads it)
 #else
 static uint16_t ui16_adc_pedal_torque_delta = 0;
 #endif
+#if !DIAG_PAIR_ONLY
 static uint16_t ui16_adc_pedal_torque_delta_temp = 0;
+#endif
 // defined with the torque linearization table (~line 1760); declared here because
 // the assist-mode functions above that point compare against converted thresholds
 static uint16_t torque_report_linearize(uint16_t ui16_norm_old);
 static uint16_t torque_assist_linearize(uint16_t ui16_norm_old);
 static uint16_t ui16_adc_pedal_torque_delta_no_boost = 0;
 static uint8_t ui8_torque_sensor_calibration_enabled = 0;
+#if !DIAG_PAIR_ONLY
 static uint8_t ui8_hybrid_torque_parameter = 0;
+#endif
 static uint8_t ui8_eMTB_based_on_power = 1;
 
 // wheel speed sensor
@@ -297,11 +303,13 @@ static uint16_t startup_boost_factor(uint8_t ui8_index)
 #endif
 
 // smooth start
+#if !DIAG_PAIR_ONLY
 static uint8_t ui8_smooth_start_enabled = 1;
 static uint8_t ui8_smooth_start_flag = 0;
 static uint8_t ui8_smooth_start_counter = 0;
 static uint8_t ui8_smooth_start_counter_set = SMOOTH_START_RAMP_DEFAULT;
 static uint8_t ui8_smooth_start_counter_set_temp = SMOOTH_START_RAMP_DEFAULT;
+#endif
 
 // startup assist
 static uint8_t ui8_startup_assist_flag = 0;
@@ -387,16 +395,24 @@ static void set_motor_ramp(void);
 #if !DIAG_STAND_LEAN
 static void apply_startup_boost(void);
 #endif
+#if !DIAG_PAIR_ONLY
 static void apply_smooth_start(void);
+#endif
 
 static void apply_power_assist(void);
+#if !DIAG_PAIR_ONLY
 static void apply_torque_assist(void);
 static void apply_cadence_assist(void);
+#endif
 static void apply_emtb_assist(void);
+#if !DIAG_PAIR_ONLY
 static void apply_hybrid_assist(void);
+#endif
 static void apply_cruise(void);
 static void apply_walk_assist(void);
+#if !DIAG_PAIR_ONLY
 static void apply_calibration_assist(void);
+#endif
 static void walk_assist_regulate_duty(uint8_t ui8_duty_min, uint8_t ui8_duty_max);
 static void apply_chain_lube(void);
 static void chain_lube_latch(void);
@@ -404,7 +420,7 @@ static void chain_lube_stop(void);
 static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk_bit, uint8_t ui8_walk_running);
 static void chain_lube_control_update(void);
 static void apply_throttle(void);
-#if TQ_LIM_ON
+#if TQ_LIM_ON && !DIAG_PAIR_ONLY
 static void apply_ped_raise(void);     // M34 commit 2
 #endif
 #if !DIAG_TEMP_OUT
@@ -598,13 +614,19 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     //        It also adapt the ramp up and down inverse step that has an impact on how fast the motor react to a change.
 		switch (ui8_riding_mode) {
 			case POWER_ASSIST_MODE: apply_power_assist(); break;
+#if !DIAG_PAIR_ONLY
 			case TORQUE_ASSIST_MODE: apply_torque_assist(); break;
 			case CADENCE_ASSIST_MODE: apply_cadence_assist(); break;
+#endif
 			case eMTB_ASSIST_MODE: apply_emtb_assist(); break;
+#if !DIAG_PAIR_ONLY
 			case HYBRID_ASSIST_MODE: apply_hybrid_assist(); break;
+#endif
 			case CRUISE_MODE: apply_cruise(); break;
 			case WALK_ASSIST_MODE: apply_walk_assist(); break;
+#if !DIAG_PAIR_ONLY
 			case MOTOR_CALIBRATION_MODE: apply_calibration_assist(); break;
+#endif
 			// only ever reached through chain_lube_latch() (a bare 9 in rx[8] is a request,
 			// never the riding mode) and left by chain_lube_stop(); the guard is defensive
 			case CHAIN_LUBE_MODE: if (ui8_chain_lube_latched) { apply_chain_lube(); } break;
@@ -667,7 +689,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
     }
 #if TQ_LIM_ON
 	tq_lim_thr_cmd = (uint8_t) (tq_lim_thr_cmd >> 1);     // M28: the cycle's result into bit 0, in one store
+#if !DIAG_PAIR_ONLY
 	apply_ped_raise();                  // M34 commit 2: after the lever's comparison (2b), before the speed fade
+#endif
 #endif
 
     // speed limit :  reduce ui8_adc_battery_current_target progressively (up to 0) when close to speed limit (or exceed)
@@ -924,6 +948,7 @@ static void apply_startup_boost(void)
 #endif
 
 
+#if !DIAG_PAIR_ONLY
 // calculate smooth start & new pedal torque delta
 static void apply_smooth_start(void)
 {
@@ -943,6 +968,7 @@ static void apply_smooth_start(void)
 		ui16_adc_pedal_torque_delta = (ui16_adc_pedal_torque_delta * ui16_temp) / 100;
 	}
 }
+#endif
 
 
 static void apply_power_assist(void)
@@ -951,8 +977,10 @@ static void apply_power_assist(void)
 	uint8_t ui8_power_assist_multiplier_x50 = ui8_riding_mode_parameter;
 #if TQ_LIM_ON
 	uint32_t ui32_ped_dem = 0;          // M34: 0 unless the cadence gate below lets the pedals assist
+#if !DIAG_PAIR_ONLY
 	z_tq_up_target = 0;                 // M34 commit 2: the same
 	uint8_t ui8_cadence_real = ui8_pedal_cadence_RPM;  // M34 (review n3 / n4): before the substitution below
+#endif
 #endif
 
 	// check for assist without pedal rotation when there is no pedal rotation
@@ -1026,7 +1054,7 @@ static void apply_power_assist(void)
 		else {
 			ui8_startup_assist_adc_battery_current_target = 0;
 		}
-#if TQ_LIM_ON
+#if TQ_LIM_ON && !DIAG_PAIR_ONLY
 		// M34 commit 2 (form B, condition 2a): the same formula with the cadence in the product raised below 80 rpm to
 		// min(cadence + 12, 80) - in a copy; ui8_pedal_cadence_RPM is not written. With the startup assist on, its target
 		// (as today's). Used only by apply_ped_raise, after the lever's comparison
@@ -1061,6 +1089,7 @@ static void apply_power_assist(void)
 }
 
 
+#if !DIAG_PAIR_ONLY
 static void apply_torque_assist(void)
 {
 	// here current is based on torque * assist_factor
@@ -1163,6 +1192,7 @@ static void apply_cadence_assist(void)
         }
     }
 }
+#endif
 
 
 static void apply_emtb_assist(void)
@@ -1184,11 +1214,13 @@ static void apply_emtb_assist(void)
 	if (((ui16_adc_pedal_torque_delta)&&(ui8_pedal_cadence_RPM > 0U))
 	  ||(ui8_startup_assist_adc_battery_current_target)) {
 		
+#if !DIAG_PAIR_ONLY
 		// for compatibility with v20.1C-4.4 display
 		if (ui8_riding_mode_parameter < 21) {
 			uint16_t ui16_temp = (uint16_t)(ui8_riding_mode_parameter * 127) / 10;
 			ui8_riding_mode_parameter = (uint8_t) ui16_temp;
 		}
+#endif
 		// get the eMTB assist denominator torque based
 #if DIAG_RX_BOUNDS
 		if (ui8_riding_mode_parameter > 254u) ui8_riding_mode_parameter = 254;       // the divisor below never under its 10
@@ -1245,6 +1277,7 @@ static void apply_emtb_assist(void)
 }
 
 
+#if !DIAG_PAIR_ONLY
 static void apply_hybrid_assist(void)
 {
 	// here current is max of current calculated based on power and on torque assist mode.
@@ -1338,6 +1371,7 @@ static void apply_hybrid_assist(void)
 		}
 	}
 }
+#endif
 
 static void apply_walk_assist(void)
 {
@@ -1556,7 +1590,12 @@ static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk
 		// M30 (M24 item 1, safety, every build): only the riding modes this motor has (1 Power ... 5 Hybrid, 3 Cadence
 		// included); anything else - the internal cruise / walk / calibration modes 6 / 7 / 8 among them - is OFF_MODE:
 		// no pedal assist, the throttle and the speed limit still run (contract: "Riding mode in rx[8]")
+#if DIAG_PAIR_ONLY
+		// ... and of them the two the display has: Power and eMTB
+		ui8_riding_mode_normal = ((ui8_rx_riding_mode == POWER_ASSIST_MODE) || (ui8_rx_riding_mode == eMTB_ASSIST_MODE))
+#else
 		ui8_riding_mode_normal = ((uint8_t) (ui8_rx_riding_mode - POWER_ASSIST_MODE) <= (HYBRID_ASSIST_MODE - POWER_ASSIST_MODE))
+#endif
 			? ui8_rx_riding_mode : OFF_MODE;
 	}
 
@@ -1750,6 +1789,7 @@ static void apply_cruise(void)
 }
 
 
+#if !DIAG_PAIR_ONLY
 static void apply_calibration_assist(void)
 {
     // ui8_riding_mode_parameter contains the target duty cycle
@@ -1770,10 +1810,11 @@ static void apply_calibration_assist(void)
     // set duty cycle target
     ui8_duty_cycle_target = ui8_calibration_assist_duty_cycle_target;
 }
+#endif
 
 
 
-#if TQ_LIM_ON
+#if TQ_LIM_ON && !DIAG_PAIR_ONLY
 // M34 commit 2 (form B): Power mode's raised battery target replaces the target if larger, while the law may act on the
 // pedals (tq_lim_raise_ok: the setting, mode 3, not latched, below the edge, R out; Power mode itself: a pedal demand
 // written this cycle). Called after the lever's comparison, so the lever is judged against today's unraised pedal
@@ -2444,7 +2485,9 @@ static void get_pedal_torque(void) {
 					((int) ui8_adc_pedal_torque_range_adj - 20) * 12 ); // apply expo ; *12 because expo expect a value in range -256/+256
 
 	// here ui16_adc_pedal_torque_delta is known
+#if !DIAG_PAIR_ONLY
 	ui16_adc_pedal_torque_delta_temp = ui16_adc_pedal_torque_delta;
+#endif
 
 	// for cadence sensor check and sent in TX_buffer[12..13] for calculation of human power by display 860c
 	// must be the pre-expo value (upstream c8fecc7); linearized so the display's
@@ -2474,8 +2517,10 @@ static void check_system(void)
 	
 	// set riding torque mode
 	if (((ui8_riding_mode == POWER_ASSIST_MODE)
+#if !DIAG_PAIR_ONLY
 	  ||(ui8_riding_mode == TORQUE_ASSIST_MODE)
 	  ||(ui8_riding_mode == HYBRID_ASSIST_MODE)
+#endif
 	  ||(ui8_riding_mode == eMTB_ASSIST_MODE))
 	  && (ui8_throttle_assist_latched == 0U)) { // latched: the raw variable is
 		// always 0 by the time check_system() runs (2026-08-26 throttle fix)
@@ -2917,8 +2962,10 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// riding mode parameter
 		ui8_riding_mode_parameter = ui8_rx_buffer[3];
 		
+#if !DIAG_PAIR_ONLY
 		// hybrid torque parameter
 		ui8_hybrid_torque_parameter = ui8_rx_buffer[4];
+#endif
 		
 		ui8_temp = ui8_rx_buffer[5];
 		// lights state
@@ -3269,7 +3316,9 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_startup_boost_enabled = ui8_temp & 1;
 		ui8_startup_boost_at_zero = (ui8_temp & 2) >> 1;
 #endif
+#if !DIAG_PAIR_ONLY
 		ui8_smooth_start_enabled = (ui8_temp & 4) >> 2;
+#endif
 		ui8_torque_sensor_calibration_enabled = (ui8_temp & 8) >> 3;
 		ui8_assist_with_error_enabled = (ui8_temp & 16) >> 4;
 		ui8_assist_without_pedal_rotation_enabled = (ui8_temp & 32) >> 5;
@@ -3331,6 +3380,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		// Torque ADC delta adjustment
 		ui8_adc_pedal_torque_delta_adj = (ui8_adc_torque_middle_offset_adj * 2) - ui8_adc_torque_calibration_offset - ui8_adc_pedal_torque_offset_adj;
 		
+#if !DIAG_PAIR_ONLY
 		// Smooth start counter set
 		ui8_temp = ui8_rx_buffer[55];
 		ui8_smooth_start_counter_set = map_ui8((uint8_t)ui8_temp,
@@ -3338,12 +3388,14 @@ static void communications_process_packages(uint8_t ui8_frame_type)
                 (uint8_t) 100,
                 (uint8_t) 255,
                 (uint8_t) SMOOTH_START_RAMP_MIN);
+#endif
 		
 		// overcurrent check delay 
 #if !DIAG_RX_BOUNDS
 		ui8_battery_overcurrent_delay = ui8_rx_buffer[57];
 #endif
 		
+#if !DIAG_PAIR_ONLY
 		// for old display version
 		uint8_t ui8_display_eeprom_version = ui8_rx_buffer[56];
 		if (ui8_display_eeprom_version < 0x50) {
@@ -3352,6 +3404,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			ui8_battery_overcurrent_delay = 2; // * 25ms
 #endif
 		}
+#endif
 		
 		// pedal torque adc offset min, max, for check calibration
 		ui16_adc_pedal_torque_offset_set = (((uint16_t) ui8_rx_buffer[77]) << 8) + ((uint16_t) ui8_rx_buffer[76]);
@@ -3371,6 +3424,7 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_temp = ui8_rx_buffer[80];
 		//uint8_t ui8_pedal_cadence_fast_stop = ui8_temp & 1; // not used
 		ui8_field_weakening_feature_enabled = (ui8_temp & 2) >> 1;
+#if !DIAG_PAIR_ONLY
 		ui8_coaster_brake_enabled = (ui8_temp & 4) >> 2;
 		// free for future use
 
@@ -3381,11 +3435,14 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 			}
 		}
 		ui8_smooth_start_counter_set_temp = ui8_smooth_start_counter_set;
+#endif
 		
 		// modified by mstrens to allow to change foc calculation
 		//ui8_foc_angle_multiplicator = ui8_rx_buffer[81]; // not used anymore with optimised lead angle in systick.c
 		// modified by mstrens to select the lead angle to display
+#if !DIAG_PAIR_ONLY
 		ui8_lead_angle_to_display = ui8_rx_buffer[81]; // select the lead angle to transmit to the display
+#endif
                                        // 10 = total lead angle, 
 									   // 11 =  part of base lead angle depending on rpm
 									   // 12 =  part of base lead angle depending on current
@@ -3510,12 +3567,14 @@ void ebike_app_init(void)
                 (uint8_t) PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_DEFAULT,    // 73
                 (uint8_t) PWM_DUTY_CYCLE_RAMP_DOWN_INVERSE_STEP_MIN);       // 9
 	
+#if !DIAG_PAIR_ONLY
 	// Smooth start counter set ; counter is e.g. about 160
 	ui8_smooth_start_counter_set = map_ui8((uint8_t) m_config.smooth_start_set_percent, //35
 				(uint8_t) 0,
                 (uint8_t) 100,
                 (uint8_t) 255,
                 (uint8_t) SMOOTH_START_RAMP_MIN);                             //30
+#endif
 	
 	// set pedal torque per 10_bit DC_step x100 advanced (calibrated) or default(not calibrated)
 	ui8_pedal_torque_per_10_bit_ADC_step_x100_array[TORQUE_STEP_DEFAULT] = m_config.pedal_torque_per_10_bit_adc_step_x100; // PEDAL_TORQUE_PER_10_BIT_ADC_STEP_X100; // 67

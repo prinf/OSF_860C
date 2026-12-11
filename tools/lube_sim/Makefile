@@ -30,15 +30,15 @@ decision_extract.inc: $(REPO)/ebike_app.c
 	@grep -q "riding-mode decision end" $@ && grep -q "chain_lube_frame_update(ui8_rx_buffer\[8\]" $@ || \
 	  (echo "ERROR: the riding-mode decision's extraction from ebike_app.c failed - markers moved?"; rm -f $@; exit 1)
 
-lube_sim: harness.c chain_lube_extract.inc decision_extract.inc $(REPO)/main.h $(REPO)/common.h $(REPO)/ebike_app.h ../lead_sim/stubs/*.h
-	$(CC) $(CFLAGS) -o $@ harness.c -lm
+lube_sim lube_sim_pair: harness.c chain_lube_extract.inc decision_extract.inc $(REPO)/main.h $(REPO)/common.h $(REPO)/ebike_app.h ../lead_sim/stubs/*.h
+	$(CC) $(CFLAGS) $(if $(filter %_pair,$@),-DDIAG_PAIR_ONLY=1) -o $@ harness.c -lm
 
 run: lube_sim
 	@mkdir -p $(OUT)
 	./lube_sim $(OUT)
 
 clean:
-	rm -f lube_sim chain_lube_extract.inc decision_extract.inc
+	rm -f lube_sim lube_sim_pair chain_lube_extract.inc decision_extract.inc
 	rm -rf $(OUT)
 
 .PHONY: all run clean

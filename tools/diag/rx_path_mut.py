@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""rx_path_mut.py - the mutants of the retired temperature path (next base, B3) and the bounds on received bytes (D3), with rail_latch_mut.py's runner: each is
+"""rx_path_mut.py - the mutants of the retired temperature path (next base, B3) and the bounds on received bytes (D3) and the riding modes that are out (G2), with rail_latch_mut.py's runner: each is
 built as an image and rx_path.py must FAIL on it; the unmutated copy runs first and must pass.
 
 usage: MTB_SHARED=... rx_path_mut.py OLD.elf     (OLD.elf: an image with the path, rx_path.py's control)
@@ -42,6 +42,10 @@ MUTANTS = [
     ('d3-emtb-254-bounded', 'ebike_app.c', 'if (ui8_riding_mode_parameter > 254u) ui8_riding_mode_parameter = 254;', 'if (ui8_riding_mode_parameter > 253u) ui8_riding_mode_parameter = 253;'),
     ('d3-delay-3', 'ebike_app.c', 'static const uint8_t ui8_battery_overcurrent_delay = 2;', 'static const uint8_t ui8_battery_overcurrent_delay = 3;'),
     ('d3-delay-from-the-byte', 'ebike_app.c', None, None),
+    ('g2-torque-kept', 'ebike_app.c', '(ui8_rx_riding_mode == POWER_ASSIST_MODE) ||', '(ui8_rx_riding_mode <= TORQUE_ASSIST_MODE) ||'),
+    ('g2-emtb-off', 'ebike_app.c', ' || (ui8_rx_riding_mode == eMTB_ASSIST_MODE))', ')'),
+    ('g2-hybrid-kept', 'ebike_app.c', '(ui8_rx_riding_mode == eMTB_ASSIST_MODE))', '(ui8_rx_riding_mode >= eMTB_ASSIST_MODE))'),
+    ('g2-none', 'diag.h', '#define DIAG_PAIR_ONLY          DIAG_START_SAFE', '#define DIAG_PAIR_ONLY          0'),
     ('d3-none', 'diag.h', '#define DIAG_RX_BOUNDS          DIAG_START_SAFE', '#define DIAG_RX_BOUNDS          0'),
 ]
 
