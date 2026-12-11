@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""f2b.py DIR [DEAD_DIR]: F2b's runs (`out/f2 f2b N N+1 > DIR/N.txt`, N = 0 ... 19) against the lines written before them
+"""f2b.py DIR [DEAD_DIR]: F2b's runs (`F2_SUM=4,0.001,0.0001 [F2_RETRY=1] out/f2 f2b N N+1 > DIR/N.txt`, N = 0 ... 19;
+the dead reading's with F2_ONLY=dead F2_BLIND=600,recompute) against the lines written before them
 (ebike-docs research/f2b-2026-12-11.md, section 1). DEAD_DIR: the dead reading, with the short window (F2_BLIND)"""
 import collections
 import glob
@@ -46,6 +47,8 @@ def worse(r, t):
     trip, ttrip, ramp = r['peak'] > 56, t['peak'] > 56, r['ev'] == 'ramp'
     if trip and not ttrip: w.add('W1')
     if r['peak'] > t['peak'] + 2 and r['peak'] > 30: w.add('W2')
+    if r['offwhy'] and r['offwhy'] != 3:      # the retry's off: counted as such, not again as a stray (a trip is W1's)
+        return w
     if ramp:
         if r['jump'] > 3 and r['jump'] > t['jump'] + 1.5: w.add('WR')
     else:
@@ -60,10 +63,11 @@ def line(name, L):
     if not n: return
     c = collections.Counter(x for r, t, w in L for x in w)
     ot = sum(bool(w - {'W1'}) for r, t, w in L)
-    sure = [w for r, t, w in L if t['peak'] <= 56]
+    sure = [w & {'W2', 'W3', 'W4'} for r, t, w in L if t['peak'] <= 56]       # the page's second count: W2-W4 without today's trips
+    hands = collections.Counter(min(int(r['hands']), 5) for r, t, w in L)
     off = collections.Counter(int(r['offwhy']) for r, t, w in L if r['offwhy'])
-    print('%-34s %6d  W1 %d (%.2f %%)  worse %d (%.2f %%; without today\'s trips %.2f %%) %s  today trips %d, loop %d; the loop drove at the event %.0f %%, 100 ms after %.0f %%; off: rule %d, border %d, trip %d (today trips %d)'
-          % (name, n, c['W1'], 100 * c['W1'] / n, ot, 100 * ot / n, 100 * sum(bool(w - {'W1'}) for w in sure) / max(1, len(sure)), dict(c),
+    print('%-34s %6d  W1 %d (%.2f %%)  worse %d (%.2f %%; W2-W4 without today\'s trips %.2f %%) %s hand-overs %s  today trips %d, loop %d; the loop drove at the event %.0f %%, 100 ms after %.0f %%; off: rule %d, border %d, trip %d (today trips %d)'
+          % (name, n, c['W1'], 100 * c['W1'] / n, ot, 100 * ot / n, 100 * sum(bool(w) for w in sure) / max(1, len(sure)), dict(c), dict(sorted(hands.items())),
              sum(t['peak'] > 56 for r, t, w in L), sum(r['peak'] > 56 for r, t, w in L), 100 * sum(r['at'] for r, t, w in L) / n, 100 * sum(r['at100'] for r, t, w in L) / n, off[1], off[2], off[3], sum(t['offwhy'] == 3 for r, t, w in L)))
 
 
@@ -87,8 +91,8 @@ def main(d, dead=None):
                 for name, T in (('all', S), ('the loop drove at the event', [x for x in S if x[0]['at']])):
                     print('stray %-8s %-28s middle %.2f for %.2f; peak %.1f for %.1f' % ((e, name) + tuple(statistics.median(abs(x[i][k]) for x in T) for k in ('stray', 'peak') for i in (0, 1))))
             for e in ('up', 'down', 'still', 'ramp', 'false', 'wrong30', 'slip15', 'slip150', 'slipgone'):
-                S = [x[0] for x in A if x[0]['ev'] == e and x[0]['at']]
-                print('the rule, %-8s of %d the loop drove: fired %d, within 20 ms %d' % (e, len(S), sum(r['why'] > 0 for r in S), sum(0 <= r['fired'] <= 20 for r in S)))
+                S = [x[0] for x in A if x[0]['ev'] == e]
+                print('the rule, %-8s of %d runs (the loop drove at the event in %d): fired %d, before the event %d, within 20 ms %d; off: rule %d, border %d, trip %d' % (e, len(S), sum(r['at'] for r in S), sum(r['why'] > 0 for r in S), sum(r['fired'] == -2 for r in S), sum(0 <= r['fired'] <= 20 for r in S), *(sum(r['offwhy'] == k for r in S) for k in (1, 2, 3))))
     if dead:
         D = [x for x in pairs(dead, 1176) if x[0]['at'] and x[0]['kc'] == 25]
         for mm in (0.92, 1.0):

@@ -500,7 +500,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     r.fire_ms = -1; r.trip_ms = -1; r.off_ms = -1;
     static int retry = -1; if (retry < 0) retry = getenv("F2_RETRY") != NULL;
     g_off = 0;
-    double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0;       // the speed each ms, and how long it still counts as quick
+    double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0, quick_now = 0;       // the speed each ms, and how long it still counts as quick
     int over = 0, tripped = 0;
     mech_in_t m; memset(&m, 0, sizeof(m));
     m.locked_speed = 1; m.w_set = w0_mech;
@@ -613,7 +613,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             for (int k = 0; k < 3; k++) o1 |= fabs(f2_read[k] - fm) > TRIP_A;
             over = o1 ? over + 1 : 0;
             if (n >= n_d && over >= 2 && r.trip_ms < 0) { r.trip_ms = (n - n_d) * PWM_T * 1000; tripped = getenv("F2_TRIP") != NULL; }
-            if (retry && n >= n_d && over >= 2 && !g_off) { g_off = 1; r.off_ms = (n - n_d) * PWM_T * 1000; r.off_why = 3; }
+            if (retry && n >= n_d && over >= 2 && !g_off) { g_off = 1; r.off_ms = (n - n_d) * PWM_T * 1000; r.off_why = 3; drv = 0; }
         }
         if (ctrl == 0 || f2b) {
             // motor.c:1208-1219: the raw frame, 15-bit (counts x 8); counts = -25 x amps (the S2 fit's polarity),
@@ -649,7 +649,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             int o[3];
             th_hat += f2_turn;
             if (f2b) idq_lp += (im * cexp(-I * th_hat) - idq_lp) * (cfg->every * PWM_T / 2e-3);
-            if (f2b && !drv && !gone) {         // today's drive to the loop: with today's voltage and current
+            if (f2b && !drv && !gone && !g_off) {         // today's drive to the loop: with today's voltage and current
                 // the voltage the loop would need at this speed, for what it is asked: today's duty may fall at a high speed
                 double need = hypot(w_hat * cfg->L * iq_ref, fabs(w_hat) * cfg->psi + cfg->R * iq_ref) + 4.0 / M_PI * FW_VDT;
                 inside = need / V_PER_DUTY <= f2b_border - 20 ? inside + cfg->every : 0;
@@ -676,8 +676,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                 if (getenv("F2_TRIP")) tripped = 1;        // (the peak is the one up to the hand-back)
                 gone = f2b;
             }
-            if (retry && (gone || (at_border * PWM_T >= 0.003 - cfg->every * PWM_T && quick_ms > 0 && n >= n_d && fast_duty >= 0 && (fast_duty >= f2b_border || f.id_ref_now < fmin(0, id_ref) - 3.0)))) {
-                g_off = 1; r.off_ms = n >= n_d ? (n - n_d) * PWM_T * 1000 : -2; r.off_why = gone ? 1 : 2; gone = 0;
+            if (retry && (gone || (at_border * PWM_T >= 0.003 - cfg->every * PWM_T && quick_now && n >= n_d && fast_duty >= 0 && (fast_duty >= f2b_border || f.id_ref_now < fmin(0, id_ref) - 3.0)))) {
+                g_off = 1; r.off_ms = n >= n_d ? (n - n_d) * PWM_T * 1000 : -2; r.off_why = gone ? 1 : 2; gone = 0; drv = 0;
             }
             at_border = fast_duty >= f2b_border || f.id_ref_now < fmin(0, id_ref) - 3.0 ? at_border + cfg->every : 0;
             if (f2b && !g_off && (gone || at_border * PWM_T >= 0.003)) {      // the loop to today's drive: with the loop's duty and voltage angle
@@ -702,7 +702,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             ms_acc -= 1e-3; ms_count++;
             if (g_off) app.enabled = 0;
             elp += ((double) pll_w_el() / TWO_PI - elp) * 0.2;
-            quick_ms = n >= n_settle + 400 && fabs(elp - ew[ms_count % 10]) > 5.0 ? 50 : quick_ms > 0 ? quick_ms - 1 : 0;       // 500 erps/s over 10 ms
+            quick_now = n >= n_settle + 400 && fabs(elp - ew[ms_count % 10]) > 5.0;      // 500 erps/s over 10 ms
+            quick_ms = quick_now ? 50 : quick_ms > 0 ? quick_ms - 1 : 0;                  // the rule stays quiet 50 ms more
             ew[ms_count % 10] = elp;
             f2_quiet = retry && quick_ms > 0;
             if (ctrl == 0 || f2b) {
