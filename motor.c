@@ -1447,6 +1447,7 @@ void motor_enable_pwm(void) {
     for (;;) {
         __disable_irq();
         if (!ui8_motor_enabled || phase_trip_hold) break;           // a cut: the flag is 0 already, the timers stopped
+        // (the flag alone is redundant, and no test isolates it: each interrupt that clears it leaves a mark read here)
         // a trip that landed between the clause's tests and its flag write (the flag written 1 over the trip's 0):
         // the clause's own refusals read again here, under the mask (the critique of 2026-12-10, finding 1)
         if (fault_idc_fast || fault_phase_current_peak
