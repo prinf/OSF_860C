@@ -113,9 +113,10 @@ PULSE = 64000000 // (1680 * 2) * 8 // 5         # 1.6 s of PWM cycles
 
 def catch_up(N):
     bad = []
+    if 'ui16_controller_catch_up_erps' not in N.R.I.elf.syms: return ['the image has no catch-up']
 
-    def case(what, want, passes=1, m=1, **v):
-        """two passes with no target, then `passes` with a push; v over a case that acts (30 rpm, 8 km/h, a fresh pulse)"""
+    def case(what, want, passes=1, m=1, then=None, **v):
+        """two passes with no target, then `passes` with a push, the last with `then` over its settings; v over a case that acts (30 rpm, 8 km/h, a fresh pulse)"""
         w = dict(push=200, rpm=30, speed=80, age=0, ui8_riding_mode=m, ui8_m_system_state=0, ui8_assist_level_flag=1, ui8_adc_battery_current_max=100)
         w.update(v)
         N.mode(m, 100)
@@ -124,6 +125,7 @@ def catch_up(N):
             x = dict(w)
             speed, age = x.pop('speed'), x.pop('age')
             if k < 2: x['push'] = 0
+            if then and k == 1 + passes: x.update(then)
             N.samples(20, 0, [40] * 20 if x['push'] else [0] * 20)
             N.put(ui16_wheel_speed_x10=speed + 1, ui16_wheel_speed_sensor_ticks=0, ui32_pwm_ticks=5000000, ui32_wheel_last_pwm_ticks=5000000 - age)  # (a pass takes 0.1 km/h off)
             N.ride(**x)
@@ -143,6 +145,8 @@ def catch_up(N):
                     ('the brake', dict(ui8_brake_state=1)), ('no level', dict(ui8_assist_level_flag=0)), ('an error', dict(ui8_m_system_state=64)),
                     ('eMTB', dict(m=4)), ('walk', dict(m=6)), ('cruise', dict(m=7)), ('the testing mode', dict(ui8_test_mode_flag=1))):
         case(what, [0], **v)
+        if 'm' in v: v = dict(ui8_riding_mode=v['m'])
+        case(what + ', after a pass that acted', on(30) + [0], passes=2, then=v)
     return bad
 
 
@@ -150,14 +154,17 @@ def ramp(N):
     bad, I = [], N.R.I
     step = lambda inv: (64000000 // (1680 * 2) // 1000 << 8) // inv
     hall = lambda erps: next(x for x in range(erps * 55 << 12, (erps * 55 + 200) << 12, 1 << 12) if ((x >> 12) * 1187 >> 16) == erps)
-    for up_to, last, now in ((0, 0, 0), (0, 50, 50), (60, 0, 0), (60, 50, 50), (60, 40, 59), (60, 60, 60), (60, 59, 60), (60, 50, 49), (60, 80, 59), (1, 0, 0), (60, 0, 59)):
+    for up_to, seen in ((0, (0, 0)), (0, (50, 50)), (60, (0, 0)), (60, (50, 50)), (60, (40, 59)), (60, (60, 60)), (60, (59, 60)), (60, (50, 49)), (60, (80, 59)), (1, (0, 0)), (60, (0, 59)),
+                        (60, (50, 0, 0)), (60, (21, 0, 0)), (60, (48, 41, 41)), (60, (48, 42, 42)), (60, (48, 0, 30)), (60, (0, 0, 30))):
+        last, now, top = seen[-2], seen[-1], max(seen)      # (an eighth under the fastest seen: 48 -> 42)
+        fast = now < up_to and now >= last and now >= top - (top >> 3)
         N.mode(1)
         N.put(ui8_motor_enabled=1, ui8_controller_adc_battery_current_target=100, ui8_controller_duty_cycle_target=N.get('ui8_pwm_duty_cycle_max'), ui16_g_duty_cycle=60 << 8,
               ui8_controller_duty_cycle_ramp_up_inverse_step=186, ui16_controller_catch_up_erps=up_to, ui16_adc_motor_phase_current=0, ui16_adc_voltage=600, ui8_brake_state=0,
               ui8_riding_mode=1, tq_lim_fresh=1, tq_ped_dem=400, ui16_motor_speed_erps=now)
         I.w('motor_isr', 2, 1, 0); I.w('foc_rel', 0, N.R.size('foc_rel'), 0) if N.R.size('foc_rel') <= 4 else None
         I.emu.call(I.elf.sym('update_duty_cycle'), I.sp - 64, limit=4000)       # (the ramp's step taken over)
-        for e in (last, now):
+        for e in seen:
             I.w('tq_lim', 0, 4, 2 | 10 << 8 | 900 << 16)                        # the law's step: (900 x 8 - 2,080) x 10 / 512 = 100
             I.w('lead_trim_obs', 4, 4, 2080 << 16)                              # (Id 0, Iq)
             I.w('pll', 12, 4, hall(e) if e else 0)
@@ -166,16 +173,21 @@ def ramp(N):
         flags = I.r('tq_lim', 8, 1)
         d = N.get('ui16_g_duty_cycle')
         I.emu.call(I.elf.sym('update_duty_cycle'), I.sp - 64, limit=4000)
-        fast = now < up_to and now >= last
         got, want = N.get('ui16_g_duty_cycle') - d, 100 if fast else step(186)  # (the law alone would give 100: it must bind only when the ramp is above)
         if not flags & 1: bad.append('the ramp: the law is not in force, the test does not see it')
         if bool(flags & 2) != fast or got != want:
-            bad.append('the ramp, up to %d erps, %d then %d: %d a ms, not %d; the law says binding: %s' % (up_to, last, now, got, want, bool(flags & 2)))
+            bad.append('the ramp, up to %d erps, %s: %d a ms, not %d; the law says binding: %s' % (up_to, seen, got, want, bool(flags & 2)))
         I.w('tq_lim', 0, 1, 0); I.emu.call(I.elf.sym('tq_lim_pass'), I.sp - 64, limit=4000)     # (the same without the law)
         d = N.get('ui16_g_duty_cycle')
         I.emu.call(I.elf.sym('update_duty_cycle'), I.sp - 64, limit=4000)
-        got, want = N.get('ui16_g_duty_cycle') - d, step(24) if now < up_to else step(186)      # (this pass is not slower than the last)
+        got, want = N.get('ui16_g_duty_cycle') - d, step(24) if now < up_to and now >= top - (top >> 3) else step(186)     # (this pass is not slower than the last)
         if got != want: bad.append('the ramp, up to %d erps, %d steady: %d a ms, not %d' % (up_to, now, got, want))
+        for limit in (0, 60):                                                   # (the target gone, then back: the fastest begins again)
+            N.put(ui16_controller_catch_up_erps=limit, ui16_motor_speed_erps=20)
+            I.w('pll', 12, 4, hall(20)); I.emu.call(I.elf.sym('tq_lim_pass'), I.sp - 64, limit=4000)
+        d = N.get('ui16_g_duty_cycle')
+        I.emu.call(I.elf.sym('update_duty_cycle'), I.sp - 64, limit=4000)
+        if N.get('ui16_g_duty_cycle') - d != step(24): bad.append('the ramp, after %s: not the quickest from a new target' % (seen,))
     return bad
 
 

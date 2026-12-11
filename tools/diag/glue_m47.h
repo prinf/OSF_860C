@@ -255,7 +255,7 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
 #endif
     tq_lim.mode = (b == B369) ? TQ_LIM_MODE_OFF : ((b == B373) ? TQ_LIM_MODE_ACT : TQ_LIM_MODE_ACT_SCALED);
 #ifdef GLUE_IMAGE1
-    ui8_target_cycles = 0; ui16_controller_catch_up_erps = 0; catch_up_on = 0; g_erps = 0;
+    ui8_target_cycles = 0; ui16_controller_catch_up_erps = 0; catch_up_on = 0; g_erps = 0; catch_up_pass(); i1_erps = i1_fronts = 0; i1_turned = i1_front_at = 0;
 #endif
     tq_lim.path = TQ_LIM_PATH_FF; tq_lim.level = (b == BM3) ? m47_level_set : TQ_LIM_LEVEL_MAX; tq_lim.start2 = TQ_LIM_START_TODAY;
     z_tq_start3 = 18; tq_lim_thr_cmd = 0; tq_ped_dem = 0; ui16_adc_throttle = 0;
@@ -334,12 +334,15 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
         if (!tgt_now || !ui8_motor_enabled) { was_released = 1; in_run = 0; down_run = 0; }
         else if (was_released) { was_released = 0; in_run = 1; o->run_start[t] = 1; }
         t_ramp_up_delay = 0;
+#ifdef GLUE_IMAGE1
+        i1_hall(m, t);
+#endif
         if ((t % 5u) == 0u) {                           // the pass
             mean[2] = mean[1]; mean[1] = mean[0]; mean[0] = win / 5.0; win = 0.0;
             double mq = mean[lag - 1u] + ((m47_noise > 0.0) ? m47_noise * m47_unif() : 0.0);
             lead_trim_obs.iq_corr = (int16_t) (mq * 8.0); lead_trim_obs.id_corr = 0;
 #ifdef GLUE_IMAGE1
-            g_erps = (uint32_t) m;
+            g_erps = i1_erps;
 #endif
             ui16_motor_speed_erps = (uint16_t) (m + 0.5);
 #if TQ_LIM_EXCESS
@@ -851,6 +854,8 @@ static int m47_main(int argc, char **argv)
     m47w_boot(); m47w_on = 1;
     if (argc >= 2 && !strcmp(argv[1], "kerb")) { i1_kerb(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "rest")) { i1_rest(); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "light")) { i1_light = 1; i1_kerb(); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "early")) { i1_early(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "lag")) { i1_lag(); return 0; }
     if (argc >= 3 && !strcmp(argv[1], "sweep")) { i1_set(&i1_vars[atoi(argv[2]) % 5]); argv += 2; argc -= 2; }
 #endif

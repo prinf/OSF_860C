@@ -58,7 +58,7 @@ uint32_t z_zz_ped_edge;
 #endif
 
 #if DIAG_EFFORT
-uint32_t ui32_last_cadence_ms;              // the ms of the last forward crank edge (ebike_app.c's power_effort reads it)
+volatile uint32_t ui32_last_cadence_ms;     // the ms of the last forward crank edge (ebike_app.c's power_effort reads it)
 #endif
 
 uint8_t lead_angle_multiplicator = 64;
@@ -789,14 +789,16 @@ extern uint16_t ui16_controller_duty_cycle_ramp_up_step;      // (defined furthe
 static uint8_t tq_lim_fresh;                // the pass's fresh flag (lead_trim_fresh), noted by update_lead_angle
 #if DIAG_CATCH_UP
 // image 1: the catch-up's ramp. ebike_app.c says each 25 ms up to what speed it may act (0: not); the 200 Hz pass looks at
-// the motor: under it and not slowing (a kerb leaves it under, and falling)
+// the motor: under it, not slowing, and within an eighth of the fastest it has been since the cranks allowed it: a motor a
+// kerb stops reads under that, then 0 for good (pll_get_erps: 0 under 20 erps), and 0 after 0 is not slowing
 uint16_t ui16_controller_catch_up_erps;
 static uint8_t catch_up_on;
 static void catch_up_pass(void)
 {
-    static uint16_t last;
-    uint16_t erps = pll_get_erps();
-    catch_up_on = (erps < ui16_controller_catch_up_erps) && (erps >= last);
+    static uint16_t last, top;
+    uint16_t erps = pll_get_erps(), up_to = ui16_controller_catch_up_erps;
+    if (!up_to || (erps > top)) top = up_to ? erps : 0u;
+    catch_up_on = (erps < up_to) && (erps >= last) && (erps >= (top - (top >> 3)));
     last = erps;
 }
 #define DUTY_UP_STEP_MAX        ((((uint32_t) PWM_CYCLES_SECOND / 1000u) << 8) / PWM_DUTY_CYCLE_RAMP_UP_INVERSE_STEP_MIN)

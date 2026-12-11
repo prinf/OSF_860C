@@ -161,7 +161,7 @@ static uint16_t ui16_adc_pedal_torque_delta_temp = 0;
 static uint16_t torque_report_linearize(uint16_t ui16_norm_old);
 static uint16_t torque_assist_linearize(uint16_t ui16_norm_old);
 #if DIAG_EFFORT
-extern uint32_t ui32_last_cadence_ms;   // systick.c: the ms of the last forward crank edge
+extern volatile uint32_t ui32_last_cadence_ms;   // systick.c: the ms of the last forward crank edge
 static uint16_t power_effort(void);
 #endif
 #if DIAG_CATCH_UP

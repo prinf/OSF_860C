@@ -5,18 +5,20 @@ static const i1_var_t i1_vars[] = { { "G2, constant push", 0, 0, 0 }, { "the cat
                                     { "the effort, strokes", 1, 1, 0 }, { "both, strokes", 1, 1, 1 } };
 static void i1_set(const i1_var_t *v) { m47w_on = v->wave; i1_effort = v->effort; i1_catch = v->catch_up; }
 
-// the kerb: level 50, 40 / 46 / 53 / 60 Nm, at 70 moments from 1.5 to 2.4 s, 13 cycle phases, both lags, the three plants
-static void i1_kerb(void)
+// the kerb: level 50, four pushes, at 70 moments from 1.5 to 2.4 s, 13 cycle phases, both lags, the three plants
+static int i1_light;                    // 1: 15 to 40 Nm, the pushes of riding
+static void i1_kerbs(uint32_t from, uint32_t moments)
 {
-    static const double nms[4] = { 40, 46, 53, 60 };
-    static uint8_t hit[5][21840];          // which kerbs trip: run against run, what each part adds and what it spares
+    static const double pushes[2][4] = { { 40, 46, 53, 60 }, { 15, 23, 32, 40 } };
+    const double *nms = pushes[i1_light];
+    static uint8_t hit[5][24000];          // which kerbs trip: run against run, what each part adds and what it spares
     static const int against[5] = { -1, 0, -1, 2, 3 };
     for (unsigned v = 0; v < sizeof i1_vars / sizeof i1_vars[0]; v++) {
         i1_set(&i1_vars[v]);
         long n = 0, trips = 0; double sum = 0, hi = 0;
-        for (uint32_t k = 0; k < 70; k++) for (int ni = 0; ni < 4; ni++) for (unsigned p = 0; p < M47_NPLANT; p++)
+        for (uint32_t k = 0; k < moments; k++) for (int ni = 0; ni < 4; ni++) for (unsigned p = 0; p < M47_NPLANT; p++)
             for (uint32_t ph = 0; ph < 25u; ph += 2u) for (uint32_t lag = 1; lag <= 2u; lag++) {
-                m47_event_ms = 1500u + k * 13u;
+                m47_event_ms = from + k * 13u;
                 m47_run(&m47_tr[BM3], BM3, SC_KERB, 50u, nms[ni], &m47_plants[p], ph, lag);
                 double q = m47_tr[BM3].peak_event;
                 hit[v][n] = q >= 1400.0;
@@ -32,6 +34,8 @@ static void i1_kerb(void)
     }
     m47_event_ms = M47_EVENT_DEFAULT;
 }
+static void i1_kerb(void) { i1_kerbs(1500u, 70u); }
+static void i1_early(void) { i1_kmh = 12.0; i1_kerbs(50u, 73u); i1_kmh = -1.0; }
 
 typedef struct { double n, mean, hi, low, none; } i1_row_t;
 static void i1_add(i1_row_t *r, double x) { r->n++; r->mean += x; if (x > r->hi) r->hi = x; }
