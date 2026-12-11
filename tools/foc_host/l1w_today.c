@@ -85,6 +85,8 @@ void l1w_today_ms(const l1w_app_t *a)
 uint16_t l1w_duty(void) { return ui16_g_duty_cycle; }
 void l1w_set_duty(uint16_t d) { ui16_g_duty_cycle = d; }
 uint16_t l1w_lead(void) { return ui16_lead_total_q8_8; }
+uint16_t l1w_lead_rpm(void) { return ui16_lead_base_rpm_q8_8; }      // the lead's speed part (systick.c:1147)
+void l1w_set_lead(uint16_t l) { ui16_lead_total_q8_8 = l; }
 void l1w_ebike_speed_tick(void) { ui16_motor_speed_erps = pll_get_erps(); }    // ebike_app.c:404, every 25 ms
 uint8_t l1w_batt_reading(void) { return ui8_adc_battery_current_filtered; }
 int16_t l1w_r(void) { return foc_rel.r_q8_8; }

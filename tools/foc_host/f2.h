@@ -87,6 +87,7 @@ static int f2_main(int from, int to)
         for (int w = 0; w < nw; w++) for (int a = 0; a < na; a++) for (int c = 0; c < 3; c++) for (int d = 0; d < (c ? 3 : 1); d++) {
             int rule_only = e >= 8;
             if (c == 2 && plants[ip].R != 0.068) continue;
+            if (getenv("F2_TODAY_ONLY") && c) continue;
             if (rule_only && c != 1 && !getenv("F2_ONLY")) continue;
             if (getenv("F2_ONLY") && strcmp(getenv("F2_ONLY"), ev[e].name)) continue;
             if (e == 7 && plants[ip].L * 1e6 != 212) continue;
@@ -98,7 +99,7 @@ static int f2_main(int from, int to)
             result_t r = run_forked(&plants[ip], &s, c > 0, &cfg, ev[e].cure);
             printf("%s,%.0f,%s,%.0f,%.0f,%s,%.2f,%.2f,%.1f,%.2f,%.0f,%.1f,%.1f,%d,%d\n", plants[ip].name, c ? ang[d] : 0, ev[e].name, erps[w], amps[a], drive[c],
                    r.iq_pre, r.excess, r.ipeak, r.swing, r.t_rec_ms, r.id_max, r.fire_ms, r.fire_why, r.ok);
-            if (getenv("F2_REGEN")) printf("REGEN,%s,%s,%.0f,%.0f,%.1f,%.1f,%.1f,%.0f,%.3f,%.2f,%.2f\n", ev[e].name, drive[c], erps[w], amps[a], r.ib_min, r.regen_j, r.erps_min, r.chain_ms, r.chain_ns, r.ibms_min, r.regen_net_j);
+            if (getenv("F2_REGEN")) printf("REGEN,%s,%s,%.0f,%.0f,%.1f,%.1f,%.1f,%.0f,%.3f,%.2f,%.2f,%.2f,%.0f\n", ev[e].name, drive[c], erps[w], amps[a], r.ib_min, r.regen_j, r.erps_min, r.chain_ms, r.chain_ns, r.ibms_min, r.regen_net_j, r.vbus_max, r.ipeak);
             if (getenv("F2_TRIP")) printf("TRIP,%s,%s,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f\n", ev[e].name, drive[c], erps[w], amps[a], c ? ang[d] : 0, r.ipeak, r.trip_ms, r.fire_ms);
         }
     return 0;

@@ -390,6 +390,7 @@ typedef struct {
     int hands, loop_at, loop_100; double off_ms; int off_why;                  // F2b: hand-overs after the event; 1: the loop drives at the event
     double chain_ms, chain_ns;           // F2_REGEN: the chain's torque after the event: ms until under 0.1 N m, and its impulse (N m s)
     double ib_min, regen_j, ibms_min, regen_net_j;   // ... and the same over each ms's mean (what the pack sees)
+    double vbus_max;                     // F2_CAP: the bus's highest voltage after the event (V)
     double ib_min_unused;              // F2_REGEN: the inverter's least current from the bus (A, < 0: back into it), the energy back (J)
     double trip_ms;                      // F2_TRIP: the phase trip, ms after the event (-1 never); the peak is then the one up to it
 } result_t;
@@ -503,7 +504,10 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     r.fire_ms = -1; r.trip_ms = -1; r.off_ms = -1;
     static int retry = -1; if (retry < 0) retry = getenv("F2_RETRY") != NULL;
     g_off = 0;
-    double ib_ms = 0; long ib_ms_n = 0; uint16_t z_prev = 0;     // F2_ZERO: the bus current's mean over the last ms, with its sign
+    const double vpack = VDC, cap = getenv("F2_CAP") ? atof(getenv("F2_CAP")) * 1e-3 : 0, berr = getenv("F2_BERR") ? atof(getenv("F2_BERR")) : 0;
+    const int block = getenv("F2_BLOCK") != NULL;    // F2_CAP: the bus a capacitor (mF) behind 0.1 ohm to the pack; F2_BLOCK: the pack takes no current
+    r.vbus_max = VDC;
+    double ib_ms = 0; long ib_ms_n = 0; uint16_t z_prev = 0; double v_stop = -1;     // F2_ZERO: the bus current's mean over the last ms, with its sign
     double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0, quick_now = 0;       // the speed each ms, and how long it still counts as quick
     int over = 0, tripped = 0;
     mech_in_t m; memset(&m, 0, sizeof(m));
@@ -578,6 +582,11 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         cplx im = plant_period(p, &s, off_now, &m, pk, &ne, et, es, t);
         double pdc = s.pdc_sum / SUB;
         ib_ms += pdc / VDC; ib_ms_n++;
+        if (cap > 0) {                                  // the bus: C dV/dt = pack current - the bridge's
+            double ii = pdc / VDC;
+            for (int k = 0; k < 4; k++) { double ip = (vpack - VDC) / 0.1; if (block && ip < 0) ip = 0; VDC += (ip - ii) * PWM_T / 4 / cap; }
+            if (n >= n_d && VDC > r.vbus_max) r.vbus_max = VDC;
+        }
         if (n >= n_d) { double tcn = s.d > 0 ? p->kc * s.d : 0; if (tcn > 0.1) r.chain_ms = (n - n_d) * PWM_T * 1000; r.chain_ns += tcn * PWM_T; }
         if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; }
         if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }      // the bridge opened at the event (a brake, a fault)
@@ -721,6 +730,22 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                     double ib = ib_ms_n ? ib_ms / ib_ms_n : 0, lim = atof(getenv("F2_ZERO"));    // fall while current goes back (the signed
                     if (ib < -lim && l1w_duty() < z_prev) l1w_set_duty(z_prev);                    // battery reading, under -lim A)
                 }
+                if (getenv("F2_BUSHOLD") && VDC * (1 + berr) > atof(getenv("F2_BUSHOLD")) && l1w_duty() < z_prev) l1w_set_duty(z_prev);   // cure A: no fall over the line
+                if (getenv("F2_LEAD0") && n >= n_d && sc->dist == D_RELEASE) {      // cure B: with the target 0, the speed's own duty and the lead's speed part
+                    double fl = (1 - atof(getenv("F2_LEAD0"))) * TWO_PI * pll_get_erps() * 0.0150 / (V_PER_DUTY * VDC * (1 + berr) / vpack) * 256;
+                    if (l1w_duty() < fl) l1w_set_duty((uint16_t) sat(fl, 0, 254 * 256));
+                    l1w_set_lead(l1w_lead_rpm());
+                }
+                if (getenv("F2_ZL") && n >= n_d && sc->dist == D_RELEASE) {       // cure C: with the target 0 the lead's speed part, and the duty
+                    double ib = ib_ms_n ? ib_ms / ib_ms_n : 0, thr = atof(getenv("F2_ZL"));     // never falls while the battery current is
+                    if (v_stop < 0) v_stop = VDC * (1 + berr);                                   // the bus reading at the stop
+                    int over_line = getenv("F2_ZLB") && VDC * (1 + berr) > v_stop + atof(getenv("F2_ZLB"));
+                    if (ib < thr || over_line) {                                                 // under thr A; under 0 it rises 0.5 step an A a ms;
+                        double up = z_prev + (ib < 0 ? -ib * 0.5 * 256 : 0) + (over_line ? (getenv("F2_ZLBG") ? atof(getenv("F2_ZLBG")) * (VDC * (1 + berr) - v_stop - atof(getenv("F2_ZLB"))) : 0.5) * 256 : 0);   // F2_ZLB: over the line, half a step a ms
+                        if (l1w_duty() < up) l1w_set_duty((uint16_t) sat(up, 0, 254 * 256));
+                    }
+                    if (!getenv("F2_ZLKEEP")) l1w_set_lead(l1w_lead_rpm());     // F2_ZLKEEP: today's lead kept
+                }
                 z_prev = l1w_duty();
                 if (getenv("F2_FLOOR") && n >= n_d && sc->dist == D_RELEASE) {      // the overvoltage design's prevention: with the target 0 the duty
                     double fl = (1 - atof(getenv("F2_FLOOR"))) * TWO_PI * pll_get_erps() * 0.0150 / V_PER_DUTY * 256;   // no lower than the speed's
@@ -739,10 +764,10 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                 cplx q = im_true * cexp(-I * th_s);
                 double pe = (double) (int16_t) (pll_get_angle_q8_8() - (uint16_t) (int64_t) llround(fmod(s.phi, 1.0) * 65536.0)) * 360.0 / 65536.0;
                 if (ctrl == 0)
-                    printf("    t %6.1f ms erps %6.1f pll %4u (err %+6.1f deg) duty %6.2f lead %5.1f (reg %5.1f r %5.1f fw %4.1f) id %6.1f iq %6.1f Te %5.2f d %+.3f batt %u tq %u/%02x reg %08x\n",
+                    printf("    t %6.1f ms erps %6.1f pll %4u (err %+6.1f deg) duty %6.2f lead %5.1f (reg %5.1f r %5.1f fw %4.1f) id %6.1f iq %6.1f Te %5.2f d %+.3f batt %u tq %u/%02x reg %08x bus %.1f\n",
                            (t - T_DIST) * 1000, s.wr * POLE_PAIRS / TWO_PI, pll_get_erps(), pe, l1w_duty() / 256.0, l1w_lead() * 360.0 / 65536,
                            l1w_reg() * 360.0 / 65536, l1w_r() * 360.0 / 65536, l1w_fw() * 360.0 / 65536, creal(q), cimag(q), te, s.d,
-                           bat_sum / 64 / 32 > 255 ? 255 : (unsigned) (bat_sum / 64 / 32), l1w_tq_mode(), l1w_tq_flags(), l1w_reg_state());
+                           bat_sum / 64 / 32 > 255 ? 255 : (unsigned) (bat_sum / 64 / 32), l1w_tq_mode(), l1w_tq_flags(), l1w_reg_state(), VDC);
                 else
                     printf("    t %6.1f ms erps %6.1f pll %4u (err %+6.1f deg) duty %6.2f id %6.1f iq %6.1f Te %5.2f d %+.3f xd %5.2f xq %5.2f idfw %5.1f\n",
                            (t - T_DIST) * 1000, s.wr * POLE_PAIRS / TWO_PI, pll_get_erps(), pe, fast_duty, creal(q), cimag(q), te, s.d,
