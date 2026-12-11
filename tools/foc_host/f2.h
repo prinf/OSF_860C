@@ -99,7 +99,7 @@ static int f2_main(int from, int to)
             result_t r = run_forked(&plants[ip], &s, c > 0, &cfg, ev[e].cure);
             printf("%s,%.0f,%s,%.0f,%.0f,%s,%.2f,%.2f,%.1f,%.2f,%.0f,%.1f,%.1f,%d,%d\n", plants[ip].name, c ? ang[d] : 0, ev[e].name, erps[w], amps[a], drive[c],
                    r.iq_pre, r.excess, r.ipeak, r.swing, r.t_rec_ms, r.id_max, r.fire_ms, r.fire_why, r.ok);
-            if (getenv("F2_REGEN")) printf("REGEN,%s,%s,%.0f,%.0f,%.1f,%.1f,%.1f,%.0f,%.3f,%.2f,%.2f,%.2f,%.0f\n", ev[e].name, drive[c], erps[w], amps[a], r.ib_min, r.regen_j, r.erps_min, r.chain_ms, r.chain_ns, r.ibms_min, r.regen_net_j, r.vbus_max, r.ipeak);
+            if (getenv("F2_REGEN")) printf("REGEN,%s,%s,%.0f,%.0f,%.1f,%.1f,%.1f,%.0f,%.3f,%.2f,%.2f,%.2f,%.0f,%.2f,%.0f,%.0f\n", ev[e].name, drive[c], erps[w], amps[a], r.ib_min, r.regen_j, r.erps_min, r.chain_ms, r.chain_ns, r.ibms_min, r.regen_net_j, r.vbus_max, r.ipeak, r.drive_j, r.erps_end, r.stop_ms);
             if (getenv("F2_TRIP")) printf("TRIP,%s,%s,%.0f,%.0f,%.0f,%.1f,%.1f,%.1f\n", ev[e].name, drive[c], erps[w], amps[a], c ? ang[d] : 0, r.ipeak, r.trip_ms, r.fire_ms);
         }
     return 0;

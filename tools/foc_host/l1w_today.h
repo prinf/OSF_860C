@@ -28,6 +28,7 @@ int16_t l1w_r(void);
 int16_t l1w_reg(void);
 unsigned l1w_reg_state(void);               // mode | state << 8 | why << 16 | start << 24
 int32_t l1w_fw(void);
+void l1w_set_fw(int32_t v);
 uint8_t l1w_tq_mode(void);
 uint8_t l1w_tq_flags(void);
 // ISR1's Id / Iq averaging (motor.c:1208-1219): the world writes these exactly as ISR1 does

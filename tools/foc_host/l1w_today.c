@@ -93,6 +93,7 @@ int16_t l1w_r(void) { return foc_rel.r_q8_8; }
 int16_t l1w_reg(void) { return foc_act.delta_q8_8; }
 unsigned l1w_reg_state(void) { return (unsigned) foc_act.mode | ((unsigned) foc_act.state << 8) | ((unsigned) foc_act.why << 16) | ((unsigned) foc_act.start << 24); }
 int32_t l1w_fw(void) { return fw_lead_offset_q8_8; }
+void l1w_set_fw(int32_t v) { fw_lead_offset_q8_8 = v; }    // f2v: the weakening off (the ruled limiter's rule)
 uint8_t l1w_tq_mode(void) { return tq_lim.mode; }
 uint8_t l1w_tq_flags(void) { return tq_lim.flags; }
 void l1w_set_battery_15b(uint32_t reading) { ui32_adc_battery_current_15b = reading; }        // the last cycle's own

@@ -390,7 +390,7 @@ typedef struct {
     double jump;                         // F2b: the ripple-mean current's largest change in 10 ms
     int hands, loop_at, loop_100; double off_ms; int off_why;                  // F2b: hand-overs after the event; 1: the loop drives at the event
     double chain_ms, chain_ns;           // F2_REGEN: the chain's torque after the event: ms until under 0.1 N m, and its impulse (N m s)
-    double ib_min, regen_j, ibms_min, regen_net_j;   // ... and the same over each ms's mean (what the pack sees)
+    double ib_min, regen_j, ibms_min, regen_net_j, drive_j, erps_end, stop_ms;   // f2v: energy into the bridge after a release; the rotor's speed at the end   // ... and the same over each ms's mean (what the pack sees)
     double vbus_max;                     // F2_CAP: the bus's highest voltage after the event (V)
     double ib_min_unused;              // F2_REGEN: the inverter's least current from the bus (A, < 0: back into it), the energy back (J)
     double trip_ms;                      // F2_TRIP: the phase trip, ms after the event (-1 never); the peak is then the one up to it
@@ -509,6 +509,10 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     const int block = getenv("F2_BLOCK") != NULL;    // F2_CAP: the bus a capacitor (mF) behind 0.1 ohm to the pack; F2_BLOCK: the pack takes no current
     r.vbus_max = VDC;
     double ib_ms = 0; long ib_ms_n = 0; uint16_t z_prev = 0; double v_stop = -1; int lead_stop = -1; g_short = 0;
+    // f2v (the review of C, 2026-12-11): F2_BOFF=A the battery reading that much LOW (C reads ib - BOFF); F2_RTRUE=ohm the pack's
+    // true resistance (0.1 unless set); F2_LIM=G the ruled limiter; F2_FWOFF the weakening off once the line is passed
+    const double boff = getenv("F2_BOFF") ? atof(getenv("F2_BOFF")) : 0, rtrue = getenv("F2_RTRUE") ? atof(getenv("F2_RTRUE")) : 0.1;
+    int lim_seen = 0; double lim_prev = 0; r.drive_j = 0; r.erps_end = 0; r.stop_ms = -1;
     const long n_brk = getenv("F2_BRAKE") ? (long) ((T_DIST + atof(getenv("F2_BRAKE")) * 1e-3) / PWM_T) : -1;   // F2_BRAKE=ms: the brake at the event, the stop (a high-side short) ms later     // F2_ZERO: the bus current's mean over the last ms, with its sign
     double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0, quick_now = 0;       // the speed each ms, and how long it still counts as quick
     int over = 0, tripped = 0;
@@ -586,12 +590,13 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         double pdc = s.pdc_sum / SUB;
         ib_ms += pdc / VDC; ib_ms_n++;
         if (cap > 0) {                                  // the bus: C dV/dt = pack current - the bridge's
-            double ii = pdc / VDC;
-            for (int k = 0; k < 4; k++) { double ip = (vpack - VDC) / 0.1; if (block && ip < 0) ip = 0; VDC += (ip - ii) * PWM_T / 4 / cap; }
+            double ii = pdc / VDC + (getenv("F2_LOAD") ? atof(getenv("F2_LOAD")) / VDC : 0);   // f2v F2_LOAD=W: the controller's own draw (the review's finding 7)
+            for (int k = 0; k < 4; k++) { double ip = (vpack - VDC) / rtrue; if (block && ip < 0) ip = 0; VDC += (ip - ii) * PWM_T / 4 / cap; }
             if (n >= n_d && VDC > r.vbus_max) r.vbus_max = VDC;
         }
         if (n >= n_d) { double tcn = s.d > 0 ? p->kc * s.d : 0; if (tcn > 0.1) r.chain_ms = (n - n_d) * PWM_T * 1000; r.chain_ns += tcn * PWM_T; }
-        if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; }
+        if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; if (pdc > 0 && sc->dist == D_RELEASE) r.drive_j += pdc * PWM_T; }
+        if (n == n_end - 1) r.erps_end = s.wr * POLE_PAIRS / TWO_PI;
         if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }
         if (n == n_d && n_brk >= 0) app.brake = 1;
         if (n == n_brk) g_short = 1;      // the bridge opened at the event (a brake, a fault)
@@ -742,7 +747,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                     l1w_set_lead(l1w_lead_rpm());
                 }
                 if (getenv("F2_ZL") && n >= n_d && sc->dist == D_RELEASE) {       // cure C: with the target 0 the lead's speed part, and the duty
-                    double ib = ib_ms_n ? ib_ms / ib_ms_n : 0, thr = atof(getenv("F2_ZL"));     // never falls while the battery current is
+                    double ib = (ib_ms_n ? ib_ms / ib_ms_n : 0) - boff, thr = atof(getenv("F2_ZL"));     // never falls while the battery current is
                     if (v_stop < 0) v_stop = VDC * (1 + berr) + (getenv("F2_ZLR") ? atof(getenv("F2_ZLR")) * ib : 0);   // the bus reading at the stop (F2_ZLR=ohm: + the current x the pack's resistance, the pack at rest)
                     int over_line = getenv("F2_ZLB") && VDC * (1 + berr) > v_stop + atof(getenv("F2_ZLB"));
                     if (ib < thr || over_line) {                                                 // under thr A; under 0 it rises 0.5 step an A a ms;
@@ -753,6 +758,20 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                     if (lead_stop < 0) lead_stop = l1w_lead();
                     if (getenv("F2_ZLW") && l1w_duty() >= atof(getenv("F2_ZLW")) * 256 && l1w_lead() < lead_stop) l1w_set_lead((uint16_t) lead_stop);   // F2_ZLW=duty: the weakening held near the duty's top
                 }
+                if (getenv("F2_LIM") && n >= n_d && sc->dist == D_RELEASE) {     // f2v: the ruled limiter (hub 21:55): the line alone
+                    double rd = VDC * (1 + berr), line = fmin(vpack * (1 + berr) + 1.5, 57.0), g = atof(getenv("F2_LIM"));   // the reading at power-on + 1.5 V, <= 57
+                    // F2_LIMH: the rise only while the reading still rises (else the duty is held), and not under 20 erps (the PLL's 0)
+                    int hold = getenv("F2_LIMH") != NULL, turning = pll_get_erps() >= 20;
+                    if (rd > line && (!hold || turning)) {
+                        lim_seen = 1;
+                        double up = z_prev + ((!hold || rd > lim_prev) ? g * (rd - line) * 256 : 0);
+                        if (l1w_duty() < up) l1w_set_duty((uint16_t) sat(up, 0, 254 * 256));
+                    }
+                    lim_prev = rd;
+                    // F2_LIMS=erps: over the line with the rotor under it, the bridge stopped as the brake stops it (motor_disable_pwm: the short)
+                    if (getenv("F2_LIMS") && rd > line && pll_get_erps() < atof(getenv("F2_LIMS")) && !g_short) { g_short = 1; r.stop_ms = (n - n_d) * PWM_T * 1000; }
+                }
+                if (getenv("F2_FWOFF") && lim_seen && l1w_fw()) { l1w_set_lead((uint16_t) (l1w_lead() - l1w_fw())); l1w_set_fw(0); }
                 z_prev = l1w_duty();
                 if (getenv("F2_FLOOR") && n >= n_d && sc->dist == D_RELEASE) {      // the overvoltage design's prevention: with the target 0 the duty
                     double fl = (1 - atof(getenv("F2_FLOOR"))) * TWO_PI * pll_get_erps() * 0.0150 / V_PER_DUTY * 256;   // no lower than the speed's
