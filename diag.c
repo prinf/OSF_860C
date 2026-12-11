@@ -514,7 +514,9 @@ diag_ext_t diag_ext;                // extension page: high-speed cells (diag_ri
 #include "foc_page.h"
 extern foc_act_t foc_act;           // systick.c
 foc_page_t diag_regp;               // the Id regulator's ride page (foc_page.h); saved after the extension page
+#if DIAG_REGP_PASS
 static foc_page_prev_t diag_regp_prev;
+#endif
 typedef char diag_regp_magic_check[(DIAG_REGP_MAGIC == FOC_PAGE_MAGIC) && (DIAG_REGP_CRC_OFFSET == FOC_PAGE_CRC_OFFSET) ? 1 : -1];
 #include "trip_log.h"               // M19g: the trip log (trip_log_t trip_log: systick.c), saved after the regulator's page
 #include <stddef.h>
@@ -551,7 +553,7 @@ void diag_ride_tick(uint8_t fresh, uint8_t flags)
     in.system_state = ui8_m_system_state;
     in.faults = (uint8_t) ((fault_phase_current_peak ? 1u : 0u) | (fault_idc_fast ? 2u : 0u) | (phase_trip.count ? 4u : 0u));
     diag_ride_step(&diag_ride, &in);
-#if DIAG_REG_VARIANT
+#if DIAG_REG_VARIANT && DIAG_REGP_PASS
     {   // the regulator's page: the pass update_lead_angle() has just made (foc_page.h)
         foc_page_in_t pi;
         pi.erps = in.erps;

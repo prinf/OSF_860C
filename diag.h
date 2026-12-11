@@ -428,6 +428,12 @@ void diag_bus_main(void);       // diag.c: the main loop's part, called by diag_
 #if DIAG_BUS_STOP && !DIAG_BUS_REC
 #error "S counts into the bus record: DIAG_BUS_STOP needs DIAG_BUS_REC"
 #endif
+// image 2 (group A3 of research/motor-retire-hunt-2026-12-10.md; the hub 2026-12-11 ~23:00): the regulator page's PASS is
+// out of the image with the bus record (its room is catalogue 3's). The page is still saved, its counts 0; the save and its
+// 256 B of RAM go when the store is next touched (motor tasks.md, queued)
+#ifndef DIAG_REGP_PASS
+#define DIAG_REGP_PASS          (!DIAG_BUS_REC)
+#endif
 void diag_bus_stop_ms(void);                    // diag.c: SysTick, each ms, right after ui16_adc_voltage is read
 void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enable branch, before motor_enable_pwm
 #if DIAG_BUS_REC && !DIAG_HALL_COUNT

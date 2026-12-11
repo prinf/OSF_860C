@@ -803,6 +803,7 @@ REGP_MECH_FIRST = 157       # mech_reversals / mech_max (M18c)
 REGP_START_FIRST = 161      # start (M18d item A)
 REGP_M19_FIRST = 177        # trips_counted ... top_target_cut (M19b / M19c)
 REGP_AMP_FIRST = 201        # amp_over / amp2_max / amp_max_erps / amp_max_duty (M21; 201 reg-hold, 205 reg-edge)
+REGP_PASS_OUT_IDS = (545,)  # image 2 (group A3): the page is saved, but its pass is not in the build: its counts are 0
 
 
 def regp_absent(names, first, build, raw):
@@ -835,6 +836,8 @@ def decode_regp(xb, title, newest_gen=None, ram=False):
     print("  regp_gen = %d" % gen)
     print("  regp_type = %d" % ptype)
     print("  regp_build_id = %d" % build)
+    if build in REGP_PASS_OUT_IDS:
+        print("    -> the regulator's pass is NOT IN build %d (group A3): the page is saved with its counts 0 - no value below is data" % build)
     if ptype != 1:
         print("    -> a layout this decoder does not know (type %d): the values below are read as type 1" % ptype)
     passes, armed, acting, pinned, giving, at_hi, at_lo = struct.unpack_from("<7I", xb, 16)
