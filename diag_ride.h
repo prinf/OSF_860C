@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include "hall_count.h"         // hall_count_rec_t
 #include "foc_shadow.h"         // foc_shadow_cell_t
+#include "bus_rec.h"            // bus_rec_t
 
 #define DIAG_RIDE_MAGIC         0x4D555352u     // "RSUM"
 #define DIAG_RIDE_VERSION       3u      // 1: build 34 (512 bytes, one place, no session). 2: builds 35-46 (512 bytes:
@@ -121,9 +122,13 @@ typedef struct {
     // ---- FOC shadow (foc_shadow.h): the forced integrator value per [speed band][battery band],
     // the same bands as `cell` above; one sample per millisecond with the drive enabled, 60 erps and above
     // image 1 (537): no cells (shadow_format 0xFF); the hall counters stand there (hall_count.h)
+    // image 2 (DIAG_BUS_REC): the bus record behind them (bus_rec.h), at 464
     union {
         foc_shadow_cell_t shadow[DIAG_RIDE_SPEED_BANDS][DIAG_RIDE_BATT_BANDS];     // 384
-        hall_count_rec_t hall;
+        struct {
+            hall_count_rec_t hall;      // 384
+            bus_rec_t bus;              // 464
+        };
     };
     int64_t  corr_sum;          // 672: sum of the trim's correction (65536 = 360 deg), drive enabled
     // ---- which power-on this record belongs to (diag_store.h)

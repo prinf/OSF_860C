@@ -98,10 +98,15 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #else
 #define HALL_TEXT ""
 #endif
-#if DIAG_CATCH_UP
-#define IMAGE1_TEXT EFFORT_TEXT " ramp" HALL_TEXT
+#if DIAG_BUS_REC
+#define BUS_TEXT " bus"
 #else
-#define IMAGE1_TEXT EFFORT_TEXT HALL_TEXT
+#define BUS_TEXT ""
+#endif
+#if DIAG_CATCH_UP
+#define IMAGE1_TEXT EFFORT_TEXT " ramp" HALL_TEXT BUS_TEXT
+#else
+#define IMAGE1_TEXT EFFORT_TEXT HALL_TEXT BUS_TEXT
 #endif
 // read back by tools/diag/ident.py from a hex or elf; read once at boot through a
 // volatile pointer so that neither the compiler nor the linker drops it
@@ -1251,8 +1256,33 @@ static void diag_save_poll(void)
     }
 }
 
+#if DIAG_BUS_REC
+// the bus record (bus_rec.h): the main loop, once in each ms it sees (not in SysTick: the recorder's ms have no room,
+// tqrec_cost.py). Only the main loop writes it; it stands still while a save holds the record, as diag_ride_tick does
+uint32_t diag_bus_last_ms BSS_TAIL(05);    // the last ms taken: at the END of .bss, so no RAM address of 537 moves
+void diag_bus_main(void)    // not static: bus_test.py calls it by name
+{
+    uint32_t ms = ui32_ms_counter;
+    if ((ms == diag_bus_last_ms) || diag_save_holds_ride(&diag_sv)) return;
+    diag_bus_last_ms = ms;
+    bus_rec_in_t bi;
+    bi.ms = ms;
+    bi.volt = ui16_adc_voltage;
+    bi.erps = ui16_motor_speed_erps;
+    bi.zero_15b = ui16_adc_battery_current_zero_15b;
+    bi.batt_raw = ui8_adc_battery_current_raw;
+    bi.duty = (uint8_t) (ui16_g_duty_cycle >> 8);
+    bi.state = (uint8_t) ((ui8_motor_enabled ? BUS_REC_S_ENABLED : 0u) | (ui8_brake_state ? BUS_REC_S_BRAKE : 0u)
+                          | (ui8_controller_adc_battery_current_target ? BUS_REC_S_TARGET : 0u) | (diag_standstill() ? BUS_REC_S_STILL : 0u));
+    bus_rec_step(&diag_ride.bus, &bi);
+}
+#endif
+
 void diag_task(void)
 {
+#if DIAG_BUS_REC
+    diag_bus_main();
+#endif
 #if !DIAG_CAPTURE_RETIRED
     diag_header_fields_t *h = &diag_hdr.f;
 #endif

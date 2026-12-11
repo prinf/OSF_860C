@@ -414,6 +414,15 @@
 #ifndef DIAG_HALL_COUNT
 #define DIAG_HALL_COUNT         (DIAG_START_SAFE && !DIAG_FV)
 #endif
+// image 2 (the hub's ruling of 2026-12-11 21:35, record (b)): the BUS RECORD (bus_rec.h) in the ride record behind the hall
+// counters: the highest raw pack reading, the passes over 57 / 60 V, the signed battery current's lowest. Observe only
+#ifndef DIAG_BUS_REC
+#define DIAG_BUS_REC            (DIAG_START_SAFE && TQ_WAVE_REC && !DIAG_FV)
+#endif
+void diag_bus_main(void);       // diag.c: the main loop's part, called by diag_task
+#if DIAG_BUS_REC && !DIAG_HALL_COUNT
+#error "the bus record stands behind the hall counters: DIAG_BUS_REC needs DIAG_HALL_COUNT"
+#endif
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)
@@ -430,7 +439,7 @@
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
-#define DIAG_BUILD_ID           537     // OPEN (image 1): 509 without the FOC shadow, with the effort and the catch-up (525: the same, its effort without the drop)
+#define DIAG_BUILD_ID           541     // OPEN (image 2, branch image3): 537 + the bus record (bus_rec.h). 537 itself stays on branch image1 (90b8174)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
 #define DIAG_BUILD_ID           529     // OPEN (image 1): 501, the same (517)
 #elif DIAG_START_SAFE
