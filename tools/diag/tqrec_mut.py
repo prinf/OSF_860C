@@ -128,6 +128,7 @@ MUTANTS = [
     ('window-mode-no-signal', 'rec_engine.c', '} else if (mode || p[6]) {', '} else if (p[6]) {'),
     ('window-pre-no-signal', 'rec_engine.c', '} else if (mode || p[6]) {', '} else if (mode) {'),
     ('window-without-pre', 'rec_engine.c', '(rec_frames(p[6], w->tick) + rec_frames(p[7], w->tick)) * r->frame', 'rec_frames(p[7], w->tick) * r->frame'),
+    ('window-no-frame', 'rec_engine.c', '(len && (n <= REC_RING_BYTES))', '(n && (n <= REC_RING_BYTES))'),
     ('window-period-1-always', 'rec_engine.c', ': p[5] * REC_PASS_MS;', ': REC_PASS_MS;'),
     ('begin-strokes-always', 'rec_engine.c', 'R->row.recipe->nsig ? R->row.recipe->frame : 0u', '0u'),
     ('begin-no-frame-set', 'rec_engine.c', '    rec_frame_set(R->arm[4], R->arm[5]);\n', ''),

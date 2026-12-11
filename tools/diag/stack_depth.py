@@ -7,8 +7,8 @@ An indirect call (blx rN / bx rN that is not a return / mov pc) or a cycle is li
 for that root; the tool says so instead of hiding it.
 
     python3 stack_depth.py IMAGE.elf [--base BASE.elf] [--path NAME]
-    python3 stack_depth.py --repo REPO      (make test, M46 item 8) the newest 457 against the newest 441, and the
-                                            newest 497 against 457 (PAIRS): exit 1 if any root's worst path is deeper
+    python3 stack_depth.py --repo REPO      (make test, M46 item 8) the newest 457 against the newest 441, the newest
+                                            497 against 457, 509 against the archived 473 (PAIRS): exit 1 if any root's worst path is deeper
                                             than the pair allows, a new indirect call appears, the Stack section
                                             differs, or the nested worst case (below) grows
 
@@ -24,6 +24,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import osftools         # noqa: E402
 
 OBJDUMP = 'arm-none-eabi-objdump'
 NM = 'arm-none-eabi-nm'
@@ -131,15 +134,19 @@ def stack_section(path):
 
 
 # the pairs make test checks (image, its base, the bytes a root may grow by): 457 against 441 - nothing deeper; 497
-# against 457 - M44's own +8 B in main's frame (main.c's loop: start_safe_main; as 477 against 469), nothing else
+# against 457 - M44's own +8 B in main's frame (main.c's loop: start_safe_main; as 477 against 469), nothing else; 509
+# against 473 - M44's 8 B and the cards' command in the display's frame handler (diag_frame > rec_command > ...)
 PAIRS = [('457', 'reg-rel-fv-m43', '441', 'reg-rel-l2-409-m43', {}),
-         ('497', 'reg-rel-fv-m44', '457', 'reg-rel-fv-m43', {'main': 8})]
+         ('497', 'reg-rel-fv-m44', '457', 'reg-rel-fv-m43', {'main': 8}),
+         ('509', 'reg-rel-tqrec-m44', '473', 'reg-rel-tqrec-m43', {'main': 96})]
 
 
 def check_pair(rel, srcs, ki, vi, kb, vb, allow):
     import glob
     pick = {}
     for k, v in ((ki, vi), (kb, vb)):
+        if v in osftools.ARCHIVED:
+            pick[k] = osftools.archived_elf(v); continue
         f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % v)))
         if not f or os.path.getmtime(f[-1]) < max(os.path.getmtime(x) for x in srcs):
             print('stack_depth: FAIL: no %s elf newer than the sources (build it)' % k); return 1
@@ -177,7 +184,7 @@ def check_pair(rel, srcs, ki, vi, kb, vb, allow):
 
 def check(repo):
     rel = os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))
-    srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'systick.c', 'motor.c', 'diag.c', 'ebike_app.c', 'main.c', 'Makefile')]
+    srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'systick.c', 'motor.c', 'diag.c', 'ebike_app.c', 'main.c', 'Makefile', 'rec_engine.c', 'rec_store.c')]
     return 1 if any(check_pair(rel, srcs, *p) for p in PAIRS) else 0
 
 

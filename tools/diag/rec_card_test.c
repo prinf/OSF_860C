@@ -1032,6 +1032,11 @@ static void t_frames(void)
         sampled(c, 1, 10, 20, 45003, 0, 0, 0, 0);
         fresh(); tcard(6, 20, 42, 10, 1, 100, 0, 0, 0); P[4] = c; P[5] = 2;
         CHECK(C(7, 0, P, 16).an == 7u, "620 frames: 7");
+        // a length that makes no frame: 0.1 s of frames a 105 ms, alone and with time before it; a 100 ms: one
+        for (uint32_t i = 0; i < 4u; i++) {
+            fresh(); tcard(6, (i & 1u) ? 20 : 0, 1, 10, 1, 100, 0, 0, 0); P[4] = c; P[5] = (i & 2u) ? 20 : 21;
+            CHECK(C(7, 0, P, 16).an == ((i & 2u) ? 0u : 7u), "no frame in the length (%u)", i);
+        }
         // a hold, shorter and longer than the window
         sampled(c, 1, 5, 10, 7001, 20, 0, 0, 0);
         sampled(c, 1, 5, 3, 7001, 255, 0, 0, 0);

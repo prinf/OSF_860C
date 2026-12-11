@@ -63,8 +63,8 @@ REC_WARM static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
         if ((r->id != p[4]) || (p[5] < r->pmin) || (p[5] > r->pmax)) continue;
         w->recipe = r;
         w->tick = (r->source == REC_SRC_FORMATTER) ? REC_FORMATTER_MS : p[5] * REC_PASS_MS;
-        uint32_t n = (rec_frames(p[6], w->tick) + rec_frames(p[7], w->tick)) * r->frame;
-        return (n <= REC_RING_BYTES) ? n : 0u;
+        uint32_t len = rec_frames(p[7], w->tick), n = (rec_frames(p[6], w->tick) + len) * r->frame;
+        return (len && (n <= REC_RING_BYTES)) ? n : 0u;     // (a length that makes no frame: not valid)
     }
     return 0;
 }

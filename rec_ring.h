@@ -30,6 +30,8 @@
 #define REC_RING_H_
 
 #include <stdint.h>
+
+#define REC_FENCE() __asm volatile ("" ::: "memory")       // what an interrupt reads is written before the store that lets it
 #include "rec_store.h"    // tqrec_hdr_t (tqrec_app_values)
 
 #define TQREC_STROKES           1u                      // the recipe id

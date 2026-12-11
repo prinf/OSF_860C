@@ -17,7 +17,8 @@ scenario's). Flash wait states are not counted (m0emu); 32 MHz.
 Scenarios: the card IDLE (1 s standing, 2 s at 60 rpm); a STROKES card WAITING (arming 2 standing and riding; the pass a
 trigger fires in, at each of the five passes of the 25 ms cycle; a hold), RECORDING (1 s standing, 6 s at 60 rpm, 1 s
 with the brake in it) and PENDING; the sampled cards (recipes 2 and 4, a frame every 5 ms) WAITING and RECORDING, the
-ring going round its end: in no ms both the trigger's pass and a frame. Every card is begun by the image's own
+ring going round its end: in no ms both the trigger's pass and a frame; and pedalling BACKWARD past the stop timeout
+(the dearest ms: the stop twice in a ms the ring wraps in). Every card is begun by the image's own
 rec_window and rec_begin from its 16 ARM bytes.
 Then the trigger's pass ALONE (rec_pass): every arming x hold x width and sign x comparison an ARM accepts, in each
 state a pass can find it in; the dearest of them in the whole SysTick.
@@ -232,9 +233,16 @@ def frames(a, b, O):
         P.field('tqrec.end', 4, 0xFFFFFFFF)
         ride(P, 'RECORDING, recipe %d, round the ring' % recipe, 3500, 60, main=False)
         P.met.append(('recipe %d: round the ring (%d frames, %d B)' % (recipe, P.field('tqrec.cnt', 4), P.field('tqrec.n', 2)), P.field('tqrec.cnt', 4) == 700 and P.field('tqrec.n', 2) == 610 * 13))
+        at = 0
+        for t in range(2700):                           # pedalling backward: a reverse code in every frame's ms, past the ring's end
+            if (t - at) % 5 == 0:
+                for I in (P.A, P.B): I.w('ui32_cadence_last_ticks', 16, 4, int(P.ticks + PWM_HZ / 1000.0))
+            P.one('RECORDING backward, recipe %d, round the ring' % recipe, P.wave(t), False, False, False, main=False)
+            if P.did[0]: at = t
+        P.met.append(('recipe %d: backward, round the ring again (%d frames)' % (recipe, P.field('tqrec.cnt', 4)), P.field('tqrec.cnt', 4) == 1240))
         P.field('tqrec.on', 1, 0)                       # the ring off with room in it, as a stopped card may leave it: no frame
         ride(P, 'OFF after recipe %d' % recipe, 20, 60, main=False)
-        P.met.append(('recipe %d: no frame with the ring off' % recipe, P.field('tqrec.cnt', 4) == 700))
+        P.met.append(('recipe %d: no frame with the ring off' % recipe, P.field('tqrec.cnt', 4) == 1240))
     return P
 
 

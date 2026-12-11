@@ -27,7 +27,6 @@ uint8_t tqrec_ring[TQREC_RING_BYTES] __attribute__((section(".l2_ram"), aligned(
 volatile uint16_t tqrec_q[TQREC_Q];
 
 // what SysTick writes is read after `on` is 0, what it needs is written before `on` is set: the compiler keeps the order
-#define REC_FENCE() __asm volatile ("" ::: "memory")
 
 // the window's byte at o (0 = its oldest): the n bytes before w, round the ring
 uint32_t tqrec_seg(uint32_t o)

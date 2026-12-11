@@ -44,6 +44,7 @@ void rec_trig_set(const uint8_t *p)
     rec_trig_t *t = &rec_trig;
     uint32_t level = p[10] | ((uint32_t) p[11] << 8), kind = rec_sig_kind[p[8]];
     t->on = 0;
+    REC_FENCE();
     t->sig = (kind & REC_K_STOP) ? &t->still : rec_sig_at[p[8]];
     t->cmp = p[9] & 7u;
     uint32_t arming = (p[9] >> 3) & 3u;
@@ -55,6 +56,7 @@ void rec_trig_set(const uint8_t *p)
     if ((arming == REC_ARM_AFTER_STOP) && !t->arm_t) t->arm_t = 1u;         // (still at the previous pass)
     t->arm_n = t->arm_t;
     t->run = 0;
+    REC_FENCE();
     t->on = REC_TRIG_WAITS;
 }
 
