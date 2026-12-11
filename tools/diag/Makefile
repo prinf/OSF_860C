@@ -324,7 +324,7 @@ glue_rel_m47_mut: glue_rel_m47 m47_mut.py
 # M47 Part A (the hub, 2026-12-09: the pedal torque as a wave; glue_m47w.h): 433's own torque code, extracted verbatim,
 # in the glue's closed loop - `./glue_rel_m47w wave [VAR [RIPPLE [THETA0]]]` prints one line a crank turn (373 and cure 3
 # at margin 60; _m40 at 40; _433 the switch off). Not in test: a measurement, not a check.
-m47w_statics_extract.inc: $(REPO)/ebike_app.c
+m47w_statics_extract.inc: $(REPO)/ebike_app.c Makefile
 	awk '/^\/\/ torque sensor$$/{f=1} f{print} /^static uint8_t ui8_eMTB_based_on_power/{if(f)exit}' $< > $@
 	@grep -q "ui16_adc_pedal_torque_delta_no_boost" $@ || (echo "ERROR: the torque statics' extraction failed"; rm -f $@; exit 1)
 m47w_torque_extract.inc: $(REPO)/ebike_app.c
