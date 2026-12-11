@@ -270,7 +270,8 @@
 //   capped at 500 + 7 x erps (also the lever's in mode 3); not the delivered image (that is commit 2's)
 //   345 / 349 (M34 commit 2): 337 / 341 with the raised battery target at low cadence (form B: below 80 rpm the cadence
 //   in Power mode's product taken as min(c + 12, 80), in a copy), used while the law may act - the setting z_tq_up
-//   (0 at power-on = off), mode 3, not latched, below the edge, R out; after the lever's comparison
+//   (0 at power-on = off), mode 3, not latched, below the edge, R out; after the lever's comparison (not in the open
+//   images: DIAG_PAIR_ONLY)
 //   353 / 357 (M34 review fixes): 345 / 349 with the raised target scaled by the temperature limit as the target is
 //   (M1), and no raise without a real cadence (0, or the "assist without rotation" substitute: n3 / n4)
 //   361 / 365 (M35 part 3): 353 / 357 with the MATH unit's self-check on request (diag_math.h, z_zmath: the hub writes

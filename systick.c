@@ -742,7 +742,7 @@ void tq_lim_boot(void)
     // M41, reg-rel-limit-ped (4) and its fallback reg-rel-limit-ped0 (5: start3 left at 0, .bss - no start value for a
     // pedalled start; review m1 of 409): MODE 3 from a POWER-ON reset only (after any other reset mode 0, as limit-on's mode 2):
     // Power mode's pedals act through the law (the level = min(demand, 900, 500 + 7 x erps)); the lever is mode 2's
-    // ceiling (tq_lim.h TQ_LIM_THR_FIXED); the raise z_tq_up stays 0 (.bss: off); the pedals' start value start3 18
+    // ceiling (tq_lim.h TQ_LIM_THR_FIXED); the raise z_tq_up, where an image has it, stays 0; the pedals' start value start3 18
     if ((diag_reset_reason & FOC_ACT_START_RSTSTAT_MASK) == FOC_ACT_START_POR) tq_lim.mode = TQ_LIM_MODE_ACT_SCALED;
     tq_lim.path = TQ_LIM_PATH_FF;           //   path 2, as limit-on's
 #if DIAG_TQ_BOOT == 4

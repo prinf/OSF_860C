@@ -222,12 +222,8 @@ extern uint8_t tq_lim_thr_cmd;
 // M34: the pedals' demand for the torque law (tq_lim.h), counts: written once per cycle by apply_power_assist, 0 in every
 // cycle that does not run Power mode (ebike_control_motor). Defined in systick.c
 extern uint16_t tq_ped_dem;
-// M34 commit 2: the setting (systick.c, 0 at power-on), what the raise's gate reads, and Power mode's raised target of
-// this cycle (apply_power_assist; used by apply_ped_raise after the lever's comparison)
-extern uint8_t z_tq_up;
 #define FOC_REL_DECL_ONLY
 #include "foc_rel.h"
-extern uint8_t z_tq_up_target;       // (systick.c: a name at the end of .bss, so no RAM address moves)
 // M29: the stall rule (tq_lim.h, tq_stall_tick): its setting (seconds at 900 counts, a byte over the link at 0x20003E5A)
 // and its state are defined in systick.c; the setting is written at power-on by tq_lim_boot and read with its bounds,
 // so no byte is "off"
@@ -421,6 +417,10 @@ static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk
 static void chain_lube_control_update(void);
 static void apply_throttle(void);
 #if TQ_LIM_ON && !DIAG_PAIR_ONLY
+// M34 commit 2: the setting (systick.c, 0 at power-on), what the raise's gate reads, and Power mode's raised target of
+// this cycle (apply_power_assist; used by apply_ped_raise after the lever's comparison)
+extern uint8_t z_tq_up;
+extern uint8_t z_tq_up_target;       // (systick.c: a name at the end of .bss, so no RAM address moves)
 static void apply_ped_raise(void);     // M34 commit 2
 #endif
 #if !DIAG_TEMP_OUT
@@ -1587,11 +1587,10 @@ static void chain_lube_frame_update(uint8_t ui8_rx_riding_mode, uint8_t ui8_walk
 {
 	uint8_t ui8_request = (ui8_rx_riding_mode == CHAIN_LUBE_MODE);
 	if (!ui8_request) {
-		// M30 (M24 item 1, safety, every build): only the riding modes this motor has (1 Power ... 5 Hybrid, 3 Cadence
-		// included); anything else - the internal cruise / walk / calibration modes 6 / 7 / 8 among them - is OFF_MODE:
+		// M30 (M24 item 1, safety, every build): only the riding modes this motor has (1 Power ... 5 Hybrid; the
+		// open images: Power and eMTB alone); anything else - the internal cruise / walk / calibration modes 6 / 7 / 8 among them - is OFF_MODE:
 		// no pedal assist, the throttle and the speed limit still run (contract: "Riding mode in rx[8]")
 #if DIAG_PAIR_ONLY
-		// ... and of them the two the display has: Power and eMTB
 		ui8_riding_mode_normal = ((ui8_rx_riding_mode == POWER_ASSIST_MODE) || (ui8_rx_riding_mode == eMTB_ASSIST_MODE))
 #else
 		ui8_riding_mode_normal = ((uint8_t) (ui8_rx_riding_mode - POWER_ASSIST_MODE) <= (HYBRID_ASSIST_MODE - POWER_ASSIST_MODE))
@@ -3426,8 +3425,6 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		ui8_field_weakening_feature_enabled = (ui8_temp & 2) >> 1;
 #if !DIAG_PAIR_ONLY
 		ui8_coaster_brake_enabled = (ui8_temp & 4) >> 2;
-		// free for future use
-
 		// if coast brake enabled, smooth srart min/default
 		if (ui8_coaster_brake_enabled) {
 			if (ui8_smooth_start_counter_set < SMOOTH_START_RAMP_DEFAULT) {
@@ -3436,18 +3433,19 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 		}
 		ui8_smooth_start_counter_set_temp = ui8_smooth_start_counter_set;
 #endif
+		// bits 3 to 7: free for future use
 		
 		// modified by mstrens to allow to change foc calculation
 		//ui8_foc_angle_multiplicator = ui8_rx_buffer[81]; // not used anymore with optimised lead angle in systick.c
 		// modified by mstrens to select the lead angle to display
 #if !DIAG_PAIR_ONLY
 		ui8_lead_angle_to_display = ui8_rx_buffer[81]; // select the lead angle to transmit to the display
-#endif
                                        // 10 = total lead angle, 
 									   // 11 =  part of base lead angle depending on rpm
 									   // 12 =  part of base lead angle depending on current
 									   // 13 = base lead angle (sum of 2 parts)
 									   // 14 = correction based on Id 
+#endif
 
 		
 
