@@ -31,7 +31,8 @@
 
 #include <stdint.h>
 
-#define REC_FENCE() __asm volatile ("" ::: "memory")       // what an interrupt reads is written before the store that lets it
+#define REC_FENCE() __asm volatile ("" ::: "memory")       // the compiler's order: what SysTick
+                                                        // needs is written before `on` is set, what it writes is read after `on` is 0
 #include "rec_store.h"    // tqrec_hdr_t (tqrec_app_values)
 
 #define TQREC_STROKES           1u                      // the recipe id

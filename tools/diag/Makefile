@@ -214,7 +214,7 @@ ped_test: ped_test.c ped_world.h ped_ref.o ped_new.o Makefile
 	  || (echo "ERROR: ebike_control_motor does not clear the pedals' demand outside Power mode / in the testing mode (M34)"; rm -f $@; exit 1)
 	@# M34 commit 2 (2b): the raise after the lever's comparison and its bit's commit, before the speed fade; the lever's
 	@# comparison itself as before (against the unraised target apply_power_assist left)
-	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /case POWER_ASSIST_MODE: apply_power_assist\(\);/{p=NR} f && /^\t\t\tapply_temperature_limiting\(\);/{t=NR; nt++} f && /tq_lim_thr_cmd = \(uint8_t\) \(tq_lim_thr_cmd >> 1\);/{c=NR} f && /^\tapply_ped_raise\(\);/{r=NR} f && /^    apply_speed_limit\(\);/{l=NR} f && /if \(ui8_adc_battery_current_target > ui8_adc_battery_current_max\) \{/{m=NR} f && /^}/{exit} END{exit !(p && t > p && nt == 1 && c > t && r == c + 1 && l > r && m > l)}' $(REPO)/ebike_app.c \
+	@awk '/^static void ebike_control_motor\(void\)[^;]*$$/{f=1} f && /case POWER_ASSIST_MODE: apply_power_assist\(\);/{p=NR} f && /^\t\t\tapply_temperature_limiting\(\);/{t=NR; nt++} f && /tq_lim_thr_cmd = \(uint8_t\) \(tq_lim_thr_cmd >> 1\);/{c=NR} f && /^#if !DIAG_PAIR_ONLY$$/{if (c && !g) g=NR} f && /^\tapply_ped_raise\(\);/{r=NR} f && /^    apply_speed_limit\(\);/{l=NR} f && /if \(ui8_adc_battery_current_target > ui8_adc_battery_current_max\) \{/{m=NR} f && /^}/{exit} END{exit !(p && t > p && nt == 1 && c > t && g == c + 1 && r == c + 2 && l > r && m > l)}' $(REPO)/ebike_app.c \
 	  && grep -qF 'if (ui8_adc_battery_current_target_throttle > ui8_adc_battery_current_target) {' $(REPO)/ebike_app.c \
 	  || (echo "ERROR: the raise is not right after the lever's commit and before the speed fade (M34, 2b)"; rm -f $@; exit 1)
 
@@ -325,7 +325,7 @@ glue_rel_m47_mut: glue_rel_m47 m47_mut.py
 # in the glue's closed loop - `./glue_rel_m47w wave [VAR [RIPPLE [THETA0]]]` prints one line a crank turn (373 and cure 3
 # at margin 60; _m40 at 40; _433 the switch off). Not in test: a measurement, not a check.
 m47w_statics_extract.inc: $(REPO)/ebike_app.c
-	awk '/^\/\/ torque sensor$$/{f=1} f{print} /^static uint8_t ui8_hybrid_torque_parameter/{if(f)exit}' $< > $@
+	awk '/^\/\/ torque sensor$$/{f=1} f{print} /^static uint8_t ui8_eMTB_based_on_power/{if(f)exit}' $< > $@
 	@grep -q "ui16_adc_pedal_torque_delta_no_boost" $@ || (echo "ERROR: the torque statics' extraction failed"; rm -f $@; exit 1)
 m47w_torque_extract.inc: $(REPO)/ebike_app.c
 	awk '/^unsigned int expou\(/{f=1} f{print} /^#endif \/\/ get_pedal_torque/{if(f)exit}' $< > $@
