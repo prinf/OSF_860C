@@ -1343,6 +1343,7 @@ ref_check: ref_check.py osftools.py
 # rec_sample.c's and rec_store.c's, linked before the objects from at_stop_passes on; the capture phase out; fault_mark
 # fixed. 513 / 457: the hold count's byte fv_hold_exp. New symbols: the BSS_TAIL members, and fv_hold_exp in 513
 # B3: the temperature path's four variables gone, each shift after one of them 2 B less (and their alignment given back)
+# image 1: the FOC shadow gone from the three ride images
 # G2: the modes' variables and the raise's two bytes gone
 # D3: E07's delay gone from .data (its 3 neighbours move, all after it 4 B less), the received cut-off kept in a variable
 ram_equal: ram_equal.py bss_tail.py osftools.py
@@ -1352,16 +1353,16 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  g="$$g --gone ui8_battery_overcurrent_delay --new ui16_battery_low_voltage_cut_off_x10"; \
 	  g="$$g --gone ui8_smooth_start_counter_set --gone ui8_smooth_start_counter_set_temp --gone ui8_smooth_start_enabled --gone ui8_smooth_start_counter"; \
 	  g="$$g --gone ui8_smooth_start_flag --gone ui16_adc_pedal_torque_delta_temp --gone ui8_coaster_brake_enabled --gone ui8_hybrid_torque_parameter"; \
-	  g="$$g --gone z_tq_up --gone z_tq_up_target"; \
+	  g="$$g --gone z_tq_up --gone z_tq_up_target"; sh="--gone foc_shadow --gone latch_stale"; \
 	  g="$$g --shift 0x20000624:2 --shift 0x2000062C:0 --shift 0x20000635:-1 --shift 0x20000645:-4"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x2000181E:46 --shift 0x20001826:44 --shift 0x2000183C:42 --shift 0x2000184C:40 --shift 0x2000187A:39 --shift 0x20001883:38 --shift 0x2000188E:36 --shift 0x200018F2:34 --shift 0x20001928:36 --shift 0x20003FDC:0 $$g; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x200017E2:-86 --shift 0x2000181E:-88 --shift 0x20001826:-90 --shift 0x2000183C:-92 --shift 0x2000187A:-93 --shift 0x20001883:-94 --shift 0x2000188E:-96 --shift 0x200018F2:-98 --shift 0x20001928:-96 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x2000181E:38 --shift 0x20001826:36 --shift 0x2000183C:34 --shift 0x2000184C:32 --shift 0x2000187A:31 --shift 0x20001883:30 --shift 0x2000188E:28 --shift 0x200018F2:26 --shift 0x20001928:28 --shift 0x20003FDC:0 $$g; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:40 --shift 0x200017E2:-94 --shift 0x2000181E:-96 --shift 0x20001826:-98 --shift 0x2000183C:-100 --shift 0x2000187A:-101 --shift 0x20001883:-102 --shift 0x2000188E:-104 --shift 0x200018F2:-106 --shift 0x20001928:-104 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x2000181E:42 --shift 0x20001826:40 --shift 0x2000183C:38 --shift 0x2000184C:36 --shift 0x2000187A:35 --shift 0x20001883:34 --shift 0x2000188E:32 --shift 0x200018F2:30 --shift 0x20001928:32 \
-	    --shift 0x20001B0C:612 --shift 0x20001E00:-672 --shift 0x20001E38:-556 --shift 0x20001E6C:-516 --shift 0x20001F74:-968 --shift 0x20001FD8:112 --shift 0x20003FDC:0 \
-	    --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x200017E2:-90 --shift 0x2000181E:-92 --shift 0x20001826:-94 --shift 0x2000183C:-96 --shift 0x2000187A:-97 --shift 0x20001883:-98 --shift 0x2000188E:-100 --shift 0x200018F2:-102 --shift 0x20001928:-100 \
+	    --shift 0x20001B0C:480 --shift 0x20001E00:-804 --shift 0x20001E38:-688 --shift 0x20001E6C:-648 --shift 0x20001F74:-1100 --shift 0x20001FD8:-24 --shift 0x20003FDC:0 \
+	    --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x2000191C:68 --shift 0x20001932:66 --shift 0x20001940:68 \
 	    --shift 0x2000196E:67 --shift 0x20001977:66 --shift 0x20001982:64 --shift 0x200019E6:62 --shift 0x20001E63:63 --shift 0x20001E68:60 --shift 0x20002380:64 --shift 0x20003FDC:0 $$g --new fv_hold_exp
@@ -1565,6 +1566,12 @@ test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail
 	 && [ $$(grep -c "^extension page" decoded_summary_noshadow.txt) -eq $$(grep -c "^extension page" decoded_summary.txt) ] \
 	 && echo "decode.py: a record without the shadow cells (reg-rel from 269) says so; the extension page as before" \
 	 || (echo "ERROR: decode.py and a record without the shadow cells"; grep "shadow\|extension" decoded_summary_noshadow.txt; exit 1)
+	@# image 1: a record of an image without the shadow's tick (shadow_samples, _skipped and _enable 0)
+	python3 decode.py region_sum_shadowout.bin --check > decoded_summary_shadowout.txt || (cat decoded_summary_shadowout.txt; exit 1)
+	@grep -q "^  shadow cells: not in this build, nor the shadow: the extension page's high-speed cells and duty times are 0" decoded_summary_shadowout.txt \
+	 && ! grep -q "nor the shadow" decoded_summary_noshadow.txt \
+	 && echo "decode.py: a record without the shadow (image 1) says what is not measured" \
+	 || (echo "ERROR: decode.py and a record without the shadow"; grep shadow decoded_summary_shadowout.txt; exit 1)
 	@grep -q "passes = 0" decoded_summary_zero.txt && grep -q "valid: YES" decoded_summary_zero.txt && echo "decode.py: ride summary (all-zero and synthetic) OK"
 	./harness region.bin region_v1.bin expected_duty.csv
 	python3 decode.py region.bin --out decoded --check > decoded_v2.txt || (cat decoded_v2.txt; exit 1)

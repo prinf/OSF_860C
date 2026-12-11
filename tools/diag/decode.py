@@ -1138,7 +1138,10 @@ def decode_summary(sb, title="ride summary"):
         v_mid = (volt_min + volt_max) / 2 * V_PER_STEP if volt_max else 50.0   # 10-bit reading -> volts (see V_PER_STEP)
         cellv = struct.unpack_from("<" + "iiI" * 12, sb, 148)
         if sh_format == 0xFF:   # M29 item 1 (reg-rel from build 269): the shadow's cells are not in this build
-            print("  shadow cells: not in this build (shadow_format 0xFF; the extension page still has the high-speed cells)")
+            if not any(struct.unpack_from("<IIB", sb, 696)):    # image 1: the tick is out too (DIAG_SHADOW_OUT)
+                print("  shadow cells: not in this build, nor the shadow: the extension page's high-speed cells and duty times are 0 and mean nothing")
+            else:
+                print("  shadow cells: not in this build (shadow_format 0xFF; the extension page still has the high-speed cells)")
         for s in range(4 if sh_format != 0xFF else 0):
             for b in range(3):
                 n, sd, sq, dd, dq, hits, hd, hq = sh[8 * (3 * s + b):8 * (3 * s + b) + 8]

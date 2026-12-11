@@ -78,7 +78,7 @@ artifact name (`…-ride.hex` / `…-stand.hex`) and of a string inside the imag
   the lead-trim mode (0 present trim, 1 none, 2 corrected) and what the corrected trim
   sees. Constants, envelope and "why not" codes: `lead_trim.h`. Host proof:
   `tools/lead_sim`, `make trim_proof && ./trim_proof`.
-- `foc_shadow` (`foc_shadow_t`, 132 bytes, `foc_shadow.h`; builds 47 / 48 / 50 and later): the
+- `foc_shadow` (`foc_shadow_t`, 132 bytes, `foc_shadow.h`; builds 47 / 48 / 50 and later, not in the ride images from image 1: `DIAG_SHADOW_OUT`): the
   FOC shadow, observe only. Once per millisecond one sample latched by ISR1 is turned
   into the rotor frame with the vector the drive applied; recorded is the value a current
   regulator's integrator would have to hold (I_f). `enable` (offset 4) is the switch: 0 =

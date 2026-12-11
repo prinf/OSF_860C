@@ -395,6 +395,10 @@
 // calibration mode, the raise at low cadence (z_tq_up), and what served other displays: eMTB's scaling of a parameter
 // under 21, configurations [56] and [81]
 #define DIAG_PAIR_ONLY          DIAG_START_SAFE
+// image 1: the FOC shadow (foc_shadow.h) is OUT of the ride images: its 1 kHz tick and what only that fed - the extension
+// page's high-speed cells and duty times (0 in every save) and the record's shadow_samples / _skipped / _enable (0).
+// ISR1 stays as it is: its latch is filled once and left, as in the fixed-vector image.
+#define DIAG_SHADOW_OUT         (DIAG_START_SAFE && !DIAG_FV)
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)

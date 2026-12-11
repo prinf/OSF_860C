@@ -566,8 +566,9 @@ static void diag_ride_keep_peaks(void)
 // integrator value. foc_shadow (RAM, address from the map) is what the debug link reads;
 // foc_shadow.enable is THE SWITCH: 0 = off, and ISR1 then no longer fills the latch.
 // =====================================================================================
-foc_shadow_t foc_shadow;
 volatile diag_latch_t diag_latch;
+#if !DIAG_SHADOW_OUT
+foc_shadow_t foc_shadow;
 extern const int16_t * const diag_svm_table;        // motor.c: the table ISR0 builds the compare values from
 uint32_t pll_get_velocity(void);
 
@@ -655,6 +656,7 @@ void foc_shadow_tick(void)
     s->state = on;
     diag_latch.state = on ? DIAG_LATCH_WANTED : DIAG_LATCH_OFF;
 }
+#endif /* !DIAG_SHADOW_OUT */
 
 #if !DIAG_CAPTURE_RETIRED && !DIAG_STAND_LEAN
 // HALL_SPEED_TIMER: 1 MHz (HALL_COUNTER_FREQ, main.h) — the unit of irq0_max / irq1_max too
@@ -677,7 +679,9 @@ void diag_stack_fill(void)
     // PendSV (peak-hold update) must never preempt anything: lowest priority, before any
     // interrupt is enabled (reset value is 0 = highest)
     NVIC_SetPriority(PendSV_IRQn, 3U);
+#if !DIAG_SHADOW_OUT
     foc_shadow.enable = 1;              // the FOC shadow starts switched on (foc_shadow.h)
+#endif
     // fill from the bottom of the stack up to 32 bytes below the current stack pointer
     uint32_t *p = diag_stack_bottom();
     uint32_t *sp = (uint32_t *) __get_MSP();
@@ -884,9 +888,11 @@ static void diag_ride_seal(void)
         r->peak_count_split = diag_peak.count_split;
         r->peak_pair_split = diag_peak.pair_split;
     } while ((seq0 & 1u) || (seq0 != *peak_seq));
+#if !DIAG_SHADOW_OUT
     r->shadow_samples = foc_shadow.samples;
     r->shadow_skipped = foc_shadow.skipped;
     r->shadow_enable = foc_shadow.enable;
+#endif
 #if FOC_SHADOW_FULL
     r->shadow_format = FOC_SH_CELL_FORMAT;
 #else

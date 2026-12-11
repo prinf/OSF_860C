@@ -326,6 +326,14 @@ int main(void)
         memcpy(region2, region, sizeof(region2));
         memcpy(region2 + 0x4200, &r2, sizeof(r2));
         if (write_file("region_sum_noshadow.bin", region2, sizeof(region2))) return 2;
+        // image 1: the shadow's tick out as well - its counts and its switch are 0
+        r2.shadow_samples = 0; r2.shadow_skipped = 0; r2.shadow_enable = 0;
+        c = 0xFFFF;
+        for (unsigned i = 0; i < DIAG_RIDE_CRC_OFFSET; i++) crc16(((const uint8_t *) &r2)[i], &c);
+        r2.crc = c;
+        memcpy(region2 + 0x4200, &r2, sizeof(r2));
+        if (write_file("region_sum_shadowout.bin", region2, sizeof(region2))) return 2;
+        r2.shadow_samples = r.shadow_samples; r2.shadow_skipped = r.shadow_skipped; r2.shadow_enable = r.shadow_enable;
         // next base D2: 501's record - the same field is the rail latch's count
         r2.build_id = 501; r2.shadow_full = 259;
         c = 0xFFFF;
