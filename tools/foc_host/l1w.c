@@ -277,6 +277,7 @@ typedef struct {
     double id_ref_now, iq_ref_now;       // what it is asked for, after the field weakening's circle
     cplx rule_err, rule_v; double rule_err_s, rule_sat_s, rule_v_s, rule_sum, rule_sum_s; int rule_why;   // the failure rule (f2.h)
     int pend_valid; double pend_angle, pend_duty; int pend_off[3];   // waiting for ISR0 (write_isr1 = 0)
+    double gov_ref, gov_k; int gov_on;   // F2_GOV: the speed governor's reference (erps) and its factor
 } fast_t;
 
 static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, double w_hat, double iq_ref,
@@ -289,6 +290,16 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
     double id = creal(idq), iq = cimag(idq);
     double vm = V_PER_DUTY * 255.0 * 0.97;
     double id_ref = id_ref_in + f->id_fw;
+    if (getenv("F2_GOV")) {   // the governor (research/foc/governor-check-2026-12-11.md): a reference that rises at most `rate`
+        double dw = 12, rate = 200, back = 0.050;                // erps/s and follows the rotor down at once; the positive demand
+        sscanf(getenv("F2_GOV"), "%lf,%lf,%lf", &dw, &rate, &back);  // scaled by (ref + dw - speed) / (dw / 2) in 0..1; back up over `back` s
+        double e = w_hat / TWO_PI;
+        if (!f->gov_on) { f->gov_on = 1; f->gov_ref = e; f->gov_k = 1; }
+        f->gov_ref = (e < f->gov_ref) ? e : fmin(e, f->gov_ref + rate * Ts);
+        double k = sat((f->gov_ref + dw - e) / (dw / 2), 0, 1);
+        f->gov_k = fmin(k, f->gov_k + Ts / back);
+        if (iq_ref > 0) iq_ref *= f->gov_k;
+    }
     {   // damping on the torque reference
         double wm = w_hat / POLE_PAIRS;
         if (g_damp_lp > 0) { f->wm_f += (wm - f->wm_f) * (Ts / g_damp_lp < 1 ? Ts / g_damp_lp : 1); wm = f->wm_f; }
@@ -393,6 +404,7 @@ typedef struct {
     double ib_min, regen_j, ibms_min, regen_net_j;   // ... and the same over each ms's mean (what the pack sees)
     double vbus_max;                     // F2_CAP: the bus's highest voltage after the event (V)
     double ib_min_unused;              // F2_REGEN: the inverter's least current from the bus (A, < 0: back into it), the energy back (J)
+    double tc_max;                       // the drivetrain's largest torque after the event (N m)
     double trip_ms;                      // F2_TRIP: the phase trip, ms after the event (-1 never); the peak is then the one up to it
 } result_t;
 
@@ -590,7 +602,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             for (int k = 0; k < 4; k++) { double ip = (vpack - VDC) / 0.1; if (block && ip < 0) ip = 0; VDC += (ip - ii) * PWM_T / 4 / cap; }
             if (n >= n_d && VDC > r.vbus_max) r.vbus_max = VDC;
         }
-        if (n >= n_d) { double tcn = s.d > 0 ? p->kc * s.d : 0; if (tcn > 0.1) r.chain_ms = (n - n_d) * PWM_T * 1000; r.chain_ns += tcn * PWM_T; }
+        if (n >= n_d) { double tcn = s.d > 0 ? p->kc * s.d : 0; if (tcn > r.tc_max) r.tc_max = tcn; if (tcn > 0.1) r.chain_ms = (n - n_d) * PWM_T * 1000; r.chain_ns += tcn * PWM_T; }
         if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; }
         if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }
         if (n == n_d && n_brk >= 0) app.brake = 1;
