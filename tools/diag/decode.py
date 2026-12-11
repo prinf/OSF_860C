@@ -119,6 +119,22 @@ PAGE_NAMES = [
 ]
 
 
+HALL_IDS = (529, 533, 537)      # the images with the hall counters (hall_count.h), in the ride record where the shadow's cells were
+
+
+def hall_words(sb):
+    """the hall counters of a ride record (hall_count.h), since power-on"""
+    h = struct.unpack_from("<8x6HHxxH10Hxx16H", sb, 384)
+    cure, resync, lost, late, kind = h[:6], h[6], h[7], h[8:18], h[18:]
+    out = ["  hall, %-40s %d repeats, %d backward%s, %d other, %d too fast" % ((s + ":",) + kind[4 * i:4 * i + 2] + (" (no error)" if i == 0 else "",) + kind[4 * i + 2:4 * i + 4])
+           for i, s in enumerate(("the drive off", "the drive on, no assist asked", "assist asked, the regulator not acting", "assist asked, the regulator acting"))]
+    for a, s in enumerate(("no assist asked", "assist asked")):
+        out.append("  hall, the cure with %-26s would have held %d errors and %d early fronts, and let %d of them go as a real turn" % ((s + ":",) + (cure[a], cure[2 + a], cure[4 + a])))
+        out.append("    -> the speed today's code then read at the next front: up to 1.3 times the true one %d times, to 2 times %d, to 4 times %d, more %d; that front taken as an error %d" % late[5 * a:5 * a + 5])
+    if lost: out.append("  hall: events were LOST (the motor turned during a save, or a storm of them): the counts are too low, and not exact")
+    return out
+
+
 RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537)     # the ride images since next-base: M44's start path, the watchdog's gap
 
 
@@ -1086,7 +1102,11 @@ def decode_summary(sb, title="ride summary"):
             if n:
                 print("    -> %s, %s: mean Id_corr %.1f, Iq_corr %.1f counts over %d means"
                       % (SPEED_BANDS[s], BATT_BANDS[b], i_d / n, i_q / n, n))
-    print("  hall_errors = %d" % hall_errors)
+    backward = struct.unpack_from("<H", sb, 434)[0] if build_id in HALL_IDS else 0      # kind[drive off][backward]: no errors
+    print("  hall_errors = %d" % max(0, hall_errors - backward))
+    if build_id in HALL_IDS:
+        print("    -> without %d steps of a motor turned backward with the drive off: the record's own count is %d" % (backward, hall_errors))
+        for line in hall_words(sb): print(line)
     print("  irq0_max = %d" % irq0)
     print("  irq1_max = %d" % irq1)
     if version >= 3:

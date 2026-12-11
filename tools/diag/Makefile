@@ -1152,6 +1152,12 @@ image1: image1_test.py rx_path.py isr_cycles.py m0emu.py
 	  for v in reg-rel-limit-excess373-m44 reg-rel-tqrec-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
 	  python3 -I image1_test.py $$l --old $$o
 .PHONY: image1
+# the hall counters on the built images (hall_count.h). Its mutants: hall_mut.py
+hall: hall_test.py isr_cycles.py m0emu.py decode.py
+	@set -e; s="motor.c diag.c diag.h hall_count.h hall_count_ms.h hall_shadow.h"; l=""; \
+	  for v in reg-rel-limit-excess373-m44 reg-rel-tqrec-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
+	  python3 -I hall_test.py $$l
+.PHONY: hall
 # their mutants, an image each (about 1.5 minutes; MTB_SHARED): not in `test`
 rail_latch_mut: rail_latch_mut.py rail_latch.py
 	python3 -I rail_latch_mut.py
@@ -1159,9 +1165,11 @@ rx_path_mut: rx_path_mut.py rail_latch_mut.py rx_path.py
 	@o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43) || exit 1; python3 -I rx_path_mut.py $$o
 image1_mut: image1_mut.py rail_latch_mut.py image1_test.py
 	@o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43) || exit 1; python3 -I image1_mut.py $$o
+hall_mut: hall_mut.py rail_latch_mut.py hall_test.py
+	python3 -I hall_mut.py
 tqrec_cost_mut: tqrec_cost_mut.py rail_latch_mut.py tqrec_cost.py
 	python3 -I tqrec_cost_mut.py
-.PHONY: rail_latch_mut rx_path_mut image1_mut tqrec_cost_mut
+.PHONY: rail_latch_mut rx_path_mut image1_mut hall_mut tqrec_cost_mut
 emtb.inc: $(REPO)/ebike_app.c Makefile
 	awk '$$0 == "static void apply_emtb_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
 	@grep -q 'eMTB_ASSIST_DENOMINATOR_MIN' $@ || (echo "ERROR: eMTB mode not found in emtb.inc"; rm -f $@; exit 1)
@@ -1368,14 +1376,14 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  g="$$g --gone ui8_smooth_start_counter_set --gone ui8_smooth_start_counter_set_temp --gone ui8_smooth_start_enabled --gone ui8_smooth_start_counter"; \
 	  g="$$g --gone ui8_smooth_start_flag --gone ui16_adc_pedal_torque_delta_temp --gone ui8_coaster_brake_enabled --gone ui8_hybrid_torque_parameter"; \
 	  g="$$g --gone z_tq_up --gone z_tq_up_target"; sh="--gone foc_shadow --gone latch_stale"; \
-	  for x in catch_up_on last top ui16_catch_up_erps ui16_controller_catch_up_erps ui16_norm_last ui16_push_norm ui8_target_cycles ui8_effort_samples; do sh="$$sh --new $$x"; done; \
+	  for x in catch_up_on last top ui16_catch_up_erps ui16_controller_catch_up_erps ui16_norm_last ui16_push_norm ui8_target_cycles ui8_effort_samples hall_count; do sh="$$sh --new $$x"; done; \
 	  g="$$g --shift 0x20000624:2 --shift 0x2000062C:0 --shift 0x20000635:-1 --shift 0x20000645:-4"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x200017E2:-86 --shift 0x2000181E:-88 --shift 0x20001826:-90 --shift 0x20001830:-88 --shift 0x2000183E:-86 --shift 0x2000184C:-88 --shift 0x2000187A:-89 --shift 0x20001880:-88 --shift 0x20001883:-89 --shift 0x2000188E:-91 --shift 0x200018F2:-93 --shift 0x200018FB:-92 --shift 0x20001C00:-90 --shift 0x20001C04:-92 --shift 0x20001D58:-90 --shift 0x20001D6C:-92 --shift 0x20003FDC:0 $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:120 --shift 0x200017E2:62 --shift 0x2000181E:60 --shift 0x20001826:58 --shift 0x20001830:60 --shift 0x2000183E:62 --shift 0x2000184C:60 --shift 0x2000187A:59 --shift 0x20001880:60 --shift 0x20001883:59 --shift 0x2000188E:57 --shift 0x200018F2:55 --shift 0x200018FB:56 --shift 0x20001C00:58 --shift 0x20001C04:56 --shift 0x20001D58:58 --shift 0x20001D6C:56 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:40 --shift 0x200017E2:-94 --shift 0x2000181E:-96 --shift 0x20001826:-98 --shift 0x20001830:-96 --shift 0x2000183E:-94 --shift 0x2000184C:-96 --shift 0x2000187A:-97 --shift 0x20001880:-96 --shift 0x20001883:-97 --shift 0x2000188E:-99 --shift 0x200018F2:-101 --shift 0x200018FB:-100 --shift 0x20001C00:-96 --shift 0x20001D54:-94 --shift 0x20001D68:-96 --shift 0x20003FDC:0 $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:112 --shift 0x200017E2:54 --shift 0x2000181E:52 --shift 0x20001826:50 --shift 0x20001830:52 --shift 0x2000183E:54 --shift 0x2000184C:52 --shift 0x2000187A:51 --shift 0x20001880:52 --shift 0x20001883:51 --shift 0x2000188E:49 --shift 0x200018F2:47 --shift 0x200018FB:48 --shift 0x20001C00:52 --shift 0x20001D54:54 --shift 0x20001D68:52 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x200017E2:-90 --shift 0x2000181E:-92 --shift 0x20001826:-94 --shift 0x20001830:-92 --shift 0x2000183E:-90 --shift 0x2000184C:-92 --shift 0x2000187A:-93 --shift 0x20001880:-92 --shift 0x20001883:-93 --shift 0x2000188E:-95 --shift 0x200018F2:-97 --shift 0x200018FB:-96 --shift 0x20001B0C:484 --shift 0x20001C00:486 --shift 0x20001C04:484 --shift 0x20001D58:486 --shift 0x20001D6C:484 --shift 0x20001E00:-800 --shift 0x20001E38:-684 --shift 0x20001E6C:-644 --shift 0x20001F74:-1096 --shift 0x20001FD8:-16 --shift 0x20003FDC:0 --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:120 --shift 0x20001754:116 --shift 0x200017E2:58 --shift 0x2000181E:56 --shift 0x20001826:54 --shift 0x20001830:56 --shift 0x2000183E:58 --shift 0x2000184C:56 --shift 0x2000187A:55 --shift 0x20001880:56 --shift 0x20001883:55 --shift 0x2000188E:53 --shift 0x200018F2:51 --shift 0x200018FB:52 --shift 0x20001B0C:632 --shift 0x20001C00:634 --shift 0x20001C04:632 --shift 0x20001D58:634 --shift 0x20001D6C:632 --shift 0x20001E00:-652 --shift 0x20001E38:-536 --shift 0x20001E6C:-496 --shift 0x20001F74:-948 --shift 0x20001FD8:128 --shift 0x20003FDC:0 --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x2000191C:68 --shift 0x20001932:66 --shift 0x20001940:68 \
 	    --shift 0x2000196E:67 --shift 0x20001977:66 --shift 0x20001982:64 --shift 0x200019E6:62 --shift 0x20001E63:63 --shift 0x20001E68:60 --shift 0x20002380:64 --shift 0x20003FDC:0 $$g --new fv_hold_exp
@@ -1394,7 +1402,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 hall start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

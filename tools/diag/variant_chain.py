@@ -29,7 +29,7 @@ TQREC_TEXT = ' torque_rec=GUIDED(area form 3; catalogue 2)'
 SS_TEXT = (' start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning'
            ' with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)')
 TEMP_TEXT = ' temperature_limit=OUT'
-IMAGE1_TEXT = ' effort=HALF-SECOND+PUSH(1.2 at 30 rpm, 1.5 at 60; Power mode) catch_up=QUICK-RAMP(to 0.8 of crank speed, first 1 s; 20 rpm, 5 km/h)'  # image 1's parts (diag.c)
+IMAGE1_TEXT = ' effort ramp halls'  # image 1's parts (diag.c)
 HOLD_TEXT = ' fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)'
 L2H_TEXT = ' l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x%02x)'
 

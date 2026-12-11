@@ -409,6 +409,11 @@
 #ifndef DIAG_CATCH_UP
 #define DIAG_CATCH_UP           (DIAG_START_SAFE && !DIAG_FV)
 #endif
+// image 1: the HALL COUNTERS (hall_count.h; Ivan, 2026-12-11): the hall errors by kind and state, a motor turned backward told
+// from an error, what the hall cure would have done. Counting only
+#ifndef DIAG_HALL_COUNT
+#define DIAG_HALL_COUNT         (DIAG_START_SAFE && !DIAG_FV)
+#endif
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)

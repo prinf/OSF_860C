@@ -157,6 +157,10 @@ void SysTick_Handler(void) {
     #if DIAG_FOC_ACT
     foc_rec_tick();                         // the duty's "why down" flags; stand variant: a trip just counted goes into the regulator's record. Observe only
     #endif
+    #if DIAG_BUILD && defined(__arm__) && DIAG_HALL_COUNT
+    extern void hall_count_tick(void);      // (diag.c)
+    hall_count_tick();                      // the hall events of this ms counted, observe only (hall_count.h)
+    #endif
     #if DIAG_BUILD && defined(__arm__) && !DIAG_FV && !DIAG_SHADOW_OUT  // (M46: not in 457 - a recorder; its latch is then filled once by ISR1 and left)
     foc_shadow_tick();                      // FOC shadow: one sample per millisecond, observe only (foc_shadow.h)
     #endif

@@ -19,6 +19,7 @@
 #define DIAG_RIDE_H_
 
 #include <stdint.h>
+#include "hall_count.h"         // hall_count_rec_t
 #include "foc_shadow.h"         // foc_shadow_cell_t
 
 #define DIAG_RIDE_MAGIC         0x4D555352u     // "RSUM"
@@ -92,7 +93,7 @@ typedef struct {
     // ---- corrected frame: [speed band][battery band], passes with the drive enabled and a fresh 64-cycle mean
     diag_ride_cell_t cell[DIAG_RIDE_SPEED_BANDS][DIAG_RIDE_BATT_BANDS];    // 148
     // ---- health; the first four are written when the summary is saved
-    uint16_t hall_errors;       // 292: hall pattern error counter
+    uint16_t hall_errors;       // 292: hall pattern error counter (537: hall.kind says which were a motor turned backward)
     uint16_t irq0_max;          // 294: longest ISR0 / ISR1, microseconds
     uint16_t irq1_max;          // 296
     uint16_t stack_free;        // 298: bytes of the stack never used
@@ -119,7 +120,11 @@ typedef struct {
     uint16_t peak_pair_split;   // 382: from build 79: of peak_pair[2], the pairs with both samples above 1300
     // ---- FOC shadow (foc_shadow.h): the forced integrator value per [speed band][battery band],
     // the same bands as `cell` above; one sample per millisecond with the drive enabled, 60 erps and above
-    foc_shadow_cell_t shadow[DIAG_RIDE_SPEED_BANDS][DIAG_RIDE_BATT_BANDS];     // 384
+    // image 1 (537): no cells (shadow_format 0xFF); the hall counters stand there (hall_count.h)
+    union {
+        foc_shadow_cell_t shadow[DIAG_RIDE_SPEED_BANDS][DIAG_RIDE_BATT_BANDS];     // 384
+        hall_count_rec_t hall;
+    };
     int64_t  corr_sum;          // 672: sum of the trim's correction (65536 = 360 deg), drive enabled
     // ---- which power-on this record belongs to (diag_store.h)
     uint32_t session;           // 680: counts the power-ons that wrote a record; one record set per session

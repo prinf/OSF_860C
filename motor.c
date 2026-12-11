@@ -23,6 +23,10 @@ extern l2_t l2_ram;                 // diag.c, in the NOLOAD section .l2_ram
 #if DIAG_BUILD && DIAG_FV
 #include "foc_fv.h"                 // M46 (457, STAND ONLY): the fixed-vector step - ISR0's two inputs under fv_drive
 #endif
+#if DIAG_BUILD && DIAG_HALL_COUNT
+#include "hall_count.h"
+extern hall_count_t hall_count;     // diag.c
+#endif
 #if DIAG_BUILD && DIAG_L2H
 #include "foc_l2h.h"                // M42 image 2: the hall cure's would-fire counters, H (recording only)
 extern l2h_t l2h_ram;               // diag.c, in the NOLOAD section .l2_ram
@@ -853,6 +857,9 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         #if DIAG_BUILD && DIAG_L2H
         hall_shadow_resync(&l2h_ram.sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks);   // M42 H: the shadow's re-sync at a start
         #endif
+        #if DIAG_BUILD && DIAG_HALL_COUNT
+        hall_count_put(&hall_count, HALL_COUNT_START | (uint32_t) ui8_prev_hall_pattern << 16);
+        #endif
     }
 
     #if DIAG_BUILD && DIAG_L2H
@@ -867,6 +874,11 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         else if (l2h_ram.sh.hold)
             hall_shadow_tick(&l2h_ram.sh, l2_sh_tracking(), ui16_curr_ISR0_ticks, l2_sh_velocity());
     }
+    #endif
+
+    #if DIAG_BUILD && DIAG_HALL_COUNT
+    if (hall_event_pending_local)       // (the sample's flags byte is not written: masked)
+        hall_count_put(&hall_count, (hall_isr_sample_local.raw & 0x00FFFFFFu) | (uint32_t) ui8_motor_enabled << 31);     // (HALL_COUNT_DRIVE)
     #endif
 
     // an event reporting the pattern already processed is a glitch on a hall line (the sector did not change):
@@ -1931,6 +1943,11 @@ inline uint16_t pll_get_erps(void){
     return (uint16_t)(( (pll.ui32_hall_step_q8_24 >> 12) * PLL_STEP_TO_ERPS) >> 16);
 }
 
+#if DIAG_BUILD && DIAG_HALL_COUNT
+typedef char hall_count_fast_check[(HALL_COUNT_FAST_US == DT_US_MAX_SPEED) ? 1 : -1];
+// the speed the hall cure would go by, 0 while it would not act
+uint32_t pll_hall_cure_velocity(void) { return HALL_SHADOW_TRACKING(pll) ? HALL_SHADOW_VELOCITY(pll.ui32_hall_step_q8_24) : 0u; }
+#endif
 // velocity is in Q8.8 X1024
 uint32_t pll_get_velocity(void){
     #define PLL_STEP_TO_VELOCITY ((uint32_t)4981) 

@@ -89,14 +89,19 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #define DIAG_STR(x) DIAG_STR2(x)
 // image 1's parts, said in the identity of every ride image
 #if DIAG_EFFORT
-#define EFFORT_TEXT " effort=HALF-SECOND+PUSH(1.2 at 30 rpm, 1.5 at 60; Power mode)"
+#define EFFORT_TEXT " effort"
 #else
 #define EFFORT_TEXT ""
 #endif
-#if DIAG_CATCH_UP
-#define IMAGE1_TEXT EFFORT_TEXT " catch_up=QUICK-RAMP(to 0.8 of crank speed, first 1 s; 20 rpm, 5 km/h)"
+#if DIAG_HALL_COUNT
+#define HALL_TEXT " halls"
 #else
-#define IMAGE1_TEXT EFFORT_TEXT
+#define HALL_TEXT ""
+#endif
+#if DIAG_CATCH_UP
+#define IMAGE1_TEXT EFFORT_TEXT " ramp" HALL_TEXT
+#else
+#define IMAGE1_TEXT EFFORT_TEXT HALL_TEXT
 #endif
 // read back by tools/diag/ident.py from a hex or elf; read once at boot through a
 // volatile pointer so that neither the compiler nor the linker drops it
@@ -562,6 +567,19 @@ void diag_ride_tick(uint8_t fresh, uint8_t flags)
     }
 #endif
 }
+
+#if DIAG_HALL_COUNT
+#include "hall_count_ms.h"
+hall_count_t hall_count;
+uint32_t pll_hall_cure_velocity(void);              // motor.c
+// 1 ms (SysTick). It stands still as the record does
+void __attribute__((optimize("Os"))) hall_count_tick(void)
+{
+    if (diag_save_holds_ride(&diag_sv)) return;
+    uint32_t on = !ui8_controller_adc_battery_current_target ? HALL_NO_ASSIST : ((foc_act.state == FOC_ACT_STATE_ACT) ? HALL_REGULATOR : HALL_ASSIST);
+    hall_count_ms(&hall_count, &diag_ride.hall, on, XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW), pll_hall_cure_velocity());
+}
+#endif
 
 // the largest phase-current deviations survive the clears of the peak-hold table
 static void diag_ride_keep_peaks(void)
