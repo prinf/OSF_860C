@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
  * The guided recordings: the card (rec_engine.h has the states, the rules and the border). Linked into
- * VARIANT=reg-rel-tqrec alone (509); tools/diag/rec_card_test.c runs this file on the host.
+ * VARIANT=reg-rel-tqrec alone (509, 525); tools/diag/rec_card_test.c runs this file on the host.
  */
 #ifndef DIAG_HOST
 #include "main.h"

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """tqrec_cost.py - the recordings' cost in SysTick, MEASURED (the hub's cost ruling (A): SysTick only queues the ms, and
 or samples a frame, only while a card records or waits; the main loop's rec_poll formats the queue, its cycles a pass printed apart): the REAL SysTick_Handler
-of the base (A: 501) and of the recorder's image (B: 509),
+of the base (A: 517) and of the recorder's image (B: 525),
 the built elfs on m0emu.py's Cortex-M0, run ms after ms side by side with the same inputs; per ms the cycles of A, of B
 and B - A, per kind and per kind of ms. And B records only: every peripheral write of every ms the same in A and B (value
 and order), every RAM variable of both the same after every ms, but the ms counter's neighbours none (listed).

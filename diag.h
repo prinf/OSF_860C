@@ -352,13 +352,13 @@
 #if DIAG_EXCESS > 2
 #error "DIAG_EXCESS is 0, 1 (461) or 2 (469)"
 #endif
-// The recorder (TQ_WAVE_REC, rec_engine.h; ebike-docs specs/recording-cards-contract.md): in 509 alone. Recording
+// The recorder (TQ_WAVE_REC, rec_engine.h; ebike-docs specs/recording-cards-contract.md): in 509 / 525 alone. Recording
 //   only. (M48's, build 473 on 469, is closed: m37.)
 #ifndef TQ_WAVE_REC
 #define TQ_WAVE_REC             0
 #endif
 #if TQ_WAVE_REC && (DIAG_EXCESS != 2)
-#error "TQ_WAVE_REC is reg-rel-tqrec only (build 509)"
+#error "TQ_WAVE_REC is reg-rel-tqrec only (build 525)"
 #endif
 #ifndef DIAG_START_SAFE
 #define DIAG_START_SAFE         0
@@ -379,7 +379,7 @@
 #if (DIAG_START_SAFE || DIAG_LATCH373) && !(DIAG_START_SAFE && DIAG_LATCH373 && DIAG_FAULT_OFF && ((!DIAG_FV \
         && !DIAG_L2_REC && !DIAG_L2H && ((DIAG_EXCESS == 2) || ((DIAG_EXCESS == 0) && (DIAG_TQ_BOOT == 2) && !TQ_WAVE_REC))) \
         || (DIAG_FV && !TQ_WAVE_REC && (DIAG_EXCESS == 0))))
-#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469, 437, the recorder and the fixed-vector step only (next-base: the OPEN ids 501 / 505 / 509 / 513; m37: 477 / 481 / 485 / 497)"
+#error "START_SAFE / LATCH373 (M44 + M49) have ids on 469, 437, the recorder and the fixed-vector step only (next-base: the OPEN ids 517 / 521 / 525 / 513; m37: 477 / 481 / 485 / 497)"
 #endif
 #if DIAG_CAP_PHASE_OUT != (DIAG_START_SAFE && TQ_WAVE_REC)
 #error "CAP_PHASE_OUT=1 is 485 alone: the recorder with START_SAFE / LATCH373 (and 485 needs it)"
@@ -407,17 +407,18 @@
 // not a released image: nothing of it is copied to the hub's builds/, registered or reviewed as an image. At the
 // generation's freeze (B and C done, the motor agent's and the hub's word) the ids close at that commit, are registered
 // and reviewed, and any later change takes a new number. 477 / 481 / 485 / 497 stay what was reviewed, on m37.
+// IMAGE 1 (branch image1, the hub's ruling of 2026-12-11): 501 / 505 / 509 become 517 / 521 / 525, open as above; 513 stays
 // B1 (477-F3): M44's variables in linker.ld's .bss.0_tail (the end of .bss); B2 (477-F8): "start value 30" in the text.
 #if DIAG_FV && DIAG_START_SAFE
 #define DIAG_BUILD_ID           513     // OPEN (next base): 497 + B1 + B2, STAND ONLY
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
-#define DIAG_BUILD_ID           509     // OPEN (next base): 485 + B1 + B2 (485: 473's recorder on 477, the capture phase out)
+#define DIAG_BUILD_ID           525     // OPEN (image 1): 509 without the FOC shadow (509: frozen at 9779a88)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
-#define DIAG_BUILD_ID           501     // OPEN (next base): 477 + B1 + B2 (477: M44 + M49 on 469)
+#define DIAG_BUILD_ID           517     // OPEN (image 1): 501 without the FOC shadow
 #elif DIAG_START_SAFE
-#define DIAG_BUILD_ID           505     // OPEN (next base): 481 + B1 (481: M44 + M49 on 437; its text has no "373's law")
+#define DIAG_BUILD_ID           521     // OPEN (image 1): 505 without the FOC shadow (its text has no "373's law")
 #elif DIAG_EXCESS >= 2
 #define DIAG_BUILD_ID           469
 #elif DIAG_EXCESS

@@ -4,7 +4,7 @@
 decode, the reply), on m0emu. B3: the motor-temperature path is out.
 
   rx_path.py NEW.elf [NEW.elf ...] --old OLD.elf
-    NEW: an image without the temperature path (501 / 505 / 509 / 513); OLD: one that has it, the control
+    NEW: an image without the temperature path (517 / 521 / 525 / 513); OLD: one that has it, the control
   temp      every value of the periodic frame's byte 10 (the optional input): any but 2 (the throttle) leaves every byte
             of RAM but the received frame as 0 does, and the reply is 0's; the reply's byte 10 is the throttle for a 2,
             else 0. OLD must FAIL the first (a 1, "temperature", is kept there)

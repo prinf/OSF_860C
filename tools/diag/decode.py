@@ -119,6 +119,9 @@ PAGE_NAMES = [
 ]
 
 
+RIDE_IDS = (501, 505, 509, 517, 521, 525)     # the ride images since next-base: M44's start path, the watchdog's gap
+
+
 def crc16(data, crc=0xFFFF):
     """common.c crc16() (Modbus, poly 0xA001, init 0xFFFF)."""
     for b in data:
@@ -1022,7 +1025,7 @@ def decode_summary(sb, title="ride summary"):
     print("    -> drive on %s" % t(passes_on))
     print("  passes_still = %d" % passes_still)
     print("    -> at standstill %s" % t(passes_still))
-    if build_id in (501, 505, 509):     # next-base's open ids with diag_standstill (C1; 513 has none)
+    if build_id in RIDE_IDS:     # next-base's open ids with diag_standstill (C1; 513 has none)
         print("       (next-base C1: standstill here also needs slice U stopped - a pass with the bridge running under the flag 0 is not counted)")
     print("  batt_sum = %d" % batt_sum)
     print("    -> %.4f Ah at %s%s" % (batt_sum * PASS_S * a_step / 3600.0, scale_text,
@@ -1088,7 +1091,7 @@ def decode_summary(sb, title="ride summary"):
     print("  irq1_max = %d" % irq1)
     if version >= 3:
         u0, u1 = struct.unpack_from("<BB", sb, 734)
-        if build_id in (501, 505, 509):        # C5: the two bytes are the longest gap without a page; the constants as before
+        if build_id in RIDE_IDS:        # C5: the two bytes are the longest gap without a page; the constants as before
             print("  wdt_gap_nopage_max = %d  -> %.2f ms (up to this record's seal: this save's own passes are in the next record)" % (u0 | u1 << 8, (u0 | u1 << 8) / 32.768))
             u0, u1 = 82, 63         # (motor.h ISR0 / ISR1_UNSEEN_CYCLES, as these builds have them)
         if not (u0 or u1):
@@ -1185,7 +1188,7 @@ def decode_summary(sb, title="ride summary"):
         print("  shadow_format = %d" % sh_format)
         if 2 <= sh_format < 0xFF:
             print("    -> format 2: the cells as format 1; the shadow's feed-forward has the resistance term (2.7 mV per count), so I_f no longer contains R i")
-        if build_id in (501, 505, 509, 513):     # the rail latch (next-base D2): the field is its count
+        if build_id in RIDE_IDS + (513,):     # the rail latch (next-base D2): the field is its count
             print("  rail_samples = %s%d" % ("at least " if sh_full == 65535 else "", sh_full))
             print("    -> samples with a phase channel at a rail, the drive on, since power-on: every one (peak_rail_count: those the peak-hold looked at)")
         else:
@@ -1461,7 +1464,7 @@ def decode_slot(region, s, out, sin_table, flash_base=REGION_BASE_NEW, newest_bu
         print("  no capture header in this slot")
         if s == 0 and len(region) >= TQREC_AREA_OFF + 4 and struct.unpack_from("<I", region, TQREC_AREA_OFF)[0] == TQREC_AREA_MAGIC:
             # M48 (builds 465 / 473 / 485): slot 0's first 4 pages are the recorder's code, its area follows
-            print("  builds 465 / 473 / 485 (not 509: its area is at 0x1000C900, rec_decode.py): 0x1000C000 ... 0x1000C3FF its code pages, the torque recorder's area page at 0x1000C400:"
+            print("  builds 465 / 473 / 485 (not 509 / 525: its area is at 0x1000C900, rec_decode.py): 0x1000C000 ... 0x1000C3FF its code pages, the torque recorder's area page at 0x1000C400:"
                   " read it with tqrec_decode.py (the dump's region file)")
         return None
     if is_l2_slot(sb):

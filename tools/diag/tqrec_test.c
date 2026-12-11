@@ -178,7 +178,7 @@ static uint32_t block(uint32_t p, uint8_t *out)
     const tqrec_hdr_t *h = H(p);
     CHECK(h->magic == TQREC_BLOCK_MAGIC, "block magic at page %u", p);
     CHECK(h->form == 3u && h->hdr_len == 64u && h->recipe == TQREC_STROKES && h->source == REC_SRC_FORMATTER && !h->frame && !h->nsig, "form %u, header %u B, recipe %u, source %u", h->form, h->hdr_len, h->recipe, h->source);
-    CHECK(h->build == 509u && h->epoch == tqrec_a.epoch && !h->card && !h->trig_sig && !h->pre_n, "the header's other fields");
+    CHECK(h->build == 525u && h->epoch == tqrec_a.epoch && !h->card && !h->trig_sig && !h->pre_n, "the header's other fields");
     CHECK(h->off_raw == 241 && h->off_clamp == 241 && h->vbat == 3650 && h->level == 7 && h->mode == 1, "app values");
     CHECK(h->session == 0x1234u, "session");
     memcpy(out, (const uint8_t *) h + TQREC_HDR, h->data_len);
@@ -447,7 +447,7 @@ static void t_not_ready_and_epoch(void)
     CHECK(op_addr[ops0] == TQREC_AREA_BASE, "the area page first: %08x", op_addr[ops0]);
     CHECK(op_addr[ops - 1u] == TQREC_AREA_BASE + 256u, "the block's header page last: %08x", op_addr[ops - 1u]);
     const uint8_t *ap = F(TQREC_AREA_BASE);
-    CHECK((ap[0] | ap[1] << 8 | ap[2] << 16 | (uint32_t) ap[3] << 24) == TQREC_AREA_MAGIC && (ap[4] | ap[5] << 8) == 8 && (ap[6] | ap[7] << 8) == 509 && ap[8] == TQREC_FORM
+    CHECK((ap[0] | ap[1] << 8 | ap[2] << 16 | (uint32_t) ap[3] << 24) == TQREC_AREA_MAGIC && (ap[4] | ap[5] << 8) == 8 && (ap[6] | ap[7] << 8) == 525 && ap[8] == TQREC_FORM
           && diag_crc(0xFFFF, ap, 254) == (uint16_t) (ap[254] | ap[255] << 8), "the area page");
     CHECK(H(1)->epoch == 8u && H(1)->index == 1u, "block 1: epoch %u seq %u", H(1)->epoch, H(1)->index);
     // the next power-on: valid, one block; the old epoch-5 header at page 9 is not walked into

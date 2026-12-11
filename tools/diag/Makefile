@@ -811,10 +811,10 @@ tqrec_run: tqrec_test rec_card_test tqrec_reply_gen tqrec_reply_gen473 tqrec_dec
 	python3 -I tqrec_decode_test.py tqrec473.img:3
 # M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted
 # reply; with its mutants of the decoder's reply code (a few seconds)
-# tqrec_reply_gen: the repo's recorder (G1-0, STROKES only; its blocks' area page says 509); tqrec_reply_gen473: the
+# tqrec_reply_gen: the repo's recorder (G1-0, STROKES only; its blocks' area page says 525); tqrec_reply_gen473: the
 # bike's (tqrec473/, frozen)
 tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc rec_host.h $(REC_C) $(REC_H) Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REC_C)
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=525 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REC_C)
 tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DREC_GEN473 -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(TQ473)/tq_rec.c
 # STROKES' data byte for byte as the bike's recorder (473) writes it, below, at and past the ring's size; and 473's area
@@ -827,7 +827,7 @@ tqrec_reply_gen_part: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc d
 	mkdir -p tqrec_gt_build
 	sed 's/    uint8_t \*p = r->rec;/    uint8_t *p = \&tqrec_ring[r->w];/' $(REPO)/rec_ring.c > tqrec_gt_build/rec_ring.c
 	test $$(grep -c 'uint8_t \*p = &tqrec_ring\[r->w\];' tqrec_gt_build/rec_ring.c) -eq 1
-	$(CC) -O1 -g -Wall -Wextra -Werror -Wno-restrict -DDIAG_HOST -DDIAG_BUILD_ID=509 -I$(REPO) -I. -o $@ tqrec_reply_gen.c tqrec_gt_build/rec_ring.c $(REPO)/rec_store.c
+	$(CC) -O1 -g -Wall -Wextra -Werror -Wno-restrict -DDIAG_HOST -DDIAG_BUILD_ID=525 -I$(REPO) -I. -o $@ tqrec_reply_gen.c tqrec_gt_build/rec_ring.c $(REPO)/rec_store.c
 tqrec_reply: tqrec_reply_gen473 tqrec_reply_test.py tqrec_decode.py safe_rm.py
 	python3 -I tqrec_reply_test.py ./tqrec_reply_gen473 ./tqrec_reply_gen473 --mutants
 .PHONY: tqrec_reply

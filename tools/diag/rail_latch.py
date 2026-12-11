@@ -4,7 +4,7 @@
 the drive. On m0emu; the interleaved part is the reviewer's model, tools/railmodel/interleaved.py (its hash below).
 
   rail_latch.py NEW.elf --old OLD.elf [--quick] [--card waiting|recording|sampling]
-    NEW: an image with the latch (501 / 505 / 509); OLD: one without (the control: each part must FAIL on it)
+    NEW: an image with the latch (517 / 521 / 525); OLD: one without (the control: each part must FAIL on it)
   rule      the real ISR1 over all 4,096 readings of each channel, the drive on and off: rail_n counts by the peak-hold's
             own limits (diag_peak.h), with the peak-hold's budget full and used up
   lost      one rail sample in the first ISR1 of the long ms, SysTick's start at 70 places of the PWM period, at several

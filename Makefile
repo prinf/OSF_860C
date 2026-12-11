@@ -246,7 +246,7 @@ DIAG_VARIANT_REG := 1
 DIAG_VARIANT_TRIM := 2
 DIAG_VARIANT_SWITCH := 0
 ifneq ($(FAULT_OFF),1)
-$(error VARIANT=reg-rel-tqrec (509) is built on 501: FAULT_OFF=1 is required)
+$(error VARIANT=reg-rel-tqrec (525) is built on 517: FAULT_OFF=1 is required)
 endif
 else ifeq ($(VARIANT),reg-rel-limit-ped0)
 DIAG_VARIANT_SWITCH := 0
@@ -284,7 +284,7 @@ ifneq ($(FAULT_OFF),1)
 $(error START_SAFE=1 LATCH373=1 is built on the M43 bases: FAULT_OFF=1 is required)
 endif
 ifneq ($(filter $(VARIANT),reg-rel-limit-excess373 reg-rel-limit-on reg-rel-tqrec reg-rel-fv),$(VARIANT))
-$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (next-base: OPEN 501; m37: 477), reg-rel-limit-on (OPEN 505; 481), reg-rel-tqrec (OPEN 509; 485, with CAP_PHASE_OUT=1) and reg-rel-fv (OPEN 513; 497) only, not "$(VARIANT)")
+$(error START_SAFE=1 LATCH373=1 has ids for VARIANT=reg-rel-limit-excess373 (next-base: OPEN 517; m37: 477), reg-rel-limit-on (OPEN 521; 481), reg-rel-tqrec (OPEN 525; 485, with CAP_PHASE_OUT=1) and reg-rel-fv (OPEN 513; 497) only, not "$(VARIANT)")
 endif
 endif
 # 485 (the hub's ruling of 2026-12-10): CAP_PHASE_OUT=1 = the Save's capture phase and the two boot slot checks compiled
@@ -312,7 +312,7 @@ endif
 ifneq ($(DIAG_VARIANT_FV),1)
 CY_IGNORE += foc_fv.c
 endif
-# the recorder (rec_engine.c, rec_ring.c, rec_sample.c, rec_store.c) is linked into reg-rel-tqrec alone (509)
+# the recorder (rec_engine.c, rec_ring.c, rec_sample.c, rec_store.c) is linked into reg-rel-tqrec alone (525)
 ifneq ($(DIAG_VARIANT_TQREC),1)
 CY_IGNORE += rec_engine.c rec_ring.c rec_sample.c rec_store.c
 endif
