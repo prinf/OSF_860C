@@ -8,7 +8,7 @@ research/overvoltage-design-2026-12-11.md 6e) on the built image, on m0emu, agai
             line + 1, 1023}: the drive stopped (ui8_motor_enabled 0, the three PWM slices written: motor_disable_pwm) exactly
             when the line is taken, the drive on, the target 0 and the reading OVER the line; otherwise nothing written at all
   count     diag_bus_stops counts each stop and stays at 255
-  wired     SysTick_Handler calls diag_bus_stop_ms; every call of motor_enable_pwm comes right after a call of
+  wired     update_lead_angle (SysTick's, every ms) calls rec_frame and diag_bus_stop_ms; every call of motor_enable_pwm comes right after a call of
             diag_bus_stop_take, whose r0 is loaded from ui16_adc_battery_voltage_filtered (objdump). (The place after the
             reading is the source's; not checked here)
   control   an image without S (no " bus stop" in its identity) must not pass: run it with --control ELF
@@ -94,7 +94,10 @@ def run(path):
     out = subprocess.run(['arm-none-eabi-objdump', '-d', '--no-show-raw-insn', path], capture_output=True, text=True, check=True).stdout
     fns = {m.group(1): re.findall(r'\sbl\s+[0-9a-f]+ <([^>+]+)>', m.group(2))
            for m in re.finditer(r'^[0-9a-f]+ <(\w+)>:\n(.*?)(?:\n\n|\Z)', out, re.S | re.M)}
-    if 'diag_bus_stop_ms' not in fns.get('SysTick_Handler', []): bad.append('SysTick_Handler does not call diag_bus_stop_ms: %s' % fns.get('SysTick_Handler'))
+    ula = fns.get('update_lead_angle', [])
+    if 'update_lead_angle' not in fns.get('SysTick_Handler', []): bad.append('SysTick_Handler does not call update_lead_angle')
+    if not {'rec_frame', 'diag_bus_stop_ms'} <= set(ula): bad.append('update_lead_angle does not call both rec_frame and diag_bus_stop_ms: %s' % ula[:4])
+    if 'diag_bus_stop_ms' in fns.get('SysTick_Handler', []): bad.append('SysTick_Handler calls diag_bus_stop_ms itself')
     takes = 0
     for fn, seq in fns.items():
         for k, s_ in enumerate(seq):

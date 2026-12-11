@@ -1269,7 +1269,8 @@ void diag_bus_stop_take(uint16_t filtered)
 {
     if (!diag_bus_stop_line) diag_bus_stop_line = bus_stop_line(filtered);
 }
-// SysTick, each ms, right after ui16_adc_voltage is read: the stop, as the phase trip's cut (motor.c phase_trip_cut).
+// SysTick (update_lead_angle), each ms but a recorder's frame ms, after this ms's ui16_adc_voltage and brake are read: the
+// stop, as the phase trip's cut (motor.c phase_trip_cut).
 // motor_enable_pwm reads ui8_motor_enabled again under the mask, so a stop between the enable branch's tests and its start holds
 void diag_bus_stop_ms(void)
 {

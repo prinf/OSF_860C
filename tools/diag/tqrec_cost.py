@@ -47,6 +47,10 @@ FIELDS = ('tqrec.on', 'tqrec.n', 'tqrec.w', 'tqrec.cap', 'tqrec.f', 'tqrec.cnt',
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
+def has(objs, name):
+    return any(n.split('#')[0] == name for n in objs)
+
+
 def offsets():
     """FIELDS' offsets and tqrec_t's size, from the headers"""
     c = '#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\n#include "rec_sample.h"\ntypedef tqrec_t T_tqrec; typedef tqrec_area_t T_tqrec_a; typedef rec_t T_rec_card; typedef rec_trig_t T_rec_trig;\nconst unsigned O[] = { sizeof(tqrec_t), TQREC_RING_BYTES' + \
@@ -89,6 +93,9 @@ class Pair:
         if size != O['size']:
             raise SystemExit('tqrec_cost: tqrec is %d B in the elf, %d B in rec_ring.h' % (size, O['size']))
         self.common = sorted(set(self.oa) & set(self.ob))
+        # image 2 (A3): where B has no regulator pass (its only state, diag_regp_prev, is gone), B's page stands still and
+        # A's moves: the page is B's own difference, not the recorder's (and only then)
+        self.own = OWN_B + (('diag_regp',) if (has(self.oa, 'diag_regp_prev') and not has(self.ob, 'diag_regp_prev')) else ())
         self.ms = 0
         self.ticks = 0.0
         self.trans = 0
@@ -130,7 +137,7 @@ class Pair:
         if logs[0] != logs[1]:
             self.diff_w += 1
         for name in self.common:
-            if name.split('#')[0] in OWN_B:
+            if name.split('#')[0] in self.own:
                 continue
             va, sa = self.oa[name]
             vb, sb = self.ob[name]

@@ -374,9 +374,6 @@ void SysTick_Handler(void) {
      //ui16_adc_voltage  = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , 4 ) & 0x0FFF) >> 2; // battery gr1 ch6 result 4
     // changed to take care of infineon VADC init (result in reg 6)
     ui16_adc_voltage = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_VDC_RESULT_REG ) & 0x0FFF) >> 2; // battery gr1 ch6 result 6
-#if DIAG_BUILD && DIAG_BUS_STOP
-    diag_bus_stop_ms();     // image 2, S: with the target 0, this reading over the line stops the drive (bus_rec.h)
-#endif
 
     //      5) get ui16_g_motor_phase_current (used to reduced duty cycle in systick and to get an error in ebike_app.c)
     if (ui16_g_duty_cycle > 0) {
@@ -1124,7 +1121,18 @@ void update_lead_angle(void)
 {
     tick_5ms++;
 #if DIAG_BUILD && TQ_WAVE_REC
+#if DIAG_BUS_STOP
+    // image 2, S (bus_rec.h): this ms's bus reading over the line stops the drive. Not in a frame's ms: the recorder's
+    // dearest ms has no room (tqrec_cost.py, bound 200); a sampled card's recording leaves S one ms in five, the next sees.
+    // A frame's ms (tick_5ms 1) is never the 200 Hz pass's: it returns at once, as it did below
+    if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) {
+        rec_frame();
+        return;
+    }
+    diag_bus_stop_ms();
+#else
     if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) rec_frame();     // the recordings: a frame, never in the trigger's ms (below)
+#endif
 #endif
     if (tick_5ms < 5)
         return; // update à 200 Hz
