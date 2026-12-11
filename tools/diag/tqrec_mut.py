@@ -120,7 +120,7 @@ MUTANTS = [
     ('window-minutes-none', 'rec_engine.c', 'if (p[15] || !p[7] || !p[0] || (p[0] > 250u) || ((minutes > 1439u) && (minutes != 0xFFFFu))) return 0;', 'if (p[15] || !p[7] || !p[0] || (p[0] > 250u) || ((minutes > 1439u))) return 0;'),
     ('window-stop-with-hold', 'rec_engine.c', '== REC_ARM_AFTER_STOP) && p[12]) return 0;', '== REC_ARM_AFTER_STOP) && (p[12] > 1u)) return 0;'),
     ('window-false-with-hold', 'rec_engine.c', 'if (((mode >> 3) == REC_ARM_AFTER_STOP)', 'if (((mode >> 3) >= REC_ARM_AFTER_FALSE)'),
-    ('window-length-0', 'rec_engine.c', 'if (p[15] || !p[7] || !p[0] || (p[0] > 250u) || ((minutes > 1439u) && (minutes != 0xFFFFu))) return 0;', 'if (p[15] || !p[0] || (p[0] > 250u) || ((minutes > 1439u) && (minutes != 0xFFFFu))) return 0;'),
+    # (a length of 0 is refused twice, by !p[7] and by len below: taking one out changes nothing; window-no-frame is the test)
     ('window-no-comparison', 'rec_engine.c', 'if (!cmp || (cmp > REC_CMP_AND)', 'if ((cmp > REC_CMP_AND)'),
     ('window-comparison-5', 'rec_engine.c', '(cmp > REC_CMP_AND)', '(cmp > REC_CMP_AND + 1u)'),
     ('window-arming-3', 'rec_engine.c', '(mode > (REC_ARM_AFTER_STOP << 3 | 7u))', '(mode > 31u)'),
