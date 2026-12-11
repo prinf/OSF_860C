@@ -388,7 +388,9 @@ typedef struct {
     int fire_why;
     double jump;                         // F2b: the ripple-mean current's largest change in 10 ms
     int hands, loop_at, loop_100; double off_ms; int off_why;                  // F2b: hand-overs after the event; 1: the loop drives at the event
-    double ib_min, regen_j;              // F2_REGEN: the inverter's least current from the bus (A, < 0: back into it), the energy back (J)
+    double chain_ms, chain_ns;           // F2_REGEN: the chain's torque after the event: ms until under 0.1 N m, and its impulse (N m s)
+    double ib_min, regen_j, ibms_min, regen_net_j;   // ... and the same over each ms's mean (what the pack sees)
+    double ib_min_unused;              // F2_REGEN: the inverter's least current from the bus (A, < 0: back into it), the energy back (J)
     double trip_ms;                      // F2_TRIP: the phase trip, ms after the event (-1 never); the peak is then the one up to it
 } result_t;
 
@@ -501,6 +503,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     r.fire_ms = -1; r.trip_ms = -1; r.off_ms = -1;
     static int retry = -1; if (retry < 0) retry = getenv("F2_RETRY") != NULL;
     g_off = 0;
+    double ib_ms = 0; long ib_ms_n = 0; uint16_t z_prev = 0;     // F2_ZERO: the bus current's mean over the last ms, with its sign
     double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0, quick_now = 0;       // the speed each ms, and how long it still counts as quick
     int over = 0, tripped = 0;
     mech_in_t m; memset(&m, 0, sizeof(m));
@@ -574,6 +577,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         int ne; double et[4]; int es[4];
         cplx im = plant_period(p, &s, off_now, &m, pk, &ne, et, es, t);
         double pdc = s.pdc_sum / SUB;
+        ib_ms += pdc / VDC; ib_ms_n++;
+        if (n >= n_d) { double tcn = s.d > 0 ? p->kc * s.d : 0; if (tcn > 0.1) r.chain_ms = (n - n_d) * PWM_T * 1000; r.chain_ns += tcn * PWM_T; }
         if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; }
         if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }      // the bridge opened at the event (a brake, a fault)
         double te = s.te_n ? s.te_sum / s.te_n : 0;
@@ -712,8 +717,19 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             if (ctrl == 0 || f2b) {
                 if (ms_count % 25 == 0) l1w_ebike_speed_tick();
                 l1w_today_ms(&app);
+                if (getenv("F2_ZERO") && n >= n_d && sc->dist == D_RELEASE) {     // the prevention, second form: with the target 0 the duty does not
+                    double ib = ib_ms_n ? ib_ms / ib_ms_n : 0, lim = atof(getenv("F2_ZERO"));    // fall while current goes back (the signed
+                    if (ib < -lim && l1w_duty() < z_prev) l1w_set_duty(z_prev);                    // battery reading, under -lim A)
+                }
+                z_prev = l1w_duty();
+                if (getenv("F2_FLOOR") && n >= n_d && sc->dist == D_RELEASE) {      // the overvoltage design's prevention: with the target 0 the duty
+                    double fl = (1 - atof(getenv("F2_FLOOR"))) * TWO_PI * pll_get_erps() * 0.0150 / V_PER_DUTY * 256;   // no lower than the speed's
+                    if (l1w_duty() < fl) l1w_set_duty((uint16_t) sat(fl, 0, 254 * 256));                                  // no-current duty, less a margin
+                }
                 if (drv && f2b) l1w_set_duty((uint16_t) sat(lround(fast_duty * 256), 0, 254 * 256));
             }
+            if (n >= n_d && ib_ms_n) { double m = ib_ms / ib_ms_n; if (m < r.ibms_min) r.ibms_min = m; if (m < 0) r.regen_net_j -= m * VDC * 1e-3; }
+            ib_ms = 0; ib_ms_n = 0;
             if (getenv("F2_FRAMES") && ctrl == 0 && ms_count % 5 == 0 && n >= n_settle) {
                 printf("FR %u %.6f %.3f %u %.3f %.1f\n", (unsigned) ang, s.phi, fr_n ? fr_iq / fr_n : 0, (unsigned) l1w_duty(), s.wr * POLE_PAIRS / TWO_PI, (double) l1w_lead());
                 fr_iq = 0; fr_n = 0;
