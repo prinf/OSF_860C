@@ -93,4 +93,5 @@ unsigned l1w_reg_state(void) { return (unsigned) foc_act.mode | ((unsigned) foc_
 int32_t l1w_fw(void) { return fw_lead_offset_q8_8; }
 uint8_t l1w_tq_mode(void) { return tq_lim.mode; }
 uint8_t l1w_tq_flags(void) { return tq_lim.flags; }
+void l1w_set_battery_15b(uint32_t reading) { ui32_adc_battery_current_15b = reading; }        // the last cycle's own
 void l1w_set_battery(uint8_t filtered) { ui8_adc_battery_current_filtered = filtered; }   // (raw = filtered on the host: motor.h:97)

@@ -20,6 +20,7 @@ uint16_t l1w_duty(void);
 void l1w_set_duty(uint16_t d);
 uint16_t l1w_lead(void);
 void l1w_ebike_speed_tick(void);            // ebike_app.c:404 (every 25 ms)
+void l1w_set_battery_15b(uint32_t reading);
 void l1w_set_battery(uint8_t filtered);     // ISR1's reading (motor.c:1119-1121)
 int16_t l1w_r(void);
 int16_t l1w_reg(void);

@@ -31,4 +31,18 @@ $(OUT)/l1w: l1w.c l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS
 	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ l1w.c $(OUT)/l1w_today.o \
 	      $(OUT)/l1w_focact.o -lm
 
+# F2: today's drive as 537's (l1w_variant537.h). `./out/f2 f2 FROM TO` (f2.py runs it all)
+F2_FLAGS := $(subst l1w_variant409.h,l1w_variant537.h,$(TODAY_FLAGS))
+$(OUT)/f2_today.o: l1w_today.c l1w_today.h l1w_variant537.h $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/foc_rel.h \
+                   $(REPO)/foc_act.h $(REPO)/lead_trim.h $(wildcard l1w_stubs/*.h) Makefile
+	@mkdir -p $(OUT)
+	$(CC) $(F2_FLAGS) -c -o $@ l1w_today.c
+$(OUT)/f2_focact.o: $(REPO)/foc_act.c $(REPO)/foc_act.h l1w_variant537.h Makefile
+	@mkdir -p $(OUT)
+	$(CC) $(F2_FLAGS) -Dfoc_act_step=foc_act_step_ride -Dfoc_act_hunt=foc_act_hunt_ride \
+	      -Dfoc_act_start_rule=foc_act_start_rule_ride -c -o $@ $(REPO)/foc_act.c
+$(OUT)/f2: l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/f2_today.o $(OUT)/f2_focact.o
+	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ l1w.c $(OUT)/f2_today.o \
+	      $(OUT)/f2_focact.o -lm
+
 .PHONY: all
