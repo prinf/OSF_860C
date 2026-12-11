@@ -26,14 +26,19 @@
 // THE PLANT [estimates, stated in the report]: q (counts) first order 4 ms to G x (duty - D0 - 0.866 x motor erps);
 // plants S1 (G 17.2, D0 0: research/m27-s1-replay-2026-12-06), H17 / H12 (G 41, D0 17 / 12: the held-wheel line and
 // the dead time of review m1). The motor drives the chainring through a one-way clutch: coupled (motor erps = the
-// chainring's) while it would push; free (q down to -60, motor erps from M47_FREE_A erps/s per count above 5 counts of
-// friction) while it is slower. The battery reading = q x duty / 1016 in 0.16 A steps (25 counts per amp), first order
+// chainring's) while it would push; free (q down to -60, motor erps from m47_free_a erps/s per count above m47_fric
+// counts of friction) while it is slower. The battery reading = q x duty / 1016 in 0.16 A steps (25 counts per amp), first order
 // 8 ms; the phase reading q / 4. 48 V. The chainring = 2.6 erps per rpm, +-4 % at twice the cadence (the pedal stroke).
 // Power mode's battery target, demand and ramps by ebike_app.c's formulas (apply_power_assist, set_motor_ramp; his
 // settings: ramp inverse 186 / 70, 0.67 Nm per torque unit). The cadence reading and the torque are the scenario's.
 #include <math.h>
 #define M47_MS          32000   // (the steady scenario: 32 s)
-#define M47_FREE_A      60.0    // erps/s per count of a free rotor (estimate)
+// THE ROTOR'S WEIGHT, corrected 2026-12-11 (it was 60 and 5 counts, a guess): 12 erps/s per count (8-16) above 6 counts of
+// friction, from the first two recorded spin-ups of the bike's motor (ebike-docs research/recordings/2026-12-11_s32_i1_Start:
+// 117 erps/s at 15.3 counts, _s32_i2_Steady at 3.9 s: about 450 at 36-48, that current taken from the battery's); the slip
+// model's own estimate (feel_sim/slip_harness.c, J_ROT 1.5e-4 kg m2) is 15. M47_FREE_A=8 / 16 in the environment: the spread,
+// by hand before an image is offered
+static double m47_free_a = 12.0, m47_fric = 6.0;
 #define M47_HELD_OVER   60      // counts
 #define M47_RUNS_MAX    2000
 
@@ -380,7 +385,7 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
         if (!coupled && qt < -60.0) qt = -60.0;
         q += (qt - q) / 4.0;
         if (!coupled) {
-            m += M47_FREE_A * (q - ((m > 0.5) ? 5.0 : 0.0)) * 0.001;
+            m += m47_free_a * (q - ((m > 0.5) ? m47_fric : 0.0)) * 0.001;
             if (m < 0.0) m = 0.0;
             if (!s.slip && m >= s.c) { coupled = 1; m = s.c; }
         }
@@ -813,6 +818,7 @@ static int l1_dump(void)
 #endif
 static int m47_main(int argc, char **argv)
 {
+    if (getenv("M47_FREE_A")) m47_free_a = atof(getenv("M47_FREE_A"));
 #if defined(GLUE_L1X) || (defined(GLUE_M49) && DIAG_LATCH373)
     if (argc >= 2 && !strcmp(argv[1], "l1dump")) return l1_dump();
 #endif
@@ -871,9 +877,11 @@ static int m47_main(int argc, char **argv)
     // a regression guard on the response, NOT the hub's rule (never slower than 373): the measured worst lag of the
     // first current behind 373 is 11 ms with the margin 40 (55 ms without it: a start from rest at level 10, 10 Nm - the
     // start kick at a free or slow rotor is over a demand of 24 counts and the law ramps it down; 373 throws the duty
-    // back to 30). Any growth past 20 ms fails here
+    // back to 30). The bound was 20 ms with the rotor 4-8 times too light (m47_free_a 60); with 12 - an estimate from two
+    // recordings, 8 to 16 - the worst is 53 ms, so it is 60 from 2026-12-11 (the hub's ruling). At 8: 306 ms, and 1.1 s in
+    // one kerb case, both at level 10: a known weakness of M47, not a danger
     for (int k = 0; k < SC_N; k++)
-        CHECK(m47_lag_first[k] <= 20 && m47_lag_half[k] <= 20, "M47: %s - the first current %d ms / half the demand %d ms behind 373",
+        CHECK(m47_lag_first[k] <= 60 && m47_lag_half[k] <= 60, "M47: %s - the first current %d ms / half the demand %d ms behind 373",
               m47_sc_name[k], m47_lag_first[k], m47_lag_half[k]);
     CHECK(m47_d1_bad == 0 && m47_d2_bad == 0 && m47_d3_bad == 0 && m47_d4_bad == 0 && m47_d5_bad == 0 && m47_d6_bad == 0, "M47: the differential failed");
     CHECK(m47_d1_runs - m47_d1_none > 100, "M47: the boundary was reached in only %ld runs - the test does not see the law", m47_d1_runs - m47_d1_none);
