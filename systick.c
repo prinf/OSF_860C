@@ -57,6 +57,10 @@ volatile uint32_t ui32_wheel_last_pwm_ticks = 0; // dernier front roue (ui32_pwm
 uint32_t z_zz_ped_edge;
 #endif
 
+#if DIAG_EFFORT
+uint32_t ui32_last_cadence_ms;              // the ms of the last forward crank edge (ebike_app.c's power_effort reads it)
+#endif
+
 uint8_t lead_angle_multiplicator = 64;
 
 // battery current variables
@@ -130,7 +134,9 @@ void SysTick_Handler(void) {
     static uint8_t ui8_cadence_reverse_cnt = 0;    // consecutive reverse quadrature codes (dither rejection)
     static uint32_t ui32_prev_cadence_tick = 0;    // timestamp of the reference transition the period is measured from
     static uint32_t ui32_ref_cadence_tick_seen = 0; // last value seen in the reference slot (may be a rejected re-fire)
+#if !DIAG_EFFORT
     static uint32_t ui32_last_cadence_ms = 0;
+#endif
     static uint32_t ui32_prev_cadence_tick_max = 0;          // pour détecter un vrai nouveau front
     static uint8_t ui8_pas_counter = 0; // counter to detect a full pedal rotation (after 20 valid transitions)
 

@@ -160,6 +160,10 @@ static uint16_t ui16_adc_pedal_torque_delta_temp = 0;
 // the assist-mode functions above that point compare against converted thresholds
 static uint16_t torque_report_linearize(uint16_t ui16_norm_old);
 static uint16_t torque_assist_linearize(uint16_t ui16_norm_old);
+#if DIAG_EFFORT
+extern uint32_t ui32_last_cadence_ms;   // systick.c: the ms of the last forward crank edge
+static uint16_t power_effort(void);
+#endif
 static uint16_t ui16_adc_pedal_torque_delta_no_boost = 0;
 static uint8_t ui8_torque_sensor_calibration_enabled = 0;
 #if !DIAG_PAIR_ONLY
@@ -990,6 +994,10 @@ static void apply_power_assist(void)
 				ui8_pedal_cadence_RPM = 5; // substitute cadence for power formula (1 gives near-zero at low PAS)
 		}
 	}
+
+#if DIAG_EFFORT
+	ui16_adc_pedal_torque_delta = power_effort();       // image 1; everything else has had the whole turn's mean
+#endif
 
   	// startup boost
 #if !DIAG_STAND_LEAN
@@ -2207,6 +2215,9 @@ static uint16_t ui16_TExpected[21];  // expected torque value based on expected 
 static uint16_t ui16_TExpectedNew ;
 #endif
 static uint16_t ui16_adc_pedal_torque_filtered_noExpo ;
+#if DIAG_EFFORT
+static uint16_t ui16_push_norm;         // the push of the moment: the mean of this cycle's reading and the last one's
+#endif
 uint16_t ui16_TSampleOld;
 // PWM IRQ set ui8_pas_new_transition when a new PAS signal transition is detected.
 // 20 transtions/revolution (one every 18 deg)
@@ -2381,6 +2392,44 @@ static uint16_t torque_assist_linearize(uint16_t ui16_norm_old) {
 	return ui16_lin;
 }
 
+// the assist input of a reading: its kilograms (capped), then the display's expo
+static inline uint16_t assist_curve(uint16_t ui16_norm)
+{
+	return expo((int) torque_assist_linearize(ui16_norm),
+			((int) ui8_adc_pedal_torque_range_adj - 20) * 12 ); // *12 because expo expect a value in range -256/+256
+}
+
+#if DIAG_EFFORT
+// image 1: Power mode's effort, in units of ui16_adc_pedal_torque_delta: the larger of
+//  - the mean push of the last half second: the last cadence / 6 of the samples a turn (20), 2 to 10, as many as are held
+//  - the push of the moment over 1.5 (at 60 rpm and above; falling to 1.2 at 30 rpm), while the crank has moved forward
+//    in the last 0.1 s: a stopped crank keeps its cadence for up to 224 ms, and a foot may stand on it
+// Each through the curve before it is divided. With no sample held (a start, until the crank has turned 18 degrees): today's
+static uint16_t power_effort(void)
+{
+	uint32_t held = ui8_TSamplesNum, rpm = ui8_pedal_cadence_RPM;
+	if (!held) return ui16_adc_pedal_torque_delta;
+	uint32_t n = (rpm + 3u) / 6u;
+	if (n < 2u) n = 2u;
+	if (n > 10u) n = 10u;
+	if (n > held) n = held;
+	uint32_t sum = 0, pos = ui8_TSamplesPos;
+	for (uint32_t i = 0; i < n; i++) {
+		pos = pos ? (pos - 1u) : 19u;
+		sum += ui16_TSamples[pos];
+	}
+	uint32_t effort = assist_curve((uint16_t) (sum / n));
+	uint32_t moved = ui32_last_cadence_ms;      // (before the counter: an edge between the two reads is not in the future)
+	if ((ui32_ms_counter - moved) < 100u) {
+		if (rpm < 30u) rpm = 30u;
+		if (rpm > 60u) rpm = 60u;
+		uint32_t push = ((uint32_t) assist_curve(ui16_push_norm) << 8) / (307u + ((rpm - 30u) * 77u) / 30u);
+		if (push > effort) effort = push;
+	}
+	return (uint16_t) effort;
+}
+#endif
+
 #if DIAG_BUILD && TQ_WAVE_REC
 // M48: the recorder's header values (rec_ring.h); 1 once the boot zero is taken
 uint32_t tqrec_app_values(tqrec_hdr_t *h)
@@ -2430,6 +2479,11 @@ static void get_pedal_torque(void) {
 	} else {
 		ui16_adc_pedal_torque_filtered_noExpo = 0 ;  // reset filtered no expo when torque is 0
 	}	
+#if DIAG_EFFORT
+	static uint16_t ui16_norm_last;
+	ui16_push_norm = (ui16_TorqueDeltaADC_norm + ui16_norm_last) >> 1;
+	ui16_norm_last = ui16_TorqueDeltaADC_norm;
+#endif
 #if DIAG_BUILD && TQ_WAVE_REC
 	tqrec_stage_live(ui16_TorqueDeltaADC_norm);     // M48: this 25 ms cycle's live norm
 #endif
@@ -2479,9 +2533,7 @@ static void get_pedal_torque(void) {
 	// linearized (true-kg-proportional) delta, capped at the ~32 kg knee —
 	// see torque_assist_linearize. expo still applies afterwards, now shaping
 	// response over true kg (neutral at range_adj 20 -> k=0, identity).
-	ui16_adc_pedal_torque_delta =  expo(
-				(int) torque_assist_linearize(ui16_adc_pedal_torque_filtered_noExpo)  ,
-					((int) ui8_adc_pedal_torque_range_adj - 20) * 12 ); // apply expo ; *12 because expo expect a value in range -256/+256
+	ui16_adc_pedal_torque_delta = assist_curve(ui16_adc_pedal_torque_filtered_noExpo);
 
 	// here ui16_adc_pedal_torque_delta is known
 #if !DIAG_PAIR_ONLY

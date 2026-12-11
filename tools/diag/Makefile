@@ -1140,14 +1140,22 @@ rx_path: rx_path.py isr_cycles.py m0emu.py emtb_test
 	@if ./emtb_ctl > emtb_ctl.txt 2>&1; then echo 'ERROR: the control of emtb_test is not stopped'; exit 1; fi; \
 	  grep -q '255 acts as 254: FAIL' emtb_ctl.txt && grep -q 'the cut-off: FAIL' emtb_ctl.txt && grep -q 'division by zero' emtb_ctl.txt && echo 'emtb_test: the control (no bound) divides by 0, as it must'
 .PHONY: rx_path
+# image 1: Power mode's effort on the built images, against 469 (the whole turn's mean: the control). Its mutants: image1_mut.py
+image1: image1_test.py rx_path.py isr_cycles.py m0emu.py
+	@set -e; s="ebike_app.c diag.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); l=""; \
+	  for v in reg-rel-limit-excess373-m44 reg-rel-tqrec-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
+	  python3 -I image1_test.py $$l --old $$o
+.PHONY: image1
 # their mutants, an image each (about 1.5 minutes; MTB_SHARED): not in `test`
 rail_latch_mut: rail_latch_mut.py rail_latch.py
 	python3 -I rail_latch_mut.py
 rx_path_mut: rx_path_mut.py rail_latch_mut.py rx_path.py
 	@o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43) || exit 1; python3 -I rx_path_mut.py $$o
+image1_mut: image1_mut.py rail_latch_mut.py image1_test.py
+	@o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43) || exit 1; python3 -I image1_mut.py $$o
 tqrec_cost_mut: tqrec_cost_mut.py rail_latch_mut.py tqrec_cost.py
 	python3 -I tqrec_cost_mut.py
-.PHONY: rail_latch_mut rx_path_mut tqrec_cost_mut
+.PHONY: rail_latch_mut rx_path_mut image1_mut tqrec_cost_mut
 emtb.inc: $(REPO)/ebike_app.c Makefile
 	awk '$$0 == "static void apply_emtb_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
 	@grep -q 'eMTB_ASSIST_DENOMINATOR_MIN' $@ || (echo "ERROR: eMTB mode not found in emtb.inc"; rm -f $@; exit 1)
@@ -1381,7 +1389,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

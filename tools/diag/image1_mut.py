@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""image1_mut.py - the mutants of image 1's effort, with rail_latch_mut.py's runner: each is built as an image and
+image1_test.py must FAIL on it; the unmutated copy runs first and must pass.
+
+usage: MTB_SHARED=... image1_mut.py OLD.elf     (OLD.elf: an image with the whole turn's mean)
+"""
+import os
+import sys
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rail_latch_mut  # noqa: E402
+
+E = 'ebike_app.c'
+MUTANTS = [
+    ('effort-off', 'diag.h', '#define DIAG_EFFORT             (DIAG_START_SAFE && !DIAG_FV)', '#define DIAG_EFFORT             0'),
+    ('none-held-not-today', E, 'if (!held) return ui16_adc_pedal_torque_delta;', 'if (!held) held = 1u;'),
+    ('window-not-rounded', E, 'uint32_t n = (rpm + 3u) / 6u;', 'uint32_t n = rpm / 6u;'),
+    ('window-from-1', E, 'if (n < 2u) n = 2u;', 'if (n < 1u) n = 1u;'),
+    ('window-to-11', E, 'if (n > 10u) n = 10u;', 'if (n > 11u) n = 11u;'),
+    ('window-past-the-held', E, 'if (n > held) n = held;', ''),
+    ('window-one-late', E, 'uint32_t sum = 0, pos = ui8_TSamplesPos;', 'uint32_t sum = 0, pos = (ui8_TSamplesPos + 1u) % 20u;'),
+    ('window-no-wrap', E, 'pos = pos ? (pos - 1u) : 19u;', 'pos = pos ? (pos - 1u) : 20u;'),
+    ('the-turn', E, 'sum / n));', 'ui16_TSum / held));'),
+    ('push-without-the-crank', E, '(ui32_ms_counter - moved) < 100u', '1'),
+    ('push-to-99', E, '(ui32_ms_counter - moved) < 100u', '(ui32_ms_counter - moved) < 99u'),
+    ('push-to-100', E, '(ui32_ms_counter - moved) < 100u', '(ui32_ms_counter - moved) <= 100u'),
+    ('push-never', E, 'if (push > effort) effort = push;', ''),
+    ('push-alone', E, 'if (push > effort) effort = push;', 'effort = push;'),
+    ('push-divided-first', E, '((uint32_t) assist_curve(ui16_push_norm) << 8) / (307u + ((rpm - 30u) * 77u) / 30u)',
+     'assist_curve((ui16_push_norm << 8) / (307u + ((rpm - 30u) * 77u) / 30u))'),
+    ('push-over-1', E, '(307u + ((rpm', '(256u + ((rpm'),
+    ('push-over-1.5-everywhere', E, '(307u + ((rpm - 30u) * 77u) / 30u)', '384u'),
+    ('push-from-29-rpm', E, 'if (rpm < 30u) rpm = 30u;', 'if (rpm < 20u) rpm = 20u;'),
+    ('push-to-61-rpm', E, 'if (rpm > 60u) rpm = 60u;', 'if (rpm > 75u) rpm = 75u;'),
+    ('push-one-reading', E, '(ui16_TorqueDeltaADC_norm + ui16_norm_last) >> 1', 'ui16_TorqueDeltaADC_norm'),
+    ('push-last-reading-kept', E, '\tui16_norm_last = ui16_TorqueDeltaADC_norm;', ''),
+    ('effort-for-the-screen', E, 'torque_report_linearize(ui16_adc_pedal_torque_filtered_noExpo);\n', 'power_effort();\n'),
+    ('effort-in-emtb', E, 'case eMTB_ASSIST_MODE: apply_emtb_assist(); break;',
+     'case eMTB_ASSIST_MODE: ui16_adc_pedal_torque_delta = power_effort(); apply_emtb_assist(); break;'),
+    # (the edge's time itself is written by SysTick_Handler, which image1_test.py does not run)
+]
+
+if __name__ == '__main__':
+    if len(sys.argv) != 2 or not os.path.exists(sys.argv[1]):
+        sys.exit(__doc__)
+    sys.exit(rail_latch_mut.main('image1_mut', MUTANTS, ['tools/diag/image1_test.py', '--old', os.path.abspath(sys.argv[1])]))

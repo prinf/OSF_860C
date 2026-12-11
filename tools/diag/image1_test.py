@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""image1_test.py - image 1's effort, on built images' own code (m0emu), whole 25 ms passes of the application.
+
+  image1_test.py NEW.elf [NEW.elf ...] --old OLD.elf
+    OLD: an image with the whole turn's mean (469, or 501 / 509): the push's curve and "as before" are taken from it
+  effort    Power mode's effort is the rule written HERE a second time, at 0 to 20 samples held, 7 to 120 rpm, any push,
+            the last crank edge 0 to 150 ms ago; with none held it is OLD's
+  stopped   a crank that stops under a hard push: the effort is back at the mean within 0.1 s
+  others    eMTB, OFF, walk, cruise: what reaches the motor is OLD's pass by pass; in Power the screen's torque is
+  OLD itself must FAIL effort (the control)
+"""
+import argparse
+import os
+import random
+import sys
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rx_path as rx  # noqa: E402
+
+OUT = ('ui8_controller_adc_battery_current_target', 'ui8_controller_duty_cycle_target', 'ui8_controller_duty_cycle_ramp_up_inverse_step',
+       'ui8_controller_duty_cycle_ramp_down_inverse_step', 'tq_ped_dem', 'ui16_adc_pedal_torque_delta_no_boost', 'ui8_motor_enabled')
+
+
+class Bike:
+    def __init__(self, path):
+        self.R = rx.Rx(path)
+        rx.warm(self.R)
+
+    def get(self, name): return self.R.I.r(name, 0, self.R.size(name))
+
+    def put(self, **v):
+        for n, x in v.items(): self.R.I.w(n, 0, self.R.size(n), x)
+
+    def samples(self, held, pos, values):
+        for i, v in enumerate(values): self.R.I.w('ui16_TSamples', 2 * i, 2, v)
+        self.put(ui8_TSamplesNum=held, ui8_TSamplesPos=pos, ui16_TSum=sum(values[(pos - 1 - k) % 20] for k in range(held)))
+
+    def ride(self, push=0, rpm=60, now=100000, edge=0, **v):
+        """a pass: the sensor's reading over its zero, the crank's speed, the time and the last edge's age"""
+        self.put(ui32_ms_counter=now, ui8_motor_enabled=1, **v)         # (the drive's start needs the timers: put on by hand)
+        if 'ui32_last_cadence_ms' in self.R.I.elf.syms: self.put(ui32_last_cadence_ms=now - edge)
+        rx.ride(self.R, ui16_adc_torque_filtered=self.get('ui16_adc_pedal_torque_offset_set') + push,
+                ui16_cadence_sensor_ticks=57142 // rpm if rpm else 0, ui16_adc_voltage=600)
+
+    def norm(self, push): return min(160, push * 160 // self.get('ui16_adc_pedal_torque_range'))
+
+    def effort(self): return self.get('ui16_adc_pedal_torque_delta')
+
+    def mode(self, m, level=50, **v):
+        self.R.reset()
+        self.put(ui8_riding_mode=m, ui8_riding_mode_parameter=level, ui8_startup_boost_enabled=0, **v)
+
+
+def curve(O):
+    """the push's curve (kilograms, then expo), reading by reading, out of OLD: one sample held is its own mean"""
+    O.mode(1)
+    c = []
+    for v in range(161):
+        O.samples(1, 1, [v] + [0] * 19)
+        O.ride(push=300)
+        c.append(O.effort())
+    assert c[0] == 0 and c[160] > c[40] > c[10] > 0, 'image1_test: the curve of OLD: %s' % c[::20]
+    return c
+
+
+def rule(c, rpm, held, pos, values, push, edge):
+    n = min(max(2, min(10, (rpm + 3) // 6)), held)
+    mean = c[sum(values[(pos - 1 - k) % 20] for k in range(n)) // n]
+    over = 307 + (max(30, min(60, rpm)) - 30) * 77 // 30
+    return max(mean, c[push] * 256 // over) if edge < 100 else mean
+
+
+def effort(N, O, c, n, seed=1):
+    bad, g, met = [], random.Random(seed), dict(push=0, mean=0)
+    for k in range(n):
+        held = g.choice((0, 1, 2, 3, 9, 10, 11, 19, 20))
+        pos, rpm, edge = g.randrange(20), g.choice((7, 15, 19, 20, 29, 30, 31, 45, 59, 60, 61, 75, 90, 120)), g.choice((0, 24, 99, 100, 150))
+        top = g.choice((20, 60, 160))
+        values, a, b = [g.randrange(top + 1) for _ in range(20)], g.randrange(300), g.randrange(1, 300)
+        for B in (N, O):
+            B.mode(1)
+            B.ride(push=a, rpm=rpm)
+            B.samples(held, pos, values)
+            B.ride(push=b, rpm=rpm, edge=edge)
+        read = N.get('ui8_pedal_cadence_RPM')
+        push = (N.norm(a) + N.norm(b)) >> 1
+        want = rule(c, read, held, pos, values, push, edge) if held else O.effort()
+        if held: met['push' if want != rule(c, read, held, pos, values, push, 100) else 'mean'] += 1
+        if N.effort() != want and len(bad) < 6: bad.append('%d held, %d rpm, edge %d ms ago, readings %d %d: the effort is %d, not %d' % (held, read, edge, a, b, N.effort(), want))
+        if N.get('ui16_adc_pedal_torque_delta_no_boost') != O.get('ui16_adc_pedal_torque_delta_no_boost'): bad.append("the screen's torque is not OLD's")
+    if min(met.values()) < n // 10: bad.append('the test does not reach both: %s' % met)
+    return bad
+
+
+def stopped(N, c):
+    """30 rpm on 10 kg's mean; the crank stops under a hard push: the passes 0, 25, ... ms after the last edge"""
+    N.mode(1); N.samples(20, 0, [40] * 20)
+    got = []
+    for t in range(0, 226, 25):
+        N.ride(push=300, rpm=30, now=100000 + t, edge=t)
+        got.append(N.effort())
+    if any(x != c[40] for x in got[4:]): return ['a stopped crank: the effort stays at %s, the mean is %d' % (got, c[40])]
+    return [] if got[1] > 2 * c[40] else ['a stopped crank: the push is never seen: %s' % got]
+
+
+# (the mode, what is set, the pushes): eMTB, OFF, walk, cruise; Power with the feet off and the virtual throttle, and the lever
+OTHERS = [(4, {}, (0, 15, 60, 120, 240)), (0, {}, (0, 120)), (6, {}, (0, 120)), (7, {}, (0, 120)),
+          (1, dict(ui8_throttle_feature_enabled=1, ui8_throttle_virtual=90), (0,)), (1, dict(ui8_throttle_feature_enabled=1, ui8_optional_ADC_function=2, ui8_throttle_min=40, ui8_throttle_max=180), (0,))]
+
+
+def others(N, O, n):
+    bad, met = [], [0] * len(OTHERS)
+    for i, (m, v, pushes) in enumerate(OTHERS):
+        g = random.Random(i)
+        for B in (N, O): B.mode(m, 120, ui8_assist_level_flag=1, ui16_wheel_speed_x10=100)
+        for k in range(n):
+            w = dict(push=g.choice(pushes), rpm=g.choice((0, 7, 20, 45, 60, 90)), edge=g.choice((0, 50, 200)), ui16_wheel_speed_sensor_ticks=g.choice((2000, 6000)),
+                     ui8_riding_mode=m, ui8_m_system_state=0, ui8_assist_level_flag=1, **v)
+            s = (g.choice((0, 1, 10, 20)), g.randrange(20), [g.randrange(1, 120) if w['push'] else 0 for _ in range(20)])
+            pot = g.choice((700, 1500, 3500))
+            for B in (N, O):
+                B.R.I.p.mem[rx.POT] = pot
+                B.samples(*s)
+                B.ride(**w)
+            a, b = [[B.get(x) for x in OUT] for B in (N, O)]
+            met[i] += a[0] > 0
+            if a != b:
+                bad.append('mode %d %s, pass %d: %s' % (m, v, k, [(x, p, q) for x, p, q in zip(OUT, a, b) if p != q])); break
+    if not all(met[:1] + met[2:]): bad.append('others: a mode reaches no target: %s' % met)
+    return bad
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('new', nargs='+')
+    ap.add_argument('--old', required=True)
+    ap.add_argument('--n', type=int, default=400)
+    a = ap.parse_args()
+    O = Bike(a.old)
+    c, fails = curve(O), 0
+    for path in a.new:
+        N = Bike(path)
+        bad = effort(N, O, c, a.n) + stopped(N, c) + others(N, O, 40)
+        for b in bad[:8]: print('  FAIL ' + b)
+        print('image1_test: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else 'OK - the effort is the rule, a stopped crank falls back, the other modes are as before'))
+        fails += len(bad)
+    if not effort(O, O, c, 40): fails += 1; print('image1_test: the control does NOT fail')
+    return 1 if fails else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

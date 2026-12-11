@@ -399,6 +399,11 @@
 // page's high-speed cells and duty times (0 in every save) and the record's shadow_samples / _skipped / _enable (0).
 // ISR1 stays as it is: its latch is filled once and left, as in the fixed-vector image.
 #define DIAG_SHADOW_OUT         (DIAG_START_SAFE && !DIAG_FV)
+// image 1: the EFFORT (ebike_app.c, power_effort): Power mode's help from the larger of the last half second's mean push
+// and the push of the moment / 1.5 (/ 1.2 at 30 rpm and below), in place of the last whole turn's mean
+#ifndef DIAG_EFFORT
+#define DIAG_EFFORT             (DIAG_START_SAFE && !DIAG_FV)
+#endif
 // 493 (the hub's ruling of 2026-12-10, image review F1): ISR0's hold count in the fixed-vector image on M44 (foc_fv.h);
 // 497 (the delta review's D1): the flag read again at the arm's end and never cleared but by a power-off
 #define DIAG_FV_HOLD            (DIAG_FV && DIAG_START_SAFE)

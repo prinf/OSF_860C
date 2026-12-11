@@ -29,6 +29,7 @@ TQREC_TEXT = ' torque_rec=GUIDED(area form 3; catalogue 2)'
 SS_TEXT = (' start_safe=M44(each try masked, the flag and the trips re-tested; 10 counted tries, then fatal; zero learning'
            ' with the timers stopped; belt 2 ticks with a main-loop pass, fatal at the enable after the 3rd)')
 TEMP_TEXT = ' temperature_limit=OUT'
+IMAGE1_TEXT = ' effort=HALF-SECOND+PUSH(1.2 at 30 rpm, 1.5 at 60; Power mode)'      # image 1's parts (diag.c)
 HOLD_TEXT = ' fv_hold=ISR0(192 cycles = 10 ms without a pass: duty 0, sticky flag until a power-off; the arm ends by abort 15, the session ended; refusal 17)'
 L2H_TEXT = ' l2h_record=RECORDING(hall cure rules 1/2/4 would-fire counters; trip page form 0x%02x)'
 
@@ -114,12 +115,12 @@ TABLE = {
                                                              ' the level setting, start 30, cap 500+7erps, raise off;'
                                                              ' lever: plain ceiling, level 900; latch to 373\'s law,'
                                                              ' start value 30) ped_record=RECORDING(form 0x36)' + M43_TEXT
-                                                             + SS_TEXT + TEMP_TEXT),
+                                                             + SS_TEXT + TEMP_TEXT + IMAGE1_TEXT),
     'reg-rel-limit-on-m44':  (521, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
-                                                      ' latch keeps mode 2)' + M43_TEXT + SS_TEXT + TEMP_TEXT),
+                                                      ' latch keeps mode 2)' + M43_TEXT + SS_TEXT + TEMP_TEXT + IMAGE1_TEXT),
     # 485 (the hub's ruling of 2026-12-10): 477 plus 473's recorder, the Save's capture phase out; its law NAMED (REFS)
     'reg-rel-tqrec-m44': (525, 4, 0, 0, 0x32, 71, ' torque_law=AS-517(excess over demand+60, never above 373\'s law;'
-                                                   ' latch to 373\'s law, start value 30; start_safe M44) ped_record=NONE' + TQREC_TEXT + M43_TEXT + TEMP_TEXT),
+                                                   ' latch to 373\'s law, start value 30; start_safe M44) ped_record=NONE' + TQREC_TEXT + M43_TEXT + TEMP_TEXT + IMAGE1_TEXT),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as
 # "torque_law=AS-<the base's build id>(...)" instead of repeating it. The reference is checked against the build: the
