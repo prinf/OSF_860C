@@ -53,6 +53,9 @@ MUTANTS = [
     ('rule-2-off', 'hall_shadow.h', '(uint32_t) dt * vel < HALL_SHADOW_K)) {\n        hall_shadow_count(s, HS_RULE2);', '0)) {\n        hall_shadow_count(s, HS_RULE2);'),
     ('in-a-save-too', 'diag.c', '    if (diag_save_holds_ride(&diag_sv)) return;\n    uint32_t on', '    if (diag_sv.phase == 9u) return;\n    uint32_t on'),
     ('the-tick-not-called', 'systick.c', '    hall_count_tick();  ', '    //hall_count_tick();  '),
+    ('decode-the-wrong-cell-out', 'tools/diag/decode.py', 'backward = 0 if doubt else kind[1]', 'backward = 0 if doubt else kind[0]'),
+    ('decode-never-in-doubt', 'tools/diag/decode.py', 'doubt = kind[3] or cure[0] or cure[2] ', 'doubt = 0 '),
+    ('decode-537-left-out', 'tools/diag/decode.py', 'HALL_IDS = (529, 533, 537)', 'HALL_IDS = (529, 533)'),
     ('decode-the-backward-cell', 'tools/diag/decode.py', 'h[8:18], h[18:]', 'h[8:18], h[17:]'),
 ]
 

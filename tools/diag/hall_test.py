@@ -247,8 +247,14 @@ def wired(path):
     c = C.counts()['kind']
     if c != [[1, 3, 1, 0], [0] * 4, [0] * 4, [0] * 4]: bad.append('through SysTick: counted %s' % c)
     if I.r('hall_pattern_error_counter', 0, 2) != 5: bad.append("the drive's own count is %d, not 5" % I.r('hall_pattern_error_counter', 0, 2))
-    words = decode.hall_words(bytes(I.emu.ram[I.addr('diag_ride') - 0x20000000:][:768]))
-    if "  hall, the drive off:                           1 repeats, 3 backward (no error), 1 other, 0 too fast" not in words: bad.append('decode.py: %s' % words)
+    at = I.addr('diag_ride') - 0x20000000
+    for too_fast, errors, word in ((0, 2, ' (no error)'), (1, 5, '')):      # (a false signal at speed: nothing is taken out)
+        I.w('diag_ride', REC + 48 + 2 * FAST, 2, too_fast)
+        words = decode.hall_words(bytes(I.emu.ram[at:at + 768]), 5)
+        for line in ("  hall_errors = %d" % errors, "  hall, the drive off:                           1 repeats, 3 backward%s, 1 other, %d too fast" % (word, too_fast)):
+            if line not in words: bad.append('decode.py: no "%s" in %s' % (line, words))
+        if any('told apart' in x for x in words) != bool(too_fast): bad.append('decode.py: %s' % words)
+    if set(decode.HALL_IDS) != {529, 533, 537}: bad.append("decode.py's HALL_IDS: %s" % (decode.HALL_IDS,))
     return bad
 
 

@@ -122,12 +122,19 @@ PAGE_NAMES = [
 HALL_IDS = (529, 533, 537)      # the images with the hall counters (hall_count.h), in the ride record where the shadow's cells were
 
 
-def hall_words(sb):
-    """the hall counters of a ride record (hall_count.h), since power-on"""
+def hall_words(sb, raw):
+    """hall_errors and the hall counters of a ride record (hall_count.h), since power-on; raw: the record's own count"""
     h = struct.unpack_from("<8x6HHxxH10Hxx16H", sb, 384)
     cure, resync, lost, late, kind = h[:6], h[6], h[7], h[8:18], h[18:]
-    out = ["  hall, %-40s %d repeats, %d backward%s, %d other, %d too fast" % ((s + ":",) + kind[4 * i:4 * i + 2] + (" (no error)" if i == 0 else "",) + kind[4 * i + 2:4 * i + 4])
+    doubt = kind[3] or cure[0] or cure[2]       # (a drive that coasts after the brake: a false signal at speed looks the same)
+    backward = 0 if doubt else kind[1]
+    out = ["  hall_errors = %d" % max(0, raw - backward)]
+    if doubt and kind[1]: out.append("    -> %d of them are backward steps with the drive off: a motor turned backward, or false signals while it coasts (errors at speed were seen): they cannot be told apart" % kind[1])
+    elif backward: out.append("    -> without %d steps of a motor turned backward with the drive off" % backward)
+    if backward: out.append("    -> ride_check.py reads this count; the display's page shows the raw one, %d" % raw)
+    out += ["  hall, %-40s %d repeats, %d backward%s, %d other, %d too fast" % ((s + ":",) + kind[4 * i:4 * i + 2] + (" (no error)" if i == 0 and not doubt else "",) + kind[4 * i + 2:4 * i + 4])
            for i, s in enumerate(("the drive off", "the drive on, no assist asked", "assist asked, the regulator not acting", "assist asked, the regulator acting"))]
+    if any(kind[12:]): out.append("    -> the first error of a burst switches the regulator off: the rest of it stands in the line above")
     for a, s in enumerate(("no assist asked", "assist asked")):
         out.append("  hall, the cure with %-26s would have held %d errors and %d early fronts, and let %d of them go as a real turn" % ((s + ":",) + (cure[a], cure[2 + a], cure[4 + a])))
         out.append("    -> the speed today's code then read at the next front: up to 1.3 times the true one %d times, to 2 times %d, to 4 times %d, more %d; that front taken as an error %d" % late[5 * a:5 * a + 5])
@@ -1102,11 +1109,7 @@ def decode_summary(sb, title="ride summary"):
             if n:
                 print("    -> %s, %s: mean Id_corr %.1f, Iq_corr %.1f counts over %d means"
                       % (SPEED_BANDS[s], BATT_BANDS[b], i_d / n, i_q / n, n))
-    backward = struct.unpack_from("<H", sb, 434)[0] if build_id in HALL_IDS else 0      # kind[drive off][backward]: no errors
-    print("  hall_errors = %d" % max(0, hall_errors - backward))
-    if build_id in HALL_IDS:
-        print("    -> without %d steps of a motor turned backward with the drive off: the record's own count is %d" % (backward, hall_errors))
-        for line in hall_words(sb): print(line)
+    for line in hall_words(sb, hall_errors) if build_id in HALL_IDS else ["  hall_errors = %d" % hall_errors]: print(line)
     print("  irq0_max = %d" % irq0)
     print("  irq1_max = %d" % irq1)
     if version >= 3:
