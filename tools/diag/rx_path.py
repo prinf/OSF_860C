@@ -166,24 +166,33 @@ def warm(R):
     R.start = bytes(R.I.emu.ram)
 
 
-DRIVEN = [0] * 10       # by riding mode: the compared passes that asked for current
+DRIVEN = [0] * 10       # by riding mode: the compared passes whose current reached the motor's controller
 
 
-def passes(N, B, same, seed, n=3):
-    """what differs after n passes of the application in both images, on the same drawn inputs"""
+def passes(N, B, same, seed, f, n=4):
+    """what differs after n passes of the application in both images, on the same drawn inputs. f: the frame received. The
+    first pass as it comes; before each other one the errors are cleared but the brake's, and the drive is put on by hand
+    (its start needs the timers, which the emulator has not): so the controller's outputs are compared. Before the third,
+    f again in a drawn mode (OFF, Power, eMTB, 9) and drawn bits (walk, cruise, startup assist)"""
     for k in range(n):
         g, log = random.Random(seed * 8 + k), []
         v = dict(ui16_cadence_sensor_ticks=g.choice((0, 520, 700, 1000, 1600, 6000)), ui16_wheel_speed_sensor_ticks=g.choice((0, 900, 2000, 6000)),
                  ui16_adc_voltage=g.choice((430, 520, 600)))
         batt = g.choice((0, 40, 110))
         push, pot, hall = g.choice((0, 0, 15, 30, 60, 120, 240)), g.choice((0, 700, 1500, 3500)), g.choice((0, 0, 5000000, 23000000, 50000000))      # 0, 22, 101, 221 erps
+        drawn = with_byte(with_byte(with_byte(f, 8, g.choice((0, 1, 4, 9))), 3, g.choice((21, 60, 254))), 5, g.choice((4, 6, 12, 0x14, 0x24, 0x64, 0x8C)))
+        wheel = g.choice((0, 30, 120, 250))
         for R in (N, B):
+            if k == 2:
+                R.I.w('ui16_wheel_speed_x10', 0, 2, wheel); R.frame(drawn)
+            if k:
+                R.I.w('ui8_m_system_state', 0, 1, R.I.r('ui8_m_system_state', 0, 1) & 2); R.I.w('ui8_motor_enabled', 0, 1, 1)
             R.I.p.mem[POT] = pot
             R.I.w('pll', 12, 4, hall)
             R.I.w('motor_isr', 2, 1, batt)      # (the filtered battery current)
             ride(R, ui16_adc_torque_filtered=R.I.r('ui16_adc_pedal_torque_offset_set', 0, 2) + push, log=log, **v)
         if log[0] != log[1]: return ['the peripherals']
-        if N.I.r('ui8_adc_battery_current_target', 0, 1): DRIVEN[N.I.r('ui8_riding_mode', 0, 1)] += 1
+        if N.I.r('ui8_controller_adc_battery_current_target', 0, 1): DRIVEN[N.I.r('ui8_riding_mode', 0, 1)] += 1
     na, nb = N.ram(), B.ram()
     return [x for x in same if na[x] != nb[x]]
 
@@ -202,7 +211,7 @@ def unconfigured(N, B, same, path):
             f = bytes.fromhex(w[-1])[:-2]
             n += 1
             if N.frame(f) != B.frame(f): bad.append(rec + ' | unconfigured: the reply')
-            d = passes(N, B, same, n, 1)
+            d = passes(N, B, same, n, f, 1)
             if d: bad.append('%s | unconfigured: %s' % (rec, ', '.join(d)))
     for R, s in keep: R.start = s
     print('rx_path: %d periodic frames before any configuration' % n)
@@ -214,7 +223,7 @@ def controls(N, B, same):
     bad = []
     for what, f in (("Torque mode's 2", with_byte(with_byte(P0, 8, 2), 3, 90)), ("eMTB's parameter 10", with_byte(with_byte(P0, 8, 4), 3, 10))):
         for R in (N, B): R.reset(); R.frame(f)
-        if not any('ui8_adc_battery_current_target#1' in passes(N, B, same, s) for s in range(40)): bad.append('the control: %s does not differ' % what)
+        if not any('ui8_adc_battery_current_target#1' in passes(N, B, same, s, f, 2) for s in range(40)): bad.append('the control: %s does not differ' % what)
     return bad
 
 
@@ -271,7 +280,7 @@ def frames(new, base, path, ride_too=False):
         d = [n for n in same if na[n] != nb[n] and n.split('#')[0] not in ok] if base else []
         if d or a != b: bad.append('%s | %s: %s' % (rec[:70], ' '.join(w[:-1]), ', '.join(d) or 'the reply'))
         if ride_too and f[2] == P0[2]:
-            d = passes(N, B, same, count)
+            d = passes(N, B, same, count, f[:-2])
             if d: bad.append('%s | %s, the passes after it: %s' % (rec[:70], ' '.join(w[:-1]), ', '.join(d)))
     if ride_too: bad += unconfigured(N, B, same, path) + controls(N, B, same)
     return records, count, bad, [n for n in start if n not in same], outside
@@ -346,9 +355,9 @@ def main():
         for b in bad[:20]: print('  FAIL ' + b)
         print('rx_path: %d settings, %d frames: %s' % (records, count, '%d frames DIFFER' % len(bad) if bad else 'OK - ' + ('the same in every byte of RAM' + (', and after the passes' if a.ride else '') if a.base else 'every bounded value held as sent')))
         for (what, *_), o in zip(BOUNDS, outside): print('  %s past its range in %d settings%s' % (what, len(o), ', e.g. ' + sorted(o)[0][:90] if o else ''))
-        if a.ride: print('  passes that asked for current, by riding mode: %s' % ', '.join('%d: %d' % x for x in enumerate(DRIVEN) if x[1]))
+        if a.ride: print('  passes whose current reached the controller, by riding mode: %s' % ', '.join('%d: %d' % x for x in enumerate(DRIVEN) if x[1]))
         if a.base: print('  not compared (not in both, or not the same before the first frame): %s' % (', '.join(other) or 'none'))
-        return 1 if bad or not count or (a.ride and not (DRIVEN[1] and DRIVEN[4])) else 0
+        return 1 if bad or not count or (a.ride and not all(DRIVEN[m] for m in (1, 4, 6, 7))) else 0
     if not a.old: raise SystemExit('rx_path: --old is missing')
     fails = 0
     timing = e07(Rx(a.old), 2)                          # (the passes to a trip with the display's 2, where the byte still counts)

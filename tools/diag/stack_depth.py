@@ -184,7 +184,7 @@ def check_pair(rel, srcs, ki, vi, kb, vb, allow):
 
 def check(repo):
     rel = os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))
-    srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'systick.c', 'motor.c', 'diag.c', 'ebike_app.c', 'main.c', 'Makefile', 'rec_engine.c', 'rec_store.c')]
+    srcs = [os.path.join(repo, x) for x in ('foc_fv.c', 'systick.c', 'motor.c', 'diag.c', 'ebike_app.c', 'main.c', 'Makefile', 'rec_engine.c', 'rec_store.c', 'rec_ring.c', 'rec_ring.h', 'rec_sample.c')]
     return 1 if any(check_pair(rel, srcs, *p) for p in PAIRS) else 0
 
 
