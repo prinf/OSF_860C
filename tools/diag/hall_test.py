@@ -167,6 +167,7 @@ def kinds(path, seed, cycles):
             if not take: R.late_hold(int(C.t) & 0xFFFF, v, int(target > 0))
             C.call('pll_hall_cure_velocity')
             new = I.emu.r[0]
+            if g.random() < 0.03: I.w('hall_count', 0, 4, 0); v = 0       # the PLL has just lost the speed
             before = C.memory() if k % (19 * 40) == 18 else None
             C.call('hall_count_tick')
             if before:
@@ -194,7 +195,7 @@ def start_pattern(path):
     """what read_hall_pattern reads in the emulator: the pattern a start begins from"""
     C = Chip(path)
     C.isr0(start=True)
-    return (C.I.r('hall_count', 12, 4) >> 16) & 7
+    return C.I.r(next(n for n in C.I.elf.syms if n.startswith('ui8_prev_hall_pattern.')), 0, 1)     # (ISR0's own, not the word it queued)
 
 
 def storm(path):
@@ -205,7 +206,7 @@ def storm(path):
     for k in range(30): C.call('hall_count_tick')
     c = C.counts()
     if c['lost'] != 1: bad.append('40 events in 2 ms: "lost" is %d' % c['lost'])
-    if not 0 < sum(map(sum, c['kind'])) <= 40: bad.append('40 events in 2 ms: %d counted' % sum(map(sum, c['kind'])))
+    if not 0 < sum(map(sum, c['kind'])) <= 16: bad.append('40 events in 2 ms, room for 16: %d counted' % sum(map(sum, c['kind'])))
     C = Chip(path)                  # 16 in one ms: room for all
     C.isr0(start=True); C.call('hall_count_tick')
     for k in range(16): C.isr0(g_storm(k))

@@ -21,7 +21,7 @@ MUTANTS = [
     ('the-flags-byte-read', 'motor.c', '(hall_isr_sample_local.raw & 0x00FFFFFFu)', 'hall_isr_sample_local.raw'),
     ('the-drive-always-on', 'motor.c', '(uint32_t) ui8_motor_enabled << 31)', 'HALL_COUNT_DRIVE)'),
     ('the-start-not-said', 'motor.c', '        hall_count_put(&hall_count, HALL_COUNT_START | (uint32_t) ui8_prev_hall_pattern << 16);\n', ''),
-    ('the-start-without-a-pattern', 'motor.c', 'HALL_COUNT_START | (uint32_t) ui8_prev_hall_pattern << 16', 'HALL_COUNT_START | 6u << 16'),
+    ('the-start-without-a-pattern', 'motor.c', 'HALL_COUNT_START | (uint32_t) ui8_prev_hall_pattern << 16', 'HALL_COUNT_START | 5u << 16'),
     ('kind-backward-off', M, '((pattern - 1u < 6u) && (expected_pattern_table[pattern] == prev))', '(0)'),
     ('kind-zero-is-backward', M, '((pattern - 1u < 6u) && (expected_pattern_table[pattern] == prev))', '(expected_pattern_table[pattern] == prev)'),
     ('fast-at-700', M, 'dt < HALL_COUNT_FAST_US', 'dt < 700u'),
