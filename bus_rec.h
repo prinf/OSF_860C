@@ -51,7 +51,8 @@ typedef struct {
     uint8_t  raw_low;           // 40: the lowest battery reading before the zero, whole steps, + 1 (0: none yet; 255 also
                                 //     stands for 254): does the reading reach under the zero at all, or stop at 0
                                 //     (the review's finding 3, research/code-review-overvoltage-design-2026-12-11.md)
-    uint8_t  spare[3];          // 41
+    uint8_t  stops;             // 41: S's stops in this power-on (bus_stop below), at most 255 (0 when S is not in the image)
+    uint16_t line;              // 42: S's line, 10-bit steps (0: not taken: no enable yet, or S not in the image)
 } bus_rec_t;                    // 44 bytes
 typedef char bus_rec_size_check[(sizeof(bus_rec_t) == 44u) ? 1 : -1];
 
@@ -63,11 +64,15 @@ typedef struct {
     uint8_t  batt_raw;          // ui8_adc_battery_current_raw
     uint8_t  duty;
     uint8_t  state;             // BUS_REC_S_*
+    uint8_t  stops;             // S's count and line, copied as they are
+    uint16_t line;
 } bus_rec_in_t;
 
 static inline void bus_rec_step(bus_rec_t *b, const bus_rec_in_t *in)
 {
     uint32_t v = in->volt;
+    b->stops = in->stops;
+    b->line = in->line;
     if (v > b->vmax) {
         b->vmax = (uint16_t) v;
         b->vmax_ms = in->ms;
@@ -96,6 +101,23 @@ static inline void bus_rec_step(bus_rec_t *b, const bus_rec_in_t *in)
             b->imin_state = in->state;
         }
     }
+}
+
+/*
+ * S, the bus stop (the hub's rulings of 2026-12-11 22:26 / 22:50 / 22:52; research/overvoltage-design-2026-12-11.md 6c-6e):
+ * with the controller's battery target 0 and the drive on, ONE raw bus reading over the line stops the drive as the phase
+ * trip's cut does (motor_disable_pwm, ui8_motor_enabled 0); the restart is today's. The line: the filtered bus reading at
+ * the FIRST enable of the power-on (the pack at rest) + 18 steps (1.5 V at 85.2 mV), at most BUS_REC_V57; 0 until then.
+ */
+#define BUS_STOP_ADD        18u
+static inline uint16_t bus_stop_line(uint32_t filtered)
+{
+    uint32_t l = filtered + BUS_STOP_ADD;
+    return (uint16_t) ((l > BUS_REC_V57) ? BUS_REC_V57 : l);
+}
+static inline uint32_t bus_stop_fires(uint32_t line, uint32_t enabled, uint32_t target, uint32_t volt)
+{
+    return (line != 0u) && (enabled != 0u) && (target == 0u) && (volt > line);
 }
 
 #endif /* BUS_REC_H_ */

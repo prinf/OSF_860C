@@ -138,7 +138,7 @@ def stack_section(path):
 # against 473 - M44's 8 B and the cards' command in the display's frame handler (diag_frame > rec_command > ...)
 PAIRS = [('457', 'reg-rel-fv-m43', '441', 'reg-rel-l2-409-m43', {}),
          ('497', 'reg-rel-fv-m44', '457', 'reg-rel-fv-m43', {'main': 8}),
-         ('541', 'reg-rel-tqrec-m44', '473', 'reg-rel-tqrec-m43', {'main': 96})]
+         ('545', 'reg-rel-tqrec-m44', '473', 'reg-rel-tqrec-m43', {'main': 96})]
 
 
 def check_pair(rel, srcs, ki, vi, kb, vb, allow):

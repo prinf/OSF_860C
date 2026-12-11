@@ -27,6 +27,8 @@ TAIL = (
     ('03', 'start_safe_main', 'START_SAFE'),
     ('04', 'rail_n', 'RAIL_LATCH'),
     ('05', 'diag_bus_last_ms', 'BUS_REC'),
+    ('06', 'diag_bus_stop_line', 'BUS_STOP'),
+    ('07', 'diag_bus_stops', 'BUS_STOP'),
 )
 
 

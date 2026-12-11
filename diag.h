@@ -420,6 +420,16 @@
 #define DIAG_BUS_REC            (DIAG_START_SAFE && TQ_WAVE_REC && !DIAG_FV)
 #endif
 void diag_bus_main(void);       // diag.c: the main loop's part, called by diag_task
+// image 2 (the hub's rulings of 2026-12-11 22:26-22:52): S, the BUS STOP (bus_rec.h): with the target 0, one bus reading
+// over the line stops the drive. ON in the image with the bus record; its count and line go into the record
+#ifndef DIAG_BUS_STOP
+#define DIAG_BUS_STOP           DIAG_BUS_REC
+#endif
+#if DIAG_BUS_STOP && !DIAG_BUS_REC
+#error "S counts into the bus record: DIAG_BUS_STOP needs DIAG_BUS_REC"
+#endif
+void diag_bus_stop_ms(void);                    // diag.c: SysTick, each ms, right after ui16_adc_voltage is read
+void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enable branch, before motor_enable_pwm
 #if DIAG_BUS_REC && !DIAG_HALL_COUNT
 #error "the bus record stands behind the hall counters: DIAG_BUS_REC needs DIAG_HALL_COUNT"
 #endif
@@ -439,7 +449,7 @@ void diag_bus_main(void);       // diag.c: the main loop's part, called by diag_
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
-#define DIAG_BUILD_ID           541     // OPEN (image 2, branch image3): 537 + the bus record (bus_rec.h). 537 itself stays on branch image1 (90b8174)
+#define DIAG_BUILD_ID           545     // OPEN (image 2, branch image3): 537 + the bus record and S (bus_rec.h) + catalogue 3 (541: the record alone, never built for the bike). 537 itself stays on branch image1 (90b8174)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
 #define DIAG_BUILD_ID           529     // OPEN (image 1): 501, the same (517)
 #elif DIAG_START_SAFE

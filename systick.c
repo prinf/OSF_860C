@@ -374,6 +374,9 @@ void SysTick_Handler(void) {
      //ui16_adc_voltage  = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , 4 ) & 0x0FFF) >> 2; // battery gr1 ch6 result 4
     // changed to take care of infineon VADC init (result in reg 6)
     ui16_adc_voltage = (XMC_VADC_GROUP_GetResult(vadc_0_group_1_HW , VADC_VDC_RESULT_REG ) & 0x0FFF) >> 2; // battery gr1 ch6 result 6
+#if DIAG_BUILD && DIAG_BUS_STOP
+    diag_bus_stop_ms();     // image 2, S: with the target 0, this reading over the line stops the drive (bus_rec.h)
+#endif
 
     //      5) get ui16_g_motor_phase_current (used to reduced duty cycle in systick and to get an error in ebike_app.c)
     if (ui16_g_duty_cycle > 0) {

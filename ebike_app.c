@@ -882,6 +882,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			&& (!diag_drive_locked()) // no drive while a diagnostics capture is written to flash
 #endif
 			) {
+#if DIAG_BUILD && DIAG_BUS_STOP
+		diag_bus_stop_take(ui16_adc_battery_voltage_filtered);	// image 2, S: the first enable of the power-on takes the line
+#endif
 		ui8_motor_enabled = 1;
 		motor_enable_pwm(); // restarts the PWM timers (sets motor_just_starting); it does
 		// NOT clear the FW lead offset — update_lead_angle() zeroes that below the

@@ -337,6 +337,10 @@ SECTIONS
            "next base (f): rail_n (BSS_TAIL 04) is not in the tail of .bss")
     ASSERT(DEFINED(diag_bus_last_ms) ? (diag_bus_last_ms >= __bss_tail_start && diag_bus_last_ms < __bss_tail_end) : 1,
            "image 2 (f): diag_bus_last_ms (BSS_TAIL 05) is not in the tail of .bss")
+    ASSERT(DEFINED(diag_bus_stop_line) ? (diag_bus_stop_line >= __bss_tail_start && diag_bus_stop_line < __bss_tail_end) : 1,
+           "image 2 (f): diag_bus_stop_line (BSS_TAIL 06) is not in the tail of .bss")
+    ASSERT(DEFINED(diag_bus_stops) ? (diag_bus_stops >= __bss_tail_start && diag_bus_stops < __bss_tail_end) : 1,
+           "image 2 (f): diag_bus_stops (BSS_TAIL 07) is not in the tail of .bss")
 
     /DISCARD/ :
     {

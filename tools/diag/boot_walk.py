@@ -110,7 +110,7 @@ def store(I):
 def main(argv):
     elf = argv[2] if len(argv) > 2 else osftools.newest_elf('reg-rel-tqrec-m44')
     if not elf:
-        print('boot_walk: no 541 elf in %s (build it first)' % osftools.rel_dir())
+        print('boot_walk: no 545 elf in %s (build it first)' % osftools.rel_dir())
         return 1
     print('boot_walk: rec_boot in %s on m0emu' % os.path.basename(elf))
     bad, worst = [], 0

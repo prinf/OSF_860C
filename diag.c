@@ -98,7 +98,9 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #else
 #define HALL_TEXT ""
 #endif
-#if DIAG_BUS_REC
+#if DIAG_BUS_STOP
+#define BUS_TEXT " bus stop"
+#elif DIAG_BUS_REC
 #define BUS_TEXT " bus"
 #else
 #define BUS_TEXT ""
@@ -1256,6 +1258,27 @@ static void diag_save_poll(void)
     }
 }
 
+#if DIAG_BUS_STOP
+// S (bus_rec.h): its line (0: not taken) and its count. Written by the enable branch (the line, once) and SysTick (the count)
+uint16_t diag_bus_stop_line BSS_TAIL(06);
+uint8_t diag_bus_stops BSS_TAIL(07);
+// the main loop's enable branch, just before motor_enable_pwm: the first enable of the power-on takes the line
+void diag_bus_stop_take(uint16_t filtered)
+{
+    if (!diag_bus_stop_line) diag_bus_stop_line = bus_stop_line(filtered);
+}
+// SysTick, each ms, right after ui16_adc_voltage is read: the stop, as the phase trip's cut (motor.c phase_trip_cut).
+// motor_enable_pwm reads ui8_motor_enabled again under the mask, so a stop between the enable branch's tests and its start holds
+void diag_bus_stop_ms(void)
+{
+    if (bus_stop_fires(diag_bus_stop_line, ui8_motor_enabled, ui8_controller_adc_battery_current_target, ui16_adc_voltage)) {
+        motor_disable_pwm();
+        ui8_motor_enabled = 0;
+        if (diag_bus_stops != 255u) diag_bus_stops++;
+    }
+}
+#endif
+
 #if DIAG_BUS_REC
 // the bus record (bus_rec.h): the main loop, once in each ms it sees (not in SysTick: the recorder's ms have no room,
 // tqrec_cost.py). Only the main loop writes it; it stands still while a save holds the record, as diag_ride_tick does
@@ -1274,6 +1297,13 @@ void diag_bus_main(void)    // not static: bus_test.py calls it by name
     bi.duty = (uint8_t) (ui16_g_duty_cycle >> 8);
     bi.state = (uint8_t) ((ui8_motor_enabled ? BUS_REC_S_ENABLED : 0u) | (ui8_brake_state ? BUS_REC_S_BRAKE : 0u)
                           | (ui8_controller_adc_battery_current_target ? BUS_REC_S_TARGET : 0u) | (diag_standstill() ? BUS_REC_S_STILL : 0u));
+#if DIAG_BUS_STOP
+    bi.stops = diag_bus_stops;
+    bi.line = diag_bus_stop_line;
+#else
+    bi.stops = 0;
+    bi.line = 0;
+#endif
     bus_rec_step(&diag_ride.bus, &bi);
 }
 #endif

@@ -24,9 +24,9 @@ import isr_cycles                   # noqa: E402
 
 BUS = 464                           # diag_ride_t: bus (diag_ride.h)
 PHASE = 48                          # diag_save_t: phase (diag_store.h; the test checks it: a held pass is not counted)
-FMT = '<7I2HhH4BB3x'                # bus_rec_t, 44 B
+FMT = '<7I2HhH4BBBH'                # bus_rec_t, 44 B
 NAMES = ['vmax_ms', 'n57', 'n60', 'first57_ms', 'first60_ms', 'neg_ms', 'imin_ms', 'vmax', 'vmax_erps', 'imin', 'imin_erps',
-         'vmax_duty', 'vmax_state', 'imin_duty', 'imin_state', 'raw_low']
+         'vmax_duty', 'vmax_state', 'imin_duty', 'imin_state', 'raw_low', 'stops', 'line']
 assert struct.calcsize(FMT) == 44
 V57, V60, NEG = 669, 704, -32
 
@@ -47,6 +47,8 @@ class Chip:
         w('ui8_controller_adc_battery_current_target', 0, 1, x['target'])
         w('ui16_wheel_speed_x10', 0, 2, x['wheel'])
         w('ui32_ms_counter', 0, 4, x['ms'])
+        w('diag_bus_stops', 0, 1, x['stops'])           # S's count and line (bus_stop_test.py tests S): copied as they are
+        w('diag_bus_stop_line', 0, 2, x['line'])
 
     def tick(self, x):
         self.put(x)
@@ -69,6 +71,7 @@ class Model:
     def step(self, x, still):
         npass = x['ms']
         r = self.r
+        r['stops'], r['line'] = x['stops'], x['line']
         st = (1 if x['en'] else 0) | (2 if x['brake'] else 0) | (4 if x['target'] else 0) | (8 if still else 0)
         v = x['volt']
         if v > r['vmax']: r.update(vmax=v, vmax_ms=npass, vmax_erps=x['erps'], vmax_duty=x['duty'], vmax_state=st)
@@ -90,7 +93,7 @@ def inputs(rnd, ms, **k):
     x = dict(volt=rnd.choice([rnd.randrange(400, 760), rnd.randrange(660, 712)]), erps=rnd.choice([0, rnd.randrange(0, 400)]),
              raw=rnd.choice([rnd.randrange(0, 8), rnd.randrange(0, 256)]), zero=rnd.choice([0, 96, rnd.randrange(0, 193)]),
              duty=rnd.randrange(0, 256), en=rnd.randrange(2), brake=int(rnd.random() < 0.2), target=rnd.choice([0, 0, rnd.randrange(256)]),
-             wheel=rnd.choice([0, 0, 150]), ms=ms)
+             wheel=rnd.choice([0, 0, 150]), ms=ms, stops=rnd.choice([0, rnd.randrange(256)]), line=rnd.choice([0, rnd.randrange(400, 670)]))
     x.update(k)
     return x
 
@@ -99,7 +102,7 @@ def run(path):
     bad = []
     C, M = Chip(path), Model()
     if 'diag_bus_main' not in C.I.elf.syms: return ['no diag_bus_main in the image'], dict.fromkeys(NAMES, 0)
-    rnd = random.Random(541)
+    rnd = random.Random(545)
     ms, seen_still = 1000, 0
 
     def one(x, what):
@@ -110,18 +113,18 @@ def run(path):
         got = C.rec()
         diff = [k for k in NAMES if got[k] != M.r[k]]
         if diff and len(bad) < 12: bad.append('%s: %s: image %s, model %s; inputs %s' % (what, diff, [got[k] for k in diff], [M.r[k] for k in diff], x))
-        C.tick(dict(x, volt=1023, raw=0, zero=192))         # the same ms again: nothing may change
+        C.tick(dict(x, volt=1023, raw=0, zero=192, stops=x['stops'] ^ 1, line=x['line'] ^ 1))   # the same ms again: nothing may change
         got = C.rec()
         diff = [k for k in NAMES if got[k] != M.r[k]]
         if diff and len(bad) < 12: bad.append('%s: %s: image %s, model %s; inputs %s' % (what, diff, [got[k] for k in diff], [M.r[k] for k in diff], x))
 
     # wired: the main loop's diag_task calls it (the first ms of all, through diag_task)
-    C.put(dict(volt=650, erps=0, raw=4, zero=96, duty=0, en=0, brake=0, target=0, wheel=0, ms=ms))
+    C.put(dict(volt=650, erps=0, raw=4, zero=96, duty=0, en=0, brake=0, target=0, wheel=0, ms=ms, stops=0, line=0))
     C.I.emu.call(C.I.elf.sym('diag_task'), C.I.sp - 64, limit=400000)
     if C.rec()['vmax'] != 650: bad.append('diag_task does not take the bus record: %s' % C.rec())
-    M.step(dict(volt=650, erps=0, raw=4, zero=96, duty=0, en=0, brake=0, target=0, wheel=0, ms=ms), C.rec()['vmax_state'] & 8)
+    M.step(dict(volt=650, erps=0, raw=4, zero=96, duty=0, en=0, brake=0, target=0, wheel=0, ms=ms, stops=0, line=0), C.rec()['vmax_state'] & 8)
     # edges, in an order that makes each one the first of its kind
-    base = dict(volt=600, erps=10, raw=3, zero=96, duty=50, en=1, brake=0, target=5, wheel=150)
+    base = dict(volt=600, erps=10, raw=3, zero=96, duty=50, en=1, brake=0, target=5, wheel=150, stops=3, line=640)
     for v in (668, 669, 670, 703, 704, 705, 669):
         ms += 1; one(dict(base, volt=v, ms=ms), 'the voltage edge %d' % v)
     for raw, zero in ((3, 128), (3, 129), (2, 97), (0, 192), (0, 192), (255, 0), (254, 0), (5, 0)):
@@ -154,9 +157,10 @@ def run(path):
     words = '\n'.join(decode.bus_words(bytes(sb)))
     r = M.r
     for want in ('highest %d steps' % r['vmax'], 'at or over 57 V: %d ms' % r['n57'], 'at or over 60 V: %d ms' % r['n60'],
-                 'lowest %d (15-bit units' % r['imin'], 'under the zero: %d ms' % r['neg_ms'], 'lowest battery reading before the zero: %d steps' % (r['raw_low'] - 1)):
+                 'lowest %d (15-bit units' % r['imin'], 'under the zero: %d ms' % r['neg_ms'], 'lowest battery reading before the zero: %d steps' % (r['raw_low'] - 1),
+                 'S: %d stops, line %d steps' % (r['stops'], r['line'])):
         if want not in words: bad.append('decode.py: "%s" not in its words:\n%s' % (want, words))
-    if 541 not in decode.BUS_IDS: bad.append("decode.py's BUS_IDS: %s" % (decode.BUS_IDS,))
+    if 545 not in decode.BUS_IDS: bad.append("decode.py's BUS_IDS: %s" % (decode.BUS_IDS,))
     return bad, C.rec()
 
 

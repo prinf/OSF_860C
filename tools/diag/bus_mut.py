@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """bus_mut.py - the mutants of the bus record (bus_rec.h and where the image calls it), with rail_latch_mut.py's runner:
-each is built as an image (541, reg-rel-tqrec-m44) and bus_test.py must FAIL on it; the unmutated copy runs first and must pass.
+each is built as an image (545, reg-rel-tqrec-m44) and bus_test.py must FAIL on it; the unmutated copy runs first and must pass.
 
 usage: MTB_SHARED=... bus_mut.py
 """
@@ -42,7 +42,7 @@ MUTANTS = [
     ('the-target-not-told', D, '(ui8_controller_adc_battery_current_target ? BUS_REC_S_TARGET : 0u)', '0u'),
     ('the-standstill-not-told', D, '(diag_standstill() ? BUS_REC_S_STILL : 0u)', '0u'),
     ('the-filtered-reading', D, '    bi.batt_raw = ui8_adc_battery_current_raw;\n', '    bi.batt_raw = ui8_adc_battery_current_filtered;\n'),
-    ('decode-541-left-out', 'tools/diag/decode.py', 'BUS_IDS = (541,)', 'BUS_IDS = ()'),
+    ('decode-545-left-out', 'tools/diag/decode.py', 'BUS_IDS = (545,)', 'BUS_IDS = ()'),
     ('decode-the-wrong-place', 'tools/diag/decode.py', 'struct.unpack_from(BUS_FMT, sb, 464)', 'struct.unpack_from(BUS_FMT, sb, 460)'),
 ]
 

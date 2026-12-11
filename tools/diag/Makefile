@@ -1163,6 +1163,11 @@ bus: bus_test.py isr_cycles.py m0emu.py decode.py
 	@set -e; s="diag.c diag.h diag_ride.h bus_rec.h"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44); \
 	  python3 -I bus_test.py $$e --control $$o
 .PHONY: bus
+# S, the bus stop on the built image (bus_rec.h; image 2); the control: 529, which has none. Its mutants: bus_stop_mut.py
+bus_stop: bus_stop_test.py isr_cycles.py m0emu.py
+	@set -e; s="diag.c diag.h bus_rec.h systick.c ebike_app.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44); \
+	  python3 -I bus_stop_test.py $$e --control $$o
+.PHONY: bus_stop
 # their mutants, an image each (about 1.5 minutes; MTB_SHARED): not in `test`
 rail_latch_mut: rail_latch_mut.py rail_latch.py
 	python3 -I rail_latch_mut.py
@@ -1174,9 +1179,11 @@ hall_mut: hall_mut.py rail_latch_mut.py hall_test.py
 	python3 -I hall_mut.py
 bus_mut: bus_mut.py rail_latch_mut.py bus_test.py
 	python3 -I bus_mut.py
+bus_stop_mut: bus_stop_mut.py rail_latch_mut.py bus_stop_test.py
+	python3 -I bus_stop_mut.py
 tqrec_cost_mut: tqrec_cost_mut.py rail_latch_mut.py tqrec_cost.py
 	python3 -I tqrec_cost_mut.py
-.PHONY: rail_latch_mut rx_path_mut image1_mut hall_mut bus_mut tqrec_cost_mut
+.PHONY: rail_latch_mut rx_path_mut image1_mut hall_mut bus_mut bus_stop_mut tqrec_cost_mut
 emtb.inc: $(REPO)/ebike_app.c Makefile
 	awk '$$0 == "static void apply_emtb_assist(void)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/ebike_app.c > $@
 	@grep -q 'eMTB_ASSIST_DENOMINATOR_MIN' $@ || (echo "ERROR: eMTB mode not found in emtb.inc"; rm -f $@; exit 1)
@@ -1411,7 +1418,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 hall bus start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 hall bus bus_stop start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

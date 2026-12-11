@@ -119,7 +119,7 @@ PAGE_NAMES = [
 ]
 
 
-HALL_IDS = (529, 533, 537, 541)      # the images with the hall counters (hall_count.h), in the ride record where the shadow's cells were
+HALL_IDS = (529, 533, 537, 545)      # the images with the hall counters (hall_count.h), in the ride record where the shadow's cells were
 
 
 def hall_words(sb, raw):
@@ -142,13 +142,13 @@ def hall_words(sb, raw):
     return out
 
 
-BUS_IDS = (541,)                # the images with the bus record (bus_rec.h), behind the hall counters
-BUS_FMT = "<7I2HhH4BB3x"        # bus_rec_t, 44 bytes at 464
+BUS_IDS = (545,)                # the images with the bus record (bus_rec.h), behind the hall counters; with S's count and line
+BUS_FMT = "<7I2HhH4BBBH"        # bus_rec_t, 44 bytes at 464
 
 
 def bus_words(sb):
     """the bus record of a ride record (bus_rec.h), since power-on; taken by the main loop once in each ms it sees"""
-    (vms, n57, n60, f57, f60, neg, ims, vmax, verps, imin, ierps, vduty, vst, iduty, ist, low) = struct.unpack_from(BUS_FMT, sb, 464)
+    (vms, n57, n60, f57, f60, neg, ims, vmax, verps, imin, ierps, vduty, vst, iduty, ist, low, stops, line) = struct.unpack_from(BUS_FMT, sb, 464)
     st = lambda s: ", ".join(n for b, n in ((1, "drive on"), (2, "brake"), (4, "help asked"), (8, "standstill")) if s & b) or "drive off, no help asked"
     out = ["  bus: pack reading highest %d steps (%.1f V at 85.2 mV a step), at %d ms, %d erps, duty %d, %s" % (vmax, vmax * 0.0852, vms, verps, vduty, st(vst)) if vmax
            else "  bus: no ms seen"]
@@ -159,10 +159,12 @@ def bus_words(sb):
     else:
         out.append("  bus: signed battery current never more than one step under the zero (under the zero: %d ms)" % neg)
     out.append("  bus: lowest battery reading before the zero: %d steps" % (low - 1) if low else "  bus: lowest battery reading before the zero: none seen")
+    out.append("  bus: S: %d stops, line %d steps (%.1f V)%s" % (stops, line, line * 0.0852, "" if line else " - not taken: no enable in this power-on")
+               + (" (255: or more)" if stops == 255 else ""))
     return out
 
 
-RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537, 541)     # the ride images since next-base: M44's start path, the watchdog's gap
+RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537, 545)     # the ride images since next-base: M44's start path, the watchdog's gap
 
 
 def crc16(data, crc=0xFFFF):
