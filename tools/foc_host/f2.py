@@ -38,7 +38,7 @@ def main(d, drive='loop9'):
             today[m, r['ev'], r['erps'], r['amps']] = r
         elif r['drive'] == drive:
             loop.append((m, r))
-    groups = {g: collections.Counter() for g in ('all', "the fits' band", 'the middle motor', '260 erps')}
+    groups = collections.defaultdict(collections.Counter)
     by = {k: collections.Counter() for k in ('L', 'R', 'Vdt', 'form', 'J', 'angle', 'ev', 'erps', 'amps')}
     stray = collections.defaultdict(lambda: ([], [], [], []))
     rule = collections.defaultdict(list)
@@ -46,7 +46,7 @@ def main(d, drive='loop9'):
         if r['ev'] in ('still', 'wrong30', 'dead') or (r['ev'] in ('up', 'down')):
             if r['erps'] <= 200:
                 rule[r['ev']].append(r)
-        if r['ev'] not in JUDGED:
+        if r['ev'] not in JUDGED + ('slipgone',):
             continue
         t = today[m, r['ev'], r['erps'], r['amps']]
         s, ts = abs(r['stray']), abs(t['stray'])
@@ -59,20 +59,23 @@ def main(d, drive='loop9'):
         if r['swing'] > 2 and r['swing'] > t['swing'] + 1 and not ttrip: w.add('W4')
         if r['erps'] <= 150 and abs(r['pre'] - r['amps']) > 0.05 * r['amps']: w.add('W5')
         w2 = bool(w - {'W1'})
-        into = ['260 erps'] if r['erps'] > 200 else ['all'] + (["the fits' band"] if 168 <= r['L'] <= 224 else []) + (['the middle motor'] if m[:3] + m[4:] == (212, 68, 1.8, 3) and r['angle'] == 0 else [])
+        judged = r['ev'] in JUDGED and r['amps'] >= 15 and 60 <= r['erps'] <= 200
+        into = ['%s%.0f erps %.0f A' % ('slipgone ' if r['ev'] == 'slipgone' else '', r['erps'], r['amps'])] if not judged else ['all'] + (["the fits' band"] if 168 <= r['L'] <= 224 else []) + (['the middle motor'] if m[:3] + m[4:] == (212, 68, 1.8, 3) and r['angle'] == 0 else [])
         for g in into:
             c = groups[g]
             c['n'] += 1; c.update(w); c['W2-5'] += w2; c['trips'] += trip; c['today trips'] += ttrip
-        if r['erps'] <= 200:
+            if r['ev'] == 'slip150': c['slip trips'] += trip; c['slip today'] += ttrip; c['slip n'] += 1
+            c['stray'] += s; c['tstray'] += ts
+        if judged:
             for k in by:
                 by[k][r[k], 'n'] += 1
                 by[k][r[k], 'W1'] += 'W1' in w
                 by[k][r[k], 'W2-5'] += w2
             a = stray[r['ev']]
             a[0].append(s); a[1].append(ts); a[2].append(r['peak']); a[3].append(t['peak'])
-    for g, c in groups.items():
+    for g, c in sorted(groups.items()):
         n = c['n'] or 1
-        print('%-18s %6d  W1 %d (%.2f %%)  W2-5 %d (%.2f %%) [W2 %d W3 %d W4 %d W5 %d]  trips %d, today %d' % (g, c['n'], c['W1'], 100 * c['W1'] / n, c['W2-5'], 100 * c['W2-5'] / n, c['W2'], c['W3'], c['W4'], c['W5'], c['trips'], c['today trips']))
+        print('%-18s %6d  W1 %d (%.2f %%)  W2-5 %d (%.2f %%) [W2 %d W3 %d W4 %d W5 %d]  trips %d, today %d; the 150 ms slip %d, today %d of %d; mean stray %.2f, today %.2f' % (g, c['n'], c['W1'], 100 * c['W1'] / n, c['W2-5'], 100 * c['W2-5'] / n, c['W2'], c['W3'], c['W4'], c['W5'], c['trips'], c['today trips'], c['slip trips'], c['slip today'], c['slip n'], c['stray'] / n, c['tstray'] / n))
     for k, c in by.items():
         print(k, ' '.join('%s:%.2f/%.1f%%' % (v, 100 * c[v, 'W1'] / c[v, 'n'], 100 * c[v, 'W2-5'] / c[v, 'n']) for v in dict.fromkeys(x[0] for x in c) if c[v, 'n']))
     print('stray and peak, middle (worst): loop against today')
