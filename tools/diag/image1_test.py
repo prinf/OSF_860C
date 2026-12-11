@@ -113,7 +113,6 @@ PULSE = 64000000 // (1680 * 2) * 8 // 5         # 1.6 s of PWM cycles
 
 def catch_up(N):
     bad = []
-    if 'ui16_controller_catch_up_erps' not in N.R.I.elf.syms: return ['the image has no catch-up']
 
     def case(what, want, passes=1, m=1, then=None, **v):
         """two passes with no target, then `passes` with a push, the last with `then` over its settings; v over a case that acts (30 rpm, 8 km/h, a fresh pulse)"""
@@ -228,6 +227,7 @@ def main():
     c, fails = curve(O), 0
     for path in a.new:
         N = Bike(path)
+        if 'ui16_controller_catch_up_erps' not in N.R.I.elf.syms: print('image1_test: FAILED: %s has no catch-up' % path); return 1
         bad = effort(N, O, c, a.n) + stopped(N, c) + catch_up(N) + ramp(N) + others(N, O, 40)
         for b in bad[:8]: print('  FAIL ' + b)
         print('image1_test: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else 'OK - the effort is the rule, a stopped crank falls back, the catch-up acts where it may, the other modes are as before'))
