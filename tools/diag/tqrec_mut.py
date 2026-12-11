@@ -272,8 +272,9 @@ MUTANTS = [
     ('slice-over-a-page', 'rec_store.c', 'diag_slice(0xFFFF, ap, TQREC_AREA_CRC)', '(diag_slice(0xFFFF, ap, TQREC_AREA_CRC + 3u), diag_slice(0xFFFF, ap, TQREC_AREA_CRC))'),
     ('scan-index-any-session', 'rec_store.c', 'if ((h->session == session) && (h->index > A->index))', '(void) session; if (h->index > A->index)'),
     ('scan-index-the-last', 'rec_store.c', 'if ((h->session == session) && (h->index > A->index))', 'if (h->session == session)'),
-    ('area-any-form', 'rec_store.c', ' || (ap[TQREC_A_FORM] != TQREC_FORM)) return;', ') return;'),
-    ('area-no-crc', 'rec_store.c', '(diag_slice(0xFFFF, ap, TQREC_AREA_CRC) != a16[TQREC_AREA_CRC / 2u]) || ', ''),
+    ('area-any-form', 'rec_store.c', ' && (ap[TQREC_A_FORM] == TQREC_FORM)', ''),
+    ('area-any-magic', 'rec_store.c', '(*(const uint32_t *) (const void *) ap == TQREC_AREA_MAGIC) && ', ''),
+    ('area-no-crc', 'rec_store.c', '(diag_slice(0xFFFF, ap, TQREC_AREA_CRC) == a16[TQREC_AREA_CRC / 2u]) && ', ''),
     ('not-ready-fits', 'rec_store.c', '(A->area == TQREC_NOT_READY) ? 0u : ', ''),
     ('index-255-fits', 'rec_store.c', ' && (A->index < 255u)', ''),
     ('index-not-kept', 'rec_store.c', '    A->index = A->hdr.index;\n', ''),
@@ -281,9 +282,9 @@ MUTANTS = [
     ('done-no-block-count', 'rec_store.c', '    A->blocks++;\n        A->index = A->hdr', '    A->index = A->hdr'),
     ('header-no-build', 'rec_store.c', '    h->build = DIAG_BUILD_ID;\n', ''),
     ('data-crc-short', 'rec_store.c', 'A->sv_crc = diag_slice(A->sv_crc, tqrec_buf, m);', 'A->sv_crc = diag_slice(A->sv_crc, tqrec_buf, m - 1u);'),
-    ('epoch-not-above', 'rec_store.c', '        e = (e + 1u) & 0xFFFFu;', '        e = e & 0xFFFFu;'),
+    ('epoch-not-above', 'rec_store.c', '    e = (e + 1u) & 0xFFFFu;', '    e = e & 0xFFFFu;'),
     # 473, review F9: above 0xFFFF the new epoch is 1, never 0
-    ('f9-epoch-wraps-to-0', 'rec_store.c', '        e = (e + 1u) & 0xFFFFu;', '        e = e + 1u;'),
+    ('f9-epoch-wraps-to-0', 'rec_store.c', '    e = (e + 1u) & 0xFFFFu;', '    e = e + 1u;'),
     # 473, review F6: diag_flash_page refuses the recorder's code pages (tqrec_fpage_test, diag.c's text)
     ('f6-no-guard', 'diag.c', '    if ((addr >= TQREC_CODE_BASE) && (addr < TQREC_AREA_BASE)) return false;', ''),
     ('f6-one-page-short', 'diag.c', '(addr < TQREC_AREA_BASE)) return false;', '(addr < TQREC_AREA_BASE - 256u)) return false;'),
@@ -296,7 +297,12 @@ MUTANTS = [
     ('guard-accepts-C3xx', 'rec_store.c', 'if ((addr < TQREC_AREA_BASE) || (addr >= TQREC_AREA_END)', 'if ((addr < TQREC_AREA_BASE - 256u) || (addr >= TQREC_AREA_END)'),
     ('guard-accepts-code-pages', 'rec_store.c', 'if ((addr < TQREC_AREA_BASE) || (addr >= TQREC_AREA_END)', 'if ((addr < TQREC_CODE_BASE) || (addr >= TQREC_AREA_END)'),
     # hub condition (iii): the boot reading of the area page
-    ('boot-erased-by-first-byte', 'rec_store.c', '    while ((i < 256u) && (ap[i] == 0xFFu)) i++;', '    if (ap[0] == 0xFFu) i = 256u;'),
+    ('boot-erased-by-first-byte', 'rec_store.c', '    for (uint32_t i = 0; e && (i < 256u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }\n', '    for (uint32_t i = 0; e && (i < 1u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }\n'),
+    ('boot-erased-but-the-last-byte', 'rec_store.c', '    for (uint32_t i = 0; e && (i < 256u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }\n', '    for (uint32_t i = 0; e && (i < 255u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }\n'),
+    ('boot-blocks-lost', 'rec_store.c', '    for (uint32_t i = 0; e && (i < 256u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }\n', ''),
+    ('boot-old-data-not-ready', 'rec_store.c', '    for (uint32_t i = 0; e && (i < 256u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }\n', '    for (uint32_t i = 0; (i < 256u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }\n'),
+    ('boot-first-page-not-scanned', 'rec_store.c', '    for (uint32_t p = 1; p < TQREC_AREA_PAGES; p++) {\n        const', '    for (uint32_t p = 2; p < TQREC_AREA_PAGES; p++) {\n        const'),
+    ('boot-last-page-not-scanned', 'rec_store.c', '    for (uint32_t p = 1; p < TQREC_AREA_PAGES; p++) {\n        const', '    for (uint32_t p = 1; p < TQREC_AREA_PAGES - 1u; p++) {\n        const'),
     ('gap-not-waited', 'rec_store.c', '(uint32_t) (now_ms - A->sv_last_ms) < DIAG_SAVE_PAGE_GAP_MS)', '(uint32_t) (now_ms - A->sv_last_ms) < 1u)'),
     # the erase mailbox (the hub's ruling of 2026-12-09, condition 4: the magic, the complement, the check value)
     ('erase-area-kept-ready', 'rec_store.c', '                A->area = TQREC_NOT_READY;\n                return;', '                return;'),

@@ -532,12 +532,14 @@ static void t_pending(void)
     (void) C(8, 1, P, 0);
     (void) arm(9, 0, 5); (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
     CHECK(rec_card.state == REC_SAVED && !H(1)->flags, "the card after it: flags %02x", H(1)->flags);
-    // a page that fails because it did not land, the area page itself: torn = not ready
+    // a page that fails because it did not land, the area page itself, no block yet: still empty, and the retry saves
     to_pending(5);
     (void) leave(REC_PENDING, 5000u);
     fail_op = ops + 1u; AREA[7] = 0;
     (void) leave(REC_SAVING, 60000u);
-    CHECK(rec_card.state == REC_PENDING && Q().v[7] == -1, "a torn area page: %d", Q().v[7]);
+    CHECK(rec_card.state == REC_PENDING && Q().v[7] == 56, "a torn area page: %d", Q().v[7]);
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(rec_card.state == REC_SAVED, "its retry: state %u", rec_card.state);
 }
 
 // ============================================================================================================== D / L / R

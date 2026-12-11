@@ -13,8 +13,8 @@ the record written into the ring while it is being made (the mutant).
   3. Past it (G1-0's review, H3: the common case of a long recording): GEN's 283 periods are 473's newest 283, byte for
      byte (473's own period 0, which its ring may hold half written, is older than these, or is the one its decoder drops).
   4. GEN_PART fails 2 or 3.
-  5. 473's area as GEN's flash: an old block at the new base = not ready, no Save, nothing written; a short old block (pages
-     1 ... 4): an empty area, and GEN's own blocks verify.
+  5. 473's area as GEN's flash, an old block under the new base's pages or a short one before them: an empty area (E6:
+     only a form-3 block makes a bad area page "not ready"), and GEN's own block verifies; 473's pages below the base stay.
 The images live under ~/.cache/osf-mutate, removed through safe_rm (the one way).
 """
 import os, subprocess, sys, tempfile
@@ -77,19 +77,15 @@ def runs(g473, gen, part, root):
     check(not bad, "the exact fill and %d rides past it: 473's newest 283 periods %s" % (len(PAST), bad))
     check(bool(long_rides(g473, part, root)), "the mutant (half-written records in the ring) fails there")
     old, out = os.path.join(root, "old.img"), os.path.join(root, "out.img")
-    for spec, ready in (("start:100:350:0", False), ("none:500", True)):
+    for spec, long in (("start:100:350:0", True), ("none:500", False)):
         subprocess.run([g473, old, spec], check=True, capture_output=True)
         o = open(old, "rb").read()
         used = O.walk(o[0x400:], 1)[2]
         r = subprocess.run([gen, "--from", old, out, "start:100:350:0"], capture_output=True, text=True)
-        if not ready:
-            check(used > 5 and r.returncode == 1 and "the Save of" in r.stdout and not os.path.exists(out),
-                  "an old block at the base (old pages to %d): no Save: %s" % (used - 1, r.stdout.strip()))
-        else:
-            n = open(out, "rb").read() if r.returncode == 0 else o
-            img = n[0x900:][:N.AREA_PAGES * 256]
-            check(used <= 5 and r.returncode == 0 and n[0x400:0x900] == o[0x400:0x900] and N.area(img)[0] is not None
-                  and len(N.walk(img, 1)[0]) == 1 and not N.walk(img, 1)[1], "a short old block (old pages to %d): an empty area, one block" % (used - 1))
+        n = open(out, "rb").read() if r.returncode == 0 else o
+        img = n[0x900:][:N.AREA_PAGES * 256]
+        check((used > 5) == long and r.returncode == 0 and n[0x400:0x900] == o[0x400:0x900] and N.area(img)[0] is not None
+              and len(N.walk(img, 1)[0]) == 1 and not N.walk(img, 1)[1], "473's block (its pages to %d): an empty area, one block" % (used - 1))
 
 
 def main(argv):

@@ -804,7 +804,7 @@ tqrec_outing: tqrec_outing.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_
 tqrec_run: tqrec_test rec_card_test tqrec_reply_gen tqrec_reply_gen473 tqrec_decode.py tqrec_decode_test.py rec_decode.py rec_decode_test.py rec_catalogue.json tqrec_fpage_test1 tqrec_fpage_test0
 	./tqrec_fpage_test1
 	./tqrec_fpage_test0
-	./tqrec_test tqrec_test.img
+	./tqrec_test tqrec_test.img $(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/m48-tqrec-2026-12-09/mini-kit/test-area-473-4blocks.bin 240000
 	./rec_card_test rec_drive.img rec_start.img
 	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img
 	./tqrec_reply_gen473 tqrec473.img kind:1 kind:3 kind:2
@@ -877,6 +877,8 @@ m48_measure: notinit_test autosave_test autosave_test_slice boot_walk.py isr_cyc
 	./autosave_test
 	./autosave_test_slice
 	python3 -I boot_walk.py $(REPO)
+	@set -e; h=$(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/m48-tqrec-2026-12-09; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44); \
+	  python3 -I flash_session.py $$e $$h/image-473/*.elf $$h/mini-kit/test-area-473-4blocks.bin
 # 485 (the hub's ruling of 2026-12-10): the Save's capture phase and the boot slot checks out (DIAG_CAP_PHASE_OUT); the
 # real diag_store.c as 477 and as 485 in the flash model: the boot scan but slot_valid and every ride-record Save equal
 .PHONY: capout capout_mut

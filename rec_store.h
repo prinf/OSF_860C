@@ -10,10 +10,12 @@
  *
  * THE AREA, form 3: TQREC_AREA_BASE ... 0x100101FF, 57 pages behind the 9 code pages (linker.ld's TQCODE). Page 0 =
  * the area page: magic u32 at 0, epoch u16 at 4, build id u16 at 6, the form u8 at 8, 0xFF to 253, crc16 at 254.
- *   erased            EMPTY: the first block writes the area page (epoch = one above every epoch in the headers)
  *   form 3, its crc   VALID
- *   anything else     NOT READY (another form's area page, an old block where the base moved to): nothing is written
- *                     or erased; only the probe's erase step (the mailbox below) empties it
+ *   erased            EMPTY: the first block writes the area page (epoch = one above every epoch in the headers)
+ *   anything else     EMPTY too if no page behind it begins a block of form 3 (its magic, an epoch not 0: another
+ *                     image's leftovers; the bytes alone are nobody's). With one, NOT READY: a damaged area, whose
+ *                     blocks may still be read: nothing is written; the probe's erase step (the mailbox) empties it
+ * Nothing is written or erased at boot: an EMPTY area's first accepted Save writes its area page, at a standstill.
  * Blocks from page 1: the 64 B header, its data, padded to whole pages with 0xFF. The header's page is written LAST,
  * each page after DIAG_SAVE_PAGE_GAP_MS, at a standstill, and read back. A page operation has its watchdog gap to
  * itself (diag_flash_page serves the watchdog before and after the page).
@@ -32,7 +34,8 @@
  * (tqrec_erase_poll, every pass, before anything else of the recorder) acts on a non-zero key only, once: it refuses
  * unless the key is right (answer BAD: a wrong magic or a wrong complement), the bike stands with the drive off
  * (NOT_STILL), no Save of any kind runs (SAVING), and the check value recomputed FROM FLASH NOW equals the request's
- * (CHANGED); then it erases exactly the area page through tqrec_flash (its guard), reads it back erased (else FAILED)
+ * (CHANGED); then it erases exactly the area page through tqrec_flash (its guard), reads the area as a boot does (else
+ * than EMPTY: FAILED)
  * and starts an empty area (a new epoch: next 1, blocks 0) without touching the ring. Every use, accepted or refused,
  * zeroes the key and the check value and leaves the answer word: TQREC_ERASE_ANS | the reason (below), read back by
  * hubmon2.
@@ -153,11 +156,11 @@ extern volatile tqrec_mbox_t tqrec_mbox;
 #define TQREC_ERASE_MAGIC       0x5EA7u
 #define TQREC_ERASE_KEY         ((TQREC_ERASE_MAGIC << 16) | (~TQREC_ERASE_MAGIC & 0xFFFFu))   // 0x5EA7A158
 #define TQREC_ERASE_ANS         0xE500u
-#define TQREC_ERASE_DONE        1u      // the area page erased and read back erased: an empty area
+#define TQREC_ERASE_DONE        1u      // the area page erased, and the area reads EMPTY as at a boot
 #define TQREC_ERASE_BAD         2u      // the key wrong (the magic or its complement): nothing done
 #define TQREC_ERASE_NOT_STILL   3u      // the bike moves, or the drive is on
 #define TQREC_ERASE_SAVING      4u      // a Save runs (the block Save or the ride record's)
 #define TQREC_ERASE_CHANGED     5u      // the area page in flash is not the one the request names
-#define TQREC_ERASE_FAILED      6u      // the page operation failed, or the page does not read back erased
+#define TQREC_ERASE_FAILED      6u      // the page operation failed, or the area does not read EMPTY
 
 #endif /* REC_STORE_H_ */

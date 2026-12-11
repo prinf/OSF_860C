@@ -41,29 +41,29 @@ TQREC_CODE uint8_t tqrec_flash(uint32_t addr, const uint32_t *src)
     return diag_flash_page(addr, src) ? 1u : 0u;
 }
 
-// the area page: erased = an empty area (its epoch: one above every one in the headers); form 3 that checks = valid;
-// anything else = not ready
+// what the area is. VALID: form 3's area page, its crc good. Else EMPTY (the first Save writes the page) when nothing of
+// this form can be lost: no block's magic at the start of any page, or the area page erased. Else NOT READY: blocks, and
+// an area page that does not name their epoch. The magic alone, not a block's crc: a block is never missed, and nothing
+// but form 3 ever wrote "TQR3". An EMPTY area's epoch: one above every block's
 TQREC_CODE static void rec_boot_area(void)
 {
     const uint8_t *ap = DIAG_FLASH_PTR(TQREC_AREA_BASE);
     const uint16_t *a16 = (const uint16_t *) (const void *) ap;
-    uint32_t i = 0, e = 0;
-    while ((i < 256u) && (ap[i] == 0xFFu)) i++;
-    A->area = TQREC_EMPTY;
-    if (i == 256u) {
-        for (uint32_t p = 1; p < TQREC_AREA_PAGES; p++) {
-            const tqrec_hdr_t *h = TQREC_HPTR(p);
-            if ((h->magic == TQREC_BLOCK_MAGIC) && (h->epoch > e)) e = h->epoch;
-        }
-        e = (e + 1u) & 0xFFFFu;        // above 0xFFFF: 1, not 0 (0 is no epoch)
-    } else {
-        A->area = TQREC_NOT_READY;
-        if ((*(const uint32_t *) (const void *) ap != TQREC_AREA_MAGIC) || (ap[TQREC_A_FORM] != TQREC_FORM)) return;
-        diag_flash_read_begin();
-        if ((diag_slice(0xFFFF, ap, TQREC_AREA_CRC) != a16[TQREC_AREA_CRC / 2u]) || !diag_flash_read_ok()) return;
-        e = a16[TQREC_A_EPOCH / 2u];
-        A->area = TQREC_VALID;
+    uint32_t e = 0;
+    A->area = TQREC_VALID;
+    diag_flash_read_begin();
+    if ((*(const uint32_t *) (const void *) ap == TQREC_AREA_MAGIC) && (ap[TQREC_A_FORM] == TQREC_FORM)
+            && (diag_slice(0xFFFF, ap, TQREC_AREA_CRC) == a16[TQREC_AREA_CRC / 2u]) && diag_flash_read_ok()) {
+        A->epoch = a16[TQREC_A_EPOCH / 2u];
+        return;
     }
+    for (uint32_t p = 1; p < TQREC_AREA_PAGES; p++) {
+        const tqrec_hdr_t *h = TQREC_HPTR(p);
+        if ((h->magic == TQREC_BLOCK_MAGIC) && (h->epoch > e)) e = h->epoch;
+    }
+    A->area = TQREC_EMPTY;
+    for (uint32_t i = 0; e && (i < 256u); i++) if (ap[i] != 0xFFu) { A->area = TQREC_NOT_READY; return; }
+    e = (e + 1u) & 0xFFFFu;             // above 0xFFFF: 1, not 0 (0 is no epoch)
     A->epoch = (uint16_t) (e ? e : 1u);
 }
 

@@ -12,7 +12,7 @@ reads them (its constants), and rec_boot is called. Cases:
   - as the first, the LAST block's crc broken: it does not count (55 blocks, the append point at page 56);
   - as the first, the FIRST block's crc broken: the scan goes on past it (55 blocks, the append point at page 57);
   - an erased area page with 56 stale headers behind it: an empty area, nothing counted;
-  - an area page of another form (473's): not ready, nothing counted;
+  - an area page of another form (473's): empty; with blocks of form 3 behind it not ready, nothing counted;
   - a damaged flash (the review of E2, S4): headers that each claim the whole area: the scan ends, not ready.
 Asserted: the area state, the blocks counted, the append point and the session's highest index per case; the cycles at
 most BOUND. m0emu counts no flash wait states: the real-flash time is an ESTIMATE from the flash accesses counted
@@ -82,7 +82,8 @@ CASES = (('56 one-page blocks', ONES, None, area_page(5), (2, 56, 57, 56)),
          ('56 one-page, the last crc broken', ONES, 55, area_page(5), (2, 55, 56, 55)),
          ('56 one-page, the first crc broken', ONES, 0, area_page(5), (2, 55, 57, 56)),
          ('an erased area page', ONES, None, NONE, (1, 0, 1, 0)),
-         ("473's area page", ONES, None, area_page(5, 1), (0, 0, 1, 0)),
+         ("473's area page, no block", (), None, area_page(5, 1), (1, 0, 1, 0)),
+         ("473's area page over 56 blocks", ONES, None, area_page(5, 1), (0, 0, 1, 0)),
          ('a damaged flash: 1 header of it all', 1, None, None, (2, 0, 1, 0)),
          ('a damaged flash: 56 such headers', 56, None, None, (0, 0, 1, 0)))
 
