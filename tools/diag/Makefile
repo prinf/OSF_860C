@@ -1127,10 +1127,13 @@ rail_quiet: rail_quiet_test.c $(REPO)/diag_peak.c $(REPO)/diag_peak.h
 
 # the motor-temperature path is out (next base, B3): the optional input is the throttle or nothing, through the built images'
 # own receive path; 469, which has the path, the control. Its mutants: rx_path_mut.py
+# DISPLAY_FRAMES: the frames file the display generates for its settings (its tools/frames-2026-12-10/run.sh at the commit
+# rx_path.py's FRAMES_OF names; any other file, or none, fails)
+DISPLAY_FRAMES ?= $(HOME)/.cache/cc-display/frames-f045f544/frames.txt
 rx_path: rx_path.py isr_cycles.py m0emu.py emtb_test
 	@set -e; s="ebike_app.c diag.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); l=""; \
 	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
-	  python3 -I rx_path.py $$l --old $$o
+	  python3 -I rx_path.py $$l --old $$o; python3 -I rx_path.py $$l --frames $(DISPLAY_FRAMES)
 	./emtb_test
 	@if ./emtb_ctl > emtb_ctl.txt 2>&1; then echo 'ERROR: the control of emtb_test is not stopped'; exit 1; fi; \
 	  grep -q '255 acts as 254: FAIL' emtb_ctl.txt && grep -q 'the cut-off: FAIL' emtb_ctl.txt && grep -q 'division by zero' emtb_ctl.txt && echo 'emtb_test: the control (no bound) divides by 0, as it must'

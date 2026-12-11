@@ -22,6 +22,7 @@ REF = os.path.join(osftools.REPO, 'tools', 'images.ref')
 def sources():
     r = osftools.REPO
     names = [os.path.relpath(p, r) for ext in ('*.c', '*.h', '*.S') for p in glob.glob(os.path.join(r, ext))]
+    names = [n for n in names if n != 'diag_variant.h']     # (generated: images.sh's trees write their own; make test may write this one)
     return sorted(names) + ['Makefile', os.path.relpath(osftools.LINKER_LD, r)]
 
 

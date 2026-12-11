@@ -12,9 +12,10 @@ decode, the reply), on m0emu. B3: the motor-temperature path is out.
   e07       D3: E07 trips after the passes OLD trips after with the display's 2, over every pattern of eight passes
   bounds    D3: every value of each bounded byte or pair of bytes, and what the motor then holds; a value inside the
             range as sent. OLD must fail every one of them
-  --frames FILE --base ELF: the display's own frames (its tools/frames-*, "H" / "P" lines), each settings' frames one
-            after the other: NEW[0] does with every one what BASE (the same image without D3) does, in every byte of RAM, but
-            for the variable of a value the frame itself sends past its range (named and counted)
+  --frames FILE [--base ELF]: the display's own frames (its tools/frames-*, "H" / "P" lines; the ONE file FRAMES_OF
+            names), each settings' frames one after the other: NEW[0] holds every bounded value as sent. With BASE (the
+            same image without D3): it does with every frame what BASE does, in every byte of RAM, but for the variable
+            of a value the frame itself sends past its range (named and counted)
   limits    the configuration's bytes 12 / 13 are the throttle's limits, and nothing else in RAM follows them in NEW
 exit 1 on a failure. Its mutants: rx_path_mut.py (builds images; not in make test)
 """
@@ -148,9 +149,9 @@ FRAMES_OF = ('7f18f13a', '9d92e78f97384a2a582789485eeb7795434742e54ac7a1dbc57f02
 
 def frames(new, base, path):
     """the display's frames through two images: the records, the frames and the first differences"""
-    if hashlib.sha256(open(path, 'rb').read()).hexdigest() != FRAMES_OF[1]:
+    if not os.path.exists(path) or hashlib.sha256(open(path, 'rb').read()).hexdigest() != FRAMES_OF[1]:
         raise SystemExit('rx_path: FAIL: %s is not the frames file of the display at %s' % ((path,) + FRAMES_OF[:1]))
-    N, B = Rx(new), Rx(base)
+    N, B = Rx(new), Rx(base or new)
     rec, bad, count, records = '', [], 0, 0
     past, outside = [False] * len(BOUNDS), [set() for _ in BOUNDS]
     start = {n: (a, b) for (n, a), b in zip(sorted(N.ram().items()), [B.ram().get(n) for n in sorted(N.ram())])}
@@ -161,21 +162,28 @@ def frames(new, base, path):
         if w[0] == 'R':
             rec = line.strip(); records += 1
             past = [False] * len(BOUNDS)
-            N.reset(); B.reset()
+            N.reset()
+            if base: B.reset()
             continue
         if w[0] not in ('H', 'P'): raise SystemExit('rx_path: an unknown line: ' + line[:60])
         f = bytes.fromhex(w[-1])
         if crc16(f[:-2]) != f[-2] | (f[-1] << 8): raise SystemExit('rx_path: a wrong checksum: ' + line[:60])
         count += 1
-        a, b = N.frame(f[:-2]), B.frame(f[:-2])
-        na, nb = N.ram(), B.ram()
+        a = N.frame(f[:-2])
+        b = B.frame(f[:-2]) if base else a
+        for what, body, at, n, name, _ in BOUNDS:
+            v = int.from_bytes(f[at:at + n], 'little')
+            want = v * 100 // 87 & 0xFFFF if name == 'ui16_adc_voltage_cut_off' else v
+            if f[2] == body[2] and N.I.r(name, 0, n) != want:
+                bad.append('%s | %s: %s: %d sent, %d held' % (rec[:70], ' '.join(w[:-1]), what, v, N.I.r(name, 0, n)))
+        na, nb = (N.ram(), B.ram()) if base else ({}, {})
         for i, (what, body, at, n, _, _) in enumerate(BOUNDS):      # a value this frame sends past its range
             if f[2] == body[2]: past[i] = OUTSIDE[i](int.from_bytes(f[at:at + n], 'little'))
         ok = sum((MOVES[i] for i in range(len(BOUNDS)) if past[i]), [])
         if f[2] == BOUNDS[0][1][2] and past[0]: outside[0].add(rec)
         for i in range(1, len(BOUNDS)):
             if past[i]: outside[i].add(rec)
-        d = [n for n in same if na[n] != nb[n] and n.split('#')[0] not in ok]
+        d = [n for n in same if na[n] != nb[n] and n.split('#')[0] not in ok] if base else []
         if d or a != b: bad.append('%s | %s: %s' % (rec[:70], ' '.join(w[:-1]), ', '.join(d) or 'the reply'))
     return records, count, bad, [n for n in start if n not in same], outside
 
@@ -245,9 +253,9 @@ def main():
     if a.frames:
         records, count, bad, other, outside = frames(a.new[0], a.base, a.frames)
         for b in bad[:20]: print('  FAIL ' + b)
-        print('rx_path: %d settings, %d frames: %s' % (records, count, '%d frames DIFFER' % len(bad) if bad else 'OK - the same in every byte of RAM'))
+        print('rx_path: %d settings, %d frames: %s' % (records, count, '%d frames DIFFER' % len(bad) if bad else 'OK - ' + ('the same in every byte of RAM' if a.base else 'every bounded value held as sent')))
         for (what, *_), o in zip(BOUNDS, outside): print('  %s past its range in %d settings%s' % (what, len(o), ', e.g. ' + sorted(o)[0][:90] if o else ''))
-        print('  not compared (not in both, or not the same before the first frame): %s' % (', '.join(other) or 'none'))
+        if a.base: print('  not compared (not in both, or not the same before the first frame): %s' % (', '.join(other) or 'none'))
         return 1 if bad or not count else 0
     if not a.old: raise SystemExit('rx_path: --old is missing')
     fails = 0
