@@ -1155,8 +1155,8 @@ image1: image1_test.py rx_path.py isr_cycles.py m0emu.py
 # the hall counters on the built images (hall_count.h). Its mutants: hall_mut.py
 hall: hall_test.py isr_cycles.py m0emu.py decode.py
 	@set -e; s="motor.c diag.c diag.h hall_count.h hall_count_ms.h hall_shadow.h"; l=""; \
-	  for v in reg-rel-limit-excess373-m44 reg-rel-tqrec-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
-	  python3 -I hall_test.py $$l
+	  for v in reg-rel-limit-excess373-m44 reg-rel-tqrec-m44 reg-rel-limit-on-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
+	  b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); python3 -I hall_test.py $$l --base $$b
 .PHONY: hall
 # their mutants, an image each (about 1.5 minutes; MTB_SHARED): not in `test`
 rail_latch_mut: rail_latch_mut.py rail_latch.py
@@ -1166,7 +1166,7 @@ rx_path_mut: rx_path_mut.py rail_latch_mut.py rx_path.py
 image1_mut: image1_mut.py rail_latch_mut.py image1_test.py
 	@o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43) || exit 1; python3 -I image1_mut.py $$o
 hall_mut: hall_mut.py rail_latch_mut.py hall_test.py
-	python3 -I hall_mut.py
+	@o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43) || exit 1; python3 -I hall_mut.py $$o
 tqrec_cost_mut: tqrec_cost_mut.py rail_latch_mut.py tqrec_cost.py
 	python3 -I tqrec_cost_mut.py
 .PHONY: rail_latch_mut rx_path_mut image1_mut hall_mut tqrec_cost_mut

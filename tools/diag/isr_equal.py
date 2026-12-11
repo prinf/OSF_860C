@@ -33,7 +33,7 @@ PAIRS = [('reg-rel-limit-ped', 'reg-rel-l2-409'), ('reg-rel-limit-on', 'reg-rel-
          ('reg-rel-limit-excess373-m43', 'reg-rel-limit-excess373-m44'),   # M44 + M49: 477 against 469 (the start path: the main
          ('reg-rel-limit-on-m43', 'reg-rel-limit-on-m44'),              # loop and SysTick; the latch: SysTick) / 481 against 437
          ('reg-rel-fv-m43', 'reg-rel-fv-m44')]                          # M46 on M44: 497 against 457 (the start path; with the test off ISR0 / ISR1 drive as 457: the hold count is under fv_drive)
-SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h', 'fault_off.S', 'main.c']
+SOURCES = ['motor.c', 'foc_l2.h', 'foc_l2h.h', 'hall_shadow.h', 'hall_count.h', 'fault_off.S', 'main.c']
 
 
 def newest(rel, name):

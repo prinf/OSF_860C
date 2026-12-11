@@ -7,12 +7,16 @@ of every kind at their real times, against the counts worked out HERE a second t
             regulator acting or not; a start between them: each kind in each state, and the cure's rules 1, 2 and 4
   alone     hall_count_tick writes the counters and nothing else; while a save writes the record it writes nothing
   wired     SysTick calls it; decode.py's words
+  drives    ISR0 and ISR1 as in the base, an image without the counters: every peripheral write, every RAM variable, with 0
+            and 7, steps back, repeats and starts among the events
+  full      a count stays at 65,535
   storm     more events than the queue holds: "lost" says so, and what is counted is not more than what came
   cost      ISR0's and the tick's cycles, the dearest (printed)
 
-usage: hall_test.py ELF...       exit 1 on any failure
+usage: hall_test.py ELF... --base ELF       exit 1 on any failure
 """
 import collections
+import math
 import os
 import random
 import sys
@@ -131,9 +135,10 @@ def kinds(path, seed, cycles):
     R.isr = (0, 0)
     speed, next_front, queue, v, on, target, reg, mode, soon = 60.0, 100.0, [], 0, 0, 0, 0, 1, False
     pattern = FORWARD[0]
-    met = collections.Counter()
+    turn = 0
     for k in range(cycles):
-        if k % 1900 == 0:           # every 0.1 s another state, speed and way of turning
+        if k % 1900 == turn:        # about every 0.1 s, anywhere in a ms, another state, speed and way of turning
+            turn = g.randrange(1900)
             was = on
             on, target, reg = g.choice(((0, 0, 0), (1, 0, 0), (1, 80, 0), (1, 80, 1)))
             speed, mode = g.choice((12, 60, 150, 390)), g.choice((1, 1, 1, 1, -1))
@@ -164,12 +169,12 @@ def kinds(path, seed, cycles):
             C.isr0()
         if k % 19 == 18:
             take, queue = queue[:4], queue[4:]
-            if not take: R.late_hold(int(C.t) & 0xFFFF, v, int(target > 0))
             C.call('pll_hall_cure_velocity')
             new = I.emu.r[0]
             if g.random() < 0.03: I.w('hall_count', 0, 4, 0); v = 0       # the PLL has just lost the speed
             before = C.memory() if k % (19 * 40) == 18 else None
             C.call('hall_count_tick')
+            if not take: R.late_hold(int(C.t + (16 + I.p.timer_reads[-1]) / 32) & 0xFFFF, v, int(target > 0))      # (the timer as the tick read it)
             if before:
                 after = C.memory()
                 for n in before:
@@ -186,6 +191,59 @@ def kinds(path, seed, cycles):
                 bad.append('seed %d, ms %d: %s' % (seed, k // 19, ', '.join('%s %s, not %s' % (n, got[n], want[n]) for n in got if got[n] != want[n])))
                 break
     return bad, C, R
+
+
+def drives(path, base):
+    """the two PWM interrupts of the image and of the base, side by side"""
+    A, B, bad = Chip(base), Chip(path), []
+    if 'hall_count' in A.I.elf.syms: return ['%s: the base has the counters itself' % os.path.basename(base)]
+    both = sorted(n for n in A.ram if n in B.ram and A.ram[n][1] == B.ram[n][1])
+    if set(A.ram) & set(B.ram) - set(both) - {'diag_sv#1'}: bad.append('the drive: of another size: %s' % (set(A.ram) & set(B.ram) - set(both)))
+    g = random.Random(5)
+    place, front, met = 0, 100.0, collections.Counter()
+    for k in range(9000):
+        now, p, start, what = A.t, None, k == 0, ''
+        if k % 1500 == 0:
+            speed, state = (60, 150, 390)[k // 1500 % 3], g.choice(((1, 0, 0), (1, 80, 0), (1, 80, 1)))
+            for C in (A, B): C.drive(*state)
+        if now >= front:
+            what = g.choice(('go',) * 8 + ('zero', 'seven', 'back', 'repeat', 'skip', 'start'))
+            met[what] += 1
+            if what != 'repeat': place = (place + dict(back=-1, skip=2).get(what, 1)) % 6
+            p, start = dict(zero=0, seven=7).get(what, FORWARD[place]), what == 'start'
+            front = now + 1e6 / (6 * speed)
+        th = 2 * math.pi * k / 127
+        logs = []
+        for C in (A, B):
+            C.I.p.adc = tuple(int(2048 + 400 * math.cos(th - c * 2.094)) for c in range(3))
+            if k % 95 == 0: C.I.w('motor_isr', 1, 1, 64)       # (the averaging window: m_id_iq_counter)
+            C.isr0(p, start)
+            logs.append(C.I.p.log)
+            C.call('CCU80_1_IRQHandler')
+            logs.append(C.I.p.log)
+        if logs[:2] != logs[2:]: return ['the drive: cycle %d, %s: other outputs than the base' % (k, what)]
+        if what or k % 50 == 0:
+            a, b = A.memory(), B.memory()
+            n = [n for n in both if not n.startswith('irq0_max#') and not isr_cycles.ram_equal(n.split('#')[0], a[n], b[n])]
+            if n: return ['the drive: cycle %d, %s: not as in the base: %s' % (k, what, ', '.join(n))]
+    if min(met[x] for x in ('zero', 'seven', 'back', 'repeat', 'skip', 'start')) < 3: bad.append('the drive: events left out: %s' % met)
+    return bad
+
+
+def full(path):
+    """every count at 65,534: two more and it stays at 65,535"""
+    C, bad = Chip(path), []
+    C.isr0(start=True); C.call('hall_count_tick')
+    for p in FORWARD:
+        C.t += 3000; C.isr0(p); C.call('hall_count_tick')
+    for o in range(48, 80, 2): C.I.w('diag_ride', REC + o, 2, 0xFFFE)
+    for state, st in (((0, 0, 0), OFF), ((1, 0, 0), NO_ASSIST), ((1, 80, 0), ASSIST), ((1, 80, 1), REGULATOR)):
+        C.drive(*state)
+        for p in (5, 5, 5, 4, 5, 4, 5, 4, 2, 5, 2, 5):         # repeats, steps back (and forward), others
+            C.t += 3000; C.isr0(p); C.call('hall_count_tick')
+        got = C.counts()['kind'][st]
+        if got != [0xFFFF] * 3 + [0xFFFE]: bad.append('state %d, from 65,534 each: %s' % (st, got))
+    return bad
 
 
 START = 0
@@ -263,9 +321,10 @@ PHASE = 0
 
 def main():
     global START, PHASE
-    if len(sys.argv) < 2: sys.exit(__doc__)
-    bad = []
-    for path in sys.argv[1:]:
+    if len(sys.argv) < 4 or sys.argv[-2] != '--base': sys.exit(__doc__)
+    bad, base = [], sys.argv[-1]
+    isr_cycles.EXEMPT_FIELDS['motor_isr'] = [(isr_cycles.irq1_max_offset(os.path.join(HERE, '..', '..')), 2)]
+    for path in sys.argv[1:-2]:
         name = os.path.basename(path)
         I = isr_cycles.Img(path)
         if not {'hall_count', 'hall_count_tick'} <= set(I.elf.syms):
@@ -282,7 +341,7 @@ def main():
             continue
         PHASE = reads[0]
         START = start_pattern(path)
-        bad += ['%s: %s' % (name, x) for x in storm(path) + saving(path) + wired(path)]
+        bad += ['%s: %s' % (name, x) for x in storm(path) + saving(path) + wired(path) + full(path) + drives(path, base)]
         total = [[0] * 4 for _ in range(4)]
         cure, late, dear = [0, 0, 0], [0] * 5, collections.Counter()
         for seed in range(3):
@@ -298,7 +357,7 @@ def main():
             bad.append('%s: the test does not reach every count: %s %s %s' % (name, total, cure, late))
         print('hall_test: %s: kinds (state x kind) %s, the cure %s, late %s; the dearest: %s' % (name, total, cure, late, dict(dear)))
     for x in bad[:12]: print('FAIL  ' + x)
-    print('hall_test: %s' % ('FAIL' if bad else 'OK - every kind in every state as counted here, nothing else written, a storm is said'))
+    print('hall_test: %s' % ('FAIL' if bad else 'OK - every kind in every state as counted here, nothing else written, the drive as in the base, a storm is said'))
     return 1 if bad else 0
 
 

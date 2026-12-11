@@ -3,7 +3,7 @@
 """hall_mut.py - the mutants of the hall counters (hall_count.h and where the images call it), with rail_latch_mut.py's runner:
 each is built as an image and hall_test.py must FAIL on it; the unmutated copy runs first and must pass.
 
-usage: MTB_SHARED=... hall_mut.py
+usage: MTB_SHARED=... hall_mut.py BASE.elf    (an image without the counters: 469)
 """
 import os
 import sys
@@ -53,6 +53,10 @@ MUTANTS = [
     ('rule-2-off', 'hall_shadow.h', '(uint32_t) dt * vel < HALL_SHADOW_K)) {\n        hall_shadow_count(s, HS_RULE2);', '0)) {\n        hall_shadow_count(s, HS_RULE2);'),
     ('in-a-save-too', 'diag.c', '    if (diag_save_holds_ride(&diag_sv)) return;\n    uint32_t on', '    if (diag_sv.phase == 9u) return;\n    uint32_t on'),
     ('the-tick-not-called', 'systick.c', '    hall_count_tick();  ', '    //hall_count_tick();  '),
+    ('the-duty-up-at-pattern-7', 'motor.c', '#if DIAG_BUILD && DIAG_HALL_COUNT\n    if (hall_event_pending_local)', '#if DIAG_BUILD && DIAG_HALL_COUNT\n    if (hall_event_pending_local && ((hall_isr_sample_local.raw >> 16) & 7u) == 7u) ui16_g_duty_cycle += 256u;\n    if (hall_event_pending_local)'),
+    ('a-start-takes-the-next-sector', 'motor.c', '        hall_count_put(&hall_count, HALL_COUNT_START |', '        ui8_curr_sector ^= 1u;\n        hall_count_put(&hall_count, HALL_COUNT_START |'),
+    ('the-drive-of-the-tick', M, '(w & HALL_COUNT_DRIVE) ? on', 'ui8_motor_enabled ? on'),
+    ('a-count-wraps', M, 'if (*c != 0xFFFFu) (*c)++;', '(*c)++;'),
     ('decode-the-wrong-cell-out', 'tools/diag/decode.py', 'backward = 0 if doubt else kind[1]', 'backward = 0 if doubt else kind[0]'),
     ('decode-never-in-doubt', 'tools/diag/decode.py', 'doubt = kind[3] or cure[0] or cure[2] ', 'doubt = 0 '),
     ('decode-537-left-out', 'tools/diag/decode.py', 'HALL_IDS = (529, 533, 537)', 'HALL_IDS = (529, 533)'),
@@ -60,4 +64,4 @@ MUTANTS = [
 ]
 
 if __name__ == '__main__':
-    sys.exit(rail_latch_mut.main('hall_mut', MUTANTS, ['tools/diag/hall_test.py']))
+    sys.exit(rail_latch_mut.main('hall_mut', MUTANTS, ['tools/diag/hall_test.py', '--base', os.path.abspath(sys.argv[1])]))
