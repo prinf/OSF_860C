@@ -6,6 +6,11 @@
     OLD: an image with the whole turn's mean (469, or 501 / 509): the push's curve and "as before" are taken from it
   effort    Power mode's effort is the rule written HERE a second time, at 0 to 20 samples held, 7 to 120 rpm, any push,
             the last crank edge 0 to 150 ms ago; with none held it is OLD's
+  slip      the crank turned by the chip's own new_torque_sample, strokes of any height, and the push gone from any place of the
+            turn for 0.15 or 0.6 s (a chain that slips), or a foot lifted in the first turn: where OLD drops the help the effort
+            is OLD's number, and until a push is back nothing of before the drop counts
+  order     after "assist without rotation" has looked at OLD's number, before the startup boost
+  edges     SysTick's own time of the last crank edge: a forward edge of another code, nothing else
   stopped   a crank that stops under a hard push: the effort is back at the mean within 0.1 s
   catch_up  the speed it may act up to: each guard one under, on and one over its line; the first 40 passes after the target
             left 0; never with the throttle, the startup assist, another mode, the brake
@@ -14,6 +19,7 @@
   OLD itself must FAIL effort (the control)
 """
 import argparse
+import math
 import os
 import random
 import sys
@@ -38,6 +44,7 @@ class Bike:
 
     def samples(self, held, pos, values):
         for i, v in enumerate(values): self.R.I.w('ui16_TSamples', 2 * i, 2, v)
+        if 'ui8_effort_samples' in self.R.I.elf.syms: self.put(ui8_effort_samples=20)
         self.put(ui8_TSamplesNum=held, ui8_TSamplesPos=pos, ui16_TSum=sum(values[(pos - 1 - k) % 20] for k in range(held)))
 
     def ride(self, push=0, rpm=60, now=100000, edge=0, **v):
@@ -50,6 +57,15 @@ class Bike:
     def norm(self, push): return min(160, push * 160 // self.get('ui16_adc_pedal_torque_range'))
 
     def effort(self): return self.get('ui16_adc_pedal_torque_delta')
+
+    def dropped(self):
+        """today's push is under its own turn's mean"""
+        return self.get('ui16_adc_pedal_torque_filtered_noExpo') < self.get('ui16_TSum') // self.get('ui8_TSamplesNum')
+
+    def sample(self, push):
+        """one of the 20 places of a turn passed, by the chip's own code"""
+        self.put(ui16_adc_torque_filtered=self.get('ui16_adc_pedal_torque_offset_set') + push, ui8_pas_new_transition=1)
+        self.R.I.emu.call(self.R.I.elf.sym('new_torque_sample'), self.R.I.sp - 64, limit=4000)
 
     def mode(self, m, level=50, **v):
         self.R.reset()
@@ -68,9 +84,10 @@ def curve(O):
     return c
 
 
-def rule(c, rpm, held, pos, values, push, edge):
+def rule(c, rpm, held, pos, values, push, edge, new=20):
+    """new: how many samples are from after the drop; those before it count as 0"""
     n = min(max(2, min(10, (rpm + 3) // 6)), held)
-    mean = c[sum(values[(pos - 1 - k) % 20] for k in range(n)) // n]
+    mean = c[sum(values[(pos - 1 - k) % 20] for k in range(min(n, new))) // n]
     over = 307 + (max(30, min(60, rpm)) - 30) * 77 // 30
     return max(mean, c[push] * 256 // over) if edge < 100 else mean
 
@@ -86,15 +103,99 @@ def effort(N, O, c, n, seed=1):
             B.mode(1)
             B.ride(push=a, rpm=rpm)
             B.samples(held, pos, values)
+            B.put(ui16_TSampleOld=values[pos])
             B.ride(push=b, rpm=rpm, edge=edge)
         read = N.get('ui8_pedal_cadence_RPM')
         push = (N.norm(a) + N.norm(b)) >> 1
-        want = rule(c, read, held, pos, values, push, edge) if held else O.effort()
-        if held: met['push' if want != rule(c, read, held, pos, values, push, 100) else 'mean'] += 1
+        whole = not held or O.dropped()
+        want = O.effort() if whole else rule(c, read, held, pos, values, push, edge)
+        if not whole: met['push' if want != rule(c, read, held, pos, values, push, 100) else 'mean'] += 1
         if N.effort() != want and len(bad) < 6: bad.append('%d held, %d rpm, edge %d ms ago, readings %d %d: the effort is %d, not %d' % (held, read, edge, a, b, N.effort(), want))
         if N.get('ui16_adc_pedal_torque_delta_no_boost') != O.get('ui16_adc_pedal_torque_delta_no_boost'): bad.append("the screen's torque is not OLD's")
     if min(met.values()) < n // 10: bad.append('the test does not reach both: %s' % met)
     return bad
+
+
+def turned(N, O, what, cycles, push, gone, rest):
+    """60 rpm, 25 ms cycles, a place of the turn every other cycle; push(place): the reading; gone: the cycles it is at `rest`.
+    While OLD's push is under its turn's mean the effort is OLD's; after it the rule's, without the samples from before"""
+    for B in (N, O):
+        B.mode(1)
+        B.put(ui8_TSamplesNum=0, ui16_TSum=0, ui8_TSamplesPos=0, ui16_adc_pedal_torque_filtered_noExpo=0)
+    new, drops, over, before = 20, 0, None, 0
+    for k in range(cycles):
+        v = rest if k in gone else push((k // 2) % 20)
+        for B in (N, O):
+            if k % 2 == 0: B.sample(v)
+            B.ride(push=v, rpm=60, ui8_assist_level_flag=1)
+        if k % 2 == 0: new = min(20, new + 1)
+        held, dropped = N.get('ui8_TSamplesNum'), O.dropped()
+        if dropped: new = 0
+        drops += dropped and k in gone
+        want = O.effort() if dropped else rule(O.c, N.get('ui8_pedal_cadence_RPM'), held, N.get('ui8_TSamplesPos'), [N.R.I.r('ui16_TSamples', 2 * i, 2) for i in range(20)],
+                                               (N.norm(v) + N.norm(before)) >> 1, 0, new)
+        before = v
+        if not over and (not held or N.effort() != want): over = '%s, cycle %d, %d samples held, %d of them new: the effort is %d, not %d' % (what, k, held, new, N.effort(), want)
+    return over, drops
+
+
+def slip(N, O, c):
+    bad, dropped = [], 0
+    O.c = c
+    for peak in (60, 120, 180, 240, 290):           # readings over the zero; the rest reads 28 (the bike's)
+        wave = lambda place: 28 + int((peak - 28) * abs(math.sin(math.pi * place / 10)))
+        for at in range(0, 20, 3):
+            for ms in (150, 600):
+                over, n = turned(N, O, 'a slip of %d ms at place %d, strokes to %d' % (ms, at, peak), 100 + 2 * at + ms // 25, wave, range(80 + 2 * at, 80 + 2 * at + ms // 25), 28)
+                dropped += n
+                if over: bad.append(over)
+    for held in range(1, 19):                        # a foot lifted in the first turn, the sensor at its zero
+        over, n = turned(N, O, 'a foot lifted after %d places' % held, 2 * held + 12, lambda place: 150, range(2 * held, 2 * held + 12), 0)
+        dropped += n
+        if not n: bad.append('a foot lifted after %d places: OLD does not drop the help' % held)
+        if over: bad.append(over)
+    return bad if dropped > 100 else bad + ['the slip: OLD drops the help in %d cycles only' % dropped]
+
+
+def order(N, O, c):
+    bad, zero = [], [0] * 20
+    for m, want in ((60, 60), (30, 30)):            # the boost: its table at + 100 % everywhere
+        N.mode(1); N.samples(20, 0, [m] * 20)
+        N.put(ui16_TSampleOld=m, ui8_startup_boost_enabled=1, ui8_startup_boost_at_zero=0, ui16_startup_boost_factor_0=100, ui8_startup_boost_cadence_step=0)
+        N.ride(push=m * 280 // 160, rpm=60)
+        if N.effort() != 2 * c[want]: bad.append('the startup boost of + 100 %%: the effort is %d, not %d' % (N.effort(), 2 * c[want]))
+    for what, ring, cadence in (("the turn's mean low, the last two places hard", zero[:18] + [160, 160], 0), ("the turn's mean high, the last two places none", [160] * 18 + [0, 0], 5)):
+        for B in (N, O):
+            B.mode(1); B.samples(20, 0, ring)
+            B.put(ui16_TSampleOld=0, ui8_assist_without_pedal_rotation_enabled=1, ui8_assist_without_pedal_rotation_threshold=70)
+            B.ride(push=0, rpm=0, edge=1000, ui8_assist_level_flag=1)
+            if B.get('ui8_pedal_cadence_RPM') != cadence: bad.append('assist without rotation, %s: a cadence of %d, not %d' % (what, B.get('ui8_pedal_cadence_RPM'), cadence))
+    return bad
+
+
+BRAKE_OFF = {0x40040024: 0xFFFFFFFF}                # (port 0's inputs: the brake lever is not pulled)
+
+
+def edges(N):
+    bad, I = [], N.R.I
+    if 'ui32_last_cadence_ms' not in I.elf.syms: return ["the crank's last edge: not in this image"]
+    N.mode(1)
+    I.p.mem.update(BRAKE_OFF)
+    N.put(ui32_ms_counter=100000, ui32_last_cadence_ms=99000, ui8_motor_enabled=0)
+    last, ticks, met = 99000, 1000000, 0
+    # (the ms after the last line's, the code 0 to 3 forward or 4 backward, does it count)
+    for wait, code, counts in [(30, k % 4, True) for k in range(12)] + [(20, 3, False), (90, 3, False), (10, 4, False), (10, 0, True), (30, 4, False), (20, 4, False), (120, None, False), (5, 1, True), (60, None, False)]:
+        for ms in range(wait):
+            ticks += 19
+            if ms == wait - 1 and code is not None: I.w('ui32_cadence_last_ticks', 4 * code, 4, ticks)
+            N.put(ui32_pwm_ticks=ticks)
+            I.emu.call(I.elf.sym('SysTick_Handler'), I.sp - 64, limit=400000)
+            I.p.log = []
+            now = N.get('ui32_ms_counter')
+            if ms == wait - 1 and counts: last = now; met += 1
+            if N.get('ui32_last_cadence_ms') != last:
+                bad.append("the last edge's time %d ms after code %s: %d ms ago, not %d" % (ms + 1, code, now - N.get('ui32_last_cadence_ms'), now - last)); return bad
+    return bad if met > 10 else ['edges: only %d seen' % met]
 
 
 def stopped(N, c):
@@ -114,19 +215,19 @@ PULSE = 64000000 // (1680 * 2) * 8 // 5         # 1.6 s of PWM cycles
 def catch_up(N):
     bad = []
 
-    def case(what, want, passes=1, m=1, then=None, **v):
-        """two passes with no target, then `passes` with a push, the last with `then` over its settings; v over a case that acts (30 rpm, 8 km/h, a fresh pulse)"""
-        w = dict(push=200, rpm=30, speed=80, age=0, ui8_riding_mode=m, ui8_m_system_state=0, ui8_assist_level_flag=1, ui8_adc_battery_current_max=100)
+    def case(what, want, passes=1, m=1, then=None, at=None, **v):
+        """two passes with no target, then `passes` with a push, the last (or number `at`) with `then` over its settings; v over a case that acts (30 rpm, 8 km/h, a fresh pulse)"""
+        w = dict(push=200, rpm=30, speed=80, age=0, ticks=0, ui8_riding_mode=m, ui8_m_system_state=0, ui8_brake_state=0, ui8_assist_level_flag=1, ui8_adc_battery_current_max=100)
         w.update(v)
         N.mode(m, 100)
         out = []
         for k in range(2 + passes):
             x = dict(w)
-            speed, age = x.pop('speed'), x.pop('age')
+            speed, age, ticks = x.pop('speed'), x.pop('age'), x.pop('ticks')
             if k < 2: x['push'] = 0
-            if then and k == 1 + passes: x.update(then)
+            if then and k == (1 + passes if at is None else 2 + at): x.update(then)
             N.samples(20, 0, [40] * 20 if x['push'] else [0] * 20)
-            N.put(ui16_wheel_speed_x10=speed + 1, ui16_wheel_speed_sensor_ticks=0, ui32_pwm_ticks=5000000, ui32_wheel_last_pwm_ticks=5000000 - age)  # (a pass takes 0.1 km/h off)
+            N.put(ui16_wheel_speed_x10=speed + 1, ui16_wheel_speed_sensor_ticks=ticks, ui32_pwm_ticks=5000000, ui32_wheel_last_pwm_ticks=5000000 - age)  # (a pass takes 0.1 km/h off)
             N.ride(**x)
             out.append(N.get('ui16_controller_catch_up_erps'))
         if out[2:] != want: bad.append('catch-up, %s: %s, not %s' % (what, out[2:], want))
@@ -139,7 +240,11 @@ def catch_up(N):
     for speed in (0, 49): case('%.1f km/h' % (speed / 10), [0], speed=speed)
     for age in (1, PULSE - 1): case('a pulse %d cycles ago' % age, on(30), age=age)
     for age in (PULSE, 4000000): case('a pulse %d cycles ago' % age, [0], age=age)
+    ticks = N.get('ui16_wheel_perimeter') * 684 // 80      # (the last time between two pulses, at 8 km/h: the reading stays on for seconds)
+    case('the wheel reads on, a fresh pulse', on(30), ticks=ticks)
+    case('the wheel reads on, no pulse', [0], ticks=ticks, age=PULSE)
     case('50 passes', on(30) * 40 + [0] * 10, passes=50)
+    case('the brake touched after the first second', on(30) * 40 + [0] * 3 + on(30) * 2, passes=45, then=dict(ui8_brake_state=1), at=42)
     for what, v in (('the virtual throttle', dict(ui8_throttle_feature_enabled=1, ui8_throttle_virtual=250)), ('the startup assist', dict(ui8_startup_assist_flag=1)),
                     ('the brake', dict(ui8_brake_state=1)), ('no level', dict(ui8_assist_level_flag=0)), ('an error', dict(ui8_m_system_state=64)),
                     ('eMTB', dict(m=4)), ('walk', dict(m=6)), ('cruise', dict(m=7)), ('the testing mode', dict(ui8_test_mode_flag=1))):
@@ -228,9 +333,9 @@ def main():
     for path in a.new:
         N = Bike(path)
         if 'ui16_controller_catch_up_erps' not in N.R.I.elf.syms: print('image1_test: FAILED: %s has no catch-up' % path); return 1
-        bad = effort(N, O, c, a.n) + stopped(N, c) + catch_up(N) + ramp(N) + others(N, O, 40)
+        bad = effort(N, O, c, a.n) + slip(N, O, c) + order(N, O, c) + edges(N) + stopped(N, c) + catch_up(N) + ramp(N) + others(N, O, 40)
         for b in bad[:8]: print('  FAIL ' + b)
-        print('image1_test: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else 'OK - the effort is the rule, a stopped crank falls back, the catch-up acts where it may, the other modes are as before'))
+        print('image1_test: %s: %s' % (os.path.basename(path), '%d FAILED' % len(bad) if bad else 'OK - the effort is the rule, a push that is gone is gone, a stopped crank falls back, the catch-up acts where it may, the other modes are as before'))
         fails += len(bad)
     if not effort(O, O, c, 40): fails += 1; print('image1_test: the control does NOT fail')
     return 1 if fails else 0

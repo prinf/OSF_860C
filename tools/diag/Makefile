@@ -817,10 +817,10 @@ tqrec_run: tqrec_test rec_card_test tqrec_reply_gen tqrec_reply_gen473 tqrec_dec
 	python3 -I tqrec_decode_test.py tqrec473.img:3
 # M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted
 # reply; with its mutants of the decoder's reply code (a few seconds)
-# tqrec_reply_gen: the repo's recorder (G1-0, STROKES only; its blocks' area page says 525); tqrec_reply_gen473: the
+# tqrec_reply_gen: the repo's recorder (G1-0, STROKES only; its blocks' area page says 537); tqrec_reply_gen473: the
 # bike's (tqrec473/, frozen)
 tqrec_reply_gen: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc rec_host.h $(REC_C) $(REC_H) Makefile
-	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=525 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REC_C)
+	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=537 -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(REC_C)
 tqrec_reply_gen473: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc $(TQ473)/tq_rec.c $(TQ473)/tq_rec.h Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -DREC_GEN473 -I$(TQ473) -I$(REPO) -I. -o $@ tqrec_reply_gen.c $(TQ473)/tq_rec.c
 # STROKES' data byte for byte as the bike's recorder (473) writes it, below, at and past the ring's size; and 473's area
@@ -833,7 +833,7 @@ tqrec_reply_gen_part: tqrec_reply_gen.c crc16_extract.inc diag_crc_extract.inc d
 	mkdir -p tqrec_gt_build
 	sed 's/    uint8_t \*p = r->rec;/    uint8_t *p = \&tqrec_ring[r->w];/' $(REPO)/rec_ring.c > tqrec_gt_build/rec_ring.c
 	test $$(grep -c 'uint8_t \*p = &tqrec_ring\[r->w\];' tqrec_gt_build/rec_ring.c) -eq 1
-	$(CC) -O1 -g -Wall -Wextra -Werror -Wno-restrict -DDIAG_HOST -DDIAG_BUILD_ID=525 -I$(REPO) -I. -o $@ tqrec_reply_gen.c tqrec_gt_build/rec_ring.c $(REPO)/rec_store.c
+	$(CC) -O1 -g -Wall -Wextra -Werror -Wno-restrict -DDIAG_HOST -DDIAG_BUILD_ID=537 -I$(REPO) -I. -o $@ tqrec_reply_gen.c tqrec_gt_build/rec_ring.c $(REPO)/rec_store.c
 tqrec_reply: tqrec_reply_gen473 tqrec_reply_test.py tqrec_decode.py safe_rm.py
 	python3 -I tqrec_reply_test.py ./tqrec_reply_gen473 ./tqrec_reply_gen473 --mutants
 .PHONY: tqrec_reply
@@ -1368,14 +1368,14 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  g="$$g --gone ui8_smooth_start_counter_set --gone ui8_smooth_start_counter_set_temp --gone ui8_smooth_start_enabled --gone ui8_smooth_start_counter"; \
 	  g="$$g --gone ui8_smooth_start_flag --gone ui16_adc_pedal_torque_delta_temp --gone ui8_coaster_brake_enabled --gone ui8_hybrid_torque_parameter"; \
 	  g="$$g --gone z_tq_up --gone z_tq_up_target"; sh="--gone foc_shadow --gone latch_stale"; \
-	  for x in catch_up_on last top ui16_catch_up_erps ui16_controller_catch_up_erps ui16_norm_last ui16_push_norm ui8_target_cycles; do sh="$$sh --new $$x"; done; \
+	  for x in catch_up_on last top ui16_catch_up_erps ui16_controller_catch_up_erps ui16_norm_last ui16_push_norm ui8_target_cycles ui8_effort_samples; do sh="$$sh --new $$x"; done; \
 	  g="$$g --shift 0x20000624:2 --shift 0x2000062C:0 --shift 0x20000635:-1 --shift 0x20000645:-4"; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); b=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x200017E2:-86 --shift 0x2000181E:-88 --shift 0x20001826:-90 --shift 0x20001830:-88 --shift 0x2000183E:-86 --shift 0x2000184C:-88 --shift 0x2000187A:-89 --shift 0x20001883:-90 --shift 0x2000188E:-92 --shift 0x200018F2:-94 --shift 0x200018FB:-93 --shift 0x20001926:-94 --shift 0x20001928:-92 --shift 0x20001C00:-90 --shift 0x20001C04:-92 --shift 0x20001D58:-90 --shift 0x20001D6C:-92 --shift 0x20003FDC:0 $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x200017E2:-86 --shift 0x2000181E:-88 --shift 0x20001826:-90 --shift 0x20001830:-88 --shift 0x2000183E:-86 --shift 0x2000184C:-88 --shift 0x2000187A:-89 --shift 0x20001880:-88 --shift 0x20001883:-89 --shift 0x2000188E:-91 --shift 0x200018F2:-93 --shift 0x200018FB:-92 --shift 0x20001C00:-90 --shift 0x20001C04:-92 --shift 0x20001D58:-90 --shift 0x20001D6C:-92 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:40 --shift 0x200017E2:-94 --shift 0x2000181E:-96 --shift 0x20001826:-98 --shift 0x20001830:-96 --shift 0x2000183E:-94 --shift 0x2000184C:-96 --shift 0x2000187A:-97 --shift 0x20001883:-98 --shift 0x2000188E:-100 --shift 0x200018F2:-102 --shift 0x200018FB:-101 --shift 0x20001926:-102 --shift 0x20001928:-100 --shift 0x20001C00:-96 --shift 0x20001D54:-94 --shift 0x20001D68:-96 --shift 0x20003FDC:0 $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:40 --shift 0x200017E2:-94 --shift 0x2000181E:-96 --shift 0x20001826:-98 --shift 0x20001830:-96 --shift 0x2000183E:-94 --shift 0x2000184C:-96 --shift 0x2000187A:-97 --shift 0x20001880:-96 --shift 0x20001883:-97 --shift 0x2000188E:-99 --shift 0x200018F2:-101 --shift 0x200018FB:-100 --shift 0x20001C00:-96 --shift 0x20001D54:-94 --shift 0x20001D68:-96 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x200017E2:-90 --shift 0x2000181E:-92 --shift 0x20001826:-94 --shift 0x20001830:-92 --shift 0x2000183E:-90 --shift 0x2000184C:-92 --shift 0x2000187A:-93 --shift 0x20001883:-94 --shift 0x2000188E:-96 --shift 0x200018F2:-98 --shift 0x200018FB:-97 --shift 0x20001926:-98 --shift 0x20001928:-96 --shift 0x20001B0C:484 --shift 0x20001C00:486 --shift 0x20001C04:484 --shift 0x20001D58:486 --shift 0x20001D6C:484 --shift 0x20001E00:-800 --shift 0x20001E38:-684 --shift 0x20001E6C:-644 --shift 0x20001F74:-1096 --shift 0x20001FD8:-16 --shift 0x20003FDC:0 --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:48 --shift 0x20001754:44 --shift 0x200017E2:-90 --shift 0x2000181E:-92 --shift 0x20001826:-94 --shift 0x20001830:-92 --shift 0x2000183E:-90 --shift 0x2000184C:-92 --shift 0x2000187A:-93 --shift 0x20001880:-92 --shift 0x20001883:-93 --shift 0x2000188E:-95 --shift 0x200018F2:-97 --shift 0x200018FB:-96 --shift 0x20001B0C:484 --shift 0x20001C00:486 --shift 0x20001C04:484 --shift 0x20001D58:486 --shift 0x20001D6C:484 --shift 0x20001E00:-800 --shift 0x20001E38:-684 --shift 0x20001E6C:-644 --shift 0x20001F74:-1096 --shift 0x20001FD8:-16 --shift 0x20003FDC:0 --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x2000191C:68 --shift 0x20001932:66 --shift 0x20001940:68 \
 	    --shift 0x2000196E:67 --shift 0x20001977:66 --shift 0x20001982:64 --shift 0x200019E6:62 --shift 0x20001E63:63 --shift 0x20001E68:60 --shift 0x20002380:64 --shift 0x20003FDC:0 $$g --new fv_hold_exp

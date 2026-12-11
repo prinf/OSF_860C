@@ -4,7 +4,7 @@
 //   tqrec_reply_gen OUT.img SPEC ...       one block per SPEC, into an empty area; OUT.img = the region (as tqrec_test's)
 //   tqrec_reply_gen --from IN.img OUT.img SPEC ...   485 (the hub's ruling of 2026-12-10): the flash at power-on is IN.img
 //                                          (an area another build wrote); the boot walks it and the blocks are appended
-//   Built as tqrec_reply_gen (the repo's recorder, -DDIAG_BUILD_ID=525) and as tqrec_reply_gen473 (tqrec473/: the bike's)
+//   Built as tqrec_reply_gen (the repo's recorder, -DDIAG_BUILD_ID=537) and as tqrec_reply_gen473 (tqrec473/: the bike's)
 //   SPEC  start:LAG:RISE:PHASE[:HOLD]             stand 3 s (+ PHASE ms), a start from rest, ride HOLD ms (3000), stop
 //         repush:LAG:RISE:COAST:LAG2:RISE2:PHASE[:DROP]  as start, then coast COAST ms (cranks still, no target) and
 //                                                 re-push; DROP (2026-12-10, outing 2's 2 s coasts): the target and the
@@ -54,7 +54,7 @@
 #define TQREC_FITS() tqrec_fits()
 #endif
 #ifndef DIAG_BUILD_ID
-#define DIAG_BUILD_ID 473           // as tq_rec.c's own default (tqrec_reply_gen is built with -DDIAG_BUILD_ID=525)
+#define DIAG_BUILD_ID 473           // as tq_rec.c's own default (tqrec_reply_gen is built with -DDIAG_BUILD_ID=537)
 #endif
 
 uint8_t diag_host_flash[DIAG_FLASH_END - DIAG_FLASH_START] __attribute__((aligned(256)));

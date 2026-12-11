@@ -114,3 +114,26 @@ static void i1_lag(void)
         printf("  behind 373, %-28s %-20s the first current %4d ms, half the demand %4d ms at most; %d of %d over 60 ms\n", i1_vars[v].name, m47_sc_name[scs[c]], first, half, over, n);
     }
 }
+
+// the chain slips: off for 150 to 700 ms at 25 km/h, the cranks turning and the sensor at no force, then it bites; 42 moments of a
+// stroke. How often the bite reaches the trip, and the mean peak. (525, the image without the drop: 83 % at level 20, 40 Nm, 150 ms)
+static void i1_slip(void)
+{
+    static const uint32_t lvs[4] = { 10, 20, 35, 50 }, len[4] = { 150, 300, 500, 700 };
+    static const double nms[5] = { 10, 20, 30, 40, 54 };
+    for (int s = 0; s < 4; s++) for (int li = 0; li < 4; li++) for (int ni = 0; ni < 5; ni++) {
+        printf("  %u ms off, level %u, %2.0f Nm", len[s], lvs[li], nms[ni]); m47_slip_ms = len[s];
+        for (unsigned v = 2; v < 5; v++) {
+            double n = 0, trips = 0, peak = 0;
+            i1_set(&i1_vars[v]);
+            for (uint32_t k = 0; k < 42u; k++) for (unsigned p = 0; p < M47_NPLANT; p++) for (uint32_t ph = 0; ph < 25u; ph += 5u) for (uint32_t lag = 1; lag <= 2u; lag++) {
+                m47_event_ms = 1500u + k * 13u;
+                m47_run(&m47_tr[BM3], BM3, SC_REGRIP, lvs[li], nms[ni], &m47_plants[p], ph, lag);
+                n++; trips += m47_tr[BM3].peak_event >= 1400.0; peak += m47_tr[BM3].peak_event;
+            }
+            printf(" | %s: %5.1f %%, peak %4.0f", i1_vars[v].name, 100 * trips / n, peak / n);
+        }
+        printf("\n"); fflush(stdout);
+    }
+    m47_event_ms = M47_EVENT_DEFAULT; m47_slip_ms = 150;
+}

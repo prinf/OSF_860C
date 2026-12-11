@@ -199,7 +199,7 @@ static void block_ok(uint32_t p, uint8_t id, uint32_t t0, uint32_t n, uint8_t fl
     const uint8_t *d = (const uint8_t *) h + 64;
     CHECK(h->magic == TQREC_BLOCK_MAGIC && h->form == 3u && h->hdr_len == 64u && h->recipe == 1u && h->source == 2u && !h->frame && !h->period && !h->nsig, "the block's form at page %u", p);
     if (h->magic != TQREC_BLOCK_MAGIC || h->data_len != 28u * n) { CHECK(0, "no block of %u records at page %u: %u B", n, p, h->data_len); return; }    // (nothing below reads past it)
-    CHECK(h->card == id && h->index == index && h->session == 0x1234u && h->minutes == 300u && h->epoch == tqrec_a.epoch && h->build == 525u, "card %u index %u minutes %u", h->card, h->index, h->minutes);
+    CHECK(h->card == id && h->index == index && h->session == 0x1234u && h->minutes == 300u && h->epoch == tqrec_a.epoch && h->build == 537u, "card %u index %u minutes %u", h->card, h->index, h->minutes);
     CHECK(h->flags == flags && h->data_len == 28u * n && h->dur == n && !h->pre_n && !h->trig_sig && !h->trig_mode, "flags %02x (want %02x), %u B, dur %u (want %u records)", h->flags, flags, h->data_len, h->dur, n);
     CHECK(h->vbat == 3650u && h->level == 7u && h->mode == 1u && h->off_raw == 239u && h->off_clamp == 241u, "the bike's values");
     CHECK(diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, 62), d, h->data_len) == h->crc, "the block's crc");

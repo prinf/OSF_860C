@@ -66,7 +66,23 @@ MUTANTS = [
     ('pass-left-out', S, '    catch_up_pass();\n', ''),
     ('the-duty-left-out', S, 'DUTY_UP_STEP_MAX : ui16', 'ui16_controller_duty_cycle_ramp_up_step : ui16'),
     ('the-law-left-out', S, 'in.up_step = duty_up_step();', 'in.up_step = ui16_controller_duty_cycle_ramp_up_step;'),
-    # (the edge's time itself is written by SysTick_Handler, which image1_test.py does not run)
+    ('drop-off', E, '\tif (ui16_adc_pedal_torque_filtered_noExpo < ui16_TSum / held) {', '\tif (0) {'),
+    ('drop-to-zero', E, '\t\tui8_effort_samples = 0;\n\t\treturn ui16_adc_pedal_torque_delta;', '\t\tui8_effort_samples = 0;\n\t\treturn 0;'),
+    ('drop-on-the-mean', E, '(ui16_adc_pedal_torque_filtered_noExpo < ui16_TSum / held)', '(ui16_adc_pedal_torque_filtered_noExpo <= ui16_TSum / held)'),
+    ('old-samples-count-again', E, '\t\tui8_effort_samples = 0;\n', ''),
+    ('one-old-sample-counts-again', E, '\t\tui8_effort_samples = 0;\n', '\t\tui8_effort_samples = 1;\n'),
+    ('one-new-push-alone', E, 'if (n > held) n = held;', 'if (n > held) n = held; if (ui8_effort_samples && (n > ui8_effort_samples)) n = ui8_effort_samples;'),
+    ('samples-never-again', E, 'if (ui8_effort_samples < 20u) ui8_effort_samples++;', ''),
+    ('effort-after-the-boost', E, '\tif (ui8_startup_boost_enabled) {\n\t\tapply_startup_boost();\n\t}\n#endif\n\t\n\tif ((ui8_pedal_cadence_RPM)||(ui8_startup_assist',
+     '\tif (ui8_startup_boost_enabled) {\n\t\tapply_startup_boost();\n\t}\n#endif\n\tui16_adc_pedal_torque_delta = power_effort();\n\tif ((ui8_pedal_cadence_RPM)||(ui8_startup_assist'),
+    ('effort-before-the-assist-without-rotation', E, '\tuint8_t ui8_power_assist_multiplier_x50 = ui8_riding_mode_parameter;',
+     '\tuint8_t ui8_power_assist_multiplier_x50 = ui8_riding_mode_parameter; ui16_adc_pedal_torque_delta = power_effort();'),
+    ('a-wheel-that-reads-on-is-a-pulse', E, 'uint32_t pulse = ui32_wheel_last_pwm_ticks;', 'uint32_t pulse = ui16_wheel_speed_sensor_ticks ? ui32_pwm_ticks : ui32_wheel_last_pwm_ticks;'),
+    ('no-new-first-second-after-the-brake', E, '\tif (!ui8_controller_adc_battery_current_target) ui8_target_cycles = 0;',
+     '\tstatic uint8_t braked; if (ui8_brake_state) braked = 1; else if (ui8_controller_adc_battery_current_target) braked = 0;\n\tif (!ui8_controller_adc_battery_current_target && !braked) ui8_target_cycles = 0;'),
+    ('the-edge-every-ms', S, '    ui32_ms_counter++;  // used to detect timeout', '    ui32_ms_counter++; ui32_last_cadence_ms = ui32_ms_counter;'),
+    ('the-edge-by-a-backward-code', S, 'if (ui8_cadence_reverse_cnt < 255) ui8_cadence_reverse_cnt++;', 'if (ui8_cadence_reverse_cnt < 255) ui8_cadence_reverse_cnt++; ui32_last_cadence_ms = ui32_ms_counter;'),
+    ('the-edge-by-the-same-code', S, 'ui8_cadence_reverse_cnt = 0;\n            ui32_ref_cadence_tick_seen =', 'ui8_cadence_reverse_cnt = 0; ui32_last_cadence_ms = ui32_ms_counter;\n            ui32_ref_cadence_tick_seen ='),
 ]
 
 if __name__ == '__main__':

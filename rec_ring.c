@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
  * The guided recordings: the ring and the STROKES formatter (rec_ring.h has the formats, the rules and the border).
- * Linked into VARIANT=reg-rel-tqrec alone (509, 525); tools/diag/tqrec_test.c runs this file on the host.
+ * Linked into VARIANT=reg-rel-tqrec alone (509, 537); tools/diag/tqrec_test.c runs this file on the host.
  */
 #ifndef DIAG_HOST
 #include "main.h"

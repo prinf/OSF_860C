@@ -119,7 +119,7 @@ PAGE_NAMES = [
 ]
 
 
-RIDE_IDS = (501, 505, 509, 517, 521, 525)     # the ride images since next-base: M44's start path, the watchdog's gap
+RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537)     # the ride images since next-base: M44's start path, the watchdog's gap
 
 
 def crc16(data, crc=0xFFFF):

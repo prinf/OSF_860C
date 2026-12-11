@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
  * The guided recordings: the 200 Hz pass's side of a card (rec_sample.h has the rules and the border). Linked into
- * VARIANT=reg-rel-tqrec alone (509, 525); tools/diag/rec_card_test.c runs this file on the host.
+ * VARIANT=reg-rel-tqrec alone (509, 537); tools/diag/rec_card_test.c runs this file on the host.
  */
 #ifdef DIAG_HOST
 #include "rec_signals_host.h"   // the signals, the test's own

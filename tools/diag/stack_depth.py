@@ -8,7 +8,7 @@ for that root; the tool says so instead of hiding it.
 
     python3 stack_depth.py IMAGE.elf [--base BASE.elf] [--path NAME]
     python3 stack_depth.py --repo REPO      (make test, M46 item 8) the newest 457 against the newest 441, the newest
-                                            497 against 457, 525 against the archived 473 (PAIRS): exit 1 if any root's worst path is deeper
+                                            497 against 457, 537 against the archived 473 (PAIRS): exit 1 if any root's worst path is deeper
                                             than the pair allows, a new indirect call appears, the Stack section
                                             differs, or the nested worst case (below) grows
 
@@ -134,11 +134,11 @@ def stack_section(path):
 
 
 # the pairs make test checks (image, its base, the bytes a root may grow by): 457 against 441 - nothing deeper; 497
-# against 457 - M44's own +8 B in main's frame (main.c's loop: start_safe_main; as 477 against 469), nothing else; 525
+# against 457 - M44's own +8 B in main's frame (main.c's loop: start_safe_main; as 477 against 469), nothing else; 537
 # against 473 - M44's 8 B and the cards' command in the display's frame handler (diag_frame > rec_command > ...)
 PAIRS = [('457', 'reg-rel-fv-m43', '441', 'reg-rel-l2-409-m43', {}),
          ('497', 'reg-rel-fv-m44', '457', 'reg-rel-fv-m43', {'main': 8}),
-         ('525', 'reg-rel-tqrec-m44', '473', 'reg-rel-tqrec-m43', {'main': 96})]
+         ('537', 'reg-rel-tqrec-m44', '473', 'reg-rel-tqrec-m43', {'main': 96})]
 
 
 def check_pair(rel, srcs, ki, vi, kb, vb, allow):

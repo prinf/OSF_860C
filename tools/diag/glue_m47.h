@@ -46,6 +46,7 @@ typedef struct { double G, D0; const char *name; } m47_plant_t;
 static const m47_plant_t m47_plants[] = { { 17.2, 0.0, "S1" }, { 41.0, 17.0, "H17" }, { 41.0, 12.0, "H12" } };
 #define M47_NPLANT (sizeof(m47_plants) / sizeof(m47_plants[0]))
 
+static uint32_t m47_slip_ms = 150;     // the regrip: how long the chain is off
 enum { SC_START, SC_HELD, SC_REPUSH12, SC_REPUSH25, SC_KERB, SC_REGRIP, SC_ABOVE, SC_TWICE, SC_N };
 static const char *const m47_sc_name[SC_N] = { "start from rest", "held start (8a)", "re-push 12 km/h", "re-push 25 km/h",
                                                "kerb at 12 km/h", "regrip at 25 km/h", "above 220 erps", "held, 75 ms off, held" };
@@ -107,7 +108,7 @@ static m47_in_t m47_scene(int sc, uint32_t t, double nm)
             if (m47w_on) s.cad = (k >= 1.0) ? 0.0 : m47_cad_rp * (1.0 - k);     // (the crank itself: the reading times out in m47w_ms)
 #endif
         }
-        if (sc == SC_REGRIP && t >= M47_EVENT_MS && t < M47_EVENT_MS + 150u) {   // the chain off 150 ms
+        if (sc == SC_REGRIP && t >= M47_EVENT_MS && t < M47_EVENT_MS + m47_slip_ms) {   // the chain off
             s.slip = 1;
             if (t >= M47_EVENT_MS + 25u) s.nm = 0.0;    // the torque sensor reads no force
         }
@@ -432,7 +433,7 @@ static void m47_run(m47_trace_t *o, int b, int sc, uint32_t level_v, double nm, 
             if (dem_now && coupled && q >= dem_now && o->t_dem < 0) o->t_dem = tt;
         }
         if (q > o->peak) o->peak = q;
-        if ((sc == SC_KERB || sc == SC_REGRIP) && t >= M47_EVENT_MS && t < M47_EVENT_MS + 700u && q > o->peak_event) o->peak_event = q;
+        if ((sc == SC_KERB || sc == SC_REGRIP) && t >= M47_EVENT_MS && t < M47_EVENT_MS + ((sc == SC_REGRIP) ? m47_slip_ms + 550u : 700u) && q > o->peak_event) o->peak_event = q;
         if (dem_now && q > dem_now + 40.0) o->over_ms += 1.0;
         if (dem_now && q > dem_now + m47_over_line) o->over_ceil_ms += 1.0;
         if (dem_now && o->ev_state < 2) {
@@ -853,6 +854,7 @@ static int m47_main(int argc, char **argv)
 #ifdef GLUE_IMAGE1
     m47w_boot(); m47w_on = 1;
     if (argc >= 2 && !strcmp(argv[1], "kerb")) { i1_kerb(); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "slip")) { i1_slip(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "rest")) { i1_rest(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "light")) { i1_light = 1; i1_kerb(); return 0; }
     if (argc >= 2 && !strcmp(argv[1], "early")) { i1_early(); return 0; }

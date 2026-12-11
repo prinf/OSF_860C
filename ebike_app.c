@@ -163,6 +163,7 @@ static uint16_t torque_assist_linearize(uint16_t ui16_norm_old);
 #if DIAG_EFFORT
 extern volatile uint32_t ui32_last_cadence_ms;   // systick.c: the ms of the last forward crank edge
 static uint16_t power_effort(void);
+static uint8_t ui8_effort_samples;              // the samples since the push was last dropped, to 20
 #endif
 #if DIAG_CATCH_UP
 extern uint16_t ui16_controller_catch_up_erps;  // systick.c: up to what motor speed the quickest ramp may act, 0: not
@@ -2323,6 +2324,9 @@ void new_torque_sample() {
 		}
 		#endif
 	}
+#if DIAG_EFFORT
+	if (ui8_effort_samples < 20u) ui8_effort_samples++;
+#endif
 	ui8_TSamplesPos++;  // increase the pos
 	if (ui8_TSamplesPos >= 20) {
         ui8_TSamplesPos = 0;
@@ -2440,11 +2444,17 @@ static inline uint16_t assist_curve(uint16_t ui16_norm)
 //  - the mean push of the last half second: the last cadence / 6 of the samples a turn (20), 2 to 10, as many as are held
 //  - the push of the moment over 1.5 (at 60 rpm and above; falling to 1.2 at 30 rpm), while the crank has moved forward
 //    in the last 0.1 s: a stopped crank keeps its cadence for up to 224 ms, and a foot may stand on it
-// Each through the curve before it is divided. With no sample held (a start, until the crank has turned 18 degrees): today's
+// Each through the curve before it is divided. With no sample held (a start, until the crank has turned 18 degrees): today's.
+// Today's too while that is under its own turn's mean: get_pedal_torque has dropped it, the push is gone (a chain that slips,
+// a foot lifted in the first turn). After it the samples from before it count as 0: neither they nor one new push alone
 static uint16_t power_effort(void)
 {
 	uint32_t held = ui8_TSamplesNum, rpm = ui8_pedal_cadence_RPM;
 	if (!held) return ui16_adc_pedal_torque_delta;
+	if (ui16_adc_pedal_torque_filtered_noExpo < ui16_TSum / held) {
+		ui8_effort_samples = 0;
+		return ui16_adc_pedal_torque_delta;
+	}
 	uint32_t n = (rpm + 3u) / 6u;
 	if (n < 2u) n = 2u;
 	if (n > 10u) n = 10u;
@@ -2452,7 +2462,7 @@ static uint16_t power_effort(void)
 	uint32_t sum = 0, pos = ui8_TSamplesPos;
 	for (uint32_t i = 0; i < n; i++) {
 		pos = pos ? (pos - 1u) : 19u;
-		sum += ui16_TSamples[pos];
+		if (i < ui8_effort_samples) sum += ui16_TSamples[pos];
 	}
 	uint32_t effort = assist_curve((uint16_t) (sum / n));
 	uint32_t moved = ui32_last_cadence_ms;      // (before the counter: an edge between the two reads is not in the future)

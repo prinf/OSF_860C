@@ -12,7 +12,7 @@
 #include "diag_store.h"     // DIAG_FLASH_PTR, diag_flash_page, diag_crc, diag_slice, DIAG_SAVE_PAGE_GAP_MS
 #include "rec_store.h"
 #ifndef DIAG_BUILD_ID
-#define DIAG_BUILD_ID 525
+#define DIAG_BUILD_ID 537
 #endif
 
 tqrec_area_t tqrec_a;

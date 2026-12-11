@@ -5,8 +5,8 @@
 #
 #   tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "v[:base[:fault[:m44]]] ..."]
 #
-# m44 = 1: START_SAFE=1 LATCH373=1 (M44 + M49, with fault 1): the image is named <v>-m44 (next-base: the OPEN ids 517 / 521;
-#   m37: 477 / 481); with v = reg-rel-tqrec also CAP_PHASE_OUT=1 (OPEN 525; m37 485: the recorder, the capture phase out);
+# m44 = 1: START_SAFE=1 LATCH373=1 (M44 + M49, with fault 1): the image is named <v>-m44 (next-base: the OPEN ids 529 / 533;
+#   m37: 477 / 481); with v = reg-rel-tqrec also CAP_PHASE_OUT=1 (OPEN 537; m37 485: the recorder, the capture phase out);
 #   v = reg-rel-fv: OPEN 513 (m37 497: 457 + M44 + M49 + the hold count, never silent). An OPEN id's line in images.ref
 #   carries a third word "open": its bytes may change from commit to commit until the generation's freeze
 # guided-rec (G1-0, the hub's ruling (a) of 2026-12-10): 473 (reg-rel-tqrec-m43) is NOT built here - its recorder is

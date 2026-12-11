@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """boot_walk.py - the recorder's scan at boot (rec_engine.c rec_boot, rec_store.c rec_store_boot) over a FULL area, in
-525's built elf on m0emu. (473's walk and its figures: M48, the git history.)
+537's built elf on m0emu. (473's walk and its figures: M48, the git history.)
 
     python3 -I boot_walk.py REPO [ELF]      ELF: default the newest reg-rel-tqrec-m44 elf
 
@@ -38,7 +38,7 @@ CLOCK = 32e6
 
 def area_page(epoch, form=N.FORM):
     p = bytearray(b'\xff' * N.PAGE)
-    struct.pack_into('<IHHB', p, 0, N.AREA_MAGIC, epoch, 525, form)
+    struct.pack_into('<IHHB', p, 0, N.AREA_MAGIC, epoch, 537, form)
     struct.pack_into('<H', p, N.AREA_CRC, T.crc16(bytes(p[:N.AREA_CRC])))
     return p
 
@@ -47,7 +47,7 @@ def block(index, epoch, data, bad_crc=False):
     """a STROKES block; the header's fields by name (rec_decode.HDR_NAMES)"""
     f = dict.fromkeys(N.HDR_NAMES, 0)
     f.update(magic=N.BLOCK_MAGIC, form=N.FORM, hdr_len=N.HDR, recipe=1, session=SESSION, index=index, epoch=epoch,
-             data_len=len(data), source=2, sig=bytes(16), build=525)
+             data_len=len(data), source=2, sig=bytes(16), build=537)
     h = bytearray(struct.pack(N.HDR_FMT, *[f[n] for n in N.HDR_NAMES]))
     c = T.crc16(bytes(data), T.crc16(bytes(h[:N.HDR - 2])))
     struct.pack_into('<H', h, N.HDR - 2, c ^ (1 if bad_crc else 0))
@@ -110,7 +110,7 @@ def store(I):
 def main(argv):
     elf = argv[2] if len(argv) > 2 else osftools.newest_elf('reg-rel-tqrec-m44')
     if not elf:
-        print('boot_walk: no 525 elf in %s (build it first)' % osftools.rel_dir())
+        print('boot_walk: no 537 elf in %s (build it first)' % osftools.rel_dir())
         return 1
     print('boot_walk: rec_boot in %s on m0emu' % os.path.basename(elf))
     bad, worst = [], 0

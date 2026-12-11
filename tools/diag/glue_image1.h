@@ -7,6 +7,7 @@
 //   ./glue_rel_image1 kerb      how often a kerb trips (1,400 counts), the kerb at 70 moments of the crank's turn
 //   ./glue_rel_image1 light     kerb, the pushes 15 to 40 Nm in place of 40 to 60
 //   ./glue_rel_image1 early     the same 0.05 to 1 s after the push began, the wheel's reading left at 12 km/h
+//   ./glue_rel_image1 slip      the chain slips for 150 to 700 ms, then bites
 //   ./glue_rel_image1 rest      a start, a held wheel, help after a pause, jerks: with and without each part
 //   ./glue_rel_image1 lag       the help's delay behind 373's, M47's guard, against 373 without image 1
 // M47_FREE_A=8 / 16 in the environment: the rotor's spread (glue_m47.h)

@@ -92,7 +92,7 @@ TABLE = {
     # 493 (the hub's ruling of 2026-12-10, image review F1) = 489 plus ISR0's hold count; 497 (the delta review's D1) =
     # 493 with the expiry never silent (489 / 493 archived, never flashed)
     # next base (OPEN ids, diag.h; the hub's ruling of 2026-12-10): 513 = 497 / 501 = 477 / 505 = 481 / 509 = 485, with
-    # image 1 (the hub's ruling of 2026-12-11): 501 / 505 / 509 become 517 / 521 / 525;
+    # image 1 (the hub's ruling of 2026-12-11): 501 / 505 / 509 become 529 / 533 / 537;
     # B1 (the tail section: no text) and B2 ("start value 30" after "latch to 373's law")
     'reg-rel-fv-m44':      (513, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps,'
                                                      ' start3 18, raise off; lever: plain ceiling, level 900; latch to'
@@ -110,16 +110,16 @@ TABLE = {
                                                              ' lever: plain ceiling, level 900; latch)'
                                                              ' ped_record=RECORDING(form 0x36)' + M43_TEXT),
     # M44 + M49 (the hub's dispatch of 2026-12-10): 477 = 469 / 481 = 437, the latch to 373's law and the start path
-    'reg-rel-limit-excess373-m44': (517, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
+    'reg-rel-limit-excess373-m44': (529, 4, 1, 0, 0x36, 103, ' torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the'
                                                              ' excess over demand+60 limited, never above 373\'s law at'
                                                              ' the level setting, start 30, cap 500+7erps, raise off;'
                                                              ' lever: plain ceiling, level 900; latch to 373\'s law,'
                                                              ' start value 30) ped_record=RECORDING(form 0x36)' + M43_TEXT
                                                              + SS_TEXT + TEMP_TEXT + IMAGE1_TEXT),
-    'reg-rel-limit-on-m44':  (521, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
+    'reg-rel-limit-on-m44':  (533, 2, 0, 0, 0x32, 71, ' torque_law=MODE-2-AT-POWER-ON(path 2, level 900: placeholders;'
                                                       ' latch keeps mode 2)' + M43_TEXT + SS_TEXT + TEMP_TEXT + IMAGE1_TEXT),
     # 485 (the hub's ruling of 2026-12-10): 477 plus 473's recorder, the Save's capture phase out; its law NAMED (REFS)
-    'reg-rel-tqrec-m44': (525, 4, 0, 0, 0x32, 71, ' torque_law=AS-517(excess over demand+60, never above 373\'s law;'
+    'reg-rel-tqrec-m44': (537, 4, 0, 0, 0x32, 71, ' torque_law=AS-529(excess over demand+60, never above 373\'s law;'
                                                    ' latch to 373\'s law, start value 30; start_safe M44) ped_record=NONE' + TQREC_TEXT + M43_TEXT + TEMP_TEXT + IMAGE1_TEXT),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as
@@ -148,8 +148,8 @@ MAKE_AS = {'reg-rel-l2-409': ('reg-rel-l2', ['L2_BASE=409']), 'reg-rel-l2-373': 
            'reg-rel-limit-on-m44': ('reg-rel-limit-on', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1']),
            'reg-rel-tqrec-m44': ('reg-rel-tqrec', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1', 'CAP_PHASE_OUT=1']),
            'reg-rel-fv-m44': ('reg-rel-fv', ['FAULT_OFF=1', 'START_SAFE=1', 'LATCH373=1'])}
-EXCESS_ON = ('reg-rel-limit-excess', 'reg-rel-tqrec-')      # the images with DIAG_EXCESS 1 or 2 (525 is 517 plus the recorder)
-EXCESS_2 = ('reg-rel-limit-excess373-', 'reg-rel-tqrec-')   # DIAG_EXCESS 2: 469, 517 and 525
+EXCESS_ON = ('reg-rel-limit-excess', 'reg-rel-tqrec-')      # the images with DIAG_EXCESS 1 or 2 (537 is 529 plus the recorder)
+EXCESS_2 = ('reg-rel-limit-excess373-', 'reg-rel-tqrec-')   # DIAG_EXCESS 2: 469, 529 and 537
 L2_ON = ('reg-rel-l2-', 'reg-rel-fv-')     # the images with DIAG_L2_REC 1 (457 is 441 plus the fixed-vector step)
 
 CHAIN_C = r'''
@@ -361,7 +361,7 @@ def main():
                       ('reg-rel-fv', 'FAULT_OFF=0'),       # M46: 457 is built on 441 only
                       ('reg-rel-limit-excess', 'FAULT_OFF=0'),      # M47: 461 is built on 433 only
                       ('reg-rel-limit-excess373', 'FAULT_OFF=0'),   # M47 F1: 469 is built on 461 only
-                      ('reg-rel-tqrec', 'FAULT_OFF=0')]:            # 525 is built on 517 only
+                      ('reg-rel-tqrec', 'FAULT_OFF=0')]:            # 537 is built on 529 only
             r = subprocess.run(['make', '-s', '-f', 'v.mk', 'VARIANT=' + v, arg], cwd=d, capture_output=True, text=True)
             if r.returncode == 0 or 'FAULT_OFF' not in r.stderr:
                 errors.append('%s %s: make accepts it (or stops for another reason)' % (v, arg))

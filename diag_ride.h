@@ -144,7 +144,7 @@ typedef struct {
     uint16_t hall_latches;      // 732: times the trim's hall latch was set since power-on (time latched: why[11])
     uint8_t  irq0_unseen;       // 734: core cycles (32 = 1 us) of ISR0 / ISR1 that irq0_max / irq1_max do not
     uint8_t  irq1_unseen;       // 735: see (motor.h); 0 in records before build 63, where they were 90 / 56.
-                                // C5 (501 / 505 / 509): instead the longest watchdog gap WITHOUT a page operation, u16 LE, watchdog clock cycles (32.768 kHz),
+                                // C5 (501 / 505 / 509 and on): instead the longest watchdog gap WITHOUT a page operation, u16 LE, watchdog clock cycles (32.768 kHz),
                                 // taken at the record's seal: a save's own passes show in the NEXT record of the power-on
     uint8_t  store_failed;      // 736: bit p = summary place p could not be written (a page failed) in this or an
                                 //      earlier power-on and has not been written since (diag_store.h; from build 67)
@@ -152,7 +152,7 @@ typedef struct {
                                 //      2 = from build 87: as 1, and I_f no longer contains the resistance term
     uint16_t shadow_full;       // 738: bit 3 x speed band + battery band = that shadow cell is at its end and took
                                 //      no more samples (its means stay right). With the rail latch (next base D2,
-                                //      builds 501 / 505 / 509, which have no shadow cells): the samples with a phase
+                                //      from 501 / 505 / 509 on, which have no shadow cells): the samples with a phase
                                 //      channel at a rail, the drive on, since power-on - every one; stops at 65535
     uint16_t wdt_gap_max;       // 740: longest gap between two watchdog services since power-on, in cycles of the
                                 //      32.768 kHz watchdog clock; the reset comes at 500 (diag.h; from build 75)
