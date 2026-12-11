@@ -262,8 +262,8 @@ def main():
     for path in sys.argv[1:]:
         name = os.path.basename(path)
         I = isr_cycles.Img(path)
-        if 'hall_count' not in I.elf.syms:
-            bad.append('%s: no hall counters' % name)
+        if not {'hall_count', 'hall_count_tick'} <= set(I.elf.syms):
+            bad.append('%s: no hall counters, or nothing calls them' % name)
             continue
         # the phase's place: the byte of diag_sv the tick reads first
         reads = []
