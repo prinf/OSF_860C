@@ -198,7 +198,13 @@ PW_EVT_NAMES = ("bias_u erps seq lead ms lead_next id_mean iq_mean iq_prev level
 PW_EVT_549 = ("<HHIIhhhHHHBBBBHH", "bias_u erps seq ms id_mean iq_mean iq_prev level oldest bias_v duty target cordic window bias_w "
               "spare".split())                 # 549's window state: no lead, no bus, seq and ms whole
 PW_PASS_N = 5e3 / PW_US                            # records a 200 Hz pass: 95.2
-PW_LEAD_MARGIN = 3                                 # records left out at each end of a lead's span (where the pass falls)
+# A lead comes into force when its pass WRITES it (systick.c:1638), not when the pass's pw_pass fires (:1146): 2 to 17
+# records later on the bike (lead_at.py on 553: 3,314-3,418 cycles between, up to 2,004 from flash; at most with 3 wait
+# states and the PWM handlers preempting) and the pass's start one record either way. So a span starts PW_LEAD_START
+# records after its pass's fire (17 + 1 + 2 to spare), and the lead before holds up to the fire's own record (the new
+# one is written 2 records after it at the soonest): PW_LEAD_END records after the next pass's fire, 0
+PW_LEAD_START = 20
+PW_LEAD_END = 0
 
 
 def pw_lead(st, i, pre_n):
@@ -207,9 +213,9 @@ def pw_lead(st, i, pre_n):
     the records after the fire up to the next pass (rec_pwm.h, THE LEAD)"""
     if st["lead"] is None:
         return None
-    if pre_n - PW_PASS_N + PW_LEAD_MARGIN <= i <= pre_n - 1 - PW_LEAD_MARGIN:
+    if pre_n - PW_PASS_N + PW_LEAD_START <= i <= pre_n - 1 + PW_LEAD_END:
         return st["lead"]
-    if pre_n + PW_LEAD_MARGIN <= i <= pre_n - 1 + PW_PASS_N - PW_LEAD_MARGIN:
+    if pre_n + PW_LEAD_START <= i <= pre_n - 1 + PW_PASS_N + PW_LEAD_END:
         return st["lead_next"]
     return None
 
