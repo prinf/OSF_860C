@@ -42,9 +42,16 @@ MUTANTS = [
     ("a broken record passes", 'if unit and h["data_len"] % unit:', 'if 0:'),
     ("lost not said", 'if h["flags"] & F_LOST:', 'if 0:'),
     ("cut and lost swapped", 'F_CUT, F_LOST, F_RETRIED = 1, 2, 4', 'F_CUT, F_LOST, F_RETRIED = 2, 1, 4'),
-    ("a v1 base", 'AREA_BASE, AREA_END = 0x1000C900', 'AREA_BASE, AREA_END = 0x1000C400'),
+    # (549: "a v1 base", the default base changed, is gone: the base is the area page's or the length's, the two below)
+    ("545's area at another base", '{0x1000C900: 57,', '{0x1000C400: 57,'),
+    ("549's area a page short", '0x1000CE00: 52}', '0x1000CE00: 51}'),
+    ("the first area page that counts read, not refused", 'if len(ok) > 1:', 'if 0:'),
+    ("the bus in steps only", 'x * D.V_PER_STEP', 'x'),
+    ("the zero not subtracted", '(x - z) * D.BATT_A_PER_STEP', 'x * D.BATT_A_PER_STEP'),
 ]
 fails = []
+# this tree's area (the host's images are made with it): 52 pages from 0x1000CE00, OFF into the region
+PAGES, OFF = 52, 0x1000CE00 - 0x1000C000
 
 
 def check(c, msg):
@@ -86,7 +93,7 @@ def block(data, epoch=8, recipe=1, flags=0, index=1, card=0, frame=0, source=2, 
 
 def area(*blocks):
     b = area_page(8) + b"".join(blocks)
-    return b + b"\xff" * (57 * 256 - len(b))
+    return b + b"\xff" * (PAGES * 256 - len(b))
 
 
 def strokes(n):
@@ -115,7 +122,8 @@ def engine(D, d, img, recipe, ids):
     rc, out = run(D, d, img, "--verify")
     check(rc == 0 and "blocks 1 pages" in out, "%s: %s" % (what, out))
     h = D.walk(img, D.area(img)[0]["epoch"])[0][0]
-    check((h["recipe"], h["pre_n"], len(h["data"]) // 13) == (recipe, 100, 300), "%s: its header" % what)
+    fb = sum(D.SIGNALS[i]["width"] for i in ids)
+    check((h["recipe"], h["pre_n"], len(h["data"]) // fb, len(h["data"]) % fb) == (recipe, 100, 300, 0), "%s: its header" % what)
     rows = D.sampled(h)[1]
     check(len(rows) == 300, "%s: %d rows" % (what, len(rows)))
     bad = 0
@@ -127,8 +135,19 @@ def engine(D, d, img, recipe, ids):
             if s["signed"] and x & 0x8000: x -= 65536
             x *= fractions.Fraction(s["scale"])
             bad += str(got) != ("%d" % x if x.denominator == 1 else "%.6g" % float(x))
-        bad += row[0] != t or len(row) != 10
+        bad += row[0] != t or len(row) != 1 + len(ids) + (20 in ids)
+        if 20 in ids:                                   # the bus also in volts (F1)
+            bad += row[-1] != "%.2f" % (int(row[1 + ids.index(20)]) * 0.0852)
     check(not bad, "%s: %d values wrong" % (what, bad))
+    if 21 in ids:                                       # the battery current with the zero of the same power-on (F1)
+        c, rows = D.sampled(h, 3)
+        k = ids.index(21)
+        check(c[-1] == "battery current, zero subtracted [A]" and all(r[-1] == "%.2f" % ((int(r[1 + k]) - 3) * 0.16) for r in rows),
+              "%s: signal 21 in amperes: %s %s" % (what, c[-2:], rows[0][-2:]))
+        rc, out = run(D, d, img, "--batt-zero", "3")
+        check(rc == 0 and "signal 21: the zero 3.00 steps: lowest -0.48 A; it reads no current below -zero x 0.16 A" in out, "%s: the zero's line: %s" % (what, out))
+        rc, out = run(D, d, img)
+        check(rc == 0 and "signal 21: no --batt-zero" in out, "%s: no zero: %s" % (what, out))
 
 
 def sweep(D, d, img, what):
@@ -152,7 +171,7 @@ def tests(D, d, image, rides, sampled):
     old = block(strokes(2), epoch=7)
     img = area(b1, b2, old)
     rc, out = run(D, d, img, "--out", os.path.join(d, "csv"))
-    check(rc == 0 and "area: epoch 8, made by build 509; 2 blocks" in out, "the area line: " + out)
+    check(rc == 0 and "area: 0x1000CE00, 52 pages; epoch 8, made by build 509; 2 blocks" in out, "the area line: " + out)
     check("block session 77 index 1: card 0, STROKES, page 1, 84 B, 0.3 s, started at 123456 ms, 36.52 V, level 9, mode 2, offset_init 239"
           " (clamped 241), build 509\n" in out, "the STROKES line: " + out)
     check("block session 77 index 2: card 7, DRIVE-START, page 2, 325 B, 0.2 s, trigger: drive enabled mode 1 level 1 at 123456 ms, 5 records"
@@ -180,15 +199,34 @@ def tests(D, d, image, rides, sampled):
     # --verify
     rc, out = run(D, d, img, "--verify")
     check(rc == 0 and out.endswith("verify: OK epoch 8 blocks 2 pages 3\n"), "verify OK: " + out)
-    rc, out = run(D, d, b"\xaa" * 0x900 + img + b"\xff" * (0x5000 - 0x900 - len(img)), "--verify")
+    rc, out = run(D, d, b"\xaa" * OFF + img + b"\xff" * (0x5000 - OFF - len(img)), "--verify")
     check(rc == 0 and out.endswith("verify: OK epoch 8 blocks 2 pages 3\n"), "the region file: " + out)
+    # THE AREA BY BUILD: 545's (57 pages from 0x1000C900) in a region dump, its last page used; 549's over it
+    last = block(strokes(1), index=3)
+    a545 = area_page(8) + b1 + b"\xff" * (54 * 256) + last
+    r545 = b"\xaa" * 0x900 + a545 + b"\xff" * (0x5000 - 0x900 - len(a545))
+    rc, out = run(D, d, r545)
+    check(rc == 0 and "area: 0x1000C900, 57 pages; epoch 8" in out and "index 3: card 0, STROKES, page 56" in out, "545's area: " + out)
+    rc, out = run(D, d, a545, "--verify")
+    check(rc == 0 and out.endswith("verify: OK epoch 8 blocks 2 pages 2\n"), "545's area alone, by its length: " + out)
+    a549 = area_page(8) + b1 + b"\xff" * (49 * 256) + last
+    rc, out = run(D, d, b"\xaa" * OFF + a549 + b"\xff" * (0x5000 - OFF - len(a549)))
+    check(rc == 0 and "area: 0x1000CE00, 52 pages; epoch 8" in out and "index 3: card 0, STROKES, page 51" in out, "549's area: " + out)
+    both = bytearray(r545)
+    both[OFF:OFF + 256] = area_page(9)
+    rc, out = run(D, d, bytes(both))
+    check(rc == 2 and "--base names the one to read" in out, "two area pages that count: " + out)
+    rc, out = run(D, d, bytes(both), "--base", "0x1000CE00")
+    check(rc == 0 and "area: 0x1000CE00, 52 pages; epoch 9" in out and "pages 51 ... 51: an older epoch's block (epoch 8)" in out, "--base: " + out)
+    rc, out = run(D, d, r545[:0x900] + b"\x00" * 0x500 + r545[0xE00:], "--verify")
+    check(rc == 1 and "verify: FAILED" in out, "549's code over 545's area page: no area read: " + out)
     check(run(D, d, img[:-1], "--verify")[0] == 2, "a short dump")
 
     def refused(im, text):
         rc, out = run(D, d, im, "--verify")
         check(rc == 1 and text in out and "verify: FAILED" in out, "to be refused (%s): %d %s" % (text, rc, out))
-    tail = b"\xff" * (56 * 256)
-    refused(b"\xff" * (57 * 256), "the area page is erased")
+    tail = b"\xff" * ((PAGES - 1) * 256)
+    refused(b"\xff" * (PAGES * 256), "the area page is erased")
     refused(area_page(8, form=1) + tail, "form is 1")
     refused(area_page(8, magic=5) + tail, "magic is 00000005")
     refused(area_page(8)[:-1] + b"\x00" + tail, "area page's crc")
@@ -196,7 +234,7 @@ def tests(D, d, image, rides, sampled):
     refused(area(b1, block(strokes(1), hdr_len=32)), "a header of 32 B")
     refused(area(b1, block(strokes(1), epoch=9)), "page 2: a block header that does not count: epoch 9")
     refused(area(b1, block(strokes(1), magic=0x33525155)), "page 2: its first word")
-    refused(area(*([b1] * 55 + [block(strokes(10))])), "2 pages from page 56 leave the area")
+    refused(area(*([b1] * (PAGES - 2) + [block(strokes(10))])), "2 pages from page %d leave the area" % (PAGES - 1))
     refused(area(b1[:-1] + b"\x00"), "padding is not erased")
     refused(area(block(strokes(2)[:-1])), "are not whole records of 28 B")
     refused(area(block(drive(3)[:-1], recipe=4, frame=13, source=0, period=1, sig=DRIVE)), "are not whole records of 13 B")
@@ -217,6 +255,8 @@ def tests(D, d, image, rides, sampled):
     check(rc == 0 and out.count("CATCH reads") == 3 and out.count("block 2 STROKES: 2 events") == 1, "the rides' replies: " + out)
     engine(D, d, sampled[0], 2, (1, 2, 3, 4, 5, 7, 8, 9, 11))
     engine(D, d, sampled[1], 4, DRIVE)
+    engine(D, d, sampled[2], 5, [1, 2, 3, 4, 5, 14, 13, 8, 11, 12])
+    engine(D, d, sampled[3], 7, [1, 2, 20, 14, 13, 21, 11, 12, 4])
     return n
 
 
@@ -228,8 +268,8 @@ def load(src):
 
 
 def main(argv):
-    image, gen = open(argv[1], "rb").read()[0x900:][:57 * 256], os.path.abspath(argv[2])
-    sampled = [open(f, "rb").read()[0x900:][:57 * 256] for f in argv[3:5]]
+    image, gen = open(argv[1], "rb").read()[OFF:][:PAGES * 256], os.path.abspath(argv[2])
+    sampled = [open(f, "rb").read()[OFF:][:PAGES * 256] for f in argv[3:7]]
     src = open(os.path.join(HERE, "rec_decode.py")).read()
     os.makedirs(BASE, exist_ok=True)
     root = tempfile.mkdtemp(prefix="recdecode-", dir=BASE)
@@ -248,7 +288,7 @@ def runs(argv, image, gen, src, root, sampled):
     if r.returncode:
         print("rec_decode_test: the generator failed: " + r.stdout + r.stderr)
         return 1
-    rides = open(os.path.join(root, "rides.img"), "rb").read()[0x900:][:57 * 256]
+    rides = open(os.path.join(root, "rides.img"), "rb").read()[OFF:][:PAGES * 256]
     n = tests(load(src), root, image, rides, sampled)
     print("rec_decode_test: %s (%d bit flips, each refused)" % ("%d FAILED" % len(fails) if fails else "ALL OK", n))
     rc = 1 if fails else 0

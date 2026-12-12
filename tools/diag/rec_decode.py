@@ -6,8 +6,17 @@ specs/recording-cards-contract.md section 7, the motor's rec_store.h.
     python3 -I rec_decode.py DUMP [--out DIR]      a summary line a block; with --out one CSV a block
     python3 -I rec_decode.py --verify DUMP         the read-out's check: "verify: OK epoch E blocks N pages P", exit 0
     python3 -I rec_decode.py --reply DUMP          the motor's reply per start in each STROKES block (tqrec_decode.py's)
+    --batt-zero STEPS                              the battery channel's zero of the SAME power-on (its ride record:
+                                                   decode.py's batt_zero_15b / 32): signal 21 then also in amperes
 
-DUMP: the area alone (57 pages from 0x1000C900) or the whole region (0x5000 B from 0x1000C000). An area of the form
+THE TWO SIGNALS IN UNITS (catalogue 3; the review of 545, F1): signal 20 (the bus, raw steps) also in volts at
+decode.py's V_PER_STEP; signal 21 (the battery current before the zero) also as (raw - zero) x BATT_A_PER_STEP, but only
+with --batt-zero: the zero is in neither frame nor header. WHAT SIGNAL 21 CANNOT SHOW: the ADC reads nothing below 0, so
+the lowest current it gives is -zero x 0.16 A (a zero of 3 steps: -0.48 A); any larger return current reads the same.
+
+DUMP: the area alone or the whole region (0x5000 B from 0x1000C000). THE AREA BY BUILD (AREAS): 57 pages from 0x1000C900
+(509, 525, 537, 545), 52 from 0x1000CE00 (549 on). A region dump is read at the base whose area page counts (magic, form,
+crc); with none, at this tree's; with both, --base names it. An area alone is told by its length. An area of the form
 before (465 / 473, base 0x1000C400) is tqrec_decode.py's.
 
 THE BORDER. The signals, their widths and scales come from the catalogue (rec_catalogue.json) and nowhere else: a new
@@ -24,9 +33,11 @@ import argparse, csv, fractions, json, os, struct, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import tqrec_decode as T        # noqa: E402  (crc16, the STROKES record)
+import decode as D              # noqa: E402  (V_PER_STEP, BATT_A_PER_STEP: the host's one place for them)
 
 PAGE = 256
-AREA_BASE, AREA_END = 0x1000C900, 0x10010200        # rec_store.h
+AREAS = {0x1000C900: 57, 0x1000CE00: 52}            # base -> pages: 509 ... 545; 549 on (rec_store.h of each)
+AREA_BASE, AREA_END = 0x1000CE00, 0x10010200        # this tree's (rec_store.h); use_area() sets a dump's
 AREA_PAGES = (AREA_END - AREA_BASE) // PAGE
 REGION_BASE, REGION_LEN = 0x1000C000, 0x5000
 AREA_MAGIC, BLOCK_MAGIC = 0x41525154, 0x33525154
@@ -37,7 +48,7 @@ HDR_FMT = "<I4BHBBHH4B16sHBBHBBIHHHBBHHHH"
 HDR_NAMES = ("magic form hdr_len recipe flags session index card epoch data_len frame source period nsig sig pre_n "
              "trig_sig trig_mode trig_level hold arm_t trig_ms dur minutes vbat level mode off_raw off_clamp build crc").split()
 assert struct.calcsize(HDR_FMT) == HDR
-BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3}      # the catalogue's version each build's blocks are made with (the header names the build alone)
+BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3, 549: 3}      # the catalogue's version each build's blocks are made with (the header names the build alone)
 FRAME_MS = {0: 5, 1: 1}         # a sampled block's source -> the ms a unit of `period` is
 
 CAT = json.load(open(os.path.join(HERE, "rec_catalogue.json")))
@@ -81,6 +92,32 @@ def area(img):
     if T.crc16(ap[:AREA_CRC]) != struct.unpack_from("<H", ap, AREA_CRC)[0]:
         return None, "not ready: the area page's crc does not check"
     return {"epoch": epoch, "build": build}, None
+
+
+def use_area(base):
+    """the area read from here on: AREA_BASE / AREA_END / AREA_PAGES (counts() and walk() read them)"""
+    global AREA_BASE, AREA_END, AREA_PAGES
+    AREA_BASE, AREA_PAGES = base, AREAS[base]
+    AREA_END = base + AREA_PAGES * PAGE
+
+
+def locate(img, base=None):
+    """(the area's bytes, None) or (None, why); sets the area (use_area)"""
+    if len(img) == REGION_LEN:
+        if base is None:
+            ok = [b for b in sorted(AREAS) if area(img[b - REGION_BASE:][:PAGE])[0] is not None]
+            if len(ok) > 1:
+                return None, "an area page counts at %s: --base names the one to read" % " and ".join("0x%08X" % b for b in ok)
+            base = ok[0] if ok else AREA_BASE
+        use_area(base)
+        return img[AREA_BASE - REGION_BASE:][:AREA_PAGES * PAGE], None
+    if base is None:
+        by_len = [b for b in AREAS if AREAS[b] * PAGE == len(img)]
+        base = by_len[0] if by_len else AREA_BASE
+    use_area(base)
+    if len(img) < AREA_PAGES * PAGE:
+        return None, "%d bytes, the area is %d (0x%08X ... 0x%08X)" % (len(img), AREA_PAGES * PAGE, AREA_BASE, AREA_END - 1)
+    return img[:AREA_PAGES * PAGE], None
 
 
 def walk(img, epoch):
@@ -150,27 +187,37 @@ def strokes(h):
 FORMATTERS = {"STROKES": strokes}
 
 
-def sampled(h):
-    """a sampled recipe: (columns, rows); t_ms from the trigger (from the start without one)"""
+# signals also given in units (the module's doc): id -> (column, f(raw, zero steps or None) -> value or None)
+DERIVED = {20: ("bus voltage [V]", lambda x, z: "%.2f" % (x * D.V_PER_STEP)),
+           21: ("battery current, zero subtracted [A]", lambda x, z: None if z is None else "%.2f" % ((x - z) * D.BATT_A_PER_STEP))}
+
+
+def sampled(h, zero=None):
+    """a sampled recipe: (columns, rows); t_ms from the trigger (from the start without one). zero: the battery
+    channel's zero in steps (--batt-zero), or None"""
     sig = [SIGNALS[i] for i in h["sig"]]
+    der = [i for i in h["sig"] if i in DERIVED and (i != 21 or zero is not None)]
     dt = FRAME_MS[h["source"]] * h["period"]
     cols, rows = ["t_ms"], []
     for s in sig:
         cols.append(s["name"] if s["unit"] in ("", "raw") else "%s [%s]" % (s["name"], s["unit"]))
+    cols += [DERIVED[i][0] for i in der]
     for i in range(len(h["data"]) // h["frame"]):
         o, row = i * h["frame"], [(i - h["pre_n"]) * dt]
         for s in sig:
             x = int.from_bytes(h["data"][o: o + s["width"]], "little", signed=s["signed"]) * fractions.Fraction(s["scale"])
             row.append(int(x) if x.denominator == 1 else "%.6g" % float(x))
             o += s["width"]
+        raw = dict(zip(h["sig"], row[1:]))
+        row += [DERIVED[i][1](raw[i], zero) for i in der]
         rows.append(row)
     return cols, rows
 
 
-def table(h):
+def table(h, zero=None):
     """(columns, rows) of a block, or None: a formatter this decoder does not know"""
     if h["nsig"]:
-        return sampled(h)
+        return sampled(h, zero)
     f = FORMATTERS.get(RECIPES.get(h["recipe"], {}).get("name"))
     return f(h) if f else None
 
@@ -198,21 +245,20 @@ def main(argv=None):
     ap.add_argument("--verify", action="store_true")
     ap.add_argument("--reply", action="store_true")
     ap.add_argument("--out")
+    ap.add_argument("--base", type=lambda x: int(x, 0), choices=sorted(AREAS), help="the area's base (AREAS)")
+    ap.add_argument("--batt-zero", type=float, help="the battery channel's zero in steps, of the same power-on")
     a = ap.parse_args(argv)
-    img = open(a.dump, "rb").read()
-    if len(img) == REGION_LEN:
-        img = img[AREA_BASE - REGION_BASE:]
-    if len(img) < AREA_PAGES * PAGE:
-        print("%s: %d bytes, the area is %d (0x%08X ... 0x%08X)" % (a.dump, len(img), AREA_PAGES * PAGE, AREA_BASE, AREA_END - 1))
+    img, why = locate(open(a.dump, "rb").read(), a.base)
+    if img is None:
+        print("%s: %s" % (a.dump, why))
         return 2
-    img = img[:AREA_PAGES * PAGE]
     ar, why = area(img)
     if ar is None:
         print("verify: FAILED (%s)" % why if a.verify else why)
         return 1
     blocks, fails, notes = walk(img, ar["epoch"])
     if not a.verify:
-        print("area: epoch %d, made by build %d; %d blocks" % (ar["epoch"], ar["build"], len(blocks)))
+        print("area: 0x%08X, %d pages; epoch %d, made by build %d; %d blocks" % (AREA_BASE, AREA_PAGES, ar["epoch"], ar["build"], len(blocks)))
     for m in fails:
         print("FAILED: " + m)
     for h in blocks:
@@ -228,7 +274,11 @@ def main(argv=None):
         return 0
     for h in blocks:
         print(summary(h))
-        t = table(h)
+        if 21 in h["sig"]:
+            print("  signal 21: %s; it reads no current below -zero x %.2f A (the ADC stops at 0)" % (
+                "the zero %.2f steps: lowest %.2f A" % (a.batt_zero, -a.batt_zero * D.BATT_A_PER_STEP) if a.batt_zero is not None
+                else "no --batt-zero (the same power-on's ride record, batt_zero_15b / 32): raw steps only", D.BATT_A_PER_STEP))
+        t = table(h, a.batt_zero)
         if t is None:
             print("  its formatter is not known here: no table")
             continue

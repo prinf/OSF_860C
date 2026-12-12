@@ -355,9 +355,10 @@ static void put_block(uint32_t p, const tqrec_hdr_t *h)
 }
 
 // an area of the form before (465 / 473: blocks "TQRB", base 0x1000C400), as G1's first boot finds it: the flash put the
-// new image's code over the old pages 0 ... 4, so the new area page is the OLD PAGE 5. The contract, section 7: anything
+// new image's code over the old pages 0 ... 4 (549: 0 ... 9), so the new area page is the OLD PAGE 5 (549: 10; OLDP). The contract, section 7: anything
 // there = NOT READY, nothing erased or written; erased = no live block lies behind it (blocks were appended without a
 // gap), and an empty area starts
+#define OLDP ((TQREC_AREA_BASE - 0x1000C400u) / 256u)          // the old area's page at the new base
 static void old_area(uint32_t last, uint32_t stale)
 {
     const uint32_t OB = 0x1000C400u - DIAG_FLASH_START;
@@ -374,16 +375,16 @@ static void old_area(uint32_t last, uint32_t stale)
 static void t_old_area(void)
 {
     static uint8_t before[sizeof diag_host_flash];
-    CHECK(TQREC_AREA_BASE - 0x1000C400u == 5u * 256u, "the base is the old area's page 5");
+    CHECK((TQREC_AREA_BASE - 0x1000C400u == OLDP * 256u) && (OLDP == 10u), "the base is the old area's page 10 (549; 537 / 545: 5)");
     for (uint32_t last = 0; last <= 61u; last++)        // the old area's last used page
         for (uint32_t st = 0; st < 3u; st++) {          // and an older epoch's header left behind it: none, at page 5, further on
-            uint32_t stale = (st == 0u) ? 0u : ((st == 1u) ? 5u : 9u);
+            uint32_t stale = (st == 0u) ? 0u : ((st == 1u) ? OLDP : OLDP + 4u);
             if (stale && (stale <= last)) continue;
             old_area(last, stale);
             memcpy(before, diag_host_flash, sizeof before);
             uint32_t o0 = ops;
             power_on();
-            CHECK(tqrec_a.area == TQREC_EMPTY && rec_fits(56u) && tqrec_a.blocks == 0u && tqrec_a.epoch == 1u && nxt() == 1u,
+            CHECK(tqrec_a.area == TQREC_EMPTY && rec_fits(TQREC_AREA_PAGES - 1u) && tqrec_a.blocks == 0u && tqrec_a.epoch == 1u && nxt() == 1u,
                   "an old area to page %u (stale %u): area %u, fits %u", last, stale, tqrec_a.area, rec_fits(1u));
             CHECK(ops == o0 && !memcmp(before, diag_host_flash, sizeof before), "an old area to page %u: the boot wrote nothing", last);
         }
@@ -419,13 +420,13 @@ static void t_not_ready_and_epoch(void)
     memset(AREA, 0, 64);
     AREA[0] = 0x43; AREA[1] = 0x41;
     power_on();
-    CHECK(tqrec_a.area == TQREC_EMPTY && pfree() == 56u && rec_fits(56u), "another record's page and no block: empty (area %u)", tqrec_a.area);
+    CHECK(tqrec_a.area == TQREC_EMPTY && pfree() == TQREC_AREA_PAGES - 1u && rec_fits(TQREC_AREA_PAGES - 1u), "another record's page and no block: empty (area %u)", tqrec_a.area);
     memcpy(&AREA[256 * 3 + 4], "TQR3", 4);              // (the magic, but not at a page's start)
     power_on();
     CHECK(tqrec_a.area == TQREC_EMPTY, "the magic inside a page: no block");
     tqrec_hdr_t one;
     hdr_of(&one, 2u, 100u);
-    memcpy(&AREA[256 * 56], &one, sizeof one);          // one block's header, in the last page
+    memcpy(&AREA[256u * (TQREC_AREA_PAGES - 1u)], &one, sizeof one);          // one block's header, in the last page
     power_on();
     CHECK(tqrec_a.area == TQREC_NOT_READY && pfree() == 0u && tqrec_a.blocks == 0u && !rec_fits(1u), "not ready: area %u, %u pages free", tqrec_a.area, pfree());
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
@@ -440,7 +441,7 @@ static void t_not_ready_and_epoch(void)
     memcpy(&AREA[256 * 9], &old, sizeof old);
     power_on();
     CHECK(tqrec_a.area == TQREC_EMPTY && tqrec_a.epoch == 8u && tqrec_a.blocks == 0u, "empty: epoch %u (one above 7)", tqrec_a.epoch);
-    CHECK(tqrec_a.blocks == 0u && pfree() == TQREC_AREA_PAGES - 1u && nxt() == 1u, "empty: blocks %u, %u pages free (56), next %u", tqrec_a.blocks, pfree(), nxt());
+    CHECK(tqrec_a.blocks == 0u && pfree() == TQREC_AREA_PAGES - 1u && nxt() == 1u, "empty: blocks %u, %u pages free (all but the area page), next %u", tqrec_a.blocks, pfree(), nxt());
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), ((t % 60u) == 0u) ? TQREC_EV_EDGE : 0u, 0);
     uint32_t ops0 = ops;
     CHECK(save(0) == TQREC_DONE_OK, "the first block Save");
@@ -554,16 +555,16 @@ static void t_store_refuses(void)
     uint32_t o = ops;
     CHECK(rec_save_step(now, 1) == TQREC_DONE_FAIL && ops == o, "a step with no Save started");
     bad_start("no data", 0, 0);
-    bad_start("a page more than the area has", 56u * 256u - TQREC_HDR + 1u, 0);
+    bad_start("a page more than the area has", (TQREC_AREA_PAGES - 1u) * 256u - TQREC_HDR + 1u, 0);
     bad_start("the longest length (256 pages: 0 in a byte)", 65535u, 0);
     bad_start("the area page not read", 1u, 1);
     o = ops;
     CHECK(rec_save_step(now, 1) == TQREC_DONE_FAIL && ops == o, "a step after the Save's end");
-    bad_start("one page more than is free", 55u * 256u - TQREC_HDR + 1u, 0);
+    bad_start("one page more than is free", (TQREC_AREA_PAGES - 2u) * 256u - TQREC_HDR + 1u, 0);
     tqrec_a.index = 255u;
     bad_start("no index left", 1u, 0);
     tqrec_a.index = 1u;
-    bad_start("every free page", 55u * 256u - TQREC_HDR, 1);
+    bad_start("every free page", (TQREC_AREA_PAGES - 2u) * 256u - TQREC_HDR, 1);
     bad_start("a full area", 1u, 0);
     AREA[100] = 0;
     power_on();
@@ -573,7 +574,7 @@ static void t_store_refuses(void)
     power_on();
     tqrec_hdr_t h;
     for (uint32_t bad = 1; bad < 3u; bad++) {
-        memset(AREA + 256, 0xFF, 56u * 256u);
+        memset(AREA + 256, 0xFF, (TQREC_AREA_PAGES - 1u) * 256u);
         for (uint32_t k = 0; k < bad; k++) {
             hdr_of(&h, tqrec_a.epoch, (TQREC_AREA_PAGES - 1u - k) * 256u - TQREC_HDR);
             h.crc ^= 1u;
@@ -633,7 +634,7 @@ static void t_area_bounds(void)
     printf("tqrec_test: %u page operations, %08x ... %08x\n", ops, lo, hi);
     CHECK((lo >= TQREC_AREA_BASE) && (hi + 256u <= TQREC_AREA_END), "every page operation inside the area");
     CHECK(code_intact() && (ops_outside == 0u), "the code pages still untouched (%u outside)", ops_outside);
-    CHECK((TQREC_AREA_BASE == 0x1000C900u) && (TQREC_AREA_END == 0x10010200u) && (TQREC_AREA_PAGES == 57u), "the bounds as ruled");
+    CHECK((TQREC_AREA_BASE == 0x1000CE00u) && (TQREC_AREA_END == 0x10010200u) && (TQREC_AREA_PAGES == 52u), "the bounds as ruled (549: the hub's 2026-12-12 03:27)");
 }
 
 // ============================================================================================================ D
@@ -724,10 +725,10 @@ static void t_boot_code(void)
     // yet. No block: EMPTY, and the next Save starts again
     for (uint32_t k = 0; k < 256u; k++) {
         erase_all();
-        for (uint32_t i = 256u; i < 57u * 256u; i++) AREA[i] = (uint8_t) (i * 7u + 3u);
+        for (uint32_t i = 256u; i < TQREC_AREA_PAGES * 256u; i++) AREA[i] = (uint8_t) (i * 7u + 3u);
         memcpy(AREA, whole, k);
         power_on();
-        CHECK(tqrec_a.area == TQREC_EMPTY && rec_fits(56u), "the first area page cut at byte %u: area %u", k, tqrec_a.area);
+        CHECK(tqrec_a.area == TQREC_EMPTY && rec_fits(TQREC_AREA_PAGES - 1u), "the first area page cut at byte %u: area %u", k, tqrec_a.area);
         if (k % 16u) continue;
         for (uint32_t t = 0; t < 500u; t++) ms((uint16_t) ((BASE + 5u) << 2), 0, 0);
         CHECK(save(0) == TQREC_DONE_OK && code_intact(), "... the next Save");
@@ -746,7 +747,7 @@ static void t_boot_fuzz(uint32_t scans)
     for (uint32_t k = 0; k < scans; k++) {
         erase_all();
         uint32_t kind = fr() % 4u;
-        for (uint32_t p = 0; p < 57u; p++) {            // each page: erased, noise, zeros, an old block
+        for (uint32_t p = 0; p < TQREC_AREA_PAGES; p++) {            // each page: erased, noise, zeros, an old block
             uint32_t w = (kind == 0u) ? 0u : fr() % 4u;
             uint8_t *b = &AREA[256u * p];
             if (w == 1u) for (uint32_t i = 0; i < 64u; i++) { uint32_t x = fr(); memcpy(b + 4u * i, &x, 4); }
@@ -763,7 +764,7 @@ static void t_boot_fuzz(uint32_t scans)
             if (d == 0u) AREA[256u * p + fr() % 256u] ^= (uint8_t) (1u << (fr() % 8u));
             if (d == 1u) AREA[256u * p + 4u] = (uint8_t) fr();
             p += (h.data_len + 64u + 255u) / 256u + fr() % 3u;
-            if (p > 46u) break;
+            if (p > TQREC_AREA_PAGES - 11u) break;
         }
         uint32_t ap = fr() % 5u;                        // the area page: as it is, erased, good, a bit off, another form
         if (ap == 1u) memset(AREA, 0xFF, 256);
@@ -780,13 +781,13 @@ static void t_boot_fuzz(uint32_t scans)
         for (uint32_t i = 0; i < 256u; i++) if (AREA[i] != 0xFFu) erased = 0;
         uint16_t c16; memcpy(&c16, AREA + 254, 2);
         uint32_t valid = !memcmp(AREA, "TQRA", 4) && AREA[8] == 3u && diag_crc(0xFFFF, AREA, 254) == c16;
-        for (uint32_t p = 1; p < 57u; p++) {
+        for (uint32_t p = 1; p < TQREC_AREA_PAGES; p++) {
             const uint8_t *b = &AREA[256u * p];
             uint32_t e = b[12] | (uint32_t) b[13] << 8, len = b[14] | (uint32_t) b[15] << 8;
             if (memcmp(b, "TQR3", 4)) continue;
             any |= (e != 0u);
             if (e > top) top = e;
-            if (b[4] == 3u && b[5] == 64u && len && p * 256u + 64u + len <= 57u * 256u
+            if (b[4] == 3u && b[5] == 64u && len && p * 256u + 64u + len <= TQREC_AREA_PAGES * 256u
                     && crc_of(b, b + 64, len) == (b[62] | (uint32_t) b[63] << 8)) good++;
         }
         memcpy(before, diag_host_flash, sizeof before);
@@ -827,7 +828,7 @@ static void t_start_flashes(const char *fn)
     CHECK(got == 62u * 256u && !memcmp(&diag_host_flash[0x1000C400u - DIAG_FLASH_START], "TQRA", 4), "%s: 473's area, %u B", fn, got);
     for (uint32_t i = 0; i < CODE_LEN; i++) CODE[i] = code_byte(i);     // (the new image's flash: its code pages)
     power_on();
-    CHECK(tqrec_a.area == TQREC_EMPTY && rec_fits(56u), "473's area with 4 blocks behind: area %u", tqrec_a.area);
+    CHECK(tqrec_a.area == TQREC_EMPTY && rec_fits(TQREC_AREA_PAGES - 1u), "473's area with 4 blocks behind: area %u", tqrec_a.area);
     for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 5u) << 2), 0, 0);
     CHECK(save(0) == TQREC_DONE_OK && code_intact(), "the first Save over it");
     power_on();
@@ -943,17 +944,18 @@ static void t_save_timing(void)
         CHECK(w.blocks == v.blocks + 1u && w.next == v.next + tqrec_a.sv_np && w.pfree == v.pfree - tqrec_a.sv_np,
               "(d) in the ending step: blocks %u -> %u, next %u -> %u, pages free %u -> %u", v.blocks, w.blocks, v.next, w.next, v.pfree, w.pfree);
     }
-    // the pages still free at a boundary (the hub's ruling on D4): 32 pages free, a block of a few pages
+    // the pages still free at a boundary (the hub's ruling on D4: P5.3 = the pages still free): 24 pages free (537 / 545:
+    // 32; 549's area of 52 has the segment end at 23), a block of a few pages
     {
         for (uint32_t t = 0; t < 3000u; t++) ms((uint16_t) ((BASE + 1u + (t % 200u)) << 2), ((t % 47u) == 0u) ? TQREC_EV_EDGE : 0u, t >= 2800u);
-        CHECK(tqrec.n && nxt() <= TQREC_AREA_PAGES - 32u, "(d) a segment, the append point %u", nxt());
+        CHECK(tqrec.n && nxt() <= TQREC_AREA_PAGES - 24u, "(d) a segment, the append point %u", nxt());
 
-        tqrec_hdr_t more;                       // one more block, up to 32 pages before the end
-        hdr_of(&more, tqrec_a.epoch, (TQREC_AREA_PAGES - 32u - nxt()) * 256u - TQREC_HDR);
+        tqrec_hdr_t more;                       // one more block, up to 24 pages before the end
+        hdr_of(&more, tqrec_a.epoch, (TQREC_AREA_PAGES - 24u - nxt()) * 256u - TQREC_HDR);
         put_block(nxt(), &more);
         rh_boot_keep();
         v = area_view();
-        CHECK(v.pfree == 32u, "(d) 32 pages free: %u", v.pfree);
+        CHECK(v.pfree == 24u, "(d) 24 pages free: %u", v.pfree);
         rh_save_start(now);
         uint32_t r = TQREC_RUNNING, moved = 0, steps = 0;
         w = v;
@@ -965,7 +967,7 @@ static void t_save_timing(void)
             if ((r == TQREC_RUNNING) && ((w.blocks != v.blocks) || (w.next != v.next) || (w.pfree != v.pfree))) moved++;
         }
         CHECK(r == TQREC_DONE_OK && moved == 0, "(d) at the boundary: the blocks / the append point / the pages free changed in %u of %u running steps", moved, steps);
-        CHECK(w.pfree == 32u - tqrec_a.sv_np && tqrec_a.sv_np > 1u, "(d) %u pages free after the block of %u pages", w.pfree, tqrec_a.sv_np);
+        CHECK(w.pfree == 24u - tqrec_a.sv_np && tqrec_a.sv_np > 1u, "(d) %u pages free after the block of %u pages", w.pfree, tqrec_a.sv_np);
     }
 }
 
@@ -1246,7 +1248,7 @@ static void t_delete(void)
     erase_all();
     power_on();
     uint32_t a = put(100), b = put(1000), c = put(300), d = put(50);       // 1, 5, 2, 1 pages
-    CHECK(a == 1u && b == 2u && c == 7u && d == 9u && rec_free() == 47u && rec_blocks() == 4u, "four blocks");
+    CHECK(a == 1u && b == 2u && c == 7u && d == 9u && rec_free() == TQREC_AREA_PAGES - 10u && rec_blocks() == 4u, "four blocks");
     CHECK(rec_nth(0) == H(d) && rec_nth(1) == H(c) && rec_nth(2) == H(b) && rec_nth(3) == H(a) && !rec_nth(4) && !rec_nth(0xFFFFFFFFu), "the list: the newest first");
     // the identity: each part alone wrong
     const tqrec_hdr_t *h = H(b);
@@ -1266,7 +1268,7 @@ static void t_delete(void)
     (void) del_run(0);
     uint32_t ff = 1;
     for (uint32_t i = 0; i < 256u; i++) if (F(TQREC_AREA_BASE + b * 256u)[i] != 0xFFu) ff = 0;
-    CHECK(ops == o0 + 1u && op_addr[o0] == TQREC_AREA_BASE + b * 256u && ff && !starts(b) && rec_blocks() == 3u && rec_free() == 47u, "deleted: one page erased, its header's");
+    CHECK(ops == o0 + 1u && op_addr[o0] == TQREC_AREA_BASE + b * 256u && ff && !starts(b) && rec_blocks() == 3u && rec_free() == TQREC_AREA_PAGES - 10u, "deleted: one page erased, its header's");
     CHECK(rec_nth(0) == H(d) && rec_nth(1) == H(c) && rec_nth(2) == H(a) && !rec_nth(3), "the list without it");
     CHECK(!rec_delete(0xFFFFu, 0xFFu, 0xFFFFu), "an erased page is no block");
     // the page operations keep DIAG_SAVE_PAGE_GAP_MS between them, a delete behind a delete too
@@ -1274,12 +1276,12 @@ static void t_delete(void)
     (void) del_run(0);
     CHECK(op_ms[ops - 1u] - op_ms[ops - 2u] >= DIAG_SAVE_PAGE_GAP_MS, "the gap between two pages: %u ms", op_ms[ops - 1u] - op_ms[ops - 2u]);
     // pages 2 ... 8 free: a block goes into the first run long enough, nothing is moved; one too long goes behind
-    CHECK(rec_free() == 47u && (rec_runs(7) & 255u) == 2u && (rec_runs(8) & 255u) == 10u && !(rec_runs(48) & 255u), "the runs: 7 and 47");
+    CHECK(rec_free() == TQREC_AREA_PAGES - 10u && (rec_runs(7) & 255u) == 2u && (rec_runs(8) & 255u) == 10u && !(rec_runs(TQREC_AREA_PAGES - 9u) & 255u), "the runs: 7 and the rest (537 / 545: 47)");
     uint32_t e = put(8u * 256u - TQREC_HDR), g = put(7u * 256u - TQREC_HDR);
-    CHECK(e == 10u && g == 2u && rec_free() == 39u && rec_blocks() == 4u, "8 pages behind, 7 into the hole: %u %u, %u free", e, g, rec_free());
+    CHECK(e == 10u && g == 2u && rec_free() == TQREC_AREA_PAGES - 18u && rec_blocks() == 4u, "8 pages behind, 7 into the hole: %u %u, %u free", e, g, rec_free());
     CHECK(rec_nth(0) == H(g) && rec_nth(1) == H(e) && rec_nth(2) == H(d) && rec_nth(3) == H(a), "the list is by age, not by place");
     power_on();
-    CHECK(rec_blocks() == 4u && rec_free() == 39u && rec_nth(0) == H(g) && tqrec_a.index == H(g)->index, "a power-on reads the same");
+    CHECK(rec_blocks() == 4u && rec_free() == TQREC_AREA_PAGES - 18u && rec_nth(0) == H(g) && tqrec_a.index == H(g)->index, "a power-on reads the same");
     block(g, blk);
     // a later session is newer whatever its index
     tqrec_hdr_t other;
@@ -1319,19 +1321,19 @@ static void t_delete(void)
     if (!setjmp(cut_jmp)) (void) del_run(0);
     cut_op = 0;
     tqrec_a.del = 0;
-    CHECK(starts(q) && H(q)->data_len == 300u + 1024u && rec_free() == 44u && (rec_runs(4) & 255u) == 13u, "a longer length: %u free, the first at %u", rec_free(), rec_runs(4) & 255u);
+    CHECK(starts(q) && H(q)->data_len == 300u + 1024u && rec_free() == TQREC_AREA_PAGES - 13u && (rec_runs(4) & 255u) == 13u, "a longer length: %u free, the first at %u", rec_free(), rec_runs(4) & 255u);
     power_on();
-    CHECK(tqrec_a.area == TQREC_VALID && rec_blocks() == 1u && starts(p) && rec_free() == 44u, "the block behind is whole");
+    CHECK(tqrec_a.area == TQREC_VALID && rec_blocks() == 1u && starts(p) && rec_free() == TQREC_AREA_PAGES - 13u, "the block behind is whole");
     // an area not ready: nothing in it is deleted
     tqrec_a.area = TQREC_NOT_READY;
     CHECK(!del_of(p) && !rec_deleting(), "not ready: no delete");
     tqrec_a.area = TQREC_VALID;
-    // 2 + 32 + 20 pages, the first header's length too long over the second block: both others count (the area is ready)
+    // 2 + 32 + 15 pages (537 / 545: 20), the first header's length too long over the second block: both others count (the area is ready)
     erase_all();
     power_on();
     (void) put(10);                 // (the area page)
     for (uint32_t k = 0, at = 1u; k < 3u; k++) {
-        static const uint8_t np[3] = { 2u, 32u, 20u };
+        static const uint8_t np[3] = { 2u, 32u, (uint8_t) (TQREC_AREA_PAGES - 37u) };
         tqrec_hdr_t one;
         hdr_of(&one, tqrec_a.epoch, np[k] * 256u - TQREC_HDR);
         one.index = (uint8_t) (k + 1u);
@@ -1412,7 +1414,7 @@ static void t_delete(void)
     CHECK(del_of(q), "a delete begins");
     req(page0_crc(), (uint16_t) ~TQREC_ERASE_MAGIC, TQREC_ERASE_MAGIC);
     pass_poll(1, 0);
-    CHECK(!rec_deleting() && !rec_blocks() && !rec_nth(0) && rec_free() == 56u, "the area emptied: no delete, no block");
+    CHECK(!rec_deleting() && !rec_blocks() && !rec_nth(0) && rec_free() == TQREC_AREA_PAGES - 1u, "the area emptied: no delete, no block");
 }
 
 // the model of the cuts: the blocks that count, as the flash held them when they were whole

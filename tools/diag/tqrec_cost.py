@@ -42,9 +42,9 @@ VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cy
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 CCU8_U_TCST = 0x50000108               # XMC1300.h CCU80_CC80->TCST, bit 0: slice U runs
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
-OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig', 'rec_smp')
+OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig', 'rec_smp', 'pw_on')
 FIELDS = ('tqrec.on', 'tqrec.n', 'tqrec.w', 'tqrec.cap', 'tqrec.f', 'tqrec.cnt', 'tqrec.end', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.row', 'rec_card.end', 'rec_card.t0',
-          'rec_trig.on', 'rec_trig.level', 'rec_trig.run', 'rec_trig.arm_n', 'rec_trig.arm_t', 'rec_trig.hold', 'rec_trig.still')
+          'rec_trig.on', 'rec_trig.level', 'rec_trig.run', 'rec_trig.arm_n', 'rec_trig.arm_t', 'rec_trig.hold', 'rec_trig.still', 'pw.post', 'pw.frz')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
@@ -54,7 +54,7 @@ def has(objs, name):
 
 def offsets():
     """FIELDS' offsets and tqrec_t's size, from the headers"""
-    c = '#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\n#include "rec_sample.h"\ntypedef tqrec_t T_tqrec; typedef tqrec_area_t T_tqrec_a; typedef rec_t T_rec_card; typedef rec_trig_t T_rec_trig;\nconst unsigned O[] = { sizeof(tqrec_t), TQREC_RING_BYTES' + \
+    c = '#include <stddef.h>\n#include "rec_engine.h"\n#include "rec_ring.h"\n#include "rec_sample.h"\n#include "rec_pwm.h"\ntypedef pw_t T_pw; typedef tqrec_t T_tqrec; typedef tqrec_area_t T_tqrec_a; typedef rec_t T_rec_card; typedef rec_trig_t T_rec_trig;\nconst unsigned O[] = { sizeof(tqrec_t), TQREC_RING_BYTES, PW_STATE_AT' + \
         ''.join(', offsetof(T_%s, %s)' % tuple(f.split('.', 1)) for f in FIELDS) + ' };\n'
     # its scratch under ~/.cache/osf-mutate like every tool's (the hub's rule: one place, no exceptions)
     base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
@@ -66,8 +66,8 @@ def offsets():
         subprocess.run(['arm-none-eabi-gcc', '-mcpu=cortex-m0', '-mthumb', '-DDIAG_HOST', '-I', REPO, '-c', '-o', p + '.o', p + '.c'], check=True)
         subprocess.run(['arm-none-eabi-objcopy', '-O', 'binary', '-j', '.rodata', p + '.o', p + '.bin'], check=True)
         v = [x[0] for x in struct.iter_unpack('<I', open(p + '.bin', 'rb').read())]
-    if len(v) != 2 + len(FIELDS): raise SystemExit('tqrec_cost: %d offsets, not %d' % (len(v), 2 + len(FIELDS)))
-    return dict(zip(('size', 'ring') + FIELDS, v))
+    if len(v) != 3 + len(FIELDS): raise SystemExit('tqrec_cost: %d offsets, not %d' % (len(v), 3 + len(FIELDS)))
+    return dict(zip(('size', 'ring', 'pw') + FIELDS, v))
 
 
 def arm(I, field, O, **p):
@@ -261,6 +261,45 @@ def frames(a, b, O):
     return P
 
 
+def pwm(a, b, O):
+    """image 3, recipe 6 (PWM-RAW): WAITING (the trigger armed after 14 ms by the main loop), the fire's pass, RECORDING
+    with the second arming and fire, PENDING. ISR0's writer is the image's own pw_isr0, run 19 or 20 times between the ms
+    as the PWM would (its own cycles printed apart: they are ISR0's, not SysTick's)"""
+    P = Pair(a, b, O)
+    P.pw = (0, 0)
+    if not has(P.ob, 'pw_on'):
+        return P
+    I, e = P.B, P.B.emu
+    isr0, st = I.elf.sym('pw_isr0'), I.addr('tqrec_ring') + O['pw']
+    P.pw_calls = 0
+
+    def pwm_ms():
+        n = int(P.ticks + PWM_HZ / 1000.0) - int(P.ticks)
+        for k in range(n):
+            if e.rd(I.addr('pw_on'), 1):
+                c = e.call(isr0, I.sp - 64, regs={0: (P.ms * 37 + k) & 0xFFFF, 1: (P.ms + k) & 0xFF, 2: k % 6 + 1, 3: 1})
+                P.pw = max(P.pw, (c, P.ms))
+                P.pw_calls += 1
+    for J in (P.A, P.B):
+        J.w('ui16_motor_speed_erps', 0, 2, 100)
+    P.arm(recipe=6, period=0, pre=0, length=10, sig=1, mode=1, level=200)
+    P.met.append(('recipe 6: the ring runs', e.rd(I.addr('pw_on'), 1) == 1))
+    for t in range(40):                             # WAITING: the trigger is armed after 14 ms (rec_poll)
+        pwm_ms(); ride(P, 'WAITING, recipe 6', 1, 60)
+    P.met.append(('recipe 6: the trigger armed after 14 ms', P.field('rec_trig.on', 1) == 1))
+    for J in (P.A, P.B):
+        J.w('ui16_motor_speed_erps', 0, 2, 300)
+    fired = 0
+    for t in range(200):                            # the fire's pass, RECORDING, the second arming and fire, PENDING
+        pwm_ms(); ride(P, 'RECORDING, recipe 6', 1, 60)
+        fired += e.rd(st + O['pw.post'], 2) == 127
+    P.met.append(('recipe 6: two windows, PENDING (state %d, %d freezes, %d B)' % (P.field('rec_card.state', 1), e.rd(st + O['pw.frz'], 1), P.field('tqrec_a.hdr.data_len', 2)),
+                  P.field('rec_card.state', 1) == 4 and e.rd(st + O['pw.frz'], 1) == 2 and P.field('tqrec_a.hdr.data_len', 2) == 4160))
+    P.met.append(('recipe 6: %d fires seen in their pass' % fired, fired == 2))
+    P.met.append(('recipe 6: the ring stopped (%d ISR0 records)' % P.pw_calls, e.rd(I.addr('pw_on'), 1) == 0 and P.pw_calls > 1000))
+    return P
+
+
 # the signals of each kind: 16 bits, 16 signed, 8 bits, the standstill (computed)
 KINDS = ((1, 'u16'), (13, 's16'), (8, 'u8'), (19, 'standstill'))
 
@@ -319,7 +358,7 @@ def main(argv):
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
     import runbudget
     with ProcessPoolExecutor(runbudget.jobs(2)) as ex:
-        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in (strokes, frames, passes)]]
+        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in (strokes, frames, passes, pwm)]]
     print('tqrec_cost: A %s' % os.path.basename(argv[1]))
     print('            B %s' % os.path.basename(argv[2]))
     print('  SysTick_Handler, cycles a ms                     n   A mean  A max   B mean  B max   B-A min  B-A max')
@@ -337,6 +376,9 @@ def main(argv):
           % (mm[0], mm[0] / 32.0, mm[1]))
     print('  peripheral writes: %s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad))
     print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d)' % x for x in sorted(rbad.items())) or 'none'))
+    pw = [P for P in got if hasattr(P, 'pw')][0]
+    if pw.pw[0]:
+        print('  recipe 6: ISR0\'s writer pw_isr0 alone: at most %d cycles = %.2f us a PWM cycle (ms %d; wait states not counted)' % (pw.pw[0], pw.pw[0] / 32.0, pw.pw[1]))
     d = [P for P in got if hasattr(P, 'dear')][0]
     print('  the trigger\'s pass alone: at most %d cycles over %d forms (signal, comparison, arming, hold, arm_n, run, still, level, on after: %s)' % (d.dear[0], d.combos, d.dear[1]))
     no = [w for P in got for w, was in P.met if not was]

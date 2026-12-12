@@ -54,7 +54,7 @@ static uint32_t rec_pwm(void) { return R->row.recipe->source == REC_SRC_PWMRING;
 
 // the window an ARM's parameters ask for, in bytes (the contract's sizing: whole frames, rounded down); 0: not valid.
 // w: the recipe's row, all there is to know of it
-TQREC_CODE static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
+__attribute__((noinline)) TQREC_CODE static uint32_t rec_window(const uint8_t *p, rec_row_t *w)    // (a function: the tools call it)
 {
     uint32_t mode = p[9], cmp = mode & 7u, minutes = p[2] | ((uint32_t) p[3] << 8);
     if (p[15] || !p[7] || !p[0] || (p[0] > 250u) || ((minutes > 1439u) && (minutes != 0xFFFFu))) return 0;

@@ -789,11 +789,11 @@ diag_auto_extract.inc: $(REPO)/diag_store.c Makefile
 	@grep -q "^}" $@ || (echo "ERROR: diag_auto_due extraction from diag_store.c failed"; rm -f $@; exit 1)
 # recmodel/: a copy of the display's stand-in for a card motor (its README names the commit); unchanged, checked. Its
 # area (RM_AREA, 57 if not set) is set for BOTH units to this tree's (rec_store.h; image 3: 52); rec_card_test.c holds
-# RM_AREA == TQREC_AREA_PAGES at compile time
+# RM_AREA == TQREC_AREA_PAGES at compile time. Its blocks say build 549 (recipes 5 and 7 are catalogue 3's: rec_decode refuses them from 537)
 rec_card_test: rec_card_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc diag_auto_extract.inc recmodel/recmodel.c recmodel/recmodel.h recmodel/sha256 rec_sizing.inc $(REC_ENGINE) $(REC_C) $(REC_H) Makefile
 	@sha256sum --quiet -c recmodel/sha256
 	@n=$$(python3 -I -c "import re; s=open('$(REPO)/rec_store.h').read(); b=int(re.search(r'#define TQREC_AREA_BASE +(0x[0-9A-Fa-f]+)', s).group(1),16); e=int(re.search(r'#define TQREC_AREA_END +(0x[0-9A-Fa-f]+)u', s).group(1),16); print((e-b)//256)") && \
-	  $(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -DDIAG_HOST -DRM_AREA=$$n -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(filter %.c,$(REC_ENGINE)) $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
+	  $(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=549 -DRM_AREA=$$n -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(filter %.c,$(REC_ENGINE)) $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
 # 473 (the review of 465, F6): diag.c's diag_flash_page verbatim, with the recorder (refuses the code pages) and without
 tqrec_fpage.inc: $(REPO)/diag.c Makefile
 	awk '$$0 == "bool diag_flash_page(uint32_t addr, const uint32_t *src)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c > $@
@@ -814,8 +814,8 @@ tqrec_run: tqrec_test rec_card_test tqrec_reply_gen tqrec_reply_gen473 tqrec_dec
 	./tqrec_fpage_test1
 	./tqrec_fpage_test0
 	./tqrec_test tqrec_test.img $(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/m48-tqrec-2026-12-09/mini-kit/test-area-473-4blocks.bin 240000
-	./rec_card_test rec_drive.img rec_start.img
-	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img
+	./rec_card_test rec_drive.img rec_start.img rec_id.img rec_stop.img
+	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img rec_id.img rec_stop.img
 	./tqrec_reply_gen473 tqrec473.img kind:1 kind:3 kind:2
 	python3 -I tqrec_decode_test.py tqrec473.img:3
 # M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted
@@ -860,7 +860,7 @@ tqbench_feed: tqrec_reply_gen473 tqbench_gen tqbench_replay tqbench.py tqbench_f
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
 	python3 -I tqrec_decode_test.py tqrec473.img:3 --mutants
-	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img --mutants
+	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img rec_id.img rec_stop.img --mutants
 .PHONY: tqrec_run tqrec_mut
 
 # M48, the display contract's D1 / D2 / boot: the not-ready window (ebike_app.c's own lines, main.c's cadence), the
