@@ -25,7 +25,11 @@
 
 // G2: one block in the area
 typedef struct { uint16_t session, crc, dur, minutes; uint8_t index, card, recipe, pages, at; } rm_block_t;
-#define RM_AREA 57 // the area's pages, page 0 its own
+// the area's pages, page 0 its own: 57 on motors 537 / 545; a build may set it (the motor's lockstep test for 549:
+// -DRM_AREA=52, 2026-12-12)
+#ifndef RM_AREA
+#define RM_AREA 57
+#endif
 
 typedef struct {
   // the image

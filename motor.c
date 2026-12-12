@@ -25,6 +25,9 @@ extern l2_t l2_ram;                 // diag.c, in the NOLOAD section .l2_ram
 #endif
 #if DIAG_BUILD && DIAG_HALL_COUNT
 #include "hall_count.h"
+#if DIAG_BUILD && DIAG_REC_PWM
+#include "rec_pwm.h"                  // image 3: recipe 6, the PWM ring (recording only)
+#endif
 extern hall_count_t hall_count;     // diag.c
 #endif
 #if DIAG_BUILD && DIAG_L2H
@@ -1036,6 +1039,10 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     // duty step just written, the hall pattern just updated, the enable) for the next record. Observe only
     l2_isr0_record(&l2_ram, ui16_angle_for_id_prev_q8_8, (uint8_t) temp_duty_cycle, ui8_curr_hall_pattern, ui8_motor_enabled);
     #endif
+    #if DIAG_BUILD && DIAG_REC_PWM
+    // image 3, recipe 6 (rec_pwm.h): the same record as M42's into the PWM ring, while a PWM-RAW card runs. Observe only
+    if (pw_on) pw_isr0(ui16_angle_for_id_prev_q8_8, (uint8_t) temp_duty_cycle, ui8_curr_hall_pattern, ui8_motor_enabled);
+    #endif
 
     // updload of the shadow registers of PWM timers is done in ISR1 after the mid point
     
@@ -1108,6 +1115,9 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     diag_isr_latch(I1, I2, I3); // FOC shadow: one sample per millisecond for the 1 kHz consumer, observe only
     #if DIAG_L2_REC
     l2_isr1_latch(&l2_ram, I1, I2, I3);  // M42 R: the three readings for ISR0's record (three stores)
+    #endif
+    #if DIAG_REC_PWM
+    pw_isr1(I1, I2, I3);        // image 3, recipe 6: the three readings for ISR0's record, while a PWM-RAW card runs
     #endif
     #endif
     

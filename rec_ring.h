@@ -39,7 +39,7 @@
 #define TQREC_RING_BYTES        7936u                   // the contract's ring
 #define TQREC_PERIOD            28u                     // STROKES: 10 words + the status = 100 ms
 #define TQREC_STROKES_CAP       (283u * TQREC_PERIOD)   // 7,924 B (28.3 s)
-enum { REC_RING_OFF, REC_RING_STROKES, REC_RING_FRAMES };       // `on`: who writes
+enum { REC_RING_OFF, REC_RING_STROKES, REC_RING_FRAMES, REC_RING_PWM };        // `on`: who writes (PWM: rec_pwm.h)
 
 // the ms events SysTick hands over (systick.c)
 #define TQREC_EV_EDGE           0x01u   // a reference edge (ui8_pas_new_transition = 1)
@@ -72,7 +72,7 @@ typedef struct {
     uint8_t  rec[TQREC_PERIOD]; // the record being written (complete: into the ring)
 } tqrec_t;
 extern tqrec_t tqrec;
-extern uint8_t tqrec_ring[TQREC_RING_BYTES];
+extern uint8_t tqrec_ring[TQREC_RING_BYTES] __attribute__((aligned(8)));     // (as defined: the PWM ring's words)
 
 // the queue's entries: the 12 ADC bits | TQREC_EV_* << 12 (tqrec.qw / qr run mod 256, the entry mod 32)
 #define TQREC_Q                 32u

@@ -780,17 +780,20 @@ tqrec_frame_new.o: tqrec_frame_tu.c tqrec_frame.h tqrec_frame.inc $(REPO)/diag_s
 # the guided recordings on the host (the real code, DIAG_HOST): tqrec_test the ring and the area, rec_card_test the card and the
 # wire (diag.c's own command code); tqrec_test's image feeds rec_decode_test
 REC_C := $(REPO)/rec_ring.c $(REPO)/rec_store.c
-REC_ENGINE := $(REPO)/rec_engine.c $(REPO)/rec_sample.c $(REPO)/rec_engine.h $(REPO)/rec_sample.h rec_signals_host.h
+REC_ENGINE := $(REPO)/rec_engine.c $(REPO)/rec_sample.c $(REPO)/rec_pwm.c $(REPO)/rec_engine.h $(REPO)/rec_sample.h $(REPO)/rec_pwm.h rec_signals_host.h
 REC_H := $(REPO)/rec_ring.h $(REPO)/rec_store.h $(REPO)/rec_engine.h $(REPO)/rec_catalogue.h
 tqrec_test: tqrec_test.c rec_host.h crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc $(REC_C) $(REC_H) Makefile
 	$(CC) -O1 -g -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ tqrec_test.c $(REC_C)
 diag_auto_extract.inc: $(REPO)/diag_store.c Makefile
 	awk '/^uint8_t diag_auto_due\(/{f=1} f{print} f && /^\}/{exit}' $< > $@
 	@grep -q "^}" $@ || (echo "ERROR: diag_auto_due extraction from diag_store.c failed"; rm -f $@; exit 1)
-# recmodel/: a copy of the display's stand-in for a card motor (its README names the commit); unchanged, checked
+# recmodel/: a copy of the display's stand-in for a card motor (its README names the commit); unchanged, checked. Its
+# area (RM_AREA, 57 if not set) is set for BOTH units to this tree's (rec_store.h; image 3: 52); rec_card_test.c holds
+# RM_AREA == TQREC_AREA_PAGES at compile time
 rec_card_test: rec_card_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc diag_auto_extract.inc recmodel/recmodel.c recmodel/recmodel.h recmodel/sha256 rec_sizing.inc $(REC_ENGINE) $(REC_C) $(REC_H) Makefile
 	@sha256sum --quiet -c recmodel/sha256
-	$(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -DDIAG_HOST -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(filter %.c,$(REC_ENGINE)) $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
+	@n=$$(python3 -I -c "import re; s=open('$(REPO)/rec_store.h').read(); b=int(re.search(r'#define TQREC_AREA_BASE +(0x[0-9A-Fa-f]+)', s).group(1),16); e=int(re.search(r'#define TQREC_AREA_END +(0x[0-9A-Fa-f]+)u', s).group(1),16); print((e-b)//256)") && \
+	  $(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -DDIAG_HOST -DRM_AREA=$$n -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(filter %.c,$(REC_ENGINE)) $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
 # 473 (the review of 465, F6): diag.c's diag_flash_page verbatim, with the recorder (refuses the code pages) and without
 tqrec_fpage.inc: $(REPO)/diag.c Makefile
 	awk '$$0 == "bool diag_flash_page(uint32_t addr, const uint32_t *src)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c > $@

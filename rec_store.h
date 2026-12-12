@@ -54,10 +54,10 @@
 
 #include <stdint.h>
 
-#define TQREC_CODE_BASE         0x1000C000u                                     // linker.ld's TQCODE (9 pages)
-#define TQREC_AREA_BASE         0x1000C900u                                     // THE one place of the area's start
+#define TQREC_CODE_BASE         0x1000C000u                                     // linker.ld's TQCODE (14 pages: image 3)
+#define TQREC_AREA_BASE         0x1000CE00                                      // THE one place of the area's start (537 / 545: 0x1000C900; no suffix: rec_store.c hands it to the assembler)
 #define TQREC_AREA_END          0x10010200u                                     // exclusive: the ride summary's page
-#define TQREC_AREA_PAGES        ((TQREC_AREA_END - TQREC_AREA_BASE) / 256u)     // 57 (page 0 the area page)
+#define TQREC_AREA_PAGES        ((TQREC_AREA_END - TQREC_AREA_BASE) / 256u)     // 52 (page 0 the area page; 537 / 545: 57)
 #define TQREC_AREA_MAGIC        0x41525154u     // "TQRA"
 #define TQREC_BLOCK_MAGIC       0x33525154u     // "TQR3" (forms 1 and 2: "TQRB")
 #define TQREC_FORM              3u

@@ -20,6 +20,9 @@ extern diag_peak_t diag_peak;
 #if DIAG_BUILD && TQ_WAVE_REC
 #include "rec_ring.h"                         // M48: the recordings' ring (rec_ring.c), fed below every ms
 #include "rec_sample.h"                       // E4: a waiting card's trigger, in the 200 Hz pass
+#if DIAG_REC_PWM
+#include "rec_pwm.h"                          // image 3: recipe 6, PWM-RAW
+#endif
 static uint8_t tqrec_ev;                    // M48: this ms's PAS events (TQREC_EV_*)
 #endif
 #endif
@@ -1139,6 +1142,9 @@ void update_lead_angle(void)
     tick_5ms = 0;
 #if DIAG_BUILD && TQ_WAVE_REC
     if (rec_trig.on == REC_TRIG_WAITS) rec_pass();    // the recordings: a waiting card's trigger (it reads; nothing here uses it)
+#if DIAG_REC_PWM
+    if (tqrec.on == REC_RING_PWM) pw_pass();          // image 3: a PWM-RAW card's fire, after the trigger's pass (rec_pwm.h)
+#endif
 #endif
 
     // to debug filling the tab

@@ -15,7 +15,9 @@ extern uint8_t sig8[16];
 #define ui8_m_system_state sig8[10]
 #define ui8_duty_cycle_target sig8[12]
 #define ui8_riding_mode_parameter sig8[14]
-extern uint16_t motor_isr[4], lead_trim_obs[8];         // (the firmware's structures: the bytes at the catalogue's offsets)
+extern uint16_t motor_isr[8], lead_trim_obs[8];         // (the firmware's structures: the bytes at the catalogue's offsets;
+                                                        // motor_isr 6 / 8 / 10 the zero levels, 0 the CORDIC offset: rec_pwm.c)
+extern uint16_t pw_host_level;                          // rec_pwm.c's PW_LEVEL() (the firmware: tq_lim.level_used)
 extern int32_t fw_lead_offset_q8_8;
 extern uint32_t ui32_ms_counter;
 uint8_t diag_standstill(void);

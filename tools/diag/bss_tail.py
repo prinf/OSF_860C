@@ -30,6 +30,7 @@ TAIL = (
     ('06', 'diag_bus_stop_line', 'BUS_STOP'),
     ('07', 'diag_bus_stops', 'BUS_STOP'),
     ('08', 'diag_bus_stop_armed', 'BUS_STOP'),
+    ('09', 'pw_on', 'REC_PWM'),
 )
 
 

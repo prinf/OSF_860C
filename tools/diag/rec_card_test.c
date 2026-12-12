@@ -31,6 +31,7 @@
 #include "rec_engine.h"
 #include "rec_ring.h"
 #include "rec_sample.h"
+#include "rec_pwm.h"
 #include "rec_signals_host.h"
 #include "tqrec_frame.h"
 #include "recmodel/recmodel.h"
@@ -45,6 +46,8 @@ static int fails, checks;
 uint8_t diag_host_flash[DIAG_FLASH_END - DIAG_FLASH_START] __attribute__((aligned(256)));
 uint8_t diag_host_low[DIAG_FLASH_START - DIAG_LOW_BASE] __attribute__((aligned(256)));
 #define AREA (&diag_host_flash[TQREC_AREA_BASE - DIAG_FLASH_START])
+typedef char rm_area_check[(RM_AREA == TQREC_AREA_PAGES) ? 1 : -1];   // the display's model on this tree's area (Makefile)
+#define FREE0 ((int) TQREC_AREA_PAGES - 1)       // an empty area's free pages (57 pages: 56; image 3's 52: 51)
 static uint32_t now, ops, fail_op, gap_bytes, gap_bad, still_bad, hole;
 static frame_world_t M;
 bool diag_flash_page(uint32_t addr, const uint32_t *src)
@@ -88,7 +91,7 @@ static void occupy(uint32_t left)
 // the signals the catalogue names (rec_signals_host.h)
 uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10, ui16_battery_voltage_filtered_x1000, ui16_adc_voltage;
 uint8_t sig8[16] = { [1] = 0xAA, [3] = 0xAA, [5] = 0xAA, [7] = 0xAA, [9] = 0xAA, [11] = 0xAA, [13] = 0xAA, [15] = 0xAA };
-uint16_t motor_isr[4], lead_trim_obs[8];
+uint16_t motor_isr[8], lead_trim_obs[8], pw_host_level;
 int32_t fw_lead_offset_q8_8;
 uint32_t ui32_ms_counter;
 uint8_t diag_standstill(void) { return M.still; }
@@ -100,15 +103,31 @@ static uint32_t wire_ms;            // the ride record's own Save, in the model'
 static uint32_t own_bad;            // a self-save's pass that did go on, or another's that did not
 static uint32_t world;              // the signals move by themselves (sig_val)
 static void signals(void);
+// the PWM cycles (recipe 6): about 19.05 a ms before each SysTick ms, ISR0 then ISR1 (motor.c). Cycle c's readings and
+// what its ISR0 leaves are functions of c alone, so that a record says which cycle it is (pw_cyc_ok)
+static uint32_t pw_cyc, pw_acc, pw_fires[4], pw_nf;          // pw_fires: the cycles done at each pass that set a freeze
+static uint32_t pw_i(uint32_t c, uint32_t k) { return ((c * (k ? 7u * k : 1u)) + k * 1000u) & 0xFFFu; }
+static uint32_t pw_angle(uint32_t c) { return (c * 37u + 5u) & 0xFFFFu; }
+static uint32_t pw_duty(uint32_t c) { return (c * 3u) & 0xFFu; }
+static void pwm_ms(void)
+{
+    for (pw_acc += 19048u; pw_acc >= 1000u; pw_acc -= 1000u) {
+        if (pw_on) pw_isr0(pw_angle(pw_cyc), pw_duty(pw_cyc), pw_cyc % 6u + 1u, pw_cyc & 1u);
+        pw_isr1(pw_i(pw_cyc, 0), pw_i(pw_cyc, 1), pw_i(pw_cyc, 2));
+        pw_cyc++;
+    }
+}
 // SysTick's ms: the trigger's pass in the 5 ms's last tick, a sampled frame in the first of the next (systick.c)
 static void systick(void)
 {
+    pwm_ms();
     if (world) signals();
     if (((now % 5u) == 1u) && (tqrec.on == REC_RING_FRAMES)) rec_frame();
     tqrec_tick((uint16_t) ((BASE + t8_of(now)) << 2), 0u);
     if (tqrec.cap && (tqrec.w + tqrec.f > tqrec.cap)) CHECK(0, "the ring's next slot leaves the ring: %u of %u", tqrec.w, tqrec.cap);
     ui32_ms_counter = now;
     if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
+    if (!(now % 5u) && (tqrec.on == REC_RING_PWM)) { pw_pass(); if (PW->post == PW_POST) pw_fires[pw_nf++ & 3u] = pw_cyc; }
     now++;
 }
 static void ms(uint32_t n)
@@ -240,7 +259,7 @@ static void t_wire(void)
     CHECK(survives(arm_unknown), "an ARM of a signal the catalogue does not have: 7, its kind never read");
     fresh();
     rep_t r = Q();
-    CHECK(r.v[0] == REC_LEVEL && r.v[1] == 0 && r.v[2] == 3 && r.v[3] == 0 && r.v[4] == 0 && r.v[5] == 0 && r.v[6] == 0 && r.v[7] == 56 && r.v[8] == 0x1234 && r.v[9] == 0, "page 6 at rest");
+    CHECK(r.v[0] == REC_LEVEL && r.v[1] == 0 && r.v[2] == 3 && r.v[3] == 0 && r.v[4] == 0 && r.v[5] == 0 && r.v[6] == 0 && r.v[7] == FREE0 && r.v[8] == 0x1234 && r.v[9] == 0, "page 6 at rest");
     card(5, 3, 20);
     for (uint32_t n = 0; n <= 20u; n++) {
         if (n == 16u) continue;
@@ -405,7 +424,7 @@ static void whole_card(uint8_t id, uint8_t delay, uint8_t len)
     d = leave(REC_PENDING, 60000u);
     CHECK(d == 500u && rec_card.state == REC_SAVING, "PENDING at a standstill: %u ms", d);
     r = Q();
-    CHECK(r.v[1] == 5 && (r.v[2] & 4) && r.st == 0u && r.v[7] == (int) rec_free() && (empty ? r.v[7] == 56 : 1), "SAVING: page 6 says a Save runs, the status nibble stays %u", r.st);
+    CHECK(r.v[1] == 5 && (r.v[2] & 4) && r.st == 0u && r.v[7] == (int) rec_free() && (empty ? r.v[7] == FREE0 : 1), "SAVING: page 6 says a Save runs, the status nibble stays %u", r.st);
     CHECK(C(4, 0, P, 0).an == 2u && C(8, 1, P, 0).an == 2u && arm(1, 0, 1).an == 8u, "SAVING: SAVE and DROP 2, ARM 8");
     d = leave(REC_SAVING, 60000u);
     r = Q();
@@ -494,7 +513,7 @@ static void t_pending(void)
         M.still = 0;
         uint32_t o1 = ops;
         (void) leave(REC_SAVING, 5000u);
-        CHECK(rec_card.state == REC_PENDING && ops == o1 && M.phase == 0u && tqrec.n == 28u * 60u && Q().v[7] == 56, "moved before page %u: PENDING (%u)", k, rec_card.state);
+        CHECK(rec_card.state == REC_PENDING && ops == o1 && M.phase == 0u && tqrec.n == 28u * 60u && Q().v[7] == FREE0, "moved before page %u: PENDING (%u)", k, rec_card.state);
         ms(1000);
         CHECK(C(8, 0, P, 0).an == 8u && rec_card.state == REC_PENDING, "DROP arg 0 of a window not saved: 8");
         M.still = 1;
@@ -545,7 +564,7 @@ static void t_pending(void)
                 block_ok(1, 7, t, 60, TQREC_F_RETRIED, 1);
             } else {
                 rep_t r = Q();
-                CHECK(r.v[1] == 7 && r.v[6] == -3 && r.v[7] == 56 && M.phase == 0u, "FAILED: result %d, %d pages free", r.v[6], r.v[7]);
+                CHECK(r.v[1] == 7 && r.v[6] == -3 && r.v[7] == FREE0 && M.phase == 0u, "FAILED: result %d, %d pages free", r.v[6], r.v[7]);
                 CHECK(leave(REC_FAILED, 60000u) == 10000u && rec_card.state == REC_IDLE && Q().v[6] == -3, "FAILED for 10 s");
                 CHECK(arm(8, 0, 5).an == 0u && Q().v[6] == 0, "ARM after it");
             }
@@ -565,7 +584,7 @@ static void t_pending(void)
     (void) leave(REC_PENDING, 5000u);
     fail_op = ops + 1u; AREA[7] = 0;
     (void) leave(REC_SAVING, 60000u);
-    CHECK(rec_card.state == REC_PENDING && Q().v[7] == 56, "a torn area page: %d", Q().v[7]);
+    CHECK(rec_card.state == REC_PENDING && Q().v[7] == FREE0, "a torn area page: %d", Q().v[7]);
     (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
     CHECK(rec_card.state == REC_SAVED, "its retry: state %u", rec_card.state);
 }
@@ -668,7 +687,7 @@ static void t_mailbox(void)
     ms(500);
     tqrec_mbox.crc = diag_crc(diag_crc(0xFFFF, AREA + 128, 128u), AREA, 128u); tqrec_mbox.answer = 0; tqrec_mbox.key = TQREC_ERASE_KEY;
     ms(5);
-    CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_DONE) && Q().v[7] == 56, "the mailbox in a recording: %04x", tqrec_mbox.answer);
+    CHECK(tqrec_mbox.answer == (TQREC_ERASE_ANS | TQREC_ERASE_DONE) && Q().v[7] == FREE0, "the mailbox in a recording: %04x", tqrec_mbox.answer);
     (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u);
     tqrec_mbox.crc = diag_crc(diag_crc(0xFFFF, AREA + 128, 128u), AREA, 128u); tqrec_mbox.answer = 0; tqrec_mbox.key = TQREC_ERASE_KEY;
     ms(5);
@@ -1111,7 +1130,7 @@ static void t_model(void)
         uint8_t mrp[24];
         rnd_s = 1000u + run;
         fresh();
-        rm_init(&m, (int16_t) REC_LEVEL, 56);
+        rm_init(&m, (int16_t) REC_LEVEL, FREE0);
         rm_g2(&m);
         m.session = 0x1234;
         uint8_t q0[4] = { 0, 0, seq, 6 };
@@ -1234,7 +1253,7 @@ static void t_list(void)
     fresh();
     rep_t r = Q7(0);
     for (uint32_t i = 0; i < 9u; i++) CHECK(!r.v[i], "an empty area: page 7 v%u %d", i, r.v[i]);
-    CHECK(r.v[9] == 56, "an empty area: %d pages free", r.v[9]);
+    CHECK(r.v[9] == FREE0, "an empty area: %d pages free", r.v[9]);
     whole_card(5, 0, 20);               // 3 pages
     whole_card(250, 0, 1);              // 1
     whole_card(7, 0, 40);               // 5
@@ -1242,7 +1261,7 @@ static void t_list(void)
     uint32_t pg[3] = { 5, 4, 1 };
     for (uint32_t n = 0; n < 256u; n++) {
         r = Q7((uint8_t) n);
-        CHECK(r.v[8] == 3 && r.v[9] == 47, "page 7, block %u: %d blocks, %d free", n, r.v[8], r.v[9]);
+        CHECK(r.v[8] == 3 && r.v[9] == FREE0 - 9, "page 7, block %u: %d blocks, %d free", n, r.v[8], r.v[9]);
         if (n >= 3u) { for (uint32_t i = 0; i < 8u; i++) CHECK(!r.v[i], "past the list (%u): v%u %d", n, i, r.v[i]); continue; }
         const tqrec_hdr_t *h = H(pg[n]);
         CHECK(r.v[0] == 0x1234 && r.v[1] == (int) (3u - n) && r.v[2] == h->card && h->card == ((n == 0u) ? 7u : (n == 1u) ? 250u : 5u) && r.v[3] == 1, "block %u: session %d index %d card %d recipe %d", n, r.v[0], r.v[1], r.v[2], r.v[3]);
@@ -1289,7 +1308,7 @@ static void t_list(void)
     }
     CHECK(busy && !on && ops == o0 + 1u && rec_card.state == REC_IDLE && !wire_ms, "one page, %u passes", busy);
     ms(2);
-    CHECK(!(Q().v[2] & 4) && Q7(0).v[8] == 2 && Q7(0).v[2] == 7 && Q7(1).v[2] == 5 && Q7(0).v[9] == 47 && Q().v[7] == 47 && H(4)->magic == 0xFFFFFFFFu, "gone");
+    CHECK(!(Q().v[2] & 4) && Q7(0).v[8] == 2 && Q7(0).v[2] == 7 && Q7(1).v[2] == 5 && Q7(0).v[9] == FREE0 - 9 && Q().v[7] == FREE0 - 9 && H(4)->magic == 0xFFFFFFFFu, "gone");
     // the bike moves before the page: nothing
     CHECK(DP(5).an == 0u, "accepted");
     M.still = 0;
@@ -1303,7 +1322,7 @@ static void t_list(void)
     CHECK(DP(4).an == 0u, "DELETE in SAVED");
     ms(6000);
     CHECK(rec_card.state == REC_IDLE && Q7(0).v[8] == 2, "SAVED ended, the block gone");
-    // the room an ARM is asked against is the longest run: 47 free behind; now 24 and 22 round a block
+    // the room an ARM is asked against is the longest run: FREE0 - 9 free behind; now 12 and the rest round a block
     occupy(0);
     tqrec_a.area = TQREC_VALID;
     memset(tqrec_a.at, 0, sizeof tqrec_a.at);
@@ -1312,6 +1331,133 @@ static void t_list(void)
     CHECK(Q().v[7] == 12 && Q7(0).v[9] == 12 && arm(9, 2, 100).an == 0u && C(8, 0, P, 0).an == 0u && arm(9, 2, 110).an == 5u, "23 pages free, 12 in one run: 12 fit, 13 do not");
     tqrec_a.area = TQREC_NOT_READY;
     CHECK(Q7(0).v[9] == -1 && Q().v[7] == -1, "not ready: -1 free");
+}
+
+// ============================================================================================================== PWM
+// recipe 6, PWM-RAW (contract section 9.2; rec_pwm.h)
+static void pw_rec_of(uint32_t c, uint32_t w[2])       // the record of cycle c, as ISR0 packs it
+{
+    uint32_t d = pw_duty(c);
+    w[0] = ((c % 6u + 1u) << 12) | ((d & 0x80u) << 8) | ((c & 1u) << 28) | ((d & 0x70u) << 25) | pw_i(c, 0) | (pw_i(c, 1) << 16);
+    w[1] = ((d & 0x0Fu) << 12) | (pw_angle(c) << 16) | pw_i(c, 2);
+}
+// window k of data d (2,080 B): its 256 records the cycles c0 ... c0 + 255 in order; returns the bad ones
+static uint32_t pw_win_bad(const uint8_t *d, uint32_t c0)
+{
+    uint32_t bad = 0, w[2], r[2];
+    for (uint32_t i = 0; i < PW_N; i++) {
+        memcpy(r, d + PW_EVT + i * PW_REC, 8);
+        pw_rec_of(c0 + i, w);
+        if ((r[0] != w[0]) || (r[1] != w[1])) bad++;
+    }
+    return bad;
+}
+static const uint8_t *pwcard(uint8_t period, uint8_t pre, uint8_t len, uint8_t sig, uint8_t mode, uint16_t level)
+{
+    const uint8_t *p = tcard(19, pre, len, sig, mode, level, 0, 0, 3);
+    P[4] = 6; P[5] = period;
+    return p;
+}
+static rep_t pwarm(uint8_t period, uint8_t pre, uint8_t len, uint8_t sig, uint8_t mode, uint16_t level)
+{
+    return C(REC_CMD_ARM, 0, pwcard(period, pre, len, sig, mode, level), 16);
+}
+// a saved PWM-RAW block at page p, n windows, the first fire at the cycle f0 (the second at f1), the first fire's ms
+static void pw_block_ok(uint32_t p, uint32_t n, uint32_t f0, uint32_t f1, uint32_t ms0, uint8_t flags)
+{
+    const tqrec_hdr_t *h = H(p);
+    const uint8_t *d = (const uint8_t *) h + 64;
+    CHECK(h->magic == TQREC_BLOCK_MAGIC && h->recipe == 6u && h->source == 3u && h->frame == 8u && !h->period && !h->nsig
+          && h->pre_n == 129u && !h->dur && h->card == 19u, "PWM: the header: recipe %u source %u frame %u period %u nsig %u pre_n %u dur %u",
+          h->recipe, h->source, h->frame, h->period, h->nsig, h->pre_n, h->dur);
+    if (h->data_len != n * PW_WIN) { CHECK(0, "PWM: %u B, want %u windows", h->data_len, n); return; }
+    CHECK(rec_pages(h->data_len) == (n == 2u ? 17u : 9u), "PWM: %u pages", rec_pages(h->data_len));
+    CHECK(h->flags == flags && h->trig_ms == ms0 && h->trig_sig == 1u, "PWM: flags %02x (want %02x), trig_ms %u (want %u)", h->flags, flags, h->trig_ms, ms0);
+    CHECK(diag_crc(diag_crc(0xFFFF, (const uint8_t *) h, 62), d, h->data_len) == h->crc, "PWM: the block's crc");
+    for (uint32_t k = 0; k < n; k++) {
+        const pw_evt_t *e = (const pw_evt_t *) (const void *) (d + k * PW_WIN);
+        uint32_t f = k ? f1 : f0, bad = pw_win_bad(d + k * PW_WIN, f - 130u);     // 129 records before the pass, 127 after
+        CHECK(!bad, "PWM: window %u: %u of 256 records not the cycles %u ... %u", k, bad, f - 130u, f + 125u);
+        CHECK(e->window == k && e->erps == 300u && e->bias_u == 2041u && e->bias_v == 2042u && e->bias_w == 2043u && e->cordic == 128u
+              && e->level == 77u && e->id_mean == -12 && e->iq_mean == 345 && e->iq_prev == 345 && e->seq == 0x00090008u,
+              "PWM: window %u's state: erps %u bias %u %u %u cordic %u level %u id %d iq %d prev %d", k, e->erps, e->bias_u, e->bias_v,
+              e->bias_w, e->cordic, e->level, e->id_mean, e->iq_mean, e->iq_prev);
+    }
+    if (n == 2u) CHECK(f1 - f0 >= 20u * 19u, "PWM: the second fire %u cycles after the first", f1 - f0);
+}
+static void pw_world(uint16_t erps)
+{
+    motor_isr[3] = 2041u; motor_isr[4] = 2042u; motor_isr[5] = 2043u; ((uint8_t *) motor_isr)[0] = 128u;
+    pw_host_level = 77u; lead_trim_obs[0] = 8u; lead_trim_obs[1] = 9u; lead_trim_obs[2] = (uint16_t) -12; lead_trim_obs[3] = 345u;
+    ui16_motor_speed_erps = erps;
+}
+static void t_pwm(void)
+{
+    // ARM's rules: P5 0, P6 0, a trigger; room for 17 pages
+    fresh(); pw_world(0);
+    CHECK(pwarm(1, 0, 10, 1, 1, 200).an == REC_ANS_PARAM, "PWM: P5 1 is not refused");
+    CHECK(pwarm(0, 1, 10, 1, 1, 200).an == REC_ANS_PARAM, "PWM: P6 1 is not refused");
+    CHECK(pwarm(0, 0, 10, 0, 0, 0).an == REC_ANS_PARAM, "PWM: no trigger is not refused");
+    CHECK(!pw_on && (tqrec.on == REC_RING_OFF), "PWM: a refused ARM started the ring");
+    tqrec_a.area = TQREC_VALID; occupy(16u);
+    CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_FULL, "PWM: 16 free pages are not refused");
+    fresh(); pw_world(0); occupy(17u);
+    CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "PWM: 17 free pages are refused");
+    (void) C(REC_CMD_DROP, 0, 0, 0);
+    CHECK(!pw_on && rec_card.state == REC_IDLE, "PWM: the drop left the ring on (%u) or the card in %u", pw_on, rec_card.state);
+
+    // two windows: erps over 200 at once; the trigger only after ring 0 is whole (14 ms), the second 20 ms after the first
+    fresh(); pw_world(300); pw_nf = 0;
+    uint32_t t0 = now;
+    CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");
+    CHECK(pw_on && rec_card.state == REC_WAITING, "PWM: the ring does not run, state %u", rec_card.state);
+    (void) leave(REC_WAITING, 1000u);
+    uint32_t ms0 = rec_trig.at_ms;
+    CHECK(rec_card.state == REC_RECORDING && ms0 - t0 >= PW_FILL_MS && ms0 - t0 <= PW_FILL_MS + 6u, "PWM: the first fire %u ms after the ARM", ms0 - t0);
+    (void) leave(REC_RECORDING, 2000u);
+    CHECK(rec_card.state == REC_PENDING && !pw_on && pw_nf == 2u, "PWM: state %u after RECORDING, ring %u, fires %u", rec_card.state, pw_on, pw_nf);
+    CHECK(now - ms0 < 60u, "PWM: RECORDING took %u ms (the second window ends it)", now - ms0);
+    uint32_t f0 = pw_fires[0], f1 = pw_fires[1];
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(rec_card.state == REC_SAVED, "PWM: not saved: state %u result %d", rec_card.state, rec_card.result);
+    pw_block_ok(1, 2, f0, f1, ms0, 0);
+    // no ISR write after the card: the ring's bytes stay
+    uint8_t keep[64]; memcpy(keep, tqrec_ring, sizeof keep); ms(50);
+    CHECK(!memcmp(keep, tqrec_ring, sizeof keep) && !pw_on, "PWM: the ring was written after the card");
+
+    // one window: the speed falls after the first fire, the length (0.3 s) ends it
+    fresh(); pw_world(300); pw_nf = 0;
+    CHECK(pwarm(0, 0, 3, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");
+    (void) leave(REC_WAITING, 1000u);
+    ms0 = rec_trig.at_ms; ui16_motor_speed_erps = 100u;
+    uint32_t n = leave(REC_RECORDING, 2000u);
+    ui16_motor_speed_erps = 300u;
+    CHECK(rec_card.state == REC_PENDING && pw_nf == 1u && n >= 295u && n <= 305u, "PWM: one window: state %u, fires %u, %u ms", rec_card.state, pw_nf, n);
+    f0 = pw_fires[0];
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    pw_block_ok(1, 1, f0, 0, ms0, 0);
+    // (the fire's state: the speed as the fire saw it; the world's erps 300 again for the check above)
+
+    // a page operation while it records: the block says lost
+    fresh(); pw_world(300); pw_nf = 0;
+    CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");
+    (void) leave(REC_WAITING, 1000u);
+    ms0 = rec_trig.at_ms; rec_ring_hole();
+    (void) leave(REC_RECORDING, 2000u); f0 = pw_fires[0]; f1 = pw_fires[1];
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    pw_block_ok(1, 2, f0, f1, ms0, TQREC_F_LOST);
+
+    // no fire: give-up (P14 3 = 30 s) says "no trigger"; the ring stops
+    fresh(); pw_world(100);
+    CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");
+    n = leave(REC_WAITING, 40000u);
+    CHECK(rec_card.state == REC_FAILED && rec_card.result == REC_R_NO_TRIGGER && !pw_on && n >= 29990u && n <= 30010u,
+          "PWM: no fire: state %u result %d ring %u after %u ms", rec_card.state, rec_card.result, pw_on, n);
+
+    // a sampled card never turns the PWM ring on
+    fresh(); pw_world(300);
+    CHECK(C(REC_CMD_ARM, 0, tcard(9, 0, 5, 1, 1, 200, 0, 0, 3), 16).an == REC_ANS_OK, "PWM: a STROKES card is refused");
+    for (uint32_t i = 0; (i < 3000u) && (rec_card.state != REC_IDLE) && (rec_card.state != REC_SAVED); i++) { ms(1); CHECK(!pw_on, "PWM: the ring runs for a STROKES card"); if (pw_on) break; }
 }
 
 int main(int argc, char **argv)
@@ -1332,6 +1478,7 @@ int main(int argc, char **argv)
     t_frames();
     t_list();
     t_model();
+    t_pwm();
     CHECK(!gap_bad, "C5: passes over 256 B of checksum, or a page with one: %u", gap_bad);
     CHECK(!still_bad, "page operations while the bike moved: %u", still_bad);
     CHECK(!own_bad, "the passes of a self-save alone keep the ride record's Save out: %u wrong", own_bad);

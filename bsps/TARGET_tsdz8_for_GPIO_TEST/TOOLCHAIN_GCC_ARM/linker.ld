@@ -91,8 +91,11 @@ MEMORY
     FLASH(RX) : ORIGIN = 0x10001000, LENGTH = 0xAC00
     SRAM(!RX) : ORIGIN = 0x20000000, LENGTH = 0x4000
     /* M48 (build 473 alone; nothing else puts anything in .tqrec_code, so no other image changes): the torque
-       recorder's cold code in the first 9 pages of the old capture region; its area follows at 0x1000C900 (rec_store.h) */
-    TQCODE(RX) : ORIGIN = 0x1000C000, LENGTH = 0x900
+       recorder's cold code in the first 9 pages of the old capture region; its area follows at 0x1000C900 (rec_store.h).
+       Image 3 (549, recipe 6; the hub's ruling of 2026-12-11 22:56, option (a)): 5 pages more, 14; the area from
+       0x1000CE00. The border is rec_store.h's TQREC_AREA_BASE, which rec_store.c hands to the linker as __tqrec_area_base:
+       ASSERT (c) holds the code below it (no other image puts anything here, so none changes) */
+    TQCODE(RX) : ORIGIN = 0x1000C000, LENGTH = 0xE00
 }
 
 stack_size = DEFINED(stack_size) ? stack_size : 1024;
@@ -315,8 +318,10 @@ SECTIONS
            "M48 (a): the main image reaches past 0x1000BC00 (the trip / regulator pages)")
     ASSERT(diag_ident >= 0x10008600 && diag_ident_end > diag_ident && diag_ident_end <= 0x1000AA00,
            "M48 (b): the identity string is not inside pitstop.sh's ident read 0x10008600 ... 0x1000A9FF")
-    ASSERT(ORIGIN(TQCODE) == 0x1000C000 && ORIGIN(TQCODE) + LENGTH(TQCODE) <= 0x1000C900 && __tqrec_code_lc <= 0x1000C900,
-           "M48 (c): the code pages reach past 0x1000C900 (the recorder's area)")
+    ASSERT(ORIGIN(TQCODE) == 0x1000C000 && ORIGIN(TQCODE) + LENGTH(TQCODE) <= 0x1000CE00
+           && (DEFINED(__tqrec_area_base) ? (__tqrec_area_base == ORIGIN(TQCODE) + LENGTH(TQCODE)
+                                             && __tqrec_code_lc <= __tqrec_area_base) : (__tqrec_code_lc == ORIGIN(TQCODE))),
+           "M48 (c), image 3: the code pages reach past the recorder's area (rec_store.h TQREC_AREA_BASE), or TQCODE's end is not that border")
     /* (d), (e): only where .fault_mark exists (FAULT_OFF=1); without it .bss may run up to .no_init (the ASSERT above) */
     ASSERT(SIZEOF(.fault_mark) == 0 || __bss_end <= ADDR(.fault_mark),
            "M48 (d): .bss reaches into .fault_mark (0x20003FDC)")
@@ -343,6 +348,8 @@ SECTIONS
            "image 2 (f): diag_bus_stops (BSS_TAIL 07) is not in the tail of .bss")
     ASSERT(DEFINED(diag_bus_stop_armed) ? (diag_bus_stop_armed >= __bss_tail_start && diag_bus_stop_armed < __bss_tail_end) : 1,
            "image 2 (f): diag_bus_stop_armed (BSS_TAIL 08) is not in the tail of .bss")
+    ASSERT(DEFINED(pw_on) ? (pw_on >= __bss_tail_start && pw_on < __bss_tail_end) : 1,
+           "image 3 (f): pw_on (BSS_TAIL 09) is not in the tail of .bss")
 
     /DISCARD/ :
     {

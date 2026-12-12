@@ -13,6 +13,7 @@
 #include "rec_engine.h"
 #include "rec_ring.h"
 #include "rec_sample.h"
+#include "rec_pwm.h"
 
 // the code pages (linker.ld's .tqrec_code): this unit is cold, what fits goes there
 #ifdef DIAG_HOST
@@ -47,9 +48,13 @@ TQREC_CODE static void rec_enter(uint32_t state, uint32_t now_ms)
 // frames in ds tenths of a second, whole ones
 TQREC_CODE static uint32_t rec_frames(uint32_t ds, uint32_t tick) { return ds * 100u / tick; }
 
+// the card is a PWM-RAW one (rec_pwm.h): its windows are the PWM ring's, R->trig the windows taken, R->end 1 once the
+// trigger is armed again for the second
+static uint32_t rec_pwm(void) { return R->row.recipe->source == REC_SRC_PWMRING; }
+
 // the window an ARM's parameters ask for, in bytes (the contract's sizing: whole frames, rounded down); 0: not valid.
 // w: the recipe's row, all there is to know of it
-REC_WARM static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
+TQREC_CODE static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
 {
     uint32_t mode = p[9], cmp = mode & 7u, minutes = p[2] | ((uint32_t) p[3] << 8);
     if (p[15] || !p[7] || !p[0] || (p[0] > 250u) || ((minutes > 1439u) && (minutes != 0xFFFFu))) return 0;
@@ -62,8 +67,11 @@ REC_WARM static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
     for (uint32_t i = 0; i < sizeof rec_recipes / sizeof rec_recipes[0]; i++) {
         const rec_recipe_t *r = &rec_recipes[i];
         if ((r->id != p[4]) || (p[5] < r->pmin) || (p[5] > r->pmax)) continue;
-        if (r->source == REC_SRC_PWMRING) return 0;     // (catalogue 3's PWM-RAW: refused until its source is in the image)
         w->recipe = r;
+        if (r->source == REC_SRC_PWMRING) {             // section 9.2: no period, no pre, a trigger; room for both windows
+            w->tick = 0;
+            return (p[5] || p[6] || !p[8]) ? 0u : PW_WINDOWS * PW_WIN;
+        }
         w->tick = (r->source == REC_SRC_FORMATTER) ? REC_FORMATTER_MS : p[5] * REC_PASS_MS;
         uint32_t len = rec_frames(p[7], w->tick), n = (rec_frames(p[6], w->tick) + len) * r->frame;
         return (len && (n <= REC_RING_BYTES)) ? n : 0u;     // (a length that makes no frame: not valid)
@@ -84,13 +92,18 @@ TQREC_CODE static void rec_record(uint32_t trig, uint32_t at_ms)
     h->source = r->source;
     h->period = p[5];
     h->nsig = r->nsig;
-    if (r->nsig) h->frame = r->frame;
+    if (r->nsig || (r->source == REC_SRC_PWMRING)) h->frame = r->frame;
     memcpy(h->sig, r->sig, sizeof r->sig);
     h->trig_ms = at_ms;
     if (p[8]) memcpy(&h->trig_sig, &p[8], 6);       // P8 ... P13: the signal, the mode, the level, the hold, the arming time
-    R->trig = trig;
-    R->end = trig + rec_frames(p[7], R->row.tick);
-    rec_ring_until(R->end);
+    if (rec_pwm()) {
+        R->trig = 0;
+        R->end = 0;
+    } else {
+        R->trig = trig;
+        R->end = trig + rec_frames(p[7], R->row.tick);
+        rec_ring_until(R->end);
+    }
     rec_enter(REC_RECORDING, at_ms);
 }
 
@@ -99,6 +112,11 @@ TQREC_CODE static void rec_begin(uint32_t now_ms)
 {
     tqrec_hdr_t *h = rec_save_hdr(R->session);
     (void) tqrec_app_values(h);
+    if (rec_pwm()) {                    // the trigger once ring 0 is whole (rec_poll)
+        pw_start();
+        rec_enter(REC_WAITING, now_ms);
+        return;
+    }
     rec_frame_set(R->arm[4], R->arm[5]);
     rec_ring_start(R->row.recipe->nsig ? R->row.recipe->frame : 0u, h->off_clamp);
     if (R->arm[8]) {
@@ -113,6 +131,7 @@ TQREC_CODE static void rec_begin(uint32_t now_ms)
 TQREC_CODE static void rec_stop(void)
 {
     rec_trig.on = 0;
+    pw_stop();
     rec_ring_stop();
 }
 
@@ -128,11 +147,45 @@ static void rec_freeze(void)
     h->flags = (uint8_t) (((kept < pre) ? TQREC_F_CUT : 0u) | (rec_ring_lost(first) ? TQREC_F_LOST : 0u));
 }
 
+// a PWM-RAW card's n windows (1, 2), turned: the block's data from the ring's start (tqrec_seg reads it so)
+TQREC_CODE static void rec_freeze_pwm(uint32_t n)
+{
+    tqrec_hdr_t *h = rec_hdr();
+    uint32_t bytes = n * PW_WIN;
+    rec_ring_stop();
+    tqrec.cap = TQREC_RING_BYTES;
+    tqrec.w = (uint16_t) bytes;
+    tqrec.n = (uint16_t) bytes;
+    h->data_len = (uint16_t) bytes;
+    h->dur = 0;                         // (the data's length in 0.1 s: 2 x 13.4 ms is 0)
+    h->pre_n = PW_N - PW_POST;
+    h->flags = rec_ring_lost(0) ? TQREC_F_LOST : 0u;
+}
+
+// one pass of a PWM-RAW card's RECORDING (t: since the first fire)
+TQREC_CODE static void rec_pwm_poll(uint32_t now_ms, uint32_t t)
+{
+    uint32_t stop = (R->trig >= PW_WINDOWS) || (t >= R->arm[7] * 100u);
+    if (stop) rec_trig.on = 0;          // no fire after this
+    REC_FENCE();
+    uint32_t coming = PW->post;         // a freeze set and not yet made (read BEFORE the take: 0 = every fire's is made)
+    REC_FENCE();
+    R->trig = pw_take(R->trig);
+    if (stop && !coming) {
+        pw_stop();
+        rec_freeze_pwm(R->trig);
+        rec_enter(REC_PENDING, now_ms);
+    } else if ((R->trig == 1u) && !R->end && (t >= PW_REARM_MS)) {
+        R->end = 1u;
+        pw_rearm(R->arm);
+    }
+}
+
 static uint32_t rec_giveup_ms(void) { return (R->arm[14] ? R->arm[14] : 30u) * 10000u; }
 
 static uint32_t rec_in_flight(void) { return (R->state >= REC_DELAY) && (R->state <= REC_SAVING); }
 
-TQREC_CODE static uint32_t rec_arm(const volatile uint8_t *rx, uint32_t now_ms, uint8_t still, uint8_t saving)
+__attribute__((noinline)) TQREC_CODE static uint32_t rec_arm(const volatile uint8_t *rx, uint32_t now_ms, uint8_t still, uint8_t saving)
 {
     uint8_t p[REC_ARM_BYTES];
     tqrec_hdr_t h;
@@ -228,13 +281,17 @@ TQREC_CODE uint8_t rec_poll(uint32_t now_ms, uint8_t still, uint8_t saving)
     if (s == REC_DELAY) {
         if (t >= R->arm[1] * 1000u) rec_begin(now_ms);
     } else if (s == REC_WAITING) {
-        if (rec_trig.on == REC_TRIG_FIRED) {
+        if (rec_pwm() && (rec_trig.on == REC_TRIG_OFF) && (t >= PW_FILL_MS)) {
+            rec_trig_set(R->arm);
+        } else if (rec_trig.on == REC_TRIG_FIRED) {
             rec_record(rec_ring_frame_at(rec_trig.at), rec_trig.at_ms);
         } else if (t >= rec_giveup_ms()) {
             rec_stop();
             R->result = REC_R_NO_TRIGGER;
             rec_enter(REC_FAILED, now_ms);
         }
+    } else if ((s == REC_RECORDING) && rec_pwm()) {
+        rec_pwm_poll(now_ms, t);
     } else if (s == REC_RECORDING) {
         // the window is whole; or ms were lost (the LOST flag) and its time is over
         if ((rec_ring_count() >= R->end) || (rec_ring_count() && (t >= R->arm[7] * 100u + 100u))) {

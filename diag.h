@@ -425,6 +425,13 @@ void diag_bus_main(void);       // diag.c: the main loop's part, called by diag_
 #ifndef DIAG_BUS_STOP
 #define DIAG_BUS_STOP           DIAG_BUS_REC
 #endif
+// image 3 (contract section 9.2): recipe 6, PWM-RAW (rec_pwm.h): ISR0 / ISR1 write the PWM ring while such a card runs
+#ifndef DIAG_REC_PWM
+#define DIAG_REC_PWM            DIAG_BUS_REC
+#endif
+#if DIAG_REC_PWM && !TQ_WAVE_REC
+#error "recipe 6 is the recorder's: DIAG_REC_PWM needs TQ_WAVE_REC"
+#endif
 #if DIAG_BUS_STOP && !DIAG_BUS_REC
 #error "S counts into the bus record: DIAG_BUS_STOP needs DIAG_BUS_REC"
 #endif
@@ -458,7 +465,7 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
-#define DIAG_BUILD_ID           545     // OPEN (image 2, branch image3): 537 + the bus record and S (bus_rec.h) + catalogue 3 (541: the record alone, never built for the bike). 537 itself stays on branch image1 (90b8174)
+#define DIAG_BUILD_ID           549     // OPEN (image 3, branch image4): 545 (image 2, frozen on branch image3 at 2d9762c) + recipe 6, PWM-RAW (rec_pwm.h)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
 #define DIAG_BUILD_ID           529     // OPEN (image 1): 501, the same (517)
 #elif DIAG_START_SAFE

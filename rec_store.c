@@ -25,6 +25,10 @@ volatile tqrec_mbox_t tqrec_mbox __attribute__((aligned(4)));   // the erase mai
 #define TQREC_CODE
 #else
 #define TQREC_CODE __attribute__((section(".tqrec_code")))
+// the area's start, for linker.ld's ASSERT (c): an absolute symbol, no byte of the image
+#define REC_STR2(x) #x
+#define REC_STR(x) REC_STR2(x)
+__asm(".global __tqrec_area_base\n.set __tqrec_area_base, " REC_STR(TQREC_AREA_BASE));
 #endif
 
 #define TQREC_PAGE(p) (TQREC_AREA_BASE + (uint32_t) (p) * 256u)
