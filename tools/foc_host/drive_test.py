@@ -16,6 +16,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXE = os.path.join(HERE, "out", "drive")
 MOTORS = [(210 * a, 68 * b, 15 * c) for a, b, c in itertools.product((0.8, 1.0, 1.2), repeat=3)]
 STOPS = [(150, 25), (260, 25), (300, 15)]
+LOWSTOPS = [(40, 25), (60, 25), (100, 25)]        # F1's: where the fall-rate rule is what holds the current (section 4)
+JR = 3e-4                                          # drive.c's rotor (g_Jr)
+
+
+def catch_floor_ms(r):
+    """the motor's own physical time to the cranks' 150 erps at the full push: Jr x dw / T, ms"""
+    dw = 2 * 3.141592653589793 * 150 / 4
+    return JR * dw / r["te0"] * 1e3
 
 
 def run(ev, erps, push, pack, m, ctl="-", noise=None):
@@ -49,8 +57,12 @@ def lines(r):
             out["B3"] = (r["vbus_rise"] <= 1.0 and r["ipack_min"] >= -1.0, (r["vbus_rise"], r["ipack_min"]))
     if ev == "brake":
         out["B4"] = (r["t_stop"] >= 0 and r["short_j"] <= 0.5, (r["t_stop"], r["short_j"]))
-    if ev in ("start", "catch"):
+    if ev == "start":
         out["C1"] = (0 <= r["t_help"] <= 30.0, r["t_help"])
+    if ev == "catch":
+        out["C1"] = (0 <= r["t_help"] <= 1.5 * catch_floor_ms(r), (r["t_help"], round(r["t_help"] / catch_floor_ms(r), 2)))
+    if ev in ("brake", "release") and (r["erps"], r["push"]) in LOWSTOPS:
+        out["F1"] = (r["back10"] <= 0.005 and (r["pack"] == "block" or r["ip10"] >= -0.5), (r["back10"], r["ip10"]))
     if ev == "catch":
         out["D1"] = (r["overshoot"] <= 15.0 and r["tc_max"] <= 1.3 * r["te0"], (r["overshoot"], r["tc_max"] / r["te0"]))
     return out
@@ -64,9 +76,9 @@ def main(argv):
     for m in MOTORS:
         for pack in ("block", "warm"):
             for ev in ("brake", "release"):
-                for e, p in STOPS:
+                for e, p in STOPS + LOWSTOPS:
                     jobs.append(("run", (ev, e, p, pack, m)))
-                    for c in ("nofall", "dropid", "nobus"):
+                    for c in ("nofall", "dropid", "nobus", "oldstop"):
                         jobs.append((c, (ev, e, p, pack, m, c)))
             for ev in ("start", "catch"):
                 jobs.append(("run", (ev, 0, 25, pack, m)))
@@ -95,7 +107,7 @@ def main(argv):
     # the figures by event (the worst over the motors and packs)
     print("  the worst figures over the 27 motors and both packs:")
     for ev in ("brake", "release", "start", "catch"):
-        for e, p in (STOPS if ev in ("brake", "release") else [(0, 25)]):
+        for e, p in (STOPS + LOWSTOPS if ev in ("brake", "release") else [(0, 25)]):
             rs = [r for k, r in res if k == "run" and r["event"] == ev and r["erps"] == e]
             if not rs:
                 continue
@@ -105,7 +117,7 @@ def main(argv):
                   % (ev, e, p, g(max, "ipeak"), g(max, "tc_max"), g(max, "pre_tc"),
                      max(r["vbus_rise"] for r in rs if r["pack"] == "block"), max(r["vbus_rise"] for r in rs if r["pack"] == "warm"),
                      g(min, "ipack_min"), g(min, "iq2_min"),
-                     "%.1f..%.1f" % (g(min, "t_help"), g(max, "t_help")) if ev in ("start", "catch") else "-",
+                     "%.1f..%.1f" % (g(min, "t_help"), g(max, "t_help")) if ev in ("start", "catch") else "back %.4f J" % g(max, "back10"),
                      "%.0f..%.0f" % (g(min, "t_stop"), g(max, "t_stop")) if ev == "brake" else "-",
                      sum(1 for r in rs if r["erps"] > r["base"]) // 2))
     # E1
@@ -120,7 +132,8 @@ def main(argv):
     ok &= not e1
     # the controls
     print("  the controls (each must fail a line somewhere):")
-    for c in ("nofall", "dropid", "nobus", "nocrank"):
+    must = {"nofall": "F1", "oldstop": "B4"}      # the line each of these exists for (section 4)
+    for c in ("nofall", "dropid", "nobus", "oldstop", "nocrank"):
         rs = [r for k, r in res if k == c]
         fails = {}
         for r in rs:
@@ -133,6 +146,9 @@ def main(argv):
         seen = ", ".join("%s on %d runs" % (ln, len(v)) for ln, v in sorted(fails.items()))
         print("    %-8s %3d runs: %s" % (c, len(rs), seen or "FAILS NOTHING: no line sees this rule"))
         ok &= bool(fails)
+        if c in must and must[c] not in fails:
+            print("    FAIL: %s does not fail %s, the line it is there for" % (c, must[c]))
+            ok = False
     print("drive_test: %s" % ("ALL OK" if ok else "FAIL"))
     return 0 if ok else 1
 

@@ -18,7 +18,8 @@
 // (the rotor at rest behind a chainring the rider turns at 150 erps); noise (215 erps, steady, the governor's speed
 // reading jumping +-7.5 erps at every hall edge). Every number is [calc] on an assumed plant.
 // CONTROLS (--ctl): nofall (Iq's command stepped to 0), dropid (Id let go at the stop), nocrank (no crank term),
-// nobus (no bus term), nonoise (the noise event without its noise).
+// nobus (no bus term), nonoise (the noise event without its noise), oldstop (the first run's stop: the bus floor holds the
+// timers on).
 // Output: one line a run, "key=value" pairs (drive_test.py reads them).
 
 #define main l1w_main
@@ -28,11 +29,11 @@
 enum { E_BRAKE, E_RELEASE, E_START, E_CATCH, E_NOISE };
 static const char *E_NAME[] = { "brake", "release", "start", "catch", "noise" };
 
-typedef struct { int nofall, dropid, nocrank, nobus, nonoise; } opt_t;
+typedef struct { int nofall, dropid, nocrank, nobus, nonoise, oldstop; } opt_t;
 
 typedef struct {
     double ipeak, tc_max, vbus_max, ipack_min, iq2_min, t_engage, overshoot, short_j, t_stop, help, gov_min, p_held, id_held,
-           t30, t100, erps_end, trip_ms, pre_iq, t_help, pre_tc;
+           t30, t100, erps_end, trip_ms, pre_iq, t_help, pre_tc, vb10, ip10, iq10, back10;
 } res_t;
 
 #define T_SET   0.30        // the bike side held at its speed, the loop settles
@@ -76,7 +77,7 @@ static res_t drive(const plant_t *p, int ev, double erps0, double push, int bloc
     else if (!rest) { m.locked_speed = 1; m.w_set = w0; }
     else m.Tload = 0.5;                                   // E_START: a light net load on the bike side (N m on the shaft)
     const double vpack = VDC, cap = 1e-3;
-    double vbus0 = VDC;
+    double vbus0 = VDC, vbus_ev = VDC;
     int off_now[3] = { 0 }, off_next[3] = { 0 }, pend[3] = { 0 }, pend_ok = 0;
     long n_end = (long) (t_end / PWM_T), n_set = (long) (T_SET / PWM_T), n_ev = (long) (T_EV / PWM_T);
     double tc_sum = 0; long tc_n = 0, n_tc_pre = 0;
@@ -84,7 +85,7 @@ static res_t drive(const plant_t *p, int ev, double erps0, double push, int bloc
     double ms_acc = 0, ipk_unused = 0, ip_ms = 0; long ip_n = 0;
     cplx iq2 = 0; double ph_sum = 0, id_sum = 0; long ph_n = 0;
     double help_sum = 0; long help_n = 0, over = 0;
-    double fang, fduty, crank_rd = 0; int ms_n = 0;
+    double fang, fduty, crank_rd = 0, floor_a = 0; int ms_n = 0;
     const int trace = getenv("DRIVE_TRACE") ? atoi(getenv("DRIVE_TRACE")) : 0;
     for (long n = 0; n < n_end; n++) {
         double t = n * PWM_T;
@@ -111,6 +112,14 @@ static res_t drive(const plant_t *p, int ev, double erps0, double push, int bloc
         for (int k = 0; k < 4; k++) { ipack = (vpack - VDC) / 0.1; if (block && ipack < 0) ipack = 0; VDC += (ipack - ii) * PWM_T / 4 / cap; }
         ip_ms += ipack; ip_n++;
         if (n >= n_ev && VDC > r.vbus_max) r.vbus_max = VDC;
+        // the first 10 ms after the event: the bus over its value at the event, the pack's current a period, the energy
+        // the bridge sends back (what a fall faster than speed x flux / L must cost)
+        if (n == n_ev) vbus_ev = VDC;
+        if (n >= n_ev && n < n_ev + (long) (0.010 / PWM_T)) {
+            if (VDC - vbus_ev > r.vb10) r.vb10 = VDC - vbus_ev;
+            if (ipack < r.ip10) r.ip10 = ipack;
+            if (pdc < 0) r.back10 -= pdc * PWM_T;
+        }
         double tcn = s.d > 0 ? p->kc * s.d : 0;
         if (n >= n_ev && tcn > r.tc_max) r.tc_max = tcn;
         if (n >= n_set - (long) (0.02 / PWM_T) && n < n_set && s.d > 0) { tc_sum += tcn; tc_n++; }
@@ -148,17 +157,19 @@ static res_t drive(const plant_t *p, int ev, double erps0, double push, int bloc
             double fall = fabs(w_hat) * cfg.psi / cfg.L;                 // A/s
             if (o->nofall) iq_cmd = want;
             else iq_cmd = (want >= iq_cmd) ? want : fmax(want, iq_cmd - fall * Ts);
-            double floor_a = o->nobus ? 0 : sat((VDC - vbus0 - LINE_DV) * 1.0, 0, 2.0);
-            if (iq_cmd < floor_a) iq_cmd = floor_a;
             if (iq_cmd < 0) iq_cmd = 0;
+            // the bus term: a floor on what the loop is asked, not on the stop rule's command (the hub's ruling (a): under
+            // 30 erps the timers' stop ignores it; control oldstop: the floor holds the timers on, as the first run)
+            floor_a = o->nobus ? 0 : sat((VDC - vbus0 - LINE_DV) * 1.0, 0, 2.0);
+            double iq_out = fmax(iq_cmd, floor_a);
             double id_in = (o->dropid && !demand && n >= n_ev) ? 1e-9 : 0;   // (a positive id_ref_in: fast_step takes it as Id_ref, ~0)
             int out[3];
             double delay_mid = (1.0 - SAMPLE_FRAC) * PWM_T + PWM_T + 0.5 * cfg.every * PWM_T;
-            fast_step(&cfg, &f, im, th_hat, w_hat, iq_cmd, id_in, delay_mid, out, &fang, &fduty);
+            fast_step(&cfg, &f, im, th_hat, w_hat, iq_out, id_in, delay_mid, out, &fang, &fduty);
             memcpy(pend, out, sizeof pend); pend_ok = 1;
         }
-        // the timers stop under 30 erps once nothing is asked
-        if (!g_short && n >= n_ev && !demand && iq_cmd <= 0.01 && fabs(pll_w_el()) / TWO_PI < STOP_ERPS && fabs(s.wr) * POLE_PAIRS / TWO_PI < STOP_ERPS + 10) {
+        // the timers stop under 30 erps once nothing is asked (but the bus floor, (a))
+        if (!g_short && n >= n_ev && !demand && (o->oldstop ? fmax(iq_cmd, floor_a) : iq_cmd) <= 0.01 && fabs(pll_w_el()) / TWO_PI < STOP_ERPS && fabs(s.wr) * POLE_PAIRS / TWO_PI < STOP_ERPS + 10) {
             g_short = 1; r.t_stop = (t - T_EV) * 1e3; memset(f.pend_off, 0, sizeof f.pend_off);
         }
         // ---- the measurements (the true rotor frame)
@@ -166,6 +177,7 @@ static res_t drive(const plant_t *p, int ev, double erps0, double push, int bloc
         cplx idq = im_true * cexp(-I * th_s);
         iq2 += (idq - iq2) * (PWM_T / 2e-3);
         double er = fabs(s.wr) * POLE_PAIRS / TWO_PI;
+        if (n >= n_ev && n < n_ev + (long) (0.010 / PWM_T) && cimag(idq) < r.iq10) r.iq10 = cimag(idq);
         if (n >= n_ev + (long) (0.002 / PWM_T) && !g_short && cimag(iq2) < r.iq2_min) r.iq2_min = cimag(iq2);
         if (n < n_ev && n >= n_ev - (long) (0.05 / PWM_T)) { r.pre_iq += cimag(idq); r.pre_tc += tcn; n_tc_pre++; }
         if (n >= n_ev) {
@@ -220,7 +232,7 @@ static res_t drive_forked(const plant_t *p, int ev, double erps0, double push, i
 // usage: drive EVENT ERPS PUSH PACK L_UH R_MOHM PSI_MWB [CTL]   (PACK: block | warm)
 int main(int argc, char **argv)
 {
-    if (argc < 8) { fprintf(stderr, "usage: drive brake|release|start|catch|noise ERPS PUSH block|warm L_uH R_mOhm psi_mWb [nofall|dropid|nocrank|nobus|nonoise]\n"); return 2; }
+    if (argc < 8) { fprintf(stderr, "usage: drive brake|release|start|catch|noise ERPS PUSH block|warm L_uH R_mOhm psi_mWb [nofall|dropid|nocrank|nobus|nonoise|oldstop]\n"); return 2; }
     int ev = -1;
     for (int k = 0; k < 5; k++) if (!strcmp(argv[1], E_NAME[k])) ev = k;
     if (ev < 0) { fprintf(stderr, "drive: no event %s\n", argv[1]); return 2; }
@@ -230,7 +242,7 @@ int main(int argc, char **argv)
     if (argc > 8 && strcmp(argv[8], "-")) {
         if (!strcmp(argv[8], "nofall")) o.nofall = 1; else if (!strcmp(argv[8], "dropid")) o.dropid = 1;
         else if (!strcmp(argv[8], "nocrank")) o.nocrank = 1; else if (!strcmp(argv[8], "nobus")) o.nobus = 1;
-        else if (!strcmp(argv[8], "nonoise")) o.nonoise = 1; else { fprintf(stderr, "drive: no control %s\n", argv[8]); return 2; }
+        else if (!strcmp(argv[8], "nonoise")) o.nonoise = 1; else if (!strcmp(argv[8], "oldstop")) o.oldstop = 1; else { fprintf(stderr, "drive: no control %s\n", argv[8]); return 2; }
     }
     if (getenv("F2_VDC")) VDC = atof(getenv("F2_VDC"));
     frames_init();
@@ -243,10 +255,10 @@ int main(int argc, char **argv)
     double base = V_PER_DUTY * 255 * 0.97 / (TWO_PI * p.psi1);
     printf("event=%s erps=%.0f push=%.0f pack=%s L=%s R=%s psi=%s ctl=%s base=%.0f pre_iq=%.2f ipeak=%.1f tc_max=%.2f vbus_rise=%.2f "
            "ipack_min=%.2f iq2_min=%.2f t_engage=%.1f overshoot=%.1f short_j=%.3f t_stop=%.1f help=%.3f gov_min=%.2f p_held=%.1f "
-           "id_held=%.1f t30=%.1f t100=%.1f erps_end=%.1f trip_ms=%.1f t_help=%.1f pre_tc=%.3f te0=%.3f noise=%.1f\n",
+           "id_held=%.1f t30=%.1f t100=%.1f erps_end=%.1f trip_ms=%.1f t_help=%.1f pre_tc=%.3f te0=%.3f noise=%.1f vb10=%.3f ip10=%.2f iq10=%.2f back10=%.4f\n",
            E_NAME[ev], erps, push, block ? "block" : "warm", argv[5], argv[6], argv[7], argc > 8 ? argv[8] : "-", base, r.pre_iq, r.ipeak,
            r.tc_max, r.vbus_max, r.ipack_min, r.iq2_min, r.t_engage, r.overshoot, r.short_j, r.t_stop, r.help, r.gov_min, r.p_held,
            r.id_held, r.t30, r.t100, r.erps_end, r.trip_ms, r.t_help, r.pre_tc, 1.5 * POLE_PAIRS * p.psi1 * push,
-           getenv("DRIVE_NOISE") ? atof(getenv("DRIVE_NOISE")) : 7.5);
+           getenv("DRIVE_NOISE") ? atof(getenv("DRIVE_NOISE")) : 7.5, r.vb10, r.ip10, r.iq10, r.back10);
     return 0;
 }
