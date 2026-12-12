@@ -452,14 +452,28 @@ def remove(d, root):
         raise SystemExit('tqrec_mut: the removal of %s was REFUSED or failed (above): stopped' % d)
 
 
+def stale():
+    """the mutants whose text is not found exactly once in the tree (in make test: a list that went stale unseen, nine of them at
+    549's freeze); no mutant is built or run"""
+    return [(name, fn, open(os.path.join(REPO, fn)).read().count(old)) for name, fn, old, new in MUTANTS
+            if open(os.path.join(REPO, fn)).read().count(old) != 1]
+
+
 def main():
     keep = '--keep' in sys.argv
+    if '--stale' in sys.argv:
+        if not MUTANTS:
+            print('tqrec_mut --stale: FAIL - no mutants listed (the check cannot run)')
+            return 1
+        bad = stale()
+        for name, fn, n in bad:
+            print('tqrec_mut --stale: FAIL %s: its text is found %d times in %s' % (name, n, fn))
+        print('tqrec_mut --stale: %s - %d mutants, %d stale' % ('FAIL' if bad else 'ALL OK', len(MUTANTS), len(bad)))
+        return 1 if bad else 0
     jobs = []
-    for name, fn, old, new in MUTANTS:
-        src = open(os.path.join(REPO, fn)).read()
-        if src.count(old) != 1:
-            print('tqrec_mut: %s: the text to mutate is found %d times in %s - the mutant list is stale' % (name, src.count(old), fn))
-            return 2
+    for name, fn, n in stale():
+        print('tqrec_mut: %s: the text to mutate is found %d times in %s - the mutant list is stale' % (name, n, fn))
+        return 2
     killed, alive = [], []
     # the timeout's own check: a command with a child that would outlive it; after the kill no process of its group is left
     rc, out, to = run_pg(['sh', '-c', 'sleep 120 & echo $!; sleep 120'], 1.0)
