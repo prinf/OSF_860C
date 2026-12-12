@@ -1404,7 +1404,7 @@ static void pw_block_ok(uint32_t p, uint32_t n, uint32_t f0, uint32_t f1, uint32
         uint32_t f = k ? f1 : f0, bad = pw_win_bad(d + k * PW_WIN, f - 130u);     // 129 records before the pass, 127 after
         CHECK(!bad, "PWM: window %u: %u of 256 records not the cycles %u ... %u", k, bad, f - 130u, f + 125u);
         CHECK(e->window == k && e->erps == 300u && e->bias_u == 2041u && e->bias_v == 2042u && e->bias_w == 2043u && e->cordic == 128u
-              && e->level == 77u && e->id_mean == -12 && e->iq_mean == 345 && e->iq_prev == 345 && e->seq == 0x00090008u,
+              && e->level == 77u && e->id_mean == -12 && e->iq_mean == 345 && e->iq_prev == 345 && e->seq == 0x00090008u && !e->spare,
               "PWM: window %u's state: erps %u bias %u %u %u cordic %u level %u id %d iq %d prev %d", k, e->erps, e->bias_u, e->bias_v,
               e->bias_w, e->cordic, e->level, e->id_mean, e->iq_mean, e->iq_prev);
     }
@@ -1433,6 +1433,7 @@ static void t_pwm(void)
 
     // two windows: erps over 200 at once; the trigger only after ring 0 is whole (14 ms), the second 20 ms after the first
     fresh(); pw_world(300); pw_nf = 0;
+    memset(tqrec_ring, 0x5A, TQREC_RING_BYTES);    // an earlier card's bytes: what the card does not write must not show
     uint32_t t0 = now;
     CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");
     CHECK(pw_on && rec_card.state == REC_WAITING, "PWM: the ring does not run, state %u", rec_card.state);
@@ -1442,6 +1443,11 @@ static void t_pwm(void)
     (void) leave(REC_RECORDING, 2000u);
     CHECK(rec_card.state == REC_PENDING && !pw_on && pw_nf == 2u, "PWM: state %u after RECORDING, ring %u, fires %u", rec_card.state, pw_on, pw_nf);
     CHECK(now - ms0 < 60u, "PWM: RECORDING took %u ms (the second window ends it)", now - ms0);
+    {   // no ring runs after the second window (contract 9.2): the ring's bytes past the PWM state never written
+        uint32_t w = 0;
+        for (uint32_t i = PW_STATE_AT + sizeof(pw_t); i < TQREC_RING_BYTES; i++) w += tqrec_ring[i] != 0x5Au;
+        CHECK(!w, "PWM: %u bytes past the PWM state written (a third ring)", w);
+    }
     uint32_t f0 = pw_fires[0], f1 = pw_fires[1];
     (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
     CHECK(rec_card.state == REC_SAVED, "PWM: not saved: state %u result %d", rec_card.state, rec_card.result);
@@ -1462,6 +1468,21 @@ static void t_pwm(void)
     (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
     pw_block_ok(1, 1, f0, 0, ms0, 0);
     // (the fire's state: the speed as the fire saw it; the world's erps 300 again for the check above)
+
+    // the length (0.1 s) runs out while the second window's freeze is still coming (its fire about 95 ms after the
+    // first, the freeze 127 records = 6.7 ms later): RECORDING waits for it, and the block has both windows
+    fresh(); pw_world(300); pw_nf = 0;
+    CHECK(pwarm(0, 0, 1, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");
+    (void) leave(REC_WAITING, 1000u);
+    ms0 = rec_trig.at_ms; ui16_motor_speed_erps = 100u;
+    while (now < ms0 + 94u) ms(1);
+    ui16_motor_speed_erps = 300u;
+    (void) leave(REC_RECORDING, 2000u);
+    CHECK(rec_card.state == REC_PENDING && pw_nf == 2u && pw_fires[1] > pw_fires[0] + 90u * 19u,
+          "PWM: the length ran out with a freeze coming: state %u, fires %u (%u cycles apart)", rec_card.state, pw_nf, pw_fires[1] - pw_fires[0]);
+    f0 = pw_fires[0]; f1 = pw_fires[1];
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    pw_block_ok(1, 2, f0, f1, ms0, 0);
 
     // a Save broken off (the bike moves after its first page operation) and retried: the windows were turned once, at
     // the first Save's start (pw_turn, a standstill), and not again - the block holds every record in order, RETRIED

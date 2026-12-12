@@ -411,6 +411,25 @@ MUTANTS = [
      '            q->stored_seq = seq;\n            return DIAG_SEQ_EXECUTE;\n        }\n        return DIAG_SEQ_REPEAT;\n    }\n    if (!q->base_taken) {'),
     ('reply-first-command-runs', 'diag_store.c', 'return is_command ? DIAG_SEQ_REFUSE : DIAG_SEQ_REPEAT;', 'return is_command ? DIAG_SEQ_EXECUTE : DIAG_SEQ_REPEAT;'),
     ('reply-first-page-waits', 'rec_store.c', 'A->sv_last_ms = now_ms - DIAG_SAVE_PAGE_GAP_MS;', 'A->sv_last_ms = now_ms;'),
+    # image 3 (549), recipe 6: the PWM ring (rec_pwm.h / rec_pwm.c) and its engine (rec_engine.c)
+    ('pw-isr0-readings-swapped', 'rec_pwm.h', 'L->lat[0] | ((uint32_t) L->lat[1] << 16);', 'L->lat[1] | ((uint32_t) L->lat[0] << 16);'),
+    ('pw-isr0-meta-of-this-cycle', 'rec_pwm.h', '    r[0] = L->meta_w[0] |', '    L->meta_w[0] = m0;\n    r[0] = L->meta_w[0] |'),
+    ('pw-isr0-duty-bit7-lost', 'rec_pwm.h', ' | ((duty & 0x80u) << 8)', ''),
+    ('pw-isr0-freeze-a-record-early', 'rec_pwm.h', '        if (!post) {', '        if (post <= 1u) { post = 0;'),
+    ('pw-isr0-oldest-off', 'rec_pwm.h', 'L->frz_idx[run] = (uint16_t) idx;', 'L->frz_idx[run] = (uint16_t) (idx - 1u);'),
+    ('pw-isr0-third-ring', 'rec_pwm.h', 'if (run >= PW_WINDOWS) return;', 'if (run > PW_WINDOWS) return;'),
+    ('pw-isr1-writes-off', 'rec_pwm.h', '    if (!pw_on) return;\n    volatile uint16_t *l = PW->lat;', '    volatile uint16_t *l = PW->lat;'),
+    ('pw-pass-post-short', 'rec_pwm.c', 'L->post = (uint16_t) PW_POST;', 'L->post = (uint16_t) (PW_POST - 1u);'),
+    ('pw-pass-fires-twice', 'rec_pwm.c', 'if ((rec_trig.on == REC_TRIG_FIRED) && !L->fired) {', 'if (rec_trig.on == REC_TRIG_FIRED) {'),
+    ('pw-pass-zero-v-for-w', 'rec_pwm.c', 'e->bias_w = PW_U16(motor_isr, 10);', 'e->bias_w = PW_U16(motor_isr, 8);'),
+    ('pw-take-oldest-of-window-0', 'rec_pwm.c', 'pw_evt(taken)->oldest = (uint16_t) (L->frz_idx[taken] & (PW_N - 1u));', 'pw_evt(taken)->oldest = (uint16_t) (L->frz_idx[0] & (PW_N - 1u));'),
+    ('pw-turn-a-record-short', 'rec_pwm.c', '        pw_rev(q, o, PW_N);', '        pw_rev(q, o, PW_N - 1u);'),
+    ('pw-start-no-clear', 'rec_pwm.c', '    memset(tqrec_ring, 0, PW_STATE_AT + sizeof(pw_t));', '    memset(tqrec_ring + PW_STATE_AT, 0, sizeof(pw_t));'),
+    ('pw-turn-on-every-save', 'rec_engine.c', '    else if (rec_pwm()) pw_turn(R->trig);', '    if (rec_pwm()) pw_turn(R->trig);'),
+    ('pw-rearm-at-once', 'rec_engine.c', '(R->trig == 1u) && !R->end && (t >= PW_REARM_MS)', '(R->trig == 1u) && !R->end'),
+    ('pw-first-arming-at-once', 'rec_engine.c', '(rec_trig.on == REC_TRIG_OFF) && (t >= PW_FILL_MS)', '(rec_trig.on == REC_TRIG_OFF)'),
+    ('pw-pre-n-wrong', 'rec_engine.c', 'h->pre_n = PW_N - PW_POST;', 'h->pre_n = PW_POST;'),
+    ('pw-stop-before-freeze', 'rec_engine.c', '    if (stop && !coming) {', '    if (stop && (coming | 1u)) {'),
 ]
 
 
