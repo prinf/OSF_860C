@@ -161,6 +161,14 @@ def run(path):
                  'S: %d stops, line %d steps' % (r['stops'], r['line'])):
         if want not in words: bad.append('decode.py: "%s" not in its words:\n%s' % (want, words))
     if 545 not in decode.BUS_IDS: bad.append("decode.py's BUS_IDS: %s" % (decode.BUS_IDS,))
+    # the volts (the review of 767fabb, A2 / B7): the scale is bus_rec.h's, read from the header; 704 steps and the line 669
+    import re
+    uv = int(re.search(r'#define BUS_REC_UV_PER_STEP\s+(\d+)u', open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'bus_rec.h')).read()).group(1))
+    sb2 = bytearray(768)
+    struct.pack_into(FMT, sb2, BUS, *[dict(M.r, vmax=704, stops=3, line=669)[k] for k in NAMES])
+    w2 = '\n'.join(decode.bus_words(bytes(sb2)))
+    for want in ('highest 704 steps (%.1f V at %.1f mV a step)' % (704 * uv / 1e6, uv / 1e3), 'line 669 steps (%.1f V)' % (669 * uv / 1e6)):
+        if want not in w2: bad.append('decode.py: "%s" not in its words (the scale, bus_rec.h %d uV):\n%s' % (want, uv, w2))
     return bad, C.rec()
 
 

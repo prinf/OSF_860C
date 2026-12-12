@@ -17,8 +17,8 @@ D = 'diag.c'
 MUTANTS = [
     ('not-in-the-image', 'diag.h', '#define DIAG_BUS_REC            (DIAG_START_SAFE && TQ_WAVE_REC && !DIAG_FV)', '#define DIAG_BUS_REC            0'),
     ('not-called', D, '#if DIAG_BUS_REC\n    diag_bus_main();\n#endif\n', '#if DIAG_BUS_REC\n    diag_bus_last_ms++;\n#endif\n'),   # (with no use at all the tail member is dropped and linker.ld's ASSERT (f) stops the link)
-    ('57-at-670', B, '#define BUS_REC_V57         669u', '#define BUS_REC_V57         670u'),
-    ('60-at-703', B, '#define BUS_REC_V60         704u', '#define BUS_REC_V60         703u'),
+    # 57-at-670 and 60-at-703 (here until 2026-12-12): bus_rec.h's bus_rec_scale_check now refuses them at compile time
+    # ("size of array 'bus_rec_scale_check' is negative", run 2026-12-12 against the B7 commit)
     ('under-at-minus-31', B, '#define BUS_REC_NEG         (-32)', '#define BUS_REC_NEG         (-31)'),
     ('vmax-at-equal', B, 'if (v > b->vmax) {', 'if (v >= b->vmax) {'),
     ('vmax-erps-not-kept', B, '        b->vmax_erps = in->erps;\n', ''),
@@ -44,6 +44,8 @@ MUTANTS = [
     ('the-filtered-reading', D, '    bi.batt_raw = ui8_adc_battery_current_raw;\n', '    bi.batt_raw = ui8_adc_battery_current_filtered;\n'),
     ('decode-545-left-out', 'tools/diag/decode.py', 'BUS_IDS = (545,)', 'BUS_IDS = ()'),
     ('decode-the-wrong-place', 'tools/diag/decode.py', 'struct.unpack_from(BUS_FMT, sb, 464)', 'struct.unpack_from(BUS_FMT, sb, 460)'),
+    ('decode-scale-087', 'tools/diag/decode.py', 'V_PER_STEP = 0.0852\n', 'V_PER_STEP = 0.087\n'),    # the review of 767fabb, A2
+    ('decode-line-unscaled', 'tools/diag/decode.py', 'line, line * V_PER_STEP,', 'line, line * 0.087,'),
 ]
 
 if __name__ == '__main__':

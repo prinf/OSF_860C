@@ -22,8 +22,13 @@
 
 #include <stdint.h>
 
-#define BUS_REC_V57         669u        // 10-bit steps
-#define BUS_REC_V60         704u
+// THE scale (the review of 767fabb, B7), here, in S and in decode.py (V_PER_STEP): 85.2 mV a step of the 10-bit reading,
+// from the record of 2026-12-04 (554-559 steps at rest while the BMS showed 47.39 V; ebike-docs
+// research/foc/ride-home-build78-2026-12-04). main.h's BATTERY_VOLTAGE_PER_10_BIT_ADC_STEP_X1000 (87, "a cheap power meter")
+// and the display (87 too, by the review of 767fabb) read 2.1 % higher: the line 669 is 57.0 V here and 58.2 V there
+#define BUS_REC_UV_PER_STEP 85200u
+#define BUS_REC_V57         669u        // 10-bit steps (57 V)
+#define BUS_REC_V60         704u        // (60 V)
 #define BUS_REC_NEG         (-32)       // 15-bit units: one step under the zero
 
 // the state bits of vmax_state / imin_state
@@ -111,7 +116,9 @@ static inline void bus_rec_step(bus_rec_t *b, const bus_rec_in_t *in)
  * trip's cut does (motor_disable_pwm, ui8_motor_enabled 0); the restart is today's. The line: the filtered bus reading at
  * the FIRST enable of the power-on (the pack at rest) + 18 steps (1.5 V at 85.2 mV), at most BUS_REC_V57; 0 until then.
  */
-#define BUS_STOP_ADD        18u
+#define BUS_STOP_ADD        18u         // 1.5 V
+typedef char bus_rec_scale_check[((BUS_REC_V57 == 57000000u / BUS_REC_UV_PER_STEP) && (BUS_REC_V60 == 60000000u / BUS_REC_UV_PER_STEP)
+                                  && (BUS_STOP_ADD == (1500000u + BUS_REC_UV_PER_STEP / 2u) / BUS_REC_UV_PER_STEP)) ? 1 : -1];
 static inline uint16_t bus_stop_line(uint32_t filtered)
 {
     uint32_t l = filtered + BUS_STOP_ADD;

@@ -150,7 +150,7 @@ def bus_words(sb):
     """the bus record of a ride record (bus_rec.h), since power-on; taken by the main loop once in each ms it sees"""
     (vms, n57, n60, f57, f60, neg, ims, vmax, verps, imin, ierps, vduty, vst, iduty, ist, low, stops, line) = struct.unpack_from(BUS_FMT, sb, 464)
     st = lambda s: ", ".join(n for b, n in ((1, "drive on"), (2, "brake"), (4, "help asked"), (8, "standstill")) if s & b) or "drive off, no help asked"
-    out = ["  bus: pack reading highest %d steps (%.1f V at 85.2 mV a step), at %d ms, %d erps, duty %d, %s" % (vmax, vmax * 0.0852, vms, verps, vduty, st(vst)) if vmax
+    out = ["  bus: pack reading highest %d steps (%.1f V at %.1f mV a step), at %d ms, %d erps, duty %d, %s" % (vmax, vmax * V_PER_STEP, V_PER_STEP * 1000, vms, verps, vduty, st(vst)) if vmax
            else "  bus: no ms seen"]
     out.append("  bus: at or over 57 V: %d ms%s; at or over 60 V: %d ms%s" % (n57, " (the first at %d ms)" % f57 if n57 else "", n60, " (the first at %d ms)" % f60 if n60 else ""))
     if imin < 0:
@@ -159,8 +159,11 @@ def bus_words(sb):
     else:
         out.append("  bus: signed battery current never more than one step under the zero (under the zero: %d ms)" % neg)
     out.append("  bus: lowest battery reading before the zero: %d steps" % (low - 1) if low else "  bus: lowest battery reading before the zero: none seen")
-    out.append("  bus: S: %d stops, line %d steps (%.1f V)%s" % (stops, line, line * 0.0852, "" if line else " - not taken: no enable in this power-on")
+    out.append("  bus: S: %d stops, line %d steps (%.1f V)%s" % (stops, line, line * V_PER_STEP, "" if line else " - not taken: no enable in this power-on")
                + (" (255: or more)" if stops == 255 else ""))
+    if stops and vmax <= line:
+        # the review of 767fabb, A1: S reads every ms but a frame's, this record once in each ms the main loop sees
+        out.append("  bus: (stops with the highest reading at or under the line: S saw a ms this record did not - not a fault)")
     return out
 
 
