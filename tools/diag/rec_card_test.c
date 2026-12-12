@@ -1536,6 +1536,41 @@ static void t_pwm(void)
     for (uint32_t i = 0; (i < 3000u) && (rec_card.state != REC_IDLE) && (rec_card.state != REC_SAVED); i++) { ms(1); CHECK(!pw_on, "PWM: the ring runs for a STROKES card"); if (pw_on) break; }
 }
 
+// 549's review, M1: a card with a trigger that ends normally leaves the trigger FIRED; the next card's begin must not
+// take it. A STROKES card (trigger erps > 200) to SAVED, then card 19's ARM at each ms of the 5 ms pass: WAITING lasts
+// at least ring 0's filling, both windows come, the block is whole and SAVED. And a card with no trigger after it.
+static void t_pwm_after(void)
+{
+    for (uint32_t ph = 0; ph < 5u; ph++) {
+        fresh(); pw_world(300); pw_nf = 0;
+        CHECK(C(REC_CMD_ARM, 0, tcard(3, 0, 10, 1, 1, 200, 0, 0, 3), 16).an == REC_ANS_OK, "M1 phase %u: the STROKES card is refused", ph);
+        (void) leave(REC_WAITING, 1000u); (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+        CHECK(rec_card.state == REC_SAVED && rec_trig.on == REC_TRIG_FIRED, "M1 phase %u: the first card: state %u, trigger %u (the case "
+              "needs a card that ends with its trigger FIRED)", ph, rec_card.state, rec_trig.on);
+        uint32_t blocks = rec_blocks();
+        while ((now % 5u) != ph) ms(1);
+        uint32_t t0 = now; pw_nf = 0;
+        CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "M1 phase %u: card 19's ARM is refused", ph);
+        uint32_t w = leave(REC_WAITING, 1000u);
+        CHECK(w >= PW_FILL_MS, "M1 phase %u: WAITING lasted %u ms, not ring 0's filling (%u)", ph, w, PW_FILL_MS);
+        (void) leave(REC_RECORDING, 2000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+        const tqrec_hdr_t *h = rec_nth(0);
+        CHECK(rec_card.state == REC_SAVED && pw_nf == 2u && rec_blocks() == blocks + 1u && h && h->recipe == 6u && h->data_len == 2u * PW_WIN
+              && h->dur == 2u && h->flags == 0u && h->trig_ms >= t0 + PW_FILL_MS,
+              "M1 phase %u: state %u, %u fires, %u blocks (before %u), the newest: recipe %u, %u B, dur %u, flags %02x, trig_ms %u (the ARM at %u)",
+              ph, rec_card.state, pw_nf, rec_blocks(), blocks, h ? h->recipe : 0u, h ? h->data_len : 0u, h ? h->dur : 0u, h ? h->flags : 0u,
+              h ? h->trig_ms : 0u, t0);
+    }
+    // a card with no trigger after a triggered one: its begin leaves no trigger set
+    fresh(); pw_world(300);
+    (void) C(REC_CMD_ARM, 0, tcard(3, 0, 10, 1, 1, 200, 0, 0, 3), 16);
+    (void) leave(REC_WAITING, 1000u); (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(rec_trig.on == REC_TRIG_FIRED, "M1: the first card left its trigger %u", rec_trig.on);
+    CHECK(arm(7, 0, 10).an == REC_ANS_OK, "M1: the card with no trigger is refused");
+    (void) leave(REC_DELAY, 1000u);
+    CHECK(rec_card.state == REC_RECORDING && rec_trig.on == 0u, "M1: a card with no trigger began in state %u with the trigger %u", rec_card.state, rec_trig.on);
+}
+
 // a PWM-RAW block of two windows for rec_decode_test.py: the area, and each window's first cycle (record 0 of window k
 // is cycle c0[k]; its readings and what its ISR0 left are pw_i / pw_angle / pw_duty of the cycle, the hall c % 6 + 1,
 // the enable c & 1 - pw_rec_of), then each fire's ms and the two leads it must hold (pw_lead: the pass before's, its own)
@@ -1578,6 +1613,7 @@ int main(int argc, char **argv)
     t_list();
     t_model();
     t_pwm();
+    t_pwm_after();
     CHECK(!gap_bad, "C5: passes over 256 B of checksum, or a page with one: %u", gap_bad);
     CHECK(!still_bad, "page operations while the bike moved: %u", still_bad);
     CHECK(!own_bad, "the passes of a self-save alone keep the ride record's Save out: %u wrong", own_bad);

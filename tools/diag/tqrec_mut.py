@@ -435,6 +435,7 @@ MUTANTS = [
     ('pw-lead-next-every-pass', 'rec_pwm.c', '        L->late = 0;\n    }', '    }'),
     ('pw-lead-not-at-fire', 'rec_pwm.c', '            e->lead = ui16_lead_total_q8_8;\n', ''),
     ('pw-vbus-not-written', 'rec_pwm.c', '            e->vbus = ui16_adc_voltage;\n', ''),
+    ('begin-keeps-the-trigger', 'rec_engine.c', '    rec_trig.on = 0;                    // the card before', '    (void) 0;                           // the card before'),
     ('pw-dur-not-windows', 'rec_engine.c', '    h->dur = (uint16_t) n;', '    h->dur = 0;'),
     ('pw-stop-before-freeze', 'rec_engine.c', '    if (stop && !coming) {', '    if (stop && (coming | 1u)) {'),
 ]
