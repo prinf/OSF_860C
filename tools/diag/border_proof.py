@@ -25,6 +25,7 @@ import boot_walk as W               # noqa: E402
 import flash_session as S           # noqa: E402
 import isr_cycles                   # noqa: E402
 import rec_decode as N              # noqa: E402
+import tqrec_decode as T            # noqa: E402  (its crc16)
 
 OLD = 0x1000C900                    # 537's and 545's area
 NEW = 0x1000CE00                    # 549's
@@ -50,6 +51,31 @@ def boot(elf, flash, base):
         return I.emu.rd(a, 1), I.emu.rd(a + 2, 1), I.emu.rd(a + 6, 2)
     finally:
         N.use_area(NEW)
+
+
+def kit_empty(elf, flash, still=1):
+    """the kit's way to EMPTY (the hub's ruling of 2026-12-12 05:10): 549 flashed, powered on (its boot); the mailbox
+    request as hubmon2 writes it (+4 the check value of the area page as flash holds it, +6 answer 0; then +0 the key);
+    the main loop's passes (tqrec_erase_poll, the bike still, no Save) until the answer. diag_flash_page is the
+    emulator's page operation (c5_fw). -> (the area before, the answer, the page operations, the flash after)"""
+    import c5_fw
+    R = c5_fw.Run(elf, [])
+    e, I = R.e, R.I
+    e.flash[:] = flash.b
+    R.call('rec_boot', r0=W.SESSION)
+    before = I.emu.rd(I.addr('tqrec_a'), 1)
+    o = NEW - e.FLASH0
+    page = bytes(e.flash[o:o + 256])
+    check = T.crc16(page[:128], T.crc16(page[128:]))         # rec_store.h: the page's halves swapped
+    m = I.addr('tqrec_mbox')
+    e.wr(m + 4, 4, check)                                    # the second word first: the check value, answer 0
+    e.wr(m, 4, 0x5EA7A158)                                   # then the key (TQREC_ERASE_KEY)
+    ops = 0
+    for _ in range(10):
+        R.call('tqrec_erase_poll', r0=still, r1=0)
+        ops += R.ops
+        if e.rd(m + 6, 2): break
+    return before, e.rd(m + 6, 2), ops, bytes(e.flash)
 
 
 def epochs(flash, base, pages):
@@ -106,9 +132,24 @@ def main(argv):
               % (stamp, what, nb, 'valid' if valid else 'erased'))
         case('reads its own kind of area (the control)', old, on(d).load(old), (2, nb) if valid else (1, 0), OLD)
         case('549 flashed over it', new, on(d).load(new), (0, 0), NEW)
-        case('... 549\'s area page erased (its mailbox erase)', new, erase(on(d).load(new), NEW, 256), (1, 0), NEW)
+        case('... 549\'s area page erased by hand', new, erase(on(d).load(new), NEW, 256), (1, 0), NEW)
         case('... a probe erased the 4 KB sector 0x1000C000 whole', new, erase(on(d), 0x1000C000, 0x1000).load(new), (1, 0), NEW)
         case('... 537\'s whole area erased before the flash', new, erase(on(d), OLD, 57 * 256).load(new), (1, 0), NEW)
+        # the kit's sequence: dump on the old image, flash 549, power on (NOT READY), the mailbox erase, power off and on
+        f = on(d).load(new)
+        was, ans, ops, after = kit_empty(new, f, still=0)
+        ok = (was, ans, ops) == (0, 0xE503, 0) and after == bytes(f.b)
+        print('  %s  549  the kit\'s erase with the wheel turning: refused %04X, %d page operations, the flash unchanged'
+              % ('ok  ' if ok else 'FAIL', ans, ops))
+        if not ok: bad.append('%s: the erase not refused as NOT_STILL: %s' % (stamp, (was, hex(ans), ops)))
+        was, ans, ops, after = kit_empty(new, f)
+        g = S.Flash(new); g.b[:] = after
+        changed = [k for k in range(0, len(after), 256) if after[k:k + 256] != bytes(f.b[k:k + 256])]
+        ok = (was, ans, ops) == (0, 0xE501, 1) and changed == [NEW - S.F0] and after[NEW - S.F0:NEW - S.F0 + 256] == b'\xff' * 256
+        print('  %s  549  the kit\'s erase: NOT READY before, answer %04X, %d page operation, the pages changed: %s'
+              % ('ok  ' if ok else 'FAIL', ans, ops, ', '.join('0x%08X' % (S.F0 + k) for k in changed)))
+        if not ok: bad.append('%s: the kit\'s erase: %s, pages %s' % (stamp, (was, hex(ans), ops), changed))
+        case('... power off and on after the kit\'s erase', new, g, (1, 0), NEW)
     for m in sorted(set(DUMPS) - seen):
         bad.append('the dump %s (%s) not given' % DUMPS[m])
 
