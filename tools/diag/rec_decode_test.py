@@ -48,6 +48,13 @@ MUTANTS = [
     ("the first area page that counts read, not refused", 'if len(ok) > 1:', 'if 0:'),
     ("the bus in steps only", 'x * D.V_PER_STEP', 'x'),
     ("the zero not subtracted", '(x - z) * D.BATT_A_PER_STEP', 'x * D.BATT_A_PER_STEP'),
+    ("PWM: I1 and I2 swapped", '"i1": w0 & 0xFFF, "hall": (w0 >> 12) & 7, "i2": (w0 >> 16) & 0xFFF',
+     '"i2": w0 & 0xFFF, "hall": (w0 >> 12) & 7, "i1": (w0 >> 16) & 0xFFF'),
+    ("PWM: the duty's top bit lost", '(((w0 >> 15) & 1) << 7) | ', ''),
+    ("PWM: the time from the window's start", '"%.1f" % ((i - h["pre_n"]) * PW_US)', '"%.1f" % (i * PW_US)'),
+    ("PWM: the zero of u for all three", 'r["i2"] - st["bias_v"], r["i3"] - st["bias_w"]', 'r["i2"] - st["bias_u"], r["i3"] - st["bias_u"]'),
+    ("PWM: the zero levels of v and w swapped", 'level oldest bias_v duty target cordic window bias_w spare', 'level oldest bias_w duty target cordic window bias_v spare'),
+    ("PWM: a part window passes", 'else PW_WIN if r and r["name"] == "PWM-RAW" else 0', 'else 0'),
 ]
 fails = []
 # this tree's area (the host's images are made with it): 52 pages from 0x1000CE00, OFF into the region
@@ -150,6 +157,34 @@ def engine(D, d, img, recipe, ids):
         check(rc == 0 and "signal 21: no --batt-zero" in out, "%s: no zero: %s" % (what, out))
 
 
+def pwm(D, d, img, c0):
+    """the engine's PWM-RAW block (rec_card_test's dump_pwm): every record of both windows, decoded, is its cycle's
+    (rec_card_test pw_rec_of: the readings pw_i, the angle, the duty, the hall c % 6 + 1, the enable c & 1); the states"""
+    what = "the engine's PWM-RAW block"
+    rc, out = run(D, d, img, "--verify")
+    check(rc == 0 and "blocks 1 pages 17" in out, "%s: %s" % (what, out))
+    h = D.walk(img, D.area(img)[0]["epoch"])[0][0]
+    check((h["recipe"], h["pre_n"], h["nsig"], len(h["data"])) == (6, 129, 0, 4160) and not D.form_problems(h), "%s: its header %s" % (what, D.form_problems(h)))
+    i = lambda c, k: ((c * (7 * k if k else 1)) + k * 1000) & 0xFFF
+    cols, rows = D.table(h)
+    check(len(rows) == 512 and cols[:3] == ["window", "record", "t_us"], "%s: %d rows, columns %s" % (what, len(rows), cols[:3]))
+    bad = 0
+    for row in rows:
+        k, n = row[0], row[1]
+        c = c0[k] + n
+        dt = c * 3 & 0xFF
+        want = [k, n, "%.1f" % ((n - 129) * 52.5), i(c, 0), i(c, 1), i(c, 2), i(c, 0) - 2041, i(c, 1) - 2042, i(c, 2) - 2043,
+                (c * 37 + 5) & 0xFFFF, "%.2f" % (((c * 37 + 5) & 0xFFFF) * 360.0 / 65536), dt, c % 6 + 1, c & 1]
+        bad += row != want
+    check(not bad, "%s: %d of 512 rows wrong (the first: %s)" % (what, bad, next((r for r in rows if r[0] == 0), None)))
+    rc, out = run(D, d, img)
+    check(rc == 0 and out.count("  window ") == 2 and "window 1: the fire at" in out and "erps 300" in out
+          and "the zero levels u / v / w 2041 2042 2043, CORDIC offset 128" in out and "ITS OWN NUMBER" not in out,
+          "%s: the windows' states: %s" % (what, out[-600:]))
+    part = D.form_problems(dict(h, data_len=2088))
+    check("2088 B of data are not whole records of 2080 B" in part, "%s: a window and 8 B more: %s" % (what, part))
+
+
 def sweep(D, d, img, what):
     """one flip per byte of the pages vouched for: each must fail --verify"""
     ar, _ = D.area(img)
@@ -165,7 +200,7 @@ def sweep(D, d, img, what):
     return len(cover)
 
 
-def tests(D, d, image, rides, sampled):
+def tests(D, d, image, rides, sampled, pw):
     b1, b2 = block(strokes(3), dur=3), block(drive(25), index=2, recipe=4, card=7, frame=13, source=0, period=2, sig=DRIVE, pre_n=5,
                                              trig=(11, 1, 1, 2, 1), flags=1, dur=2)
     old = block(strokes(2), epoch=7)
@@ -257,6 +292,7 @@ def tests(D, d, image, rides, sampled):
     engine(D, d, sampled[1], 4, DRIVE)
     engine(D, d, sampled[2], 5, [1, 2, 3, 4, 5, 14, 13, 8, 11, 12])
     engine(D, d, sampled[3], 7, [1, 2, 20, 14, 13, 21, 11, 12, 4])
+    pwm(D, d, *pw)
     return n
 
 
@@ -270,11 +306,12 @@ def load(src):
 def main(argv):
     image, gen = open(argv[1], "rb").read()[OFF:][:PAGES * 256], os.path.abspath(argv[2])
     sampled = [open(f, "rb").read()[OFF:][:PAGES * 256] for f in argv[3:7]]
+    pw = (open(argv[7], "rb").read()[OFF:][:PAGES * 256], [int(x) for x in open(argv[8]).read().split()])
     src = open(os.path.join(HERE, "rec_decode.py")).read()
     os.makedirs(BASE, exist_ok=True)
     root = tempfile.mkdtemp(prefix="recdecode-", dir=BASE)
     try:
-        rc = runs(argv, image, gen, src, root, sampled)
+        rc = runs(argv, image, gen, src, root, sampled, pw)
     finally:
         gone = safe_rm.remove_tree(root, BASE)
     if not gone:
@@ -282,14 +319,14 @@ def main(argv):
     return rc if gone else 1
 
 
-def runs(argv, image, gen, src, root, sampled):
+def runs(argv, image, gen, src, root, sampled, pw):
     """the tests, and with --mutants the decoder's mutants; the exit code"""
     r = subprocess.run([gen, os.path.join(root, "rides.img"), "start:100:350:0", "repush:40:200:1200:90:300:0"], capture_output=True, text=True)
     if r.returncode:
         print("rec_decode_test: the generator failed: " + r.stdout + r.stderr)
         return 1
     rides = open(os.path.join(root, "rides.img"), "rb").read()[OFF:][:PAGES * 256]
-    n = tests(load(src), root, image, rides, sampled)
+    n = tests(load(src), root, image, rides, sampled, pw)
     print("rec_decode_test: %s (%d bit flips, each refused)" % ("%d FAILED" % len(fails) if fails else "ALL OK", n))
     rc = 1 if fails else 0
     if rc or "--mutants" not in argv:
@@ -304,7 +341,7 @@ def runs(argv, image, gen, src, root, sampled):
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                tests(load(src.replace(a, b)), md, image, rides, sampled)
+                tests(load(src.replace(a, b)), md, image, rides, sampled, pw)
         except (Exception, SystemExit) as e:
             fails.append("%s: %s" % (type(e).__name__, e))
         print("rec_decode_test: %-36s %s" % (what, "killed (%s)" % fails[0][:90].strip() if fails else "ALIVE"))

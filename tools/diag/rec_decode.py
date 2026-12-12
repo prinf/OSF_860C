@@ -22,6 +22,11 @@ before (465 / 473, base 0x1000C400) is tqrec_decode.py's.
 THE BORDER. The signals, their widths and scales come from the catalogue (rec_catalogue.json) and nowhere else: a new
 sampled recipe needs no line here. A FORMATTER recipe is the named exception: one function per formatter (FORMATTERS).
 The STROKES formatter's rows and its reply analysis are tqrec_decode.py's: the 28 B record is the same.
+The PWM-RAW formatter (recipe 6, contract 9.2; rec_pwm.h): each window is its fire's 32 B state (pw_evt_t), then 256
+records of 8 B, oldest first: a row a record, t_us from the 200 Hz pass that fired (record pre_n = 129 is its first
+after it; one PWM cycle = 52.5 us), the three readings raw and with the window's zero levels subtracted (I1 / I2 / I3
+are the phases u / v / w, motor.c), the angle (raw and in degrees), the duty, the hall pattern, the enable. The
+summary gives each window's state.
 
 The walk is the motor's: every page; a block counts with its magic, form, header length, the area's epoch, its length
 inside the area and its crc. --verify accounts for every page besides: a block's padding is erased; a page outside every
@@ -172,7 +177,7 @@ def form_problems(h):
         out.append("signals %s are not in the catalogue" % unknown)
     elif h["nsig"] and h["frame"] != sum(SIGNALS[i]["width"] for i in h["sig"]):
         out.append("a frame of %d B, its signals take %d" % (h["frame"], sum(SIGNALS[i]["width"] for i in h["sig"])))
-    unit = h["frame"] if h["nsig"] else T.PERIOD if r and r["name"] == "STROKES" else 0
+    unit = h["frame"] if h["nsig"] else T.PERIOD if r and r["name"] == "STROKES" else PW_WIN if r and r["name"] == "PWM-RAW" else 0
     if unit and h["data_len"] % unit:
         out.append("%d B of data are not whole records of %d B" % (h["data_len"], unit))
     return out
@@ -184,7 +189,54 @@ def strokes(h):
     return T.COLUMNS[1], [[r[0] - h["pre_n"] * 100] + r[1:] for r in T.strokes_rows(v1)]
 
 
-FORMATTERS = {"STROKES": strokes}
+PW_N, PW_REC, PW_EVT = 256, 8, 32                 # rec_pwm.h
+PW_WIN = PW_EVT + PW_N * PW_REC                    # 2,080
+PW_US = 1e6 / (64e6 / (1680 * 2))                   # one PWM cycle: 52.5 us (main.h PWM_COUNTER_MAX 1680, 64 MHz)
+PW_EVT_FMT = "<HHIIhhhHHHBBBBHH"
+PW_EVT_NAMES = "bias_u erps seq ms id_mean iq_mean iq_prev level oldest bias_v duty target cordic window bias_w spare".split()
+
+
+def pw_record(b):
+    """one 8 B record as ISR0 packs it (rec_pwm.h pw_isr0; M42's foc_l2.h)"""
+    w0, w1 = struct.unpack("<II", b)
+    return {"i1": w0 & 0xFFF, "hall": (w0 >> 12) & 7, "i2": (w0 >> 16) & 0xFFF, "en": (w0 >> 28) & 1,
+            "duty": (((w0 >> 15) & 1) << 7) | (((w0 >> 29) & 7) << 4) | ((w1 >> 12) & 0xF), "i3": w1 & 0xFFF, "angle": w1 >> 16}
+
+
+def pw_windows(h):
+    """[(the window's state, its 256 records)]"""
+    out = []
+    for k in range(len(h["data"]) // PW_WIN):
+        w = h["data"][k * PW_WIN:(k + 1) * PW_WIN]
+        st = dict(zip(PW_EVT_NAMES, struct.unpack(PW_EVT_FMT, w[:PW_EVT])))
+        out.append((st, [pw_record(w[PW_EVT + i * PW_REC:PW_EVT + (i + 1) * PW_REC]) for i in range(PW_N)]))
+    return out
+
+
+def pwm_raw(h):
+    """the PWM-RAW formatter: (columns, rows)"""
+    cols = ["window", "record", "t_us", "I1 (u)", "I2 (v)", "I3 (w)", "I1 - zero", "I2 - zero", "I3 - zero",
+            "angle", "angle [deg]", "duty", "hall", "enable"]
+    rows = []
+    for k, (st, recs) in enumerate(pw_windows(h)):
+        for i, r in enumerate(recs):
+            rows.append([k, i, "%.1f" % ((i - h["pre_n"]) * PW_US), r["i1"], r["i2"], r["i3"],
+                         r["i1"] - st["bias_u"], r["i2"] - st["bias_v"], r["i3"] - st["bias_w"],
+                         r["angle"], "%.2f" % (r["angle"] * 360.0 / 65536), r["duty"], r["hall"], r["en"]])
+    return cols, rows
+
+
+def pwm_states(h):
+    """a line a window: its fire's state"""
+    return ["  window %d: the fire at %d ms, erps %d, duty %d, target %d, level %d, Id %d Iq %d (the pass before: %d), "
+            "the zero levels u / v / w %d %d %d, CORDIC offset %d, the ring's oldest record %d%s" % (
+                k, st["ms"], st["erps"], st["duty"], st["target"], st["level"], st["id_mean"], st["iq_mean"], st["iq_prev"],
+                st["bias_u"], st["bias_v"], st["bias_w"], st["cordic"], st["oldest"],
+                "" if st["window"] == k else " - ITS OWN NUMBER SAYS %d" % st["window"])
+            for k, (st, _) in enumerate(pw_windows(h))]
+
+
+FORMATTERS = {"STROKES": strokes, "PWM-RAW": pwm_raw}
 
 
 # signals also given in units (the module's doc): id -> (column, f(raw, zero steps or None) -> value or None)
@@ -278,6 +330,8 @@ def main(argv=None):
             print("  signal 21: %s; it reads no current below -zero x %.2f A (the ADC stops at 0)" % (
                 "the zero %.2f steps: lowest %.2f A" % (a.batt_zero, -a.batt_zero * D.BATT_A_PER_STEP) if a.batt_zero is not None
                 else "no --batt-zero (the same power-on's ride record, batt_zero_15b / 32): raw steps only", D.BATT_A_PER_STEP))
+        if name(h) == "PWM-RAW":
+            print("\n".join(pwm_states(h)))
         t = table(h, a.batt_zero)
         if t is None:
             print("  its formatter is not known here: no table")

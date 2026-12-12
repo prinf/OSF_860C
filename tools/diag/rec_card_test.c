@@ -1506,11 +1506,33 @@ static void t_pwm(void)
     for (uint32_t i = 0; (i < 3000u) && (rec_card.state != REC_IDLE) && (rec_card.state != REC_SAVED); i++) { ms(1); CHECK(!pw_on, "PWM: the ring runs for a STROKES card"); if (pw_on) break; }
 }
 
+// a PWM-RAW block of two windows for rec_decode_test.py: the area, and each window's first cycle (record 0 of window k
+// is cycle c0[k]; its readings and what its ISR0 left are pw_i / pw_angle / pw_duty of the cycle, the hall c % 6 + 1,
+// the enable c & 1 - pw_rec_of)
+static int dump_pwm(const char *fn, const char *cyc)
+{
+    fresh(); pw_world(300); pw_nf = 0;
+    if (pwarm(0, 0, 10, 1, 1, 200).an != REC_ANS_OK) { printf("dump_pwm: the ARM is refused\n"); return 2; }
+    (void) leave(REC_WAITING, 1000u);
+    (void) leave(REC_RECORDING, 2000u);
+    uint32_t f0 = pw_fires[0], f1 = pw_fires[1];
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    if ((rec_card.state != REC_SAVED) || (pw_nf != 2u)) { printf("dump_pwm: state %u, %u fires\n", rec_card.state, pw_nf); return 2; }
+    FILE *f = fopen(fn, "wb");
+    if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", fn); return 2; }
+    fclose(f);
+    f = fopen(cyc, "w");
+    if (!f || (fprintf(f, "%u %u\n", f0 - 130u, f1 - 130u) < 0)) { printf("cannot write %s\n", cyc); return 2; }
+    fclose(f);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);       // (a failed check is out before the sanitizer ends the run)
     now = 1000;
     if ((argc > 4) && (dump(2, argv[1]) || dump(4, argv[2]) || dump(5, argv[3]) || dump(7, argv[4]))) return 2;
+    if ((argc > 6) && dump_pwm(argv[5], argv[6])) return 2;
     t_wire();
     t_arm();
     t_states();

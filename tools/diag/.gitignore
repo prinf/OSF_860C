@@ -188,4 +188,6 @@ emtb_ctl.txt
 rec_drive.img
 rec_id.img
 rec_stop.img
+rec_pwm.img
+rec_pwm.cyc
 rec_start.img

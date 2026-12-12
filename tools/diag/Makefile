@@ -828,8 +828,8 @@ tqrec_run: tqrec_test rec_card_test tqrec_reply_gen tqrec_reply_gen473 tqrec_dec
 	./tqrec_fpage_test1
 	./tqrec_fpage_test0
 	./tqrec_test tqrec_test.img $(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/m48-tqrec-2026-12-09/mini-kit/test-area-473-4blocks.bin 240000
-	./rec_card_test rec_drive.img rec_start.img rec_id.img rec_stop.img
-	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img rec_id.img rec_stop.img
+	./rec_card_test rec_drive.img rec_start.img rec_id.img rec_stop.img rec_pwm.img rec_pwm.cyc
+	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img rec_id.img rec_stop.img rec_pwm.img rec_pwm.cyc
 	./tqrec_reply_gen473 tqrec473.img kind:1 kind:3 kind:2
 	python3 -I tqrec_decode_test.py tqrec473.img:3
 # M48 (the road-read catch): tqrec_decode.py --reply on STROKES blocks written by the real tq_rec.c from a scripted
@@ -874,7 +874,7 @@ tqbench_feed: tqrec_reply_gen473 tqbench_gen tqbench_replay tqbench.py tqbench_f
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
 	python3 -I tqrec_decode_test.py tqrec473.img:3 --mutants
-	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img rec_id.img rec_stop.img --mutants
+	python3 -I rec_decode_test.py tqrec_test.img ./tqrec_reply_gen rec_drive.img rec_start.img rec_id.img rec_stop.img rec_pwm.img rec_pwm.cyc --mutants
 .PHONY: tqrec_run tqrec_mut
 
 # M48, the display contract's D1 / D2 / boot: the not-ready window (ebike_app.c's own lines, main.c's cadence), the
