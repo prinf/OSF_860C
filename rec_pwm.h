@@ -15,9 +15,9 @@
  * Ring 0 runs from the start. A fire (the 200 Hz pass, pw_pass) writes the window's state and sets the freeze: 127 more
  * records, then ISR0 freezes the ring (129 records before the pass, 127 after it) and ring 1 runs. The second fire
  * freezes ring 1, and ISR0 stops. The contract's "three rings: one runs, two keep a window" is these two: no ring runs
- * after the second window, because RECORDING ends there. The engine (main loop) turns each frozen ring so that its
- * oldest record comes first (pw_take): the two windows are then the block's data as they stand, 4,160 B from the ring's
- * start.
+ * after the second window, because RECORDING ends there. The engine (main loop) notes each frozen ring's oldest record
+ * (pw_take) and, at the Save (a standstill), turns each ring so that it comes first (pw_turn): the two windows are then
+ * the block's data as they stand, 4,160 B from the ring's start.
  *
  * Who writes what (one writer per field, as foc_l2.h):
  *   ISR1:      lat[3] (while pw_on)
@@ -51,7 +51,7 @@ typedef struct {                    // 32 B, at the start of each window (ride_r
     int16_t  iq_mean;               // 14: lead_trim_obs.iq_corr
     int16_t  iq_prev;               // 16: the pass before's
     uint16_t level;                 // 18: tq_lim.level_used
-    uint16_t oldest;                // 20: the record ISR0 froze at = the ring's oldest (the engine turns it to 0)
+    uint16_t oldest;                // 20: the record ISR0 froze at = the ring's oldest (the Save turns it to the front)
     uint16_t bias_v;                // 22: ADC_Bias_Iv
     uint8_t  duty;                  // 24: ui16_g_duty_cycle / 256
     uint8_t  target;                // 25
@@ -127,7 +127,9 @@ void pw_pass(void);
 // the engine's side (the main loop)
 void pw_start(void);                // the rings cleared, ring 0 runs from the next PWM cycle
 void pw_stop(void);                 // nothing runs
-uint32_t pw_take(uint32_t taken);   // the freezes not yet taken turned; returns the windows frozen and taken
+uint32_t pw_take(uint32_t taken);   // the freezes not yet taken: their oldest record noted; returns the windows frozen
+void pw_turn(uint32_t n);           // windows 0 .. n-1 turned, the oldest record first: once, at the Save (a standstill;
+                                    // the hub 2026-12-12 05:19: the 7,243 cycles of the turn no longer run while riding)
 void pw_rearm(const uint8_t *arm); // the trigger armed again for the next window (the ARM's P8 ... P13)
 
 #endif /* REC_PWM_H_ */

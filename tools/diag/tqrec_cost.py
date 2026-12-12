@@ -319,6 +319,14 @@ def pwm(a, b, O):
                   P.field('rec_card.state', 1) == 4 and e.rd(st + O['pw.frz'], 1) == 2 and P.field('tqrec_a.hdr.data_len', 2) == 4160))
     P.met.append(('recipe 6: %d fires seen in their pass' % fired, fired == 2))
     P.met.append(('recipe 6: the ring stopped (%d ISR0 records)' % P.pw_calls, e.rd(I.addr('pw_on'), 1) == 0 and P.pw_calls > 1000))
+    # standing until the Save begins: its first pass turns the two windows (pw_turn) - at a standstill, apart from the
+    # passes while riding (the hub 2026-12-12 05:19); the scenario ends as SAVING begins (its page operations are c5_fw's)
+    ride_max, P.main_max = P.main_max, (0, '')
+    for t in range(3000):
+        ride(P, 'PENDING standing, recipe 6: the Save\'s first pass (the turn)', 1, 0, still=True)
+        if P.field('rec_card.state', 1) != 4: break
+    P.save_max, P.main_max = P.main_max, ride_max
+    P.met.append(('recipe 6: the Save begins standing (state %d after %d ms)' % (P.field('rec_card.state', 1), t + 1), P.field('rec_card.state', 1) == 5))
     return P
 
 
@@ -396,6 +404,9 @@ def main(argv):
     print('  the worst ms: B - A = %d cycles = %.2f us (%s); bound %d' % (worst[0], worst[0] / 32.0, worst[1], BOUND))
     print('  the main loop\'s rec_poll (the queue formatted): at most %d cycles = %.1f us a pass (%s)'
           % (mm[0], mm[0] / 32.0, mm[1]))
+    sv = [P.save_max for P in got if hasattr(P, 'save_max')]
+    if sv:
+        print('                     standing, the PWM-RAW Save\'s first pass (the turn): at most %d cycles = %.1f us' % (sv[0][0], sv[0][0] / 32.0))
     print('  peripheral writes: %s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad))
     at = {}
     for P in got:

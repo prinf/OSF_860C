@@ -251,6 +251,7 @@ TQREC_CODE void rec_boot(uint16_t session)
 TQREC_CODE static void rec_save(uint32_t now_ms)
 {
     if (R->retried) rec_hdr()->flags |= TQREC_F_RETRIED;
+    else if (rec_pwm()) pw_turn(R->trig);       // the windows turned once, at the first Save's start (a standstill)
     rec_gap = 0;
     rec_save_start(now_ms);
     rec_enter(REC_SAVING, now_ms);

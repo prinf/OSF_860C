@@ -1463,6 +1463,27 @@ static void t_pwm(void)
     pw_block_ok(1, 1, f0, 0, ms0, 0);
     // (the fire's state: the speed as the fire saw it; the world's erps 300 again for the check above)
 
+    // a Save broken off (the bike moves after its first page operation) and retried: the windows were turned once, at
+    // the first Save's start (pw_turn, a standstill), and not again - the block holds every record in order, RETRIED
+    fresh(); pw_world(300); pw_nf = 0;
+    CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");
+    (void) leave(REC_WAITING, 1000u);
+    ms0 = rec_trig.at_ms;
+    (void) leave(REC_RECORDING, 2000u);
+    f0 = pw_fires[0]; f1 = pw_fires[1];
+    (void) leave(REC_PENDING, 5000u);
+    {
+        uint32_t o0 = ops;
+        while ((rec_card.state == REC_SAVING) && (ops - o0 < 1u)) ms(1);
+    }
+    M.still = 0;
+    (void) leave(REC_SAVING, 5000u);
+    CHECK(rec_card.state == REC_PENDING, "PWM: moved in the Save: PENDING (%u)", rec_card.state);
+    M.still = 1;
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(rec_card.state == REC_SAVED, "PWM: the retried Save: state %u result %d", rec_card.state, rec_card.result);
+    pw_block_ok(1, 2, f0, f1, ms0, TQREC_F_RETRIED);
+
     // a page operation while it records: the block says lost
     fresh(); pw_world(300); pw_nf = 0;
     CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "PWM: the ARM is refused");

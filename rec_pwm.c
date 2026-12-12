@@ -112,15 +112,19 @@ TQREC_CODE uint32_t pw_take(uint32_t taken)
 {
     pw_t *L = PW;
     uint32_t frz = L->frz;
-    for (; (taken < frz) && (taken < PW_WINDOWS); taken++) {
-        uint32_t o = L->frz_idx[taken] & (PW_N - 1u);
-        uint32_t *q = (uint32_t *) (void *) &tqrec_ring[taken * PW_WIN + PW_EVT];
-        pw_evt(taken)->oldest = (uint16_t) o;
+    for (; (taken < frz) && (taken < PW_WINDOWS); taken++) pw_evt(taken)->oldest = (uint16_t) (L->frz_idx[taken] & (PW_N - 1u));
+    return taken;
+}
+
+TQREC_CODE void pw_turn(uint32_t n)
+{
+    for (uint32_t k = 0; (k < n) && (k < PW_WINDOWS); k++) {
+        uint32_t o = pw_evt(k)->oldest & (PW_N - 1u);
+        uint32_t *q = (uint32_t *) (void *) &tqrec_ring[k * PW_WIN + PW_EVT];
         pw_rev(q, 0, o);                            // record o first: three reversals
         pw_rev(q, o, PW_N);
         pw_rev(q, 0, PW_N);
     }
-    return taken;
 }
 
 TQREC_CODE void pw_rearm(const uint8_t *arm)
