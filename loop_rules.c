@@ -38,6 +38,15 @@ void loop_par_init(loop_par_t *p)
     p->cap_den_uwb = p->psi_uwb - (int32_t) ((int64_t) p->l_uh * p->budget_ma / 1000);
     // the open bridge's line voltage is sqrt(3) x 2 pi x erps x flux: erps = line / (10.883 x flux)
     p->cap_bus_q8 = (int32_t) ((int64_t) p->bus_line_mv * 256 * 1000000 / ((int64_t) 10883 * p->psi_uwb));
+    // the fast part's: an erps adds 65536 x t of a turn; e_q8 x k >> 16 = e x 256 x t x 65536 / 65536 ... (t in ns)
+    p->k_ts = (int32_t) (((int64_t) LOOP_SAMPLE_NS * 65536 / 256 * 65536 + 500000000) / 1000000000);
+    p->k_lag = (int32_t) (((int64_t) 78750 * 65536 / 256 * 65536 + 500000000) / 1000000000);   // 1.5 x 52.5 us
+    // w L, mV a mA = 2 pi x erps x L_uH x 1e-6; x 65536, from e_q8 >> 1: x 2 pi x 65536 x 2 / 256 / 1e6 x 32768
+    p->k_wl = (int32_t) (((int64_t) p->l_uh * 2 * 314159 * 65536 * 2 / 256 * 32768 / 100000 + 500000) / 1000000);
+    // w psi, mV = 2 pi x erps x psi_uWb / 1000; from e_q8 >> 2: x 2 pi x 4 / 256 / 1000 x 16384
+    p->k_wpsi = (int32_t) (((int64_t) p->psi_uwb * 2 * 314159 * 4 * 16384 / 256 / 1000 + 50000) / 100000);
+    p->vdt1_mv = p->vdt_mv * 40000 / 31416;
+    p->k_r = (p->r_mohm * 65536 + 500) / 1000;
 }
 
 void loop_par_nominal(loop_par_t *p)
@@ -47,6 +56,7 @@ void loop_par_nominal(loop_par_t *p)
     p->gov_over_q8 = Q8(20); p->gov_width_q8 = Q8(10); p->up_q8 = 51; p->crank_up_q8 = 51; p->back_q12 = 82;
     p->stop_q8 = Q8(30); p->hold_ms = 50; p->line_mv = 1500; p->floor_max_ma = 2000; p->fall_x10 = 8;
     p->bus_line_mv = 57000; p->fast_q16 = 6881;
+    p->frame_q16 = LOOP_FRAME_Q16; p->clarke2_duty = LOOP_CLARKE2_DUTY;
     loop_par_init(p);
 }
 

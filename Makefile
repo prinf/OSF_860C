@@ -316,10 +316,10 @@ endif
 ifneq ($(DIAG_VARIANT_TQREC),1)
 CY_IGNORE += rec_engine.c rec_ring.c rec_sample.c rec_store.c rec_pwm.c
 endif
-# L1: the loop's rules (loop_rules.c; the desk model builds the same file) are linked into the loop images alone, and
-# there are none yet: an empty object would change every other link
+# L1: the loop's rules and its fast part (loop_rules.c, loop_fast.c; the desk builds the same files) are linked into the
+# loop images alone, and there are none yet: an empty object would change every other link
 ifneq ($(DIAG_VARIANT_LOOP),1)
-CY_IGNORE += loop_rules.c
+CY_IGNORE += loop_rules.c loop_fast.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
 # M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well

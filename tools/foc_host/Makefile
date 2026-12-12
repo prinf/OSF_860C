@@ -52,6 +52,15 @@ loop_rules_test: $(OUT)/loop_rules_test
 	./$(OUT)/loop_rules_test
 .PHONY: loop_rules_test
 
+# L1: the shadow's fast pass (loop_fast.c) against replay.c's arithmetic in doubles, on motor.c's own tables; in tools_smoke
+$(OUT)/motor_tables.inc: $(REPO)/motor.c motor_tables.py | $(OUT)
+	python3 -I motor_tables.py $(REPO)/motor.c $@
+$(OUT)/loop_fast_test: loop_fast_test.c $(OUT)/motor_tables.inc $(REPO)/loop_fast.c $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h
+	$(CC) -O2 -Wall -Wextra -I . -I $(REPO) -o $@ loop_fast_test.c $(REPO)/loop_fast.c $(REPO)/loop_rules.c -lm
+loop_fast_test: $(OUT)/loop_fast_test
+	./$(OUT)/loop_fast_test
+.PHONY: loop_fast_test
+
 # the loop as the only drive with 3-real-foc.md section 3's stops (drive.c includes l1w.c whole); drive_test.py runs its lines
 $(OUT)/drive: drive.c loop_ref.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
 	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I . -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ drive.c $(REPO)/loop_rules.c \

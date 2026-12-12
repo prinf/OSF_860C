@@ -35,6 +35,14 @@ typedef struct {                // fixed for a power-on; loop_par_init fills the
     int32_t k_vm;               // the reach at duty 255 x 0.97, mV = (vbus_mv / 2) x k_vm >> 15
     int32_t cap_den_uwb;        // flux - L x budget
     int32_t cap_bus_q8;         // the cap the bus line allows
+    // the fast part's (loop_fast.c)
+    int32_t frame_q16;          // the loop's frame against ISR0's angle, turns x 65536
+    int32_t k_ts, k_lag;        // the angle the speed adds by the sample (26.25 us) and by the voltage's lag (1.5 T): q16 = e_q8 x k >> 16
+    int32_t k_wl;               // speed x L, mV a mA x 65536 = (e_q8 >> 1) x k_wl >> 15
+    int32_t k_wpsi;             // speed x flux, mV = (e_q8 >> 2) x k_wpsi >> 14
+    int32_t vdt1_mv;            // the dead time's fundamental, 4 / pi x vdt
+    int32_t k_r;                // R, mV a mA x 65536
+    uint8_t clarke2_duty;       // over this duty: the two-phase Clarke
 } loop_par_t;
 
 typedef struct {                // the 1 kHz pass's inputs
@@ -74,5 +82,27 @@ void loop_ms(loop_t *s, const loop_par_t *p, const loop_in_t *in, int32_t turn_q
 int32_t loop_iq_step(const loop_t *s, int32_t *iq_now_ma);
 // the fast part's weakening (acting): Id down while the voltage asked is over 0.95 of the reach, back toward 0 under it
 void loop_id_step(loop_t *s, const loop_par_t *p, int32_t v_ask_mv);
+
+// ---- the fast part (loop_fast.c) ----
+typedef struct {                // one cycle's readings, as ISR1 has them
+    int32_t iu, iv, iw;         // the three currents, 15-bit counts (x 8 of 12-bit), offsets off, the mean NOT taken off
+    uint16_t ang_q16;           // ISR0's angle of this cycle (ui16_angle_for_id_prev_q8_8)
+    uint16_t lead_q16;          // ISR0's lead in force (ui16_lead_total_q8_8)
+    uint8_t duty;               // ISR0's duty step this cycle
+    int32_t e_q8;               // the PLL's speed, erps x 256, signed
+    int32_t vbus_mv;
+} loop_fast_in_t;
+
+typedef struct {
+    int32_t id_ma, iq_ma;       // the currents in the loop's frame
+    int32_t vd_mv, vq_mv;       // the voltage applied, in that frame
+    int32_t rd_mv, rq_mv;       // the residual: applied - (R + j w L) i - j w psi - the dead time
+    uint8_t clarke;             // 0: three phases; 1, 2, 3: motor.c's cases (U V, U W, V W)
+} loop_fast_out_t;
+
+// the shadow's pass (every 16th cycle): no state, no integrator, acts on nothing
+void loop_fast_shadow(const loop_par_t *p, const loop_fast_in_t *in, loop_fast_out_t *out);
+// the table the Park reads: motor.c's sin_table (256 entries; entry i is sin(i / 256 turn))
+extern const int16_t sin_table[256];
 
 #endif
