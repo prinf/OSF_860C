@@ -807,7 +807,7 @@ diag_auto_extract.inc: $(REPO)/diag_store.c Makefile
 rec_card_test: rec_card_test.c tqrec_frame.h tqrec_frame_ref.o tqrec_frame_new.o crc16_extract.inc diag_crc_extract.inc diag_slice_extract.inc diag_auto_extract.inc recmodel/recmodel.c recmodel/recmodel.h recmodel/sha256 rec_sizing.inc $(REC_ENGINE) $(REC_C) $(REC_H) Makefile
 	@sha256sum --quiet -c recmodel/sha256
 	@n=$$(python3 -I -c "import re; s=open('$(REPO)/rec_store.h').read(); b=int(re.search(r'#define TQREC_AREA_BASE +(0x[0-9A-Fa-f]+)', s).group(1),16); e=int(re.search(r'#define TQREC_AREA_END +(0x[0-9A-Fa-f]+)u', s).group(1),16); print((e-b)//256)") && \
-	  $(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=549 -DRM_AREA=$$n -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(filter %.c,$(REC_ENGINE)) $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
+	  $(CC) -O1 -g -fsanitize=address,undefined -fno-sanitize=alignment -fno-sanitize-recover=all -Wall -Wextra -Werror -DDIAG_HOST -DDIAG_BUILD_ID=553 -DRM_AREA=$$n -I$(REPO) -I. -o $@ rec_card_test.c recmodel/recmodel.c $(filter %.c,$(REC_ENGINE)) $(REC_C) tqrec_frame_ref.o tqrec_frame_new.o
 # 473 (the review of 465, F6): diag.c's diag_flash_page verbatim, with the recorder (refuses the code pages) and without
 tqrec_fpage.inc: $(REPO)/diag.c Makefile
 	awk '$$0 == "bool diag_flash_page(uint32_t addr, const uint32_t *src)" {f=1} f {print} f && /^\}/ {exit}' $(REPO)/diag.c > $@

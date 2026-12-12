@@ -110,7 +110,6 @@ TQREC_CODE static void rec_record(uint32_t trig, uint32_t at_ms)
 // the delay is over: the ring starts, and the trigger if there is one
 TQREC_CODE static void rec_begin(uint32_t now_ms)
 {
-    rec_trig.on = 0;                    // the card before's trigger: a card that ended normally leaves it FIRED (549's review, M1)
     tqrec_hdr_t *h = rec_save_hdr(R->session);
     (void) tqrec_app_values(h);
     if (rec_pwm()) {                    // the trigger once ring 0 is whole (rec_poll)
@@ -124,6 +123,8 @@ TQREC_CODE static void rec_begin(uint32_t now_ms)
         rec_trig_set(R->arm);
         rec_enter(REC_WAITING, now_ms);
     } else {
+        rec_trig.on = 0;                // the card before's trigger: a card that ended normally leaves it FIRED (549's review, M1;
+                                        // pw_start clears it for a PWM-RAW card, rec_trig_set for a card with a trigger)
         rec_record(0, now_ms);
     }
 }
