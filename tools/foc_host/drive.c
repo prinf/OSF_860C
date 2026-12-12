@@ -38,7 +38,7 @@ static const char *CTL_NAME[] = { "nofall", "dropid", "nocrank", "nobus", "nonoi
 
 typedef struct {
     double ipeak, tc_max, vbus_max, ipack_min, iq2_min, t_engage, overshoot, short_j, t_stop, help, gov_min, erps_end, trip_ms,
-           pre_iq, t_help, pre_tc, back, tc_short, ipk_short, slip_over, cap, erps_run, cu_pre, id_pre, back_open;
+           pre_iq, t_help, pre_tc, back, tc_short, ipk_short, slip_over, cap, erps_run, cu_pre, id_pre, back_open, pback;
 } res_t;
 
 #define T_SET   0.30        // the bike side held at its speed, the loop settles
@@ -104,7 +104,7 @@ static res_t drive(const plant_t *p, int ev, double erps0, double push, int bloc
     double iq_cmd = rest ? 0 : push, gov_ref = 0, gov_k = 1, gnoise = 0; int demand = 1;
     double rd6[6] = { 0 }; int rd_i = 0, rd_n = 0;        // the last six hall readings
     double crank_rd = 0, crank_l = 0; int crank_on = 0;
-    double vb_f = VDC, floor_a = 0, under = 0, net_back = 0, net_open = 0, slip_until = -1, e_ev = 0;
+    double blk_e = 0, blk_t = 0, vb_f = VDC, floor_a = 0, under = 0, net_back = 0, net_open = 0, slip_until = -1, e_ev = 0;
     double ms_acc = 0, ipk_unused = 0, ip_ms = 0; long ip_n = 0;
     cplx iq2 = 0; double help_sum = 0, cu_sum = 0, id_sum = 0; long help_n = 0, over = 0;
     double fang, fduty; int ms_n = 0;
@@ -149,6 +149,8 @@ static res_t drive(const plant_t *p, int ev, double erps0, double push, int bloc
         if (n >= n_ev) {
             net_back -= pdc * PWM_T;
             if (net_back > r.back) r.back = net_back;
+            blk_e -= pdc * PWM_T; blk_t += PWM_T;             // the power back, its mean over each 100 ms
+            if (blk_t >= 0.1) { if (blk_e / blk_t > r.pback) r.pback = blk_e / blk_t; blk_e = 0; blk_t = 0; }
             if (g_off) { net_open -= pdc * PWM_T; if (net_open > r.back_open) r.back_open = net_open; }
         }
         double tcn = s.d > 0 ? p->kc * s.d : 0;
@@ -298,15 +300,16 @@ int main(int argc, char **argv)
     double kpsi = !strcmp(err, "fast") ? 1.1 : !strcmp(err, "slow") ? 0.9 : 1.0, kl = !strcmp(err, "fast") ? 0.9 : !strcmp(err, "slow") ? 1.1 : 1.0;
     if (kpsi == 1.0 && strcmp(err, "none")) { fprintf(stderr, "drive: no DRIVE_ERR %s\n", err); return 2; }
     double t_end = (ev == E_BRAKE) ? 2.2 : (ev == E_RELEASE || ev == E_NOISE || ev == E_SLIP150 || ev == E_SLIP150G) ? 1.6 : 1.4;
+    if (getenv("DRIVE_TEND")) t_end = atof(getenv("DRIVE_TEND"));       // s
     res_t r = drive_forked(&p, ev, erps, push, block, &o, t_end, p.psi1 * kpsi, p.L * kl);
     printf("event=%s erps=%.0f push=%.0f pack=%s L=%s R=%s psi=%s ctl=%s err=%s budget=%.0f hold=%s cap=%.1f erps_run=%.1f pre_iq=%.2f ipeak=%.1f "
            "tc_max=%.2f vbus_rise=%.2f ipack_min=%.2f iq2_min=%.2f t_engage=%.1f overshoot=%.1f short_j=%.3f t_stop=%.1f help=%.3f "
            "gov_min=%.2f erps_end=%.1f trip_ms=%.1f t_help=%.1f pre_tc=%.3f te0=%.3f noise=%.1f back=%.4f tc_short=%.3f ipk_short=%.1f "
-           "slip_over=%.1f cu_pre=%.1f id_pre=%.1f back_open=%.4f\n",
+           "slip_over=%.1f cu_pre=%.1f id_pre=%.1f back_open=%.4f pback=%.3f\n",
            E_NAME[ev], erps, push, block ? "block" : "warm", argv[5], argv[6], argv[7], argc > 8 ? argv[8] : "-", err, g_fw_budget,
            getenv("DRIVE_HOLD") ? getenv("DRIVE_HOLD") : "0", r.cap, r.erps_run, r.pre_iq, r.ipeak, r.tc_max, r.vbus_max, r.ipack_min,
            r.iq2_min, r.t_engage, r.overshoot, r.short_j, r.t_stop, r.help, r.gov_min, r.erps_end, r.trip_ms, r.t_help, r.pre_tc,
            1.5 * POLE_PAIRS * p.psi1 * push, getenv("DRIVE_NOISE") ? atof(getenv("DRIVE_NOISE")) : 7.5, r.back, r.tc_short,
-           r.ipk_short, r.slip_over, r.cu_pre, r.id_pre, r.back_open);
+           r.ipk_short, r.slip_over, r.cu_pre, r.id_pre, r.back_open, r.pback);
     return 0;
 }

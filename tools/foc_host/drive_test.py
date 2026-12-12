@@ -24,8 +24,9 @@ SLIP_EV = {"slip15": 0.015, "slip150": 0.150, "slip15g": 0.015, "slip150g": 0.15
 JR = 3e-4                                          # drive.c's rotor (g_Jr)
 
 
-def run(ev, erps, push, pack, m, ctl="-", err="none", noise=None, hold=None, budget=None):
+def run(ev, erps, push, pack, m, ctl="-", err="none", noise=None, hold=None, budget=None, tend=None):
     env = dict(os.environ, DRIVE_ERR=err)
+    if tend is not None: env["DRIVE_TEND"] = str(tend)
     if noise is not None: env["DRIVE_NOISE"] = str(noise)
     if hold is not None: env["DRIVE_HOLD"] = str(hold)
     if budget is not None: env["DRIVE_BUDGET"] = str(budget)
@@ -90,7 +91,39 @@ def judge(res, title):
     return tab
 
 
+def section8():
+    """the page's section 8: H1 with the 50 ms hold on the high stops; B3p (the power back <= the 2 W drain); BT1 (the long
+    coast from the cap on a blocked pack: the bus term's event) with its control nobus"""
+    jobs = []
+    for m in MOTORS:
+        for err in ERRS:
+            for pack in ("block", "warm"):
+                for ev in ("brake", "release"):
+                    for e, p in STOPS:
+                        jobs.append(("stop", dict(ev=ev, erps=e, push=p, pack=pack, m=m, err=err, hold=50)))
+        for c in ("-", "nobus"):
+            jobs.append(("bt1" + c, dict(ev="top", erps=0, push=15, pack="block", m=m, ctl=c, hold=50, tend=8)))
+    with ThreadPoolExecutor(int(os.environ.get("DRIVE_JOBS", "4"))) as ex:
+        res = list(ex.map(lambda j: (j[0], run(**j[1])), jobs))
+    st = [r for k, r in res if k == "stop"]
+    h1 = [r for r in st if not lines(r)["H1"][0]]
+    b3p = [r for r in st if r["pback"] > 2.0]
+    print("section 8: H1 with the hold on %d stops at 150-300 erps: %d fail (chain under the short at most %.3f N m)" % (len(st), len(h1), max(r["tc_short"] for r in st)))
+    print("           B3p: %d fail; the largest 100 ms power back %.2f W (L/R/psi %s err %s %s %g)" % ((len(b3p),) + max(((r["pback"], "%g/%g/%g" % r["m"], r["err"], r["event"], r["erps_run"]) for r in st))))
+    for c in ("-", "nobus"):
+        rs = [r for k, r in res if k == "bt1" + c]
+        bad = [r for r in rs if r["vbus_rise"] > 2.5]
+        w = max(rs, key=lambda r: r["vbus_rise"])
+        print("           BT1 %-6s %d motors, %d fail; the bus at most +%.2f V, power back at most %.2f W, energy back at most %.2f J (L/R/psi %g/%g/%g, cap %.0f)"
+              % (c, len(rs), len(bad), w["vbus_rise"], max(r["pback"] for r in rs), max(r["back"] for r in rs), *w["m"], w["cap"]))
+    ok = not h1 and not b3p and not [r for k, r in res if k == "bt1-" and r["vbus_rise"] > 2.5]
+    print("section 8: %s" % ("ALL OK" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
 def main(argv):
+    if "--section8" in argv:
+        return section8()
     if not os.path.isfile(EXE):
         print("drive_test: FAIL: %s is missing (make out/drive)" % EXE)
         return 1
