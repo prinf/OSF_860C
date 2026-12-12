@@ -41,6 +41,16 @@ volatile uint8_t pw_on BSS_TAIL(09);
 #define PW_ID()     ((int16_t) PW_U16(lead_trim_obs, 4))
 #define PW_IQ()     ((int16_t) PW_U16(lead_trim_obs, 6))
 
+#ifndef DIAG_HOST
+// the byte offsets read above, against the structures themselves (549's review, L7): a field moved fails the build
+#include <stddef.h>
+typedef char pw_offsets_check[((offsetof(motor_isr_t, m_cordic_offset) == 0u) && (offsetof(motor_isr_t, m_bias_u) == 6u)
+                               && (offsetof(motor_isr_t, m_bias_v) == 8u) && (offsetof(motor_isr_t, m_bias_w) == 10u)
+                               && (offsetof(lead_trim_obs_t, seq) == 0u) && (sizeof(lead_trim_obs.seq) == 4u)
+                               && (offsetof(lead_trim_obs_t, id_corr) == 4u) && (offsetof(lead_trim_obs_t, iq_corr) == 6u)
+                               && (sizeof(motor_isr.m_bias_u) == 2u) && (sizeof(motor_isr.m_cordic_offset) == 1u)) ? 1 : -1];
+#endif
+
 static pw_evt_t *pw_evt(uint32_t k) { return (pw_evt_t *) (void *) &tqrec_ring[k * PW_WIN]; }
 
 
