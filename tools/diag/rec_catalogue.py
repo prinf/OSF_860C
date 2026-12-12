@@ -22,16 +22,19 @@ HEADER = os.path.join(osftools.REPO, 'rec_catalogue.h')
 SIZING = os.path.join(HERE, 'rec_sizing.inc')      # the hub's sizing rows, for the host tests
 HUB = os.path.join('specs', 'recording-catalogue.json')
 NSIG_MAX = 16       # the block header's sig[16]
-VERSION = 2         # the catalogue this generator was written for
+VERSION = 3         # the catalogue this generator was written for
 VECTORS = os.path.join('specs', 'recording-catalogue-vectors')        # the hub's shared test vectors
-KEYS = {'signals': ('id', 'name', 'width', 'signed', 'retired'), 'recipes': ('id', 'name', 'source', 'signals', 'period_min', 'period_max', 'retired')}
-SOURCES = ('pass200', 'queue1ms', 'formatter')
+KEYS = {'signals': ('id', 'name', 'width', 'signed', 'retired'), 'recipes': ('id', 'name', 'source', 'signals', 'period_min', 'period_max', 'retired', 'since')}
+# the recorder level that knows a recipe, by the catalogue version it came with ('since'): the contract's recorder level
+# (specs/recording-cards-contract.md: G1 = 1; version 3 = 2), the same table as the display's generator (gen_cards.py LEVEL_OF)
+LEVEL_OF = {1: 1, 3: 2}
+SOURCES = ('pass200', 'queue1ms', 'formatter', 'pwmring')
 
 
 def faults(c):
     """what is wrong with the catalogue, as a list (empty: good)"""
     if c.get('version') != VERSION: return ['old version: %r, only %d is accepted' % (c.get('version'), VERSION)]
-    bad = ['a missing key: the catalogue has no "%s"' % k for k in ('signals', 'recipes', 'sources', 'arm') if k not in c]
+    bad = ['a missing key: the catalogue has no "%s"' % k for k in ('signals', 'recipes', 'sources', 'arm', 'recorder_level') if k not in c]
     bad += ['a missing key: %s %s has no "%s"' % (t[:-1], x.get('id', '?'), k) for t in KEYS for x in c.get(t, []) for k in KEYS[t] if k not in x]
     bad += ['a missing key: recipe %s has no "frame_bytes"' % r.get('id', '?') for r in c.get('recipes', [])
             if r.get('source') != 'formatter' and 'frame_bytes' not in r]
@@ -48,10 +51,19 @@ def faults(c):
         if s.get('offset', 0) % s['width']: bad.append('signal %d: an odd offset of a 2 B read' % s['id'])
     for r in c['recipes']:
         n = 'recipe %d %s' % (r['id'], r['name'])
+        if r['since'] not in LEVEL_OF: bad.append(n + ': since %r, a version whose recorder level this generator does not know' % r['since'])
+        elif not r['retired'] and c['recorder_level'] < LEVEL_OF[r['since']]:
+            bad.append('recorder_level %d, below recipe %d\'s level %d (since %d)' % (c['recorder_level'], r['id'], LEVEL_OF[r['since']], r['since']))
         if str(r['id']) in c.get('recipe_ids_reserved', {}): bad.append(n + ': a reserved id')
         if r['source'] not in SOURCES or r['source'] not in c['sources']: bad.append(n + ': the source ' + r['source'])
         if r['source'] == 'formatter':
             if r['signals'] or r['period_max'] != 0: bad.append(n + ': a formatter has no signals and period 0')
+            continue
+        if r['source'] == 'pwmring':        # (version 3) sized by its windows, not by time
+            if 'window_bytes' not in r: bad.append(n + ': a missing key: no "window_bytes"')
+            elif r['signals'] or r['period_min'] or r['period_max'] or r.get('windows_max', 0) < 1 or r.get('pre_max') != 0 \
+                    or r.get('trigger_required') is not True:
+                bad.append(n + ': a pwmring recipe has no signals, period 0, pre_max 0, a trigger required and windows_max >= 1')
             continue
         if not 1 <= r['period_min'] <= r['period_max'] <= 255: bad.append(n + ': the period range')
         if not 1 <= len(r['signals']) <= NSIG_MAX: bad.append(n + ': %d signals' % len(r['signals']))
@@ -113,7 +125,7 @@ def header(data):
         o.append('    X(%d, %s, REC_SRC_%s, %d, %d, %d, %d, %d)%s' % (
             r['id'], r['name'].replace('-', '_'), r['source'].upper(), r.get('frame_bytes', 0), r.get('bytes_per_s', 0),
             r['period_min'], r['period_max'], len(r['signals']), ' \\' if r is not rl[-1] else ''))
-    sm = [r for r in rl if r['source'] != 'formatter']
+    sm = [r for r in rl if r['source'] not in ('formatter', 'pwmring')]
     # the signals every sampled recipe begins with
     same = 0
     while sm and all(len(r['signals']) > same and r['signals'][same] == sm[0]['signals'][same] for r in sm): same += 1
@@ -130,6 +142,10 @@ def header(data):
                 t.append('f[%d] = *(const uint8_t *) %s;      // %d %s' % (off, source(s), i, s['name']))
             off += s['width']
         return t
+    for r in rl:
+        if r['source'] == 'pwmring':
+            o += ['#define REC_%s_WINDOW_BYTES %du' % (r['name'].replace('-', '_'), r['window_bytes']),
+                  '#define REC_%s_WINDOWS_MAX  %du' % (r['name'].replace('-', '_'), r['windows_max'])]
     o += ['', '// each recipe\'s signal ids in frame order (the block header\'s sig[]; a formatter: none)',
           '#define REC_NSIG_USED %d' % max([len(r['signals']) for r in rl] + [1])]
     o += ['#define REC_SIG_LIST_%s { %s }' % (r['name'].replace('-', '_'), ', '.join(map(str, r['signals'])) or '0') for r in rl]
@@ -173,9 +189,11 @@ def check(elf=None):
 # the hub's rule (index.json) -> what this generator's message says
 RULES = {'frame_bytes equals the sum of the recipe\'s signal widths': 'add up to', 'a 2 B signal lies at an even offset in the frame': 'odd frame offset',
          'a signal id is never reused': 'signal id twice', 'a recipe id is never reused': 'recipe id twice',
-         'only the version the generator was written for is accepted (2)': 'old version', 'a live recipe names no retired signal': 'retired signals',
+         'only the version the generator was written for is accepted (3)': 'old version', 'a live recipe names no retired signal': 'retired signals',
          'a missing key is refused by name, not by a traceback': 'missing key', 'a recipe names only signals of the catalogue': 'unknown signals',
-         'a reserved recipe id is not used': 'reserved id'}
+         'a reserved recipe id is not used': 'reserved id', 'a recipe with window_bytes has windows_max >= 1': 'windows_max >= 1',
+         'a pwmring recipe has window_bytes (it is sized by its windows, not by time)': 'no "window_bytes"',
+         "the recorder_level is at least every live recipe's level (by its since)": 'below recipe'}
 
 
 def sizing():
@@ -205,19 +223,25 @@ def vectors():
 
 def selftest():
     """each fault alone, on a catalogue that is good without it"""
-    good = {'version': VERSION, 'signals': [{'id': 1, 'name': 'a', 'signed': 0, 'retired': False, 'width': 2, 'symbol': 'a', 'offset': 0},
+    good = {'version': VERSION, 'recorder_level': 2, 'signals': [{'id': 1, 'name': 'a', 'signed': 0, 'retired': False, 'width': 2, 'symbol': 'a', 'offset': 0},
                         {'id': 2, 'name': 'b', 'signed': 1, 'retired': False, 'width': 1, 'symbol': 'b', 'offset': 0}],
-            'recipes': [{'id': 1, 'name': 'F', 'source': 'formatter', 'retired': False, 'signals': [], 'period_min': 0, 'period_max': 0},
-                        {'id': 2, 'name': 'S', 'source': 'pass200', 'retired': False, 'signals': [1, 2], 'frame_bytes': 3, 'period_min': 1, 'period_max': 255}],
-            'recipe_ids_reserved': {'3': 'x'}, 'sources': {'pass200': {}, 'formatter': {}},
-            'arm': {'P4_recipe': [1, 2], 'P8_trig_sig': [0, 2]}}
-    s0, s1, r0, r1 = ('signals', 0), ('signals', 1), ('recipes', 0), ('recipes', 1)
+            'recipes': [{'id': 1, 'name': 'F', 'source': 'formatter', 'retired': False, 'signals': [], 'period_min': 0, 'period_max': 0, 'since': 1},
+                        {'id': 2, 'name': 'S', 'source': 'pass200', 'retired': False, 'signals': [1, 2], 'frame_bytes': 3, 'period_min': 1, 'period_max': 255, 'since': 1},
+                        {'id': 4, 'name': 'W', 'source': 'pwmring', 'retired': False, 'signals': [], 'frame_bytes': 8, 'period_min': 0, 'period_max': 0,
+                         'window_bytes': 2080, 'windows_max': 2, 'pre_max': 0, 'trigger_required': True, 'since': 3}],
+            'recipe_ids_reserved': {'3': 'x'}, 'sources': {'pass200': {}, 'formatter': {}, 'pwmring': {}},
+            'arm': {'P4_recipe': [1, 4], 'P8_trig_sig': [0, 2]}}
+    s0, s1, r0, r1, r2 = ('signals', 0), ('signals', 1), ('recipes', 0), ('recipes', 1), ('recipes', 2)
     cases = [(r1, 'frame_bytes', 4, 'add up to 3'), (r1, 'signals', [2, 1], 'odd frame offset'), (r1, 'signals', [1, 9], 'unknown signals'),
              (r1, 'id', 1, 'recipe id twice'), (r1, 'id', 3, 'reserved'), (r1, 'source', 'isr', 'the source'), (r1, 'period_min', 0, 'period range'),
              (r1, 'signals', [2] * 17, '17 signals'), (r0, 'period_max', 1, 'a formatter has'), (s1, 'id', 1, 'signal id twice'),
              (s1, 'id', 256, 'not 1-255'), (s0, 'width', 4, 'width 4'), (s0, 'offset', 1, 'odd offset'), (s1, 'computed', 'c', 'one of them'),
              (s0, 'signed', 2, 'signed 2'), (s1, 'retired', True, 'retired signals'), (('version', None), None, 1, 'old version'),
-             (('arm', None), 'P4_recipe', [1, 4], 'P4_recipe'), (('arm', None), 'P8_trig_sig', [0, 9], 'P8_trig_sig')]
+             (('arm', None), 'P4_recipe', [1, 5], 'P4_recipe'), (('arm', None), 'P8_trig_sig', [0, 9], 'P8_trig_sig'),
+             (r2, 'signals', [1], 'a pwmring recipe has'), (r2, 'period_max', 1, 'a pwmring recipe has'), (r2, 'windows_max', 0, 'a pwmring recipe has'),
+             (r2, 'pre_max', 1, 'a pwmring recipe has'), (r2, 'trigger_required', False, 'a pwmring recipe has'),
+             (('recorder_level', None), None, 1, "recorder_level 1, below recipe 4's level 2 (since 3)"), (r1, 'since', 2, 'since 2, a version'),
+             (r1, 'since', None, 'since None')]
     bad = 0 if not faults(good) else 1
     if bad: print('  FAIL: the good catalogue is refused: %s' % faults(good))
     for (top, i), key, val, want in cases:

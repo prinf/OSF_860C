@@ -4,7 +4,7 @@
 #define REC_SIGNALS_HOST_H_
 #include <stdint.h>
 extern uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10,
-                ui16_battery_voltage_filtered_x1000;
+                ui16_battery_voltage_filtered_x1000, ui16_adc_voltage;      // (ui16_adc_voltage: signal 20, catalogue 3)
 // the bytes: each with a neighbour that is not 0, so a byte read as a word is another value
 extern uint8_t sig8[16];
 #define ui8_controller_adc_battery_current_target sig8[0]

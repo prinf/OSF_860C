@@ -47,6 +47,7 @@ typedef struct {
   uint32_t t_ms;            // in the state: since it began
   uint32_t false_ms, still_ms, hold_n; // WAITING: the condition false / the standstill without a break; the hold so far
   bool armed, prev_still, cut;
+  uint8_t windows;          // a recipe sized by its windows: the windows recorded so far (RECORDING)
   uint8_t page_i, fails;    // SAVING: the page written next (the area page last), the read-back failures of this window
   bool stop_needed;         // G1: always (flags bit 0)
   int16_t result, session, block, wd_gap;
@@ -82,6 +83,8 @@ void rm_page6(const rm_t *m, int16_t v[10]);
 // page 7: the n-th block, newest first
 void rm_page7(const rm_t *m, uint8_t n, int16_t v[10]);
 // the recipe table the model checks ARM against (its harness compares it with the catalogue copy, tools/cards)
-typedef struct { uint8_t id; uint8_t source; uint16_t frame_or_bps; uint8_t pmin, pmax; } rm_recipe_t; // source 0 pass200, 2 formatter
+// source 0 pass200, 2 formatter, 3 pwmring; level: the recorder level that knows it (catalogue version 3's recipes: 2);
+// windows_max > 0: sized by its windows of window_bytes, not by time (contract 9.2 / 9.4: no pre, a trigger needed)
+typedef struct { uint8_t id; uint8_t source; uint16_t frame_or_bps; uint8_t pmin, pmax, level; uint16_t window_bytes; uint8_t windows_max; } rm_recipe_t;
 extern const rm_recipe_t rm_recipes[];
 extern const uint8_t rm_nrecipes;

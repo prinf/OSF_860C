@@ -62,6 +62,7 @@ REC_WARM static uint32_t rec_window(const uint8_t *p, rec_row_t *w)
     for (uint32_t i = 0; i < sizeof rec_recipes / sizeof rec_recipes[0]; i++) {
         const rec_recipe_t *r = &rec_recipes[i];
         if ((r->id != p[4]) || (p[5] < r->pmin) || (p[5] > r->pmax)) continue;
+        if (r->source == REC_SRC_PWMRING) return 0;     // (catalogue 3's PWM-RAW: refused until its source is in the image)
         w->recipe = r;
         w->tick = (r->source == REC_SRC_FORMATTER) ? REC_FORMATTER_MS : p[5] * REC_PASS_MS;
         uint32_t len = rec_frames(p[7], w->tick), n = (rec_frames(p[6], w->tick) + len) * r->frame;

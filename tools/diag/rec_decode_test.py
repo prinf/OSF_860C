@@ -203,6 +203,9 @@ def tests(D, d, image, rides, sampled):
     refused(area(block(drive(3), recipe=4, frame=13, source=0, period=1, sig=DRIVE[::-1])), "are not recipe 4's")
     refused(area(block(drive(3), recipe=4, frame=39, source=0, period=1, sig=DRIVE)), "its signals take 13")
     refused(area(block(strokes(1), recipe=200)), "recipe 200 is not in the catalogue")
+    # a recipe newer than the block's build's catalogue (509: catalogue 2; recipe 5 came with 3): refused, not decoded
+    refused(area(block(bytes(15 * 3), recipe=5, frame=15, source=0, period=1, sig=(1, 2, 3, 4, 5, 14, 13, 8, 11, 12))),
+            "recipe 5 came with catalogue 3, after the build's 2")
     rc, out = run(D, d, area(b1, b"\x12" * 256), "--verify")
     check(rc == 0 and "note: written, no block: pages 2 " in out, "a written page: listed, not failed: " + out)
     n = sweep(D, d, area(b1, b2), "the hand-built area")

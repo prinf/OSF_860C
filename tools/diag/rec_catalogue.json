@@ -1,7 +1,7 @@
 {
-  "version": 2,
+  "version": 3,
   "about": "The recording cards' ONE catalogue (specs/recording-cards-contract.md, sections 3, 5, 6). The source for the motor's generated rec_catalogue.h, the display's generator (tools/cards copy, sha256 + version stamped) and the hub's decoder. Rules: a signal id and a recipe row are never changed or reused - a change is a new id, an old one is marked retired; 'version' is raised at every change. Draft by the motor session 2026-12-10 from next-base 3c50f74 (symbols and types read in the code); scales are 'raw' until G1 fills them from the existing decoders.",
-  "recorder_level": 1,
+  "recorder_level": 2,
   "signals": [
     {
       "id": 1,
@@ -256,6 +256,34 @@
       "writer": "the sampler",
       "since": 1,
       "retired": false
+    },
+    {
+      "id": 20,
+      "name": "bus voltage, raw",
+      "unit": "raw",
+      "scale": "1",
+      "width": 2,
+      "signed": false,
+      "symbol": "ui16_adc_voltage",
+      "offset": 0,
+      "writer": "SysTick",
+      "since": 3,
+      "retired": false,
+      "note": "10-bit ADC, each ms; the decoder's volts per step as for signal 10's source"
+    },
+    {
+      "id": 21,
+      "name": "battery current, before the zero",
+      "unit": "raw",
+      "scale": "1",
+      "width": 1,
+      "signed": false,
+      "symbol": "motor_isr",
+      "offset": 3,
+      "writer": "ISR0",
+      "since": 3,
+      "retired": false,
+      "note": "motor_isr.m_battery_raw; signed current = raw - the zero. The zero is in neither frame nor header: the decoder takes it from the same session's ride record (batt_zero_15b / 32)"
     }
   ],
   "recipes": [
@@ -312,6 +340,67 @@
       "period_max": 255,
       "since": 1,
       "retired": false
+    },
+    {
+      "id": 5,
+      "name": "DRIVE-ID",
+      "source": "pass200",
+      "signals": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        14,
+        13,
+        8,
+        11,
+        12
+      ],
+      "frame_bytes": 15,
+      "period_min": 1,
+      "period_max": 255,
+      "since": 3,
+      "retired": false,
+      "note": "DRIVE-START (4) with Id"
+    },
+    {
+      "id": 6,
+      "name": "PWM-RAW",
+      "source": "pwmring",
+      "signals": [],
+      "frame_bytes": 8,
+      "period_min": 0,
+      "period_max": 0,
+      "window_bytes": 2080,
+      "windows_max": 2,
+      "pre_max": 0,
+      "trigger_required": true,
+      "since": 3,
+      "retired": false,
+      "note": "three 256-record rings in the recorder's area (contract 9.2); a window = 32 B of its fire's state + 256 records of 8 B, oldest first; decoded by its recipe id, as STROKES; pages = ceil((header_bytes + windows_max x window_bytes) / page_bytes) = 17"
+    },
+    {
+      "id": 7,
+      "name": "STOP",
+      "source": "pass200",
+      "signals": [
+        1,
+        2,
+        20,
+        14,
+        13,
+        21,
+        11,
+        12,
+        4
+      ],
+      "frame_bytes": 14,
+      "period_min": 1,
+      "period_max": 255,
+      "since": 3,
+      "retired": false,
+      "note": "the drive's stop: before and after it (contract 9.2, card Brake)"
     }
   ],
   "recipe_ids_reserved": {
@@ -329,6 +418,10 @@
     "formatter": {
       "tick_ms": 0,
       "header_source": 2
+    },
+    "pwmring": {
+      "tick_ms": 0,
+      "header_source": 3
     }
   },
   "ring_bytes": 7936,
@@ -337,7 +430,7 @@
   "arm": {
     "P4_recipe": [
       1,
-      4
+      7
     ],
     "P5_period": [
       0,
@@ -353,7 +446,7 @@
     ],
     "P8_trig_sig": [
       0,
-      19
+      21
     ],
     "P9_comparison": [
       0,
@@ -395,6 +488,7 @@
     "P6 > 0 needs P8 > 0",
     "P9 bits 3-4 = 3 and bits 5-7 != 0 are refused",
     "the window (P6 + P7) x frame_bytes x samples per s / 10 <= ring_bytes (a formatter: bytes_per_s); pages = ceil((header_bytes + window bytes) / page_bytes) <= the free area pages",
-    "P10-11 compared in the trigger signal's own signedness (u16 for unsigned, i16 for signed; a 1 B unsigned signal against 0-255)"
+    "P10-11 compared in the trigger signal's own signedness (u16 for unsigned, i16 for signed; a 1 B unsigned signal against 0-255)",
+    "a recipe with window_bytes (6, PWM-RAW): P5 = 0, P6 <= pre_max (0), P8 > 0 when trigger_required, else 7; its room check is pages = ceil((header_bytes + windows_max x window_bytes) / page_bytes) <= the free area pages, the two windows even if one comes (else 5)"
   ]
 }

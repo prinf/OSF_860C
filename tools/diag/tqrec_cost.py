@@ -16,7 +16,7 @@ scenario's). Flash wait states are not counted (m0emu); 32 MHz.
 
 Scenarios: the card IDLE (1 s standing, 2 s at 60 rpm); a STROKES card WAITING (arming 2 standing and riding; the pass a
 trigger fires in, at each of the five passes of the 25 ms cycle; a hold), RECORDING (1 s standing, 6 s at 60 rpm, 1 s
-with the brake in it) and PENDING; the sampled cards (recipes 2 and 4, a frame every 5 ms) WAITING and RECORDING, the
+with the brake in it) and PENDING; the sampled cards (every pass200 recipe of the tree's catalogue: 2 and 4; with catalogue 3 also 5 and 7; a frame every 5 ms) WAITING and RECORDING, the
 ring going round its end: in no ms both the trigger's pass and a frame; and pedalling BACKWARD past the stop timeout
 (the dearest ms: the stop twice in a ms the ring wraps in). Every card is begun by the image's own
 rec_window and rec_begin from its 16 ARM bytes.
@@ -26,6 +26,7 @@ state a pass can find it in; the dearest of them in the whole SysTick.
     python3 -I tqrec_cost.py A.elf B.elf             the table; exit 1 if the worst ms adds more than BOUND cycles or
                                                      anything but the recorder's own RAM differs
 """
+import json
 import os
 import struct
 import subprocess
@@ -218,10 +219,17 @@ def strokes(a, b, O):
     return P
 
 
+def sampled():
+    """{recipe: frame bytes} of the sampled recipes (source pass200) of the tree's catalogue (tools/diag/rec_catalogue.json):
+    2 and 4 in catalogue 2; 5 (15 B) and 7 (14 B) too in catalogue 3"""
+    c = json.load(open(os.path.join(REPO, 'tools', 'diag', 'rec_catalogue.json')))
+    return {r['id']: r['frame_bytes'] for r in c['recipes'] if r['source'] == 'pass200' and not r['retired']}
+
+
 def frames(a, b, O):
     """the sampled cards: the trigger's passes and the frames, never in one ms"""
     P = Pair(a, b, O)
-    for recipe in (2, 4):
+    for recipe, fb in sorted(sampled().items()):
         # a hold that runs (255 passes: the pass counts in every one of them) while the frames are sampled; then the trigger
         P.arm(recipe=recipe, period=1, pre=5, length=20, sig=13, mode=3, level=0x1234, hold=255)
         both = framed = passed = 0
@@ -234,12 +242,12 @@ def frames(a, b, O):
         P.met.append(('recipe %d: triggered' % recipe, P.field('rec_card.state', 1) == 3))
         P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
         ride(P, 'RECORDING, recipe %d' % recipe, 3000, 60)
-        P.met.append(('recipe %d: PENDING, %d B' % (recipe, P.field('tqrec.n', 2)), P.field('rec_card.state', 1) == 4 and P.field('rec_card.end', 4) in (400, 401) and P.field('tqrec.n', 2) == 13 * P.field('rec_card.end', 4)))     # (the hold began at the first pass: all before it, and 20 x 0.1 s)
+        P.met.append(('recipe %d: PENDING, %d B' % (recipe, P.field('tqrec.n', 2)), P.field('rec_card.state', 1) == 4 and P.field('rec_card.end', 4) in (400, 401) and P.field('tqrec.n', 2) == fb * P.field('rec_card.end', 4)))     # (the hold began at the first pass: all before it, and 20 x 0.1 s)
         # every phase of the 5 ms, a ring gone round its end: a frame a 5 ms, no window's end
-        P.arm(recipe=recipe, period=1, length=30)
+        P.arm(recipe=recipe, period=1, length=min(30, O['ring'] * 10 // (200 * fb)))     # the longest window the ring holds, at most 3 s
         P.field('tqrec.end', 4, 0xFFFFFFFF)
         ride(P, 'RECORDING, recipe %d, round the ring' % recipe, 3500, 60, main=False)
-        P.met.append(('recipe %d: round the ring (%d frames, %d B)' % (recipe, P.field('tqrec.cnt', 4), P.field('tqrec.n', 2)), P.field('tqrec.cnt', 4) == 700 and P.field('tqrec.n', 2) == 610 * 13))
+        P.met.append(('recipe %d: round the ring (%d frames, %d B)' % (recipe, P.field('tqrec.cnt', 4), P.field('tqrec.n', 2)), P.field('tqrec.cnt', 4) == 700 and P.field('tqrec.n', 2) == (O['ring'] // fb) * fb))
         at = 0
         for t in range(2700):                           # pedalling backward: a reverse code in every frame's ms, past the ring's end
             if (t - at) % 5 == 0:

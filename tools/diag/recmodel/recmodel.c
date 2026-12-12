@@ -4,18 +4,22 @@
 #include <string.h>
 #include "recmodel.h"
 
-// the catalogue's recipes, version 2 (tools/cards/recording-catalogue.json; run.sh compares): 3 is reserved (G2)
+// the catalogue's recipes, version 3 (tools/cards/recording-catalogue.json; run.sh compares): 3 is reserved (G2);
+// 5, 6 and 7 are known to a level-2 motor only (contract 9.3: a level-1 motor, 537, answers them 7)
 const rm_recipe_t rm_recipes[] = {
-  { 1, 2, 280, 0, 0 },   // STROKES, a formatter: 280 B/s, period 0
-  { 2, 0, 13, 1, 255 },  // DRIVE, the 200 Hz pass: 13 B a frame
-  { 4, 0, 13, 1, 255 },  // DRIVE-START: 13 B a frame
+  { 1, 2, 280, 0, 0, 1, 0, 0 },   // STROKES, a formatter: 280 B/s, period 0
+  { 2, 0, 13, 1, 255, 1, 0, 0 },  // DRIVE, the 200 Hz pass: 13 B a frame
+  { 4, 0, 13, 1, 255, 1, 0, 0 },  // DRIVE-START: 13 B a frame
+  { 5, 0, 15, 1, 255, 2, 0, 0 },  // DRIVE-ID: 15 B a frame
+  { 6, 3, 8, 0, 0, 2, 2080, 2 },  // PWM-RAW, the PWM ring: two windows of 2080 B
+  { 7, 0, 14, 1, 255, 2, 0, 0 },  // STOP: 14 B a frame
 };
 const uint8_t rm_nrecipes = sizeof(rm_recipes) / sizeof(rm_recipes[0]);
 
 #define RM_RING      7936
 #define RM_HEADER    64
 #define RM_PAGE      256
-#define RM_SIGNALS   19    // the catalogue's ids 1 .. 19, none retired
+#define RM_SIGNALS   21    // the catalogue's ids 1 .. 21, none retired
 #define RM_PAGE_MS   60    // a page written and read back, in whole passes (contract section 4: about 62 ms; the whole at most 2.0 s)
 #define RM_PENDING_MS 500  // 4 -> 5: the standstill without a break, no Save running
 #define RM_SAVED_MS  5000  // 6 -> 0 (10 s if no stop was needed)
@@ -78,6 +82,11 @@ static const rm_recipe_t *rmRecipe(uint8_t id) {
   return NULL;
 }
 
+// a recipe sized by its windows: the pages of n windows with the header
+static uint16_t rmWindowPages(const rm_recipe_t *r, uint8_t n) {
+  return (uint16_t) ((RM_HEADER + (uint32_t) n * r->window_bytes + RM_PAGE - 1) / RM_PAGE);
+}
+
 static bool rmSaveRuns(const rm_t *m) {
   return (m->save_ms > 0) || (m->state == 5) || (m->del_ms > 0);
 }
@@ -86,6 +95,8 @@ static bool rmSaveRuns(const rm_t *m) {
 // more than the ring holds
 static uint16_t rmPages(uint8_t recipe, uint8_t period, uint32_t pre_ms, uint8_t len) {
   const rm_recipe_t *r = rmRecipe(recipe);
+  if (r->windows_max) // (contract 9.4 point 2: the room for all its windows, even if one comes)
+    return (r->windows_max * r->window_bytes <= RM_RING) ? rmWindowPages(r, r->windows_max) : 0;
   uint32_t t_ms = (r->source == 2) ? 100 : 5u * period, f = (r->source == 2) ? r->frame_or_bps / 10 : r->frame_or_bps;
   uint32_t frames = pre_ms / t_ms + len * 100u / t_ms;
   if (!frames || (frames > RM_RING / f))
@@ -97,11 +108,15 @@ static uint16_t rmPages(uint8_t recipe, uint8_t period, uint32_t pre_ms, uint8_t
 static bool rmParamsOk(const rm_t *m, const uint8_t *p, uint16_t *pages) {
   const rm_recipe_t *r = rmRecipe(p[4]);
   uint8_t period = p[5], pre = p[6], len = p[7], sig = p[8], cmp = p[9] & 7, arming = (p[9] >> 3) & 3, end = p[9] >> 5;
+  if (r && (r->level > m->level)) // a recipe of a newer catalogue: this motor does not know it
+    r = NULL;
   if (!r || (period < r->pmin) || (period > r->pmax) || (len < 1) || (end != 0) || (arming > 2) || (cmp > 4) || (p[15] != 0))
     return false;
   if ((sig == 0) ? (cmp != 0 || arming != 0) : (cmp == 0 || sig > RM_SIGNALS))
     return false;
   if ((pre > 0) && (sig == 0))
+    return false;
+  if (r->windows_max && ((pre > 0) || (sig == 0))) // contract 9.2: no pre, a trigger needed
     return false;
   if ((arming == 2) && p[12] && !m->arm2_hold) // refused in G1 (the hub, 2026-12-10); its rule stays in rmTrigger()
     return false;
@@ -134,6 +149,7 @@ static void rmArm(rm_t *m, const uint8_t *p, bool still) {
     m->result = 0;    // cleared by the next accepted ARM
     m->fails = 0;
     m->cut = false;
+    m->windows = 0;
     m->prev_still = false; // (not the standstill of the card before)
     rmEnter(m, m->delay ? 1 : m->sig ? 2 : 3);
   }
@@ -273,16 +289,28 @@ void rm_pass(rm_t *m, const rm_in_t *in) {
           m->pages = rmPages(m->recipe, m->period, waited, m->length);
         rmEnter(m, 3);
         m->t_ms = 5 * m->hold; // the length counts from the instant, not from the hold's end
+        m->windows = 1;
       } else if (m->t_ms >= give) {
         m->result = -2; // no trigger
         rmEnter(m, 7);
       }
       return;
     }
-    case 3: // RECORDING
-      if (m->t_ms >= (uint32_t) m->length * 100)
+    case 3: { // RECORDING
+      const rm_recipe_t *r = rmRecipe(m->recipe);
+      if (r->windows_max) { // contract 9.2: the trigger arms again; its next fire, 20 ms on at least, is the next window
+        uint32_t t = m->t_ms;
+        bool fire = rmTrigger(m, in) && (t >= 20);
+        m->t_ms = t;
+        if (fire && (++m->windows >= r->windows_max)) { m->pages = rmWindowPages(r, m->windows); rmEnter(m, 4); return; }
+      }
+      if (m->t_ms >= (uint32_t) m->length * 100) {
+        if (r->windows_max) // a block with fewer windows takes fewer pages; the rest stay free
+          m->pages = rmWindowPages(r, m->windows);
         rmEnter(m, 4);
+      }
       return;
+    }
     case 4: // PENDING: stop to save
       m->still_ms = (in->still && !rmSaveRuns(m)) ? m->still_ms + 5 : 0;
       if (m->still_ms >= RM_PENDING_MS) {

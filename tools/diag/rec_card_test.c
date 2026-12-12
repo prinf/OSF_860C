@@ -86,7 +86,7 @@ static void occupy(uint32_t left)
 }
 
 // the signals the catalogue names (rec_signals_host.h)
-uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10, ui16_battery_voltage_filtered_x1000;
+uint16_t ui16_motor_speed_erps, ui16_g_duty_cycle, ui16_adc_torque_filtered, ui16_adc_pedal_torque_delta, ui16_wheel_speed_x10, ui16_battery_voltage_filtered_x1000, ui16_adc_voltage;
 uint8_t sig8[16] = { [1] = 0xAA, [3] = 0xAA, [5] = 0xAA, [7] = 0xAA, [9] = 0xAA, [11] = 0xAA, [13] = 0xAA, [15] = 0xAA };
 uint16_t motor_isr[4], lead_trim_obs[8];
 int32_t fw_lead_offset_q8_8;
@@ -219,9 +219,17 @@ static int survives(void (*f)(void))
     if (!p) { f(); _exit(0); }
     return (p > 0) && (waitpid(p, &st, 0) == p) && !st;
 }
+static uint32_t sig_hi(void)           // the catalogue's highest signal (19 in version 2, 21 in 3)
+{
+    uint32_t hi = 0;
+#define X(id, a, w, s) if ((id) > hi) hi = (id);
+    REC_SIGNALS(X)
+#undef X
+    return hi;
+}
 static void arm_unknown(void)
 {
-    for (uint32_t s = 20; s < 256u; s++) {
+    for (uint32_t s = sig_hi() + 1u; s < 256u; s++) {
         tcard(6, 5, 10, (uint8_t) s, 1, 100, 0, 0, 0);
         if (C(7, 0, P, 16).an != 7u) _exit(2);
     }
@@ -232,7 +240,7 @@ static void t_wire(void)
     CHECK(survives(arm_unknown), "an ARM of a signal the catalogue does not have: 7, its kind never read");
     fresh();
     rep_t r = Q();
-    CHECK(r.v[0] == 1 && r.v[1] == 0 && r.v[2] == 3 && r.v[3] == 0 && r.v[4] == 0 && r.v[5] == 0 && r.v[6] == 0 && r.v[7] == 56 && r.v[8] == 0x1234 && r.v[9] == 0, "page 6 at rest");
+    CHECK(r.v[0] == REC_LEVEL && r.v[1] == 0 && r.v[2] == 3 && r.v[3] == 0 && r.v[4] == 0 && r.v[5] == 0 && r.v[6] == 0 && r.v[7] == 56 && r.v[8] == 0x1234 && r.v[9] == 0, "page 6 at rest");
     card(5, 3, 20);
     for (uint32_t n = 0; n <= 20u; n++) {
         if (n == 16u) continue;
@@ -247,7 +255,7 @@ static void t_wire(void)
     M.passes_on = 0u; CHECK(C(4, 0, P, 0).an == 3u && !M.save_calls, "SAVE 0 with nothing to save: 3"); M.passes_on = 1000u;
     // a short request is a QUERY of page 0; a QUERY may be long
     uint8_t lq[20] = { 0, 0, seq, 6 };
-    CHECK(frame(lq, 20).v[0] == 1, "a long QUERY");
+    CHECK(frame(lq, 20).v[0] == REC_LEVEL, "a long QUERY");
     // a repeated seq is not run again; the first frame after a reset never
     CHECK(arm(5, 3, 20).an == 0u && rec_card.state == REC_DELAY, "ARM accepted");
     CHECK(rec_card.row.recipe && (rec_card.row.recipe->id == 1u), "the accepted card's row is kept");
@@ -337,7 +345,9 @@ static void t_arm(void)
             fresh();
             card(9, 2, 20);
             P[4] = (uint8_t) rc; P[5] = (uint8_t) x;
-            uint32_t ok = ((rc == 2u) || (rc == 4u)) && x, an = C(7, 0, P, 16).an;
+            // the sampled recipes of the catalogue (2, 4; with version 3 also 5 and 7); 6 (PWM-RAW) is refused until its
+            // source is in the image (rec_engine.c), 3 is reserved, 8 is none
+            uint32_t ok = ((rc == 2u) || (rc == 4u) || ((REC_CATALOGUE_VERSION >= 3u) && ((rc == 5u) || (rc == 7u)))) && x, an = C(7, 0, P, 16).an;
             CHECK(an == (ok ? 0u : 7u), "recipe %u, period %u: %u", rc, x, an);
         }
     // the minutes' ends
@@ -837,7 +847,7 @@ static void t_trigger(void)
             rm_in_t in = { true, false };
             uint8_t mrp[24], rx[20] = { 7, 0, 1, 6 }, q0[4] = { 0, 0, 0, 6 };
             if (!rows[i].seven && rows[i].pages <= less) continue;
-            rm_init(&m, 1, (int16_t) (rows[i].pages - less));
+            rm_init(&m, (int16_t) REC_LEVEL, (int16_t) (rows[i].pages - less));
             rm_request(&m, q0, 4, &in, mrp);
             tcard(1, (uint8_t) rows[i].pre, (uint8_t) rows[i].len, 8, 1, 0, 0, 0, 0);
             P[4] = (uint8_t) rows[i].recipe; P[5] = (uint8_t) rows[i].p5;
@@ -850,7 +860,7 @@ static void t_trigger(void)
     for (uint32_t x = 0; x < 256u; x++)
         for (uint32_t sig = 0; sig < 256u; sig++) {
             fresh();
-            uint32_t c = x & 7u, a = (x >> 3) & 3u, ok = sig ? ((c >= 1u) && (c <= 4u) && (a <= 1u) && !(x >> 5) && (sig <= 19u)) : !x;        // (arming 2 with a hold: 7)
+            uint32_t c = x & 7u, a = (x >> 3) & 3u, ok = sig ? ((c >= 1u) && (c <= 4u) && (a <= 1u) && !(x >> 5) && (sig <= sig_hi())) : !x;        // (arming 2 with a hold: 7)
             uint32_t an = C(7, 0, tcard(1, 0, 5, (uint8_t) sig, (uint8_t) x, 0x1234, 5, 5, 5), 16).an;
             CHECK(an == (ok ? 0u : 7u), "signal %u, mode %02x: answer %u", sig, x, an);
             if (!an) CHECK(rec_card.state == (sig ? REC_WAITING : REC_RECORDING), "state %u", rec_card.state);
@@ -1101,7 +1111,7 @@ static void t_model(void)
         uint8_t mrp[24];
         rnd_s = 1000u + run;
         fresh();
-        rm_init(&m, 1, 56);
+        rm_init(&m, (int16_t) REC_LEVEL, 56);
         rm_g2(&m);
         m.session = 0x1234;
         uint8_t q0[4] = { 0, 0, seq, 6 };
