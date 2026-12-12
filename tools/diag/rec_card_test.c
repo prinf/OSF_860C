@@ -112,13 +112,24 @@ static uint32_t pw_cyc, pw_acc, pw_fires[4], pw_fire_ms[4], pw_nf;  // pw_fires:
 static uint32_t pw_i(uint32_t c, uint32_t k) { return ((c * (k ? 7u * k : 1u)) + k * 1000u) & 0xFFFu; }
 static uint32_t pw_angle(uint32_t c) { return (c * 37u + 5u) & 0xFFFFu; }
 static uint32_t pw_duty(uint32_t c) { return (c * 3u) & 0xFFu; }
+static void pw_cycle(void)
+{
+    if (pw_on) pw_isr0(pw_angle(pw_cyc), pw_duty(pw_cyc), pw_cyc % 6u + 1u, pw_cyc & 1u);
+    pw_isr1(pw_i(pw_cyc, 0), pw_i(pw_cyc, 1), pw_i(pw_cyc, 2));
+    pw_cyc++;
+}
 static void pwm_ms(void)
 {
-    for (pw_acc += 19048u; pw_acc >= 1000u; pw_acc -= 1000u) {
-        if (pw_on) pw_isr0(pw_angle(pw_cyc), pw_duty(pw_cyc), pw_cyc % 6u + 1u, pw_cyc & 1u);
-        pw_isr1(pw_i(pw_cyc, 0), pw_i(pw_cyc, 1), pw_i(pw_cyc, 2));
-        pw_cyc++;
-    }
+    for (pw_acc += 19048u; pw_acc >= 1000u; pw_acc -= 1000u) pw_cycle();
+}
+// the engine's rec_pwm_poll between its read of `post` and its take (REC_HOST_BETWEEN): with pw_race, ISR0 makes the freeze
+// there, as it can on the chip (L3's race), once the card's RECORDING is pw_race ms old (0: never)
+static uint32_t pw_race, pw_raced;
+void rec_host_between(void)
+{
+    if (!pw_race || (now - rec_card.t0 < pw_race) || !pw_on || !PW->post) return;
+    while (pw_on && PW->post) pw_cycle();
+    pw_raced++;
 }
 // SysTick's ms: the trigger's pass in the 5 ms's last tick, a sampled frame in the first of the next (systick.c)
 static void systick(void)
@@ -1561,6 +1572,25 @@ static void t_pwm_after(void)
               ph, rec_card.state, pw_nf, rec_blocks(), blocks, h ? h->recipe : 0u, h ? h->data_len : 0u, h ? h->dur : 0u, h ? h->flags : 0u,
               h ? h->trig_ms : 0u, t0);
     }
+    // L3: the length runs out while a freeze is coming (a hold of 19 passes: the fire 95 ms after the hold began, the length
+    // 100 ms, the freeze 6.7 ms after the fire), and ISR0 makes the freeze between the engine's two reads: the trigger is
+    // never armed again once the length ran out (before the cure it was, for one poll: the next one cleared it, and a hold
+    // that long cannot fire in 1 ms; a main loop held 15 ms or more could have taken a third fire), one window is saved
+    fresh(); pw_world(300); pw_nf = 0; pw_raced = 0;
+    (void) pwcard(0, 0, 1, 1, 1, 200);
+    P[12] = 19u;
+    CHECK(C(REC_CMD_ARM, 0, P, 16).an == REC_ANS_OK, "L3: the card (length 1, hold 19) is refused");
+    (void) leave(REC_WAITING, 1000u);
+    pw_race = 100u;                     // (the length: the stop)
+    uint32_t again = 0;
+    for (uint32_t i = 0; (i < 2000u) && (rec_card.state == REC_RECORDING); i++) { ms(1); again |= (rec_trig.on == REC_TRIG_WAITS) && (now - rec_card.t0 >= 100u); }
+    pw_race = 0;
+    CHECK(pw_raced == 1u && rec_card.state == REC_PENDING && rec_trig.on == 0u && !again && rec_card.trig == 1u,
+          "L3: the race met %u times; state %u, the trigger %u after RECORDING, %u windows", pw_raced, rec_card.state, rec_trig.on, rec_card.trig);
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(rec_card.state == REC_SAVED && pw_nf == 1u && rec_nth(0) && rec_nth(0)->data_len == PW_WIN && rec_nth(0)->dur == 1u,
+          "L3: state %u, %u fires, the block %u B", rec_card.state, pw_nf, rec_nth(0) ? rec_nth(0)->data_len : 0u);
+
     // a card with no trigger after a triggered one: its begin leaves no trigger set
     fresh(); pw_world(300);
     (void) C(REC_CMD_ARM, 0, tcard(3, 0, 10, 1, 1, 200, 0, 0, 3), 16);

@@ -163,6 +163,12 @@ TQREC_CODE static void rec_freeze_pwm(uint32_t n)
     h->flags = rec_ring_lost(0) ? TQREC_F_LOST : 0u;
 }
 
+#ifdef DIAG_HOST
+void rec_host_between(void);            // rec_card_test: ISR0 between the two reads below (the race of 549's review, L3)
+#define REC_HOST_BETWEEN() rec_host_between()
+#else
+#define REC_HOST_BETWEEN() ((void) 0)
+#endif
 // one pass of a PWM-RAW card's RECORDING (t: since the first fire)
 TQREC_CODE static void rec_pwm_poll(uint32_t now_ms, uint32_t t)
 {
@@ -171,12 +177,13 @@ TQREC_CODE static void rec_pwm_poll(uint32_t now_ms, uint32_t t)
     REC_FENCE();
     uint32_t coming = PW->post;         // a freeze set and not yet made (read BEFORE the take: 0 = every fire's is made)
     REC_FENCE();
+    REC_HOST_BETWEEN();
     R->trig = pw_take(R->trig);
     if (stop && !coming) {
         pw_stop();
         rec_freeze_pwm(R->trig);
         rec_enter(REC_PENDING, now_ms);
-    } else if ((R->trig == 1u) && !R->end && (t >= PW_REARM_MS)) {
+    } else if (!stop && (R->trig == 1u) && !R->end && (t >= PW_REARM_MS)) {     // (never once the length ran out: 549's review, L3)
         R->end = 1u;
         pw_rearm(R->arm);
     }
