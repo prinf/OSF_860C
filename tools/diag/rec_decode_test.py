@@ -53,12 +53,14 @@ MUTANTS = [
     ("PWM: the duty's top bit lost", '(((w0 >> 15) & 1) << 7) | ', ''),
     ("PWM: the time from the window's start", '"%.1f" % ((i - h["pre_n"]) * PW_US)', '"%.1f" % (i * PW_US)'),
     ("PWM: the zero of u for all three", 'r["i2"] - st["bias_v"], r["i3"] - st["bias_w"]', 'r["i2"] - st["bias_u"], r["i3"] - st["bias_u"]'),
-    ("PWM: the zero levels of v and w swapped", 'level oldest bias_v duty target cordic window bias_w "', 'level oldest bias_w duty target cordic window bias_v "'),
+    ("PWM: the zero levels of v and w swapped", 'level oldest bias_v duty target cordic window bias_w "\n                "vbus"',
+     'level oldest bias_w duty target cordic window bias_v "\n                "vbus"'),
     ("PWM: dur read as seconds", 'if name(h) == "PWM-RAW" else "%.1f s"', 'if 0 else "%.1f s"'),
     ("PWM: the two leads swapped", '        return st["lead"]\n', '        return st["lead_next"]\n'),
     ("PWM: no records left out where a pass falls", "PW_LEAD_MARGIN = 3 ", "PW_LEAD_MARGIN = 0 "),
     ("PWM: the fire's ms as its 16 bits", 'h["trig_ms"] + ((st["ms"] - h["trig_ms"]) & 0xFFFF)', 'st["ms"]'),
-    ("PWM: the bus unscaled", 'st["vbus"] * D.V_PER_STEP,', 'st["vbus"] * 0.087,'),
+    ("PWM: the bus unscaled", 'st["vbus"] * D.V_PER_STEP)', 'st["vbus"] * 0.087)'),
+    ("PWM: 549's blocks read as 553's", 'if h["build"] == 549:', 'if 0:'),
     ("PWM: a part window passes", 'else PW_WIN if r and r["name"] == "PWM-RAW" else 0', 'else 0'),
 ]
 fails = []
@@ -196,6 +198,13 @@ def pwm(D, d, img, cyc):
           and all("window %d: the fire at %d ms," % (k, fire_ms[k]) in out and "the lead %d then %d (%.2f then %.2f deg), the bus 577 "
                   "(49.16 V)" % (leads[k][0], leads[k][1], leads[k][0] * 360.0 / 65536, leads[k][1] * 360.0 / 65536) in out for k in (0, 1)),
           "%s: the windows' states: %s" % (what, out[-600:]))
+    # the same bytes as a block of 549 (its window state: seq and ms whole at 4 and 8, no lead, no bus): no lead column,
+    # the fire's ms the u32 at 8
+    h549 = dict(h, build=549)
+    ms549 = [struct.unpack("<I", h["data"][k * 2080 + 8:k * 2080 + 12])[0] for k in (0, 1)]
+    st549 = D.pwm_states(h549)
+    check(len(st549) == 2 and all("no lead and no bus (build 549)" in st549[k] and "the fire at %d ms," % ms549[k] in st549[k] for k in (0, 1))
+          and all(r[-1] == "" for r in D.table(h549)[1]), "%s: read as 549's: %s" % (what, st549))
     part = D.form_problems(dict(h, data_len=2088))
     check("2088 B of data are not whole records of 2080 B" in part, "%s: a window and 8 B more: %s" % (what, part))
 

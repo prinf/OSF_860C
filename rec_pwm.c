@@ -95,6 +95,7 @@ void pw_pass(void)
 TQREC_CODE void pw_start(void)
 {
     pw_on = 0;
+    rec_trig.on = 0;                                // the card before's trigger, FIRED if it ended normally (549's review, M1)
     tqrec.on = REC_RING_OFF;
     REC_FENCE();
     memset(tqrec_ring, 0, PW_STATE_AT + sizeof(pw_t));

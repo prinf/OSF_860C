@@ -53,7 +53,7 @@ HDR_FMT = "<I4BHBBHH4B16sHBBHBBIHHHBBHHHH"
 HDR_NAMES = ("magic form hdr_len recipe flags session index card epoch data_len frame source period nsig sig pre_n "
              "trig_sig trig_mode trig_level hold arm_t trig_ms dur minutes vbat level mode off_raw off_clamp build crc").split()
 assert struct.calcsize(HDR_FMT) == HDR
-BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3, 549: 3}      # the catalogue's version each build's blocks are made with (the header names the build alone)
+BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3, 549: 3, 553: 3}      # the catalogue's version each build's blocks are made with (the header names the build alone)
 FRAME_MS = {0: 5, 1: 1}         # a sampled block's source -> the ms a unit of `period` is
 
 CAT = json.load(open(os.path.join(HERE, "rec_catalogue.json")))
@@ -192,9 +192,11 @@ def strokes(h):
 PW_N, PW_REC, PW_EVT = 256, 8, 32                 # rec_pwm.h
 PW_WIN = PW_EVT + PW_N * PW_REC                    # 2,080
 PW_US = 1e6 / (64e6 / (1680 * 2))                   # one PWM cycle: 52.5 us (main.h PWM_COUNTER_MAX 1680, 64 MHz)
-PW_EVT_FMT = "<HHHHHHhhhHHHBBBBHH"
+PW_EVT_FMT = "<HHHHHHhhhHHHBBBBHH"            # 553 on: the leads and the bus
 PW_EVT_NAMES = ("bias_u erps seq lead ms lead_next id_mean iq_mean iq_prev level oldest bias_v duty target cordic window bias_w "
                 "vbus").split()
+PW_EVT_549 = ("<HHIIhhhHHHBBBBHH", "bias_u erps seq ms id_mean iq_mean iq_prev level oldest bias_v duty target cordic window bias_w "
+              "spare".split())                 # 549's window state: no lead, no bus, seq and ms whole
 PW_PASS_N = 5e3 / PW_US                            # records a 200 Hz pass: 95.2
 PW_LEAD_MARGIN = 3                                 # records left out at each end of a lead's span (where the pass falls)
 
@@ -203,6 +205,8 @@ def pw_lead(st, i, pre_n):
     """the lead (ui16_lead_total_q8_8) in force at record i of a window, or None: the lead read at the fire is the pass
     before's, in force for the records between that pass and the fire; lead_next is the fire's own pass's, in force for
     the records after the fire up to the next pass (rec_pwm.h, THE LEAD)"""
+    if st["lead"] is None:
+        return None
     if pre_n - PW_PASS_N + PW_LEAD_MARGIN <= i <= pre_n - 1 - PW_LEAD_MARGIN:
         return st["lead"]
     if pre_n + PW_LEAD_MARGIN <= i <= pre_n - 1 + PW_PASS_N - PW_LEAD_MARGIN:
@@ -222,7 +226,10 @@ def pw_windows(h):
     out = []
     for k in range(len(h["data"]) // PW_WIN):
         w = h["data"][k * PW_WIN:(k + 1) * PW_WIN]
-        st = dict(zip(PW_EVT_NAMES, struct.unpack(PW_EVT_FMT, w[:PW_EVT])))
+        if h["build"] == 549:
+            st = dict(zip(PW_EVT_549[1], struct.unpack(PW_EVT_549[0], w[:PW_EVT])), lead=None, lead_next=None, vbus=None)
+        else:
+            st = dict(zip(PW_EVT_NAMES, struct.unpack(PW_EVT_FMT, w[:PW_EVT])))
         out.append((st, [pw_record(w[PW_EVT + i * PW_REC:PW_EVT + (i + 1) * PW_REC]) for i in range(PW_N)]))
     return out
 
@@ -242,16 +249,22 @@ def pwm_raw(h):
 
 
 def pwm_states(h):
-    """a line a window: its fire's state"""
-    return ["  window %d: the fire at %d ms, erps %d, duty %d, target %d, level %d, Id %d Iq %d (the pass before: %d), "
-            "the zero levels u / v / w %d %d %d, CORDIC offset %d, the ring's oldest record %d, the lead %d then %d "
-            "(%.2f then %.2f deg), the bus %d (%.2f V)%s" % (
-                k, h["trig_ms"] + ((st["ms"] - h["trig_ms"]) & 0xFFFF), st["erps"], st["duty"], st["target"], st["level"],
-                st["id_mean"], st["iq_mean"], st["iq_prev"], st["bias_u"], st["bias_v"], st["bias_w"], st["cordic"], st["oldest"],
+    """a line a window: its fire's state (549's blocks hold no lead and no bus, and their ms whole)"""
+    out = []
+    for k, (st, _) in enumerate(pw_windows(h)):
+        if st["lead"] is None:
+            at, lead = st["ms"], "no lead and no bus (build 549)"
+        else:
+            at = h["trig_ms"] + ((st["ms"] - h["trig_ms"]) & 0xFFFF)
+            lead = "the lead %d then %d (%.2f then %.2f deg), the bus %d (%.2f V)" % (
                 st["lead"], st["lead_next"], st["lead"] * 360.0 / 65536, st["lead_next"] * 360.0 / 65536, st["vbus"],
-                st["vbus"] * D.V_PER_STEP,
-                "" if st["window"] == k else " - ITS OWN NUMBER SAYS %d" % st["window"])
-            for k, (st, _) in enumerate(pw_windows(h))]
+                st["vbus"] * D.V_PER_STEP)
+        out.append("  window %d: the fire at %d ms, erps %d, duty %d, target %d, level %d, Id %d Iq %d (the pass before: %d), "
+                   "the zero levels u / v / w %d %d %d, CORDIC offset %d, the ring's oldest record %d, %s%s" % (
+                       k, at, st["erps"], st["duty"], st["target"], st["level"], st["id_mean"], st["iq_mean"], st["iq_prev"],
+                       st["bias_u"], st["bias_v"], st["bias_w"], st["cordic"], st["oldest"], lead,
+                       "" if st["window"] == k else " - ITS OWN NUMBER SAYS %d" % st["window"]))
+    return out
 
 
 FORMATTERS = {"STROKES": strokes, "PWM-RAW": pwm_raw}

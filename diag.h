@@ -465,7 +465,7 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_START_SAFE && TQ_WAVE_REC
-#define DIAG_BUILD_ID           549     // OPEN (image 3, branch image4): 545 (image 2, frozen on branch image3 at 2d9762c) + recipe 6, PWM-RAW (rec_pwm.h)
+#define DIAG_BUILD_ID           553     // OPEN (image 3 after its review, branch image4-post): 549 (frozen on image4 at 93d9a1df) + the review's cures + the window state's leads and bus (rec_pwm.h)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
 #define DIAG_BUILD_ID           529     // OPEN (image 1): 501, the same (517)
 #elif DIAG_START_SAFE
