@@ -383,7 +383,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
         // N+1..2N write page N-1..0 (the first page, with the magic number, last), 2N+1 read back
         uint32_t base = DIAG_SUM_ADDR(sv->target);
         const uint32_t *src = (const uint32_t *) (const void *) ride;
-#if DIAG_REG_VARIANT
+#if DIAG_REG_VARIANT && DIAG_REGP_SAVE
         if ((step == 0u) && sv->regp && !sv->regp_checked) {
             // once per power-on, before anything of the record is written: an extension page that an earlier
             // build left in the regulator page's place is erased (a pass of its own: one page operation, no checksum)
@@ -484,6 +484,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
                 sv->last_ms = now_ms;
             }
 #if DIAG_REG_VARIANT
+#if DIAG_REGP_SAVE
             if (!sv->regp) return diag_save_next(sv);
             // the regulator's page follows in two more steps
         } else if (step == 2u * DIAG_SUM_PAGES + 4u) {
@@ -516,6 +517,7 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
                 if (diag_flash_page(DIAG_REGP_ADDR(sv->regp_place), sv->regp) && (sv->regp_saves < 255u)) sv->regp_saves++;
                 sv->last_ms = now_ms;
             }
+#endif
             // the trip page follows in two more steps (M19g; M25: seal, page) - only with trips in the log, and only when this power-on's
             // page does not already hold this count (hub, 2026-12-05): a power-on without trips keeps the earlier pages
             if (!sv->trip) return diag_save_next(sv);
@@ -552,6 +554,11 @@ uint8_t diag_save_run(diag_save_t *sv, uint32_t now_ms, uint8_t still, diag_ride
             if ((rel_passes == 0u) && ((count == 0u) || (count == sv->trip_done))) return diag_save_next(sv);
 #else
             if ((count == 0u) || (count == sv->trip_done)) return diag_save_next(sv);
+#endif
+#if !DIAG_REGP_SAVE
+            // (no regulator page: from the extension page's step straight to the trip page's seal)
+            sv->step = (uint8_t) (2u * DIAG_SUM_PAGES + 6u);
+            return 0;
 #endif
         } else if (step == 2u * DIAG_SUM_PAGES + 6u) {
             // trip page, seal (no page): the place, the record's session and gen, the page's last 128 bytes, the checksum.

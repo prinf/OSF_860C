@@ -64,6 +64,9 @@ static jmp_buf power_lost;
 // success and leaves wrong data (bad_wrong); ops_bad counts the operations tried there
 static unsigned bad_fail = 0, bad_wrong = 0;
 static long ops_bad = 0;
+#if DIAG_REG_VARIANT && !DIAG_REGP_SAVE
+static long ops_regp = 0;       // A3's other half (DIAG_REGP_SAVE 0): page operations at a regulator place
+#endif
 
 static void arm(long fail, long loss) { ops = 0; fail_at = fail; loss_at = loss; }
 // M25 review m1: called at the start of a page operation that writes (before the copy), as an interrupt that comes
@@ -82,6 +85,9 @@ bool diag_flash_page(uint32_t addr, const uint32_t *src)
         return false;
     }
     long n = ops++;
+#if DIAG_REG_VARIANT && !DIAG_REGP_SAVE
+    for (unsigned q = 0; q < DIAG_REGP_PLACES; q++) if (addr == DIAG_REGP_ADDR(q)) ops_regp++;     // (549: must stay 0)
+#endif
     if (page_hook && src) page_hook(addr);
     uint8_t *page = host_page(addr);
     if ((addr >= DIAG_SUM_BASE) && (addr < DIAG_SUM_ADDR(DIAG_SUM_PLACES))) {
@@ -830,8 +836,17 @@ int main(void)
     old_versions();
 #if DIAG_REG_VARIANT
     printf("THIS IS THE STORE AS THE REG IMAGE HAS IT (-DDIAG_REG_VARIANT=1): everything above ran on it unchanged.\n");
+#if DIAG_REGP_SAVE
     test_regp();
+#else
+    printf("THE REGULATOR'S PAGE IS NOT SAVED (-DDIAG_REGP_SAVE=0, build 549): the extension page, then the trip page\n");
+    test_noregp();
+#endif
     test_low();
+#if !DIAG_REGP_SAVE
+    CHECK(ops_regp == 0, "%ld page operations at a regulator place", ops_regp);
+    printf("no page operation at a regulator place in the whole run (%ld)\n", ops_regp);
+#endif
 #if DIAG_L2_REC
     test_l2();
 #endif

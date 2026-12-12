@@ -790,8 +790,8 @@ def decode_low(lb, records=None):
                 print("%s (flash 0x%08X): NOT A REGULATOR PAGE (magic %08X): power lost while it was written, or not ours" % (what, addr, magic))
                 continue
             newest_gen = max(x[5] for x in mate) if mate else None
-            decode_regp(pb, "%s (flash 0x%08X): session %d, %s" % (what, addr, session, note), newest_gen)
-            if crc16(pb[:254]) == struct.unpack_from("<H", pb, 254)[0]:
+            decode_regp(pb, "%s (flash 0x%08X): session %d, %s%s" % (what, addr, session, note, regp_not_of(mate)), newest_gen)
+            if crc16(pb[:254]) == struct.unpack_from("<H", pb, 254)[0] and not regp_not_of(mate):
                 regp_sessions.add(session)
     return trip_sessions, regp_sessions
 
@@ -807,6 +807,16 @@ REGP_START_FIRST = 161      # start (M18d item A)
 REGP_M19_FIRST = 177        # trips_counted ... top_target_cut (M19b / M19c)
 REGP_AMP_FIRST = 201        # amp_over / amp2_max / amp_max_erps / amp_max_duty (M21; 201 reg-hold, 205 reg-edge)
 REGP_PASS_OUT_IDS = (545,)  # image 2 (group A3): the page is saved, but its pass is not in the build: its counts are 0
+REGP_SAVE_OUT_IDS = (549,)  # image 3 (A3's other half): no regulator page is saved; the places keep what an earlier build left
+
+
+def regp_not_of(mate):
+    """a regulator page's note when its session's newest record is of a build that saves none: '' or the warning"""
+    if not mate:
+        return ""
+    b = struct.unpack_from("<H", max(mate, key=lambda x: x[5])[1], 6)[0]
+    return (" - BUT ITS SESSION'S RECORD IS OF BUILD %d, WHICH SAVES NO REGULATOR PAGE: an earlier build's page whose session"
+            " number came again (its own build id below); not this session's data" % b) if b in REGP_SAVE_OUT_IDS else ""
 
 
 def regp_absent(names, first, build, raw):
@@ -1698,7 +1708,11 @@ def main():
         reg_layout = latest is not None and latest[3] >= 3 and is_reg_build(build_of(latest))
         if reg_layout:
             print("=" * 72)
-            print("the newest record is of build %d, a REG image: extension place 0 = its extension page, place 1 = the regulator's page" % build_of(latest))
+            if build_of(latest) in REGP_SAVE_OUT_IDS:
+                print("the newest record is of build %d, a REG image with NO REGULATOR PAGE IN THIS BUILD: extension place 0 = its extension"
+                      " page; place 1 and the regulator places below the region keep what an earlier build left" % build_of(latest))
+            else:
+                print("the newest record is of build %d, a REG image: extension place 0 = its extension page, place 1 = the regulator's page" % build_of(latest))
             if build_of(latest) >= TRIP_FIRST_BUILD:
                 print("    (from build %d also two more regulator places and the trip pages below the region: %s)"
                       % (TRIP_FIRST_BUILD, "read with --low, below" if low is not None else "NOT IN THIS READ - give them with --low"))
@@ -1717,8 +1731,9 @@ def main():
                     print("       page of that save were complete before it was touched.")
                     continue
                 x_session, x_gen = struct.unpack_from("<II", xb, 4)
-                regp_sessions.add(x_session)
                 mate = [x for x in records if x[3] >= 3 and x[4] == x_session]
+                if not regp_not_of(mate):
+                    regp_sessions.add(x_session)
                 note = "NO RECORD OF ITS SESSION IN THIS DUMP"
                 newest_gen = None
                 if mate:
@@ -1726,8 +1741,8 @@ def main():
                     note = "saved with record number %d%s" % (x_gen, "" if any(x[5] == x_gen for x in mate) else " (that record is no longer in the dump)")
                     if x_gen < newest_gen:
                         note += " - OLDER THAN THE SESSION'S NEWEST RECORD (number %d)" % newest_gen
-                decode_regp(xb, "regulator page in extension place %d (flash 0x%08X): session %d, %s%s"
-                            % (xp, x_addr, x_session, note, "" if xp == 1 else " - IN PLACE 0, where no build writes it"), newest_gen)
+                decode_regp(xb, "regulator page in extension place %d (flash 0x%08X): session %d, %s%s%s"
+                            % (xp, x_addr, x_session, note, "" if xp == 1 else " - IN PLACE 0, where no build writes it", regp_not_of(mate)), newest_gen)
                 continue
             x_ok = x_magic == EXT_MAGIC and x_crc_ok
             if x_ok and reg_layout and xp == 1:
@@ -1794,6 +1809,9 @@ def main():
                 if any(y[4] == x[4] and y[5] > x[5] for y in records):
                     continue            # one line per session: its newest record
                 print("=" * 72)
+                if build_of(x) in REGP_SAVE_OUT_IDS:
+                    print("session %d (build %d): no regulator page in this build (A3's other half: it saves none)." % (x[4], build_of(x)))
+                    continue
                 if x[4] != latest_session:
                     keeps = "three, from build %d" % TRIP_FIRST_BUILD if build_of(x) >= TRIP_FIRST_BUILD else "one up to build 189"
                     print("session %d (a reg image, build %d): its regulator page has been replaced by a later power-on's (a reg image keeps %s)%s."

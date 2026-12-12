@@ -168,6 +168,8 @@ autosave_test
 autosave_test_slice
 store_test_slice
 slice/
+store_test_noregp
+noregp/
 tqrec_reply_gen
 tqrec_reply_gen485
 tqrec_reply_gen473

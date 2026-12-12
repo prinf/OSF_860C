@@ -69,7 +69,8 @@ static uint8_t snap_low[sizeof(diag_host_low)];
 
 static diag_ext_t ext;
 static foc_page_t regp;
-#define NPR (NP + 2)            // page operations of one save with both pages
+#define NPR (NP + 1 + DIAG_REGP_SAVE)    // page operations of one save with the extension page and the regulator's (549: none)
+#define REGP_AS_BUILT(s) ((regp_of((s), 0) >= 0) == DIAG_REGP_SAVE)   // this session's regulator page there exactly when saved
 
 // what an extension place holds: 0 nothing valid, 'X' a valid extension page, 'R' a valid regulator page
 static int page_in_flash(unsigned p, uint32_t *session, uint32_t *gen, uint32_t *marker)
@@ -90,6 +91,7 @@ static int page_in_flash(unsigned p, uint32_t *session, uint32_t *gen, uint32_t 
     }
     return (w[0] == DIAG_EXT_MAGIC) ? 'X' : 'R';
 }
+#if DIAG_REGP_SAVE      // (the regulator page's own tests)
 // an extension page as an earlier build (or the trim image) left it
 static void old_ext_page(unsigned p, uint32_t session, uint32_t gen, uint32_t marker)
 {
@@ -102,6 +104,7 @@ static void old_ext_page(unsigned p, uint32_t session, uint32_t gen, uint32_t ma
     x.crc = c;
     memcpy(&diag_host_flash[DIAG_EXT_ADDR(p) - DIAG_FLASH_START], &x, sizeof(x));
 }
+#endif
 // M19g: a valid regulator page in regulator place q (0 = extension place 1, 1 / 2 below the region): 1, else 0
 static int regp_at(unsigned q, uint32_t *session, uint32_t *gen, uint32_t *marker)
 {
@@ -154,8 +157,11 @@ static void boot(diag_save_t *sv)
 {
     diag_save_scan(sv);
     sv->ext = &ext;
+#if DIAG_REGP_SAVE
     sv->regp = (uint32_t *) (void *) &regp;
+#endif
 }
+#if DIAG_REGP_SAVE      // (the regulator page's own tests)
 // THE RULE: whatever the flash holds, the newest valid record has no page of the wrong type with its session and
 // gen - place 0 is an extension page or not this record's, place 1 a regulator page or not this record's
 static void check_types(const char *what, long at)
@@ -174,7 +180,9 @@ static void check_types(const char *what, long at)
         }
     }
 }
+#endif
 
+#if DIAG_REGP_SAVE
 static void test_regp(void)
 {
     static uint8_t snap[sizeof(diag_host_flash)];
@@ -335,6 +343,8 @@ static void test_regp(void)
            "  the old extension page is erased: the save ends, nothing is touched\n", cases3);
 }
 
+#endif /* DIAG_REGP_SAVE */
+
 // ===================================================================================================================
 // M19g: the trip log (trip_log.h, the image's own pack / add) and its page below the region (diag_store.h)
 #define NPT (NPR + 1)           // operations of one save with the regulator page and the trip page (M25: one page operation)
@@ -402,6 +412,77 @@ static void hook_trip_on_trip_page(uint32_t addr)       // 5f: one trip, at the 
     trip_log_pack(trip_log_next(&trip_log), 9999u, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
+#if !DIAG_REGP_SAVE
+// a regulator page as a build that saved it left it (537 / 545): valid, in regulator place q
+static void old_regp_page(unsigned q, uint32_t session, uint32_t gen, uint32_t marker)
+{
+    uint8_t b[DIAG_PAGE_BYTES];
+    foc_page_t g;
+    memset(&g, 0, sizeof(g));
+    g.type = FOC_PAGE_TYPE; g.build_id = 545; g.passes_acting = marker;
+    memcpy(b, &g, sizeof(b));
+    const uint32_t w[3] = { FOC_PAGE_MAGIC, session, gen };
+    memcpy(b, w, sizeof(w));
+    uint16_t c = 0xFFFF;
+    for (unsigned i = 0; i < 254u; i++) crc16_real(b[i], &c);
+    b[254] = (uint8_t) c; b[255] = (uint8_t) (c >> 8);
+    uint32_t a = DIAG_REGP_ADDR(q);
+    memcpy((a < DIAG_FLASH_START) ? &diag_host_low[a - DIAG_LOW_BASE] : &diag_host_flash[a - DIAG_FLASH_START], b, sizeof(b));
+}
+static int regp_bytes_same(const uint8_t *flash, const uint8_t *low)
+{
+    for (unsigned q = 0; q < DIAG_REGP_PLACES; q++) {
+        uint32_t a = DIAG_REGP_ADDR(q);
+        if ((a < DIAG_FLASH_START) ? memcmp(&diag_host_low[a - DIAG_LOW_BASE], &low[a - DIAG_LOW_BASE], DIAG_PAGE_BYTES)
+                                   : memcmp(&diag_host_flash[a - DIAG_FLASH_START], &flash[a - DIAG_FLASH_START], DIAG_PAGE_BYTES)) return 0;
+    }
+    return 1;
+}
+// A3's other half (549): over flash that a regulator-page build left - its record, an extension page, a regulator page in
+// each place, of the session this power-on takes too (the worst case: the same numbers) - the scan reads the same as
+// with those pages erased, every save is the extension page and the trip page, and no regulator place is touched
+static void test_noregp(void)
+{
+    static uint8_t fl[sizeof(diag_host_flash)], lo[sizeof(diag_host_low)];
+    diag_save_t s0, a, b;
+    wipe();
+    regp_build = 545;
+    boot_t(&s0);
+    trips(3, 0);
+    CHECK(regp_save(&s0, 4001, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT, "the record before: %ld operations", ops);
+    diag_save_scan(&a);                                 // the next power-on's numbers, with the regulator places erased
+    for (unsigned q = 0; q < DIAG_REGP_PLACES; q++) old_regp_page(q, (q == 2u) ? a.cur_session : s0.cur_session, a.next_gen - 1u + q, 77u + q);
+    for (unsigned q = 0; q < DIAG_REGP_PLACES; q++) CHECK(regp_at(q, 0, 0, 0), "the planted regulator page %u is not valid", q);
+    diag_save_scan(&b);
+    CHECK(!memcmp(&a, &b, sizeof(a)), "the scan reads the regulator pages: it differs with them");
+    memcpy(fl, diag_host_flash, sizeof(fl));
+    memcpy(lo, diag_host_low, sizeof(lo));
+    regp_build = 549;                                   // (the records from here on: build 549's)
+    long saves = 0;
+    for (int p = 0; p < 3; p++) {
+        diag_save_t sv;
+        boot_t(&sv);
+        for (uint32_t k = 1; k <= 3u; k++) {
+            trips(k + (uint32_t) p, 50u);
+            uint8_t r = regp_save(&sv, 4100u + 10u * (uint32_t) p + k, -1, -1, -1);
+            uint32_t s = 0, g = 0;
+            CHECK(r == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && ops == NPT && newest_of(sv.cur_session) == 4100u + 10u * (uint32_t) p + k,
+                  "power-on %d save %u: result %02X, %ld operations (want %ld)", p, k, r, ops, (long) NPT);
+            CHECK(page_in_flash(0, &s, &g, 0) == 'X' && s == sv.cur_session && g == sv.next_gen - 1u, "power-on %d save %u: the extension page in place 0", p, k);
+            CHECK(trip_of(sv.cur_session, 0) >= 0, "power-on %d save %u: no trip page", p, k);
+            CHECK(regp_bytes_same(fl, lo), "power-on %d save %u: a regulator place changed", p, k);
+            CHECK(sv.regp == 0 && sv.regp_saves == 0u, "power-on %d save %u: a regulator page in the save", p, k);
+            saves++;
+        }
+    }
+    // for decode.py (store_test_noregp_run): 545's record and pages, 549's three power-ons, the page with a 549 session
+    { FILE *f = fopen("region_noregp.bin", "wb"); if (f) { fwrite(diag_host_flash, 1, sizeof(diag_host_flash), f); fclose(f); }
+      f = fopen("low_noregp.bin", "wb"); if (f) { fwrite(diag_host_low, 1, sizeof(diag_host_low), f); fclose(f); } }
+    printf("  over a regulator-page build's flash (its record, a valid regulator page in each place, one with this power-on's\n"
+           "  session): the scan the same as without them; %ld saves of %ld page operations each (the record, the extension page, the\n"
+           "  trip page), the regulator places byte for byte as they were\n", saves, (long) NPT);
+}
+#endif
 static void test_low(void)
 {
     // ---- 1. the log: pack and add, as the image runs them, at a scripted sequence of 11 trips
@@ -489,12 +570,12 @@ static void test_low(void)
 #endif
             if (b >= 1) CHECK(trip_of(sess[b - 1], &n) >= 0 && n == 3u * (uint32_t) (b - 1) + 2u, "power-on %d: the power-on before's trip page is gone", b);
             if (b >= 2) CHECK(trip_of(sess[b - 2], 0) < 0, "power-on %d: the trip page of two power-ons before is still there", b);
-            CHECK(regp_of(sv.cur_session, 0) >= 0, "power-on %d: no regulator page", b);
+            CHECK(REGP_AS_BUILT(sv.cur_session), "power-on %d: the regulator page not as built", b);
         }
     }
-    printf("  four power-ons of two saves with the trip page: %ld operations per save (record %ld, extension, regulator, the trip page\n"
+    printf("  four power-ons of two saves with the trip page: %ld operations per save (record %ld, extension, %sthe trip page\n"
            "  (M25: one page operation)); the trip page goes to places 0, 1, 0, 1 - every save of a power-on to its own place, the power-on before's is kept,\n"
-           "  the oldest is replaced; the page is the RAM log with the record's session and number, its last 128 bytes left erased\n", (long) NPT, (long) NP);
+           "  the oldest is replaced; the page is the RAM log with the record's session and number, its last 128 bytes left erased\n", (long) NPT, (long) NP, DIAG_REGP_SAVE ? "regulator, " : "");
 
     // ---- 3. power lost in EVERY operation of the second save of a power-on, over the trip page of the power-on before
     wipe();
@@ -533,7 +614,7 @@ static void test_low(void)
         boot_t(&after);
         trips(1, 0);
         CHECK(regp_save(&after, 3004, -1, -1, -1) == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && trip_of(after.cur_session, &n) >= 0 && n == 1u
-              && newest_of(after.cur_session) == 3004u && regp_of(after.cur_session, 0) >= 0, "operation %ld: the save after the power loss", loss);
+              && newest_of(after.cur_session) == 3004u && REGP_AS_BUILT(after.cur_session), "operation %ld: the save after the power loss", loss);
         cases++;
     }
     printf("  power lost in each operation of the second save of a power-on (%ld cases): the power-on before's trip page stays; the record\n"
@@ -550,7 +631,7 @@ static void test_low(void)
             trips(6, 0);
             uint8_t r = regp_save(&sv, 3005, (mode == 0) ? at : -1, -1, (mode == 1) ? at : -1);
             uint8_t n = 0;
-            CHECK(r == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && sv.phase == 0 && newest_of(sv.cur_session) == 3005u && regp_of(sv.cur_session, 0) >= 0,
+            CHECK(r == (DIAG_SAVE_DONE | DIAG_SAVE_R_SUM_OK) && sv.phase == 0 && newest_of(sv.cur_session) == 3005u && REGP_AS_BUILT(sv.cur_session),
                   "mode %d at %ld: the record's result %02X", mode, at, r);
             CHECK(trip_of(s0.cur_session, &n) >= 0 && n == 5u, "mode %d at %ld: the power-on before's trip page", mode, at);
             // M25: the one page operation failing leaves the place as it was (the simulator's failure touches nothing), the

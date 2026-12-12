@@ -295,6 +295,17 @@ uint8_t diag_seq_check(diag_seq_t *q, uint8_t is_command, uint8_t seq, uint8_t r
 bool diag_slot_check(uint8_t s);
 
 // ---- the save machine: summary first, then the capture
+// A3's other half (549; the hub 2026-12-12 03:36): the regulator's page is saved only where its pass runs - diag.h's
+// DIAG_REGP_PASS (!DIAG_BUS_REC), the same condition written here from the variant's switches; diag.c checks the two
+// agree. Without it: no regulator page is written or read, the trip page follows the extension page directly, and
+// diag_sv.regp stays 0 (its fields stay, so diag_save_t keeps its layout). A host test may set it itself
+#ifndef DIAG_REGP_SAVE
+#if defined(DIAG_START_SAFE) && DIAG_START_SAFE && defined(TQ_WAVE_REC) && TQ_WAVE_REC && !(defined(DIAG_FV) && DIAG_FV)
+#define DIAG_REGP_SAVE          0
+#else
+#define DIAG_REGP_SAVE          1
+#endif
+#endif
 // C5 (the hub's rulings of 2026-12-10): no watchdog gap of the ride record's save holds more than one page (256 B) of
 // checksum or compare, and a gap that holds a page operation holds nothing else (diag.c diag_flash_page serves the
 // watchdog after the page). One switch, the next-base generation's: the images before it keep their bytes.

@@ -110,7 +110,8 @@ def image(elf):
     got = R.passes('the ride record', run, lambda r: r & 0x80)
     if len(got) == 1: return got
     bad, r, ops = got
-    if r != 0x81 or ops != 9: bad.append('the ride record: ended %02x with %d page operations (want 81, 9)' % (r, ops))
+    want = 9 if 'diag_regp' in syms else 8     # (549, A3's other half: no regulator page; store_test_noregp proves the places)
+    if r != 0x81 or ops != want: bad.append('the ride record: ended %02x with %d page operations (want 81, %d)' % (r, ops, want))
     if 'rec_save_step' in syms:
         O = tqrec_cost.offsets()
         n = 20 * 28

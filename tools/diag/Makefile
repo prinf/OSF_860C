@@ -459,6 +459,20 @@ store_test_rel: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_st
 # DIAG_PASS) ends the run at more than 256 B of checksum or compare in a pass
 store_test_slice: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
 	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DDIAG_SAVE_SLICE=1 -o $@ store_test.c $(REPO)/diag_store.c -lm
+# A3's other half (549): the sliced save as 549 has it, without the regulator's page (DIAG_REGP_SAVE 0); run in noregp/
+store_test_noregp: store_test.c store_test_regp.h crc16_extract.inc $(REPO)/diag_store.h $(REPO)/diag_store.c $(REPO)/diag_ride.h $(REPO)/diag_analysis.h $(REPO)/foc_page.h $(REPO)/foc_act.h $(REPO)/trip_log.h $(REPO)/foc_rel.h
+	$(CC) $(CFLAGS) -DDIAG_REG_VARIANT=1 -DDIAG_REG_REL=1 -DDIAG_SAVE_SLICE=1 -DDIAG_REGP_SAVE=0 -o $@ store_test.c $(REPO)/diag_store.c -lm
+store_test_noregp_run: store_test_noregp
+	@mkdir -p noregp && cd noregp && ../store_test_noregp > store_test_noregp.log 2>&1 || (cat store_test_noregp.log; exit 1)
+	@grep -q 'ALL OK' noregp/store_test_noregp.log && echo 'store_test_noregp: ALL OK'
+	@python3 -I decode.py noregp/region_noregp.bin --low noregp/low_noregp.bin > noregp/decode.txt 2>&1 || (cat noregp/decode.txt; exit 1)
+	@grep -q "a REG image with NO REGULATOR PAGE IN THIS BUILD" noregp/decode.txt \
+	  && [ "$$(grep -c 'no regulator page in this build (A3' noregp/decode.txt)" = 3 ] \
+	  && [ "$$(grep -c 'WHICH SAVES NO REGULATOR PAGE' noregp/decode.txt)" = 1 ] \
+	  && ! grep -q "NO VALID REGULATOR PAGE" noregp/decode.txt \
+	  && echo "store_test_noregp: decode.py on 549's flash over 545's: no regulator page in this build (3 sessions), the old page of a 549 session number not taken as its" \
+	  || (echo "ERROR: decode.py on noregp/region_noregp.bin (noregp/decode.txt)"; exit 1)
+.PHONY: store_test_noregp_run
 store_test_slice_run: store_test_slice
 	@mkdir -p slice && cd slice && ../store_test_slice > store_test_slice.log 2>&1 || (cat store_test_slice.log; exit 1)
 	@grep -q 'ALL OK' slice/store_test_slice.log && echo 'store_test_slice: ALL OK'
@@ -1394,6 +1408,9 @@ ref_check: ref_check.py osftools.py
 # image 2 (541): the bus record's diag_bus_last_ms is BSS_TAIL 05, the end of .bss; the recorder's ring (.l2_ram, after
 # .bss, 8-aligned) moves 8 B with it (128 -> 136 against 473); every other address as in 537
 # image 2 (545, A3): the regulator page's pass out: its diag_regp_prev (2 B) gone, diag_reset_reason after it 2 B less (diag_ride, 4-aligned, as before)
+# image 3 (549, recipe 6 and A3's other half): against 545 (from data, 545's frozen elf -> 549): .ram_code 72 B longer (ISR0's
+# and ISR1's ring writes), so +72 up to diag_regp; diag_regp (256 B) gone, so -184 after it; the ring (.l2_ram, 8-aligned) -176
+# (pw_on, BSS_TAIL 09, one byte at the end of .bss); fault_mark fixed. Each shift below is 545's plus these
 ram_equal: ram_equal.py bss_tail.py osftools.py
 	@set -e; s="motor.c bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld"; \
 	  g="--gone ui16_adc_motor_temperature_filtered --gone ui16_motor_temperature_filtered_x10"; \
@@ -1409,7 +1426,7 @@ ram_equal: ram_equal.py bss_tail.py osftools.py
 	  a=$$($(NEWEST_ELF) reg-rel-limit-on-m43); b=$$($(NEWEST_ELF) reg-rel-limit-on-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:112 --shift 0x200017E2:54 --shift 0x2000181E:52 --shift 0x20001826:50 --shift 0x20001830:52 --shift 0x2000183E:54 --shift 0x2000184C:52 --shift 0x2000187A:51 --shift 0x20001880:52 --shift 0x20001883:51 --shift 0x2000188E:49 --shift 0x200018F2:47 --shift 0x200018FB:48 --shift 0x20001C00:52 --shift 0x20001D54:54 --shift 0x20001D68:52 --shift 0x20003FDC:0 $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-tqrec-m43); b=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:120 --shift 0x200013F2:118 --shift 0x200013F8:120 --gone diag_regp_prev --shift 0x20001754:116 --shift 0x200017E2:58 --shift 0x2000181E:56 --shift 0x20001826:54 --shift 0x20001830:56 --shift 0x2000183E:58 --shift 0x2000184C:56 --shift 0x2000187A:55 --shift 0x20001880:56 --shift 0x20001883:55 --shift 0x2000188E:53 --shift 0x200018F2:51 --shift 0x200018FB:52 --shift 0x20001B0C:632 --shift 0x20001C00:634 --shift 0x20001C04:632 --shift 0x20001D58:634 --shift 0x20001D6C:632 --shift 0x20001E00:-652 --shift 0x20001E38:-536 --shift 0x20001E6C:-496 --shift 0x20001F74:-948 --shift 0x20001FD8:136 --shift 0x20003FDC:0 --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
+	  python3 -I ram_equal.py $$a $$b --shift 0x20001078:192 --shift 0x200013F2:-66 --shift 0x200013F8:-64 --gone diag_regp_prev --gone diag_regp --shift 0x20001754:-68 --shift 0x200017E2:-126 --shift 0x2000181E:-128 --shift 0x20001826:-130 --shift 0x20001830:-128 --shift 0x2000183E:-126 --shift 0x2000184C:-128 --shift 0x2000187A:-129 --shift 0x20001880:-128 --shift 0x20001883:-129 --shift 0x2000188E:-131 --shift 0x200018F2:-133 --shift 0x200018FB:-132 --shift 0x20001B0C:448 --shift 0x20001C00:450 --shift 0x20001C04:448 --shift 0x20001D58:450 --shift 0x20001D6C:448 --shift 0x20001E00:-836 --shift 0x20001E38:-720 --shift 0x20001E6C:-680 --shift 0x20001F74:-1132 --shift 0x20001FD8:-40 --shift 0x20003FDC:0 --new rec_card --new rec_gap --new rec_smp --new rec_trig --gone tqrec_qb --gone tqrec_qw --gone tqrec_qr --gone tqrec_qlost --gone z_zz_ped --gone z_zz_ped_edge $$g $$sh; \
 	  a=$$($(NEWEST_ELF) reg-rel-fv-m43); b=$$($(NEWEST_ELF) reg-rel-fv-m44 $$s); \
 	  python3 -I ram_equal.py $$a $$b --shift 0x20000B00:48 --shift 0x20001180:72 --shift 0x20001914:70 --shift 0x2000191C:68 --shift 0x20001932:66 --shift 0x20001940:68 \
 	    --shift 0x2000196E:67 --shift 0x20001977:66 --shift 0x20001982:64 --shift 0x200019E6:62 --shift 0x20001E63:63 --shift 0x20001E68:60 --shift 0x20002380:64 --shift 0x20003FDC:0 $$g --new fv_hold_exp
@@ -1428,7 +1445,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 hall bus bus_stop tqrec_cost start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 hall bus bus_stop tqrec_cost start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

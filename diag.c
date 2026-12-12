@@ -513,7 +513,12 @@ diag_ext_t diag_ext;                // extension page: high-speed cells (diag_ri
 #include "foc_act.h"
 #include "foc_page.h"
 extern foc_act_t foc_act;           // systick.c
+#if DIAG_REGP_PASS != DIAG_REGP_SAVE
+#error "the regulator's page is saved (diag_store.h DIAG_REGP_SAVE) exactly where its pass runs (diag.h DIAG_REGP_PASS)"
+#endif
+#if DIAG_REGP_SAVE
 foc_page_t diag_regp;               // the Id regulator's ride page (foc_page.h); saved after the extension page
+#endif
 #if DIAG_REGP_PASS
 static foc_page_prev_t diag_regp_prev;
 #endif
@@ -794,9 +799,11 @@ void diag_boot(void)
     rec_boot((uint16_t) diag_sv.cur_session);   // the recording area's scan (before the watchdog runs)
 #endif
 #if DIAG_REG_VARIANT
+#if DIAG_REGP_SAVE
     diag_regp.type = FOC_PAGE_TYPE;
     diag_regp.build_id = DIAG_BUILD_ID;
     diag_sv.regp = (uint32_t *) (void *) &diag_regp;
+#endif
     // M19g's trip page, written whole with the ROM's page routine since M25 (diag_store.h): the page image in RAM is the
     // trip log and the 128 bytes after it (systick.c trip_page_ram). diag_wdt.rom_block is no longer set (reads 0)
     diag_sv.trip = trip_page_ram.w;
