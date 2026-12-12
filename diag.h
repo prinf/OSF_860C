@@ -540,6 +540,10 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #define DIAG_FOC_ACT            (DIAG_BUILD && (DIAG_DERIVED_WHEEL_SPEED || DIAG_REG_VARIANT))
 #define DIAG_FOC_REC            (DIAG_BUILD && DIAG_DERIVED_WHEEL_SPEED)    // the 788-byte record of its runs: stand only
 #define FOC_ACT_RIDE            DIAG_REG_VARIANT                            // (foc_act.h)
+// L1 item 3 (the hub's ruling of 2026-12-12 11:08): the loop image (557) has the regulator's start rule but not the
+// regulator (foc_act_step, its state, its angle). DIAG_FOC_ACT stays the switch of foc_act.c and of the duty's "why
+// down" flags (the trip log's); DIAG_FOC_ACTOR is the actor's
+#define DIAG_FOC_ACTOR          (DIAG_FOC_ACT && !DIAG_LOOP)
 #define FOC_ACT_RIDE_EDGE       DIAG_REG_EDGE                               // the reg-edge image
 #if DIAG_REG_EDGE && !DIAG_REG_VARIANT
 #error "DIAG_REG_EDGE is an option of the reg variant"

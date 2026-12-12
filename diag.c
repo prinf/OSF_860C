@@ -599,7 +599,11 @@ uint32_t pll_hall_cure_velocity(void);              // motor.c
 void __attribute__((optimize("Os"))) hall_count_tick(void)
 {
     if (diag_save_holds_ride(&diag_sv)) return;
+#if DIAG_FOC_ACTOR
     uint32_t on = !ui8_controller_adc_battery_current_target ? HALL_NO_ASSIST : ((foc_act.state == FOC_ACT_STATE_ACT) ? HALL_REGULATOR : HALL_ASSIST);
+#else
+    uint32_t on = !ui8_controller_adc_battery_current_target ? HALL_NO_ASSIST : HALL_ASSIST;    // (L1: no regulator)
+#endif
     hall_count_ms(&hall_count, &diag_ride.hall, on, XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW), pll_hall_cure_velocity());
 }
 #endif
