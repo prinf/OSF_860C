@@ -55,7 +55,7 @@ MUTANTS = [
     ('the-tick-not-called', 'systick.c', '    hall_count_tick();  ', '    //hall_count_tick();  '),
     ('decode-the-wrong-cell-out', 'tools/diag/decode.py', 'backward = 0 if doubt else kind[1]', 'backward = 0 if doubt else kind[0]'),
     ('decode-never-in-doubt', 'tools/diag/decode.py', 'doubt = kind[3] or cure[0] or cure[2] ', 'doubt = 0 '),
-    ('decode-545-left-out', 'tools/diag/decode.py', 'HALL_IDS = (529, 533, 537, 545)', 'HALL_IDS = (529, 533, 537)'),
+    ('decode-545-left-out', 'tools/diag/decode.py', 'HALL_IDS = (529, 533, 537, 545, 549, 553, 557)', 'HALL_IDS = (529, 533, 537, 549, 553, 557)'),
     ('decode-the-backward-cell', 'tools/diag/decode.py', 'h[8:18], h[18:]', 'h[8:18], h[17:]'),
 ]
 

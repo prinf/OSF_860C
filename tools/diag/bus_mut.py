@@ -42,7 +42,7 @@ MUTANTS = [
     ('the-target-not-told', D, '(ui8_controller_adc_battery_current_target ? BUS_REC_S_TARGET : 0u)', '0u'),
     ('the-standstill-not-told', D, '(diag_standstill() ? BUS_REC_S_STILL : 0u)', '0u'),
     ('the-filtered-reading', D, '    bi.batt_raw = ui8_adc_battery_current_raw;\n', '    bi.batt_raw = ui8_adc_battery_current_filtered;\n'),
-    ('decode-545-left-out', 'tools/diag/decode.py', 'BUS_IDS = (545,)', 'BUS_IDS = ()'),
+    ('decode-545-left-out', 'tools/diag/decode.py', 'BUS_IDS = (545, 549, 553, 557)', 'BUS_IDS = (549, 553, 557)'),
     ('decode-the-wrong-place', 'tools/diag/decode.py', 'struct.unpack_from(BUS_FMT, sb, 464)', 'struct.unpack_from(BUS_FMT, sb, 460)'),
     ('decode-scale-087', 'tools/diag/decode.py', 'V_PER_STEP = 0.0852\n', 'V_PER_STEP = 0.087\n'),    # the review of 767fabb, A2
     ('decode-line-unscaled', 'tools/diag/decode.py', 'line, line * V_PER_STEP,', 'line, line * 0.087,'),

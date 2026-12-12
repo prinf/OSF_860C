@@ -1209,6 +1209,12 @@ peak_keep: peak_keep_test.py isr_cycles.py m0emu.py decode.py
 	  python3 -I isr_cycles.py $$o $$e --erps 210 --skew --cycles 3000 --check; \
 	  python3 -I peak_keep_test.py $$e --control $$o
 .PHONY: peak_keep
+# decode.py's build-id lists (HALL_IDS, BUS_IDS, RIDE_IDS) against every image's identity in $(REL), and a record sealed by
+# each image with all three features decoded with its rail, hall, bus and watchdog-gap lines (the hub 2026-12-12 11:13:
+# the lists had stopped at 545). Controls: 553 out of HALL_IDS; the sealed record under the id 529
+decode_ids: decode_ids_test.py decode.py ident.py isr_cycles.py m0emu.py
+	python3 -I decode_ids_test.py $(OSF_REL)
+.PHONY: decode_ids
 # S, the bus stop on the built image (bus_rec.h; image 2); the control: 529, which has none. Its mutants: bus_stop_mut.py
 bus_stop: bus_stop_test.py isr_cycles.py m0emu.py
 	@set -e; s="diag.c diag.h bus_rec.h systick.c ebike_app.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44); \
@@ -1479,7 +1485,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep rail_latch rx_path image1 hall bus bus_stop tqrec_cost lead_at border_proof tqrec_mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep decode_ids rail_latch rx_path image1 hall bus bus_stop tqrec_cost lead_at border_proof tqrec_mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test
