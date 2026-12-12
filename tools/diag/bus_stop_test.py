@@ -7,6 +7,7 @@ research/overvoltage-design-2026-12-11.md 6e) on the built image, on m0emu, agai
   stop      diag_bus_stop_ms over line {0, 600, 669} x drive {off, on} x target {0, 1, 255} x brake {off, on} x reading {line - 1, line,
             line + 1, 1023}: the drive stopped (ui8_motor_enabled 0, the three PWM slices written: motor_disable_pwm) exactly
             when the line is taken, the drive on, the target 0 or the brake on, and the reading OVER the line; otherwise nothing written at all
+  armed     (B2) an enable disarms; the drive on with a target over 0 arms; a stop disarms; disarmed, nothing fires
   count     diag_bus_stops counts each stop and stays at 255
   wired     update_lead_angle (SysTick's, every ms) calls rec_frame and diag_bus_stop_ms; every call of motor_enable_pwm comes right after a call of
             diag_bus_stop_take, whose r0 is loaded from ui16_adc_battery_voltage_filtered (objdump). (The place after the
@@ -52,7 +53,7 @@ def run(path):
     bad = []
     C = Chip(path)
     syms = C.I.elf.syms
-    for n in ('diag_bus_stop_ms', 'diag_bus_stop_take', 'diag_bus_stop_line', 'diag_bus_stops'):
+    for n in ('diag_bus_stop_ms', 'diag_bus_stop_take', 'diag_bus_stop_line', 'diag_bus_stops', 'diag_bus_stop_armed'):
         if n not in syms: return ['no %s in the image' % n]
     w, r = C.I.w, C.I.r
     # take
@@ -71,6 +72,7 @@ def run(path):
                 for volt in sorted({max(line - 1, 0), line, line + 1, 1023}):
                     w('diag_bus_stop_line', 0, 2, line)
                     w('ui8_brake_state', 0, 1, brake)
+                    w('diag_bus_stop_armed', 0, 1, 1)
                     w('ui8_motor_enabled', 0, 1, en)
                     w('ui8_controller_adc_battery_current_target', 0, 1, target)
                     w('ui16_adc_voltage', 0, 2, volt)
@@ -84,11 +86,28 @@ def run(path):
                         bad.append('line %d, drive %d, target %d, brake %d, reading %d: enabled %d, count %d, PWM writes %s; want %s'
                                    % (line, en, target, brake, volt, got[0], got[1], ['0x%08X' % a for a in pwm], 'a stop' if want else 'nothing'))
     if n_fired < 4: bad.append('only %d stops in the matrix: the stop is untested' % n_fired)
+    # armed (B2): disarmed, the target 0 never fires, any reading; the drive on with a target over 0 arms (in that ms: with
+    # the brake it fires at once); a stop and every enable disarm
+    def ms(en, target, brake, volt):
+        w('ui8_motor_enabled', 0, 1, en); w('ui8_controller_adc_battery_current_target', 0, 1, target)
+        w('ui8_brake_state', 0, 1, brake); w('ui16_adc_voltage', 0, 2, volt)
+        return C.call('diag_bus_stop_ms')
+    w('diag_bus_stop_line', 0, 2, 600); w('diag_bus_stops', 0, 1, 0); w('diag_bus_stop_armed', 0, 1, 1)
+    C.call('diag_bus_stop_take', 500)
+    if r('diag_bus_stop_armed', 0, 1): bad.append('an enable (take) does not disarm')
+    for k in range(30):
+        if ms(1, 0, k & 1, 1023): bad.append('disarmed: the target 0 (brake %d) stopped the drive at 1023' % (k & 1)); break
+    if ms(0, 9, 0, 1023) or r('diag_bus_stop_armed', 0, 1): bad.append('a target over 0 with the drive off arms or stops')
+    if ms(1, 9, 0, 1023) or not r('diag_bus_stop_armed', 0, 1): bad.append('a target over 0 with the drive on: no arming, or a stop')
+    if not ms(1, 0, 0, 601) or r('diag_bus_stop_armed', 0, 1): bad.append('armed, the target 0, 601: no stop, or still armed after it')
+    if ms(1, 0, 0, 1023): bad.append('after a stop, before a target over 0: a second stop')
+    C.call('diag_bus_stop_take', 500)
+    if not ms(1, 9, 1, 1023): bad.append('disarmed, a target over 0 with the brake: no stop in that ms')
     # count
     w('diag_bus_stop_line', 0, 2, 600); w('ui8_controller_adc_battery_current_target', 0, 1, 0); w('ui16_adc_voltage', 0, 2, 700)
     w('ui8_brake_state', 0, 1, 0); w('diag_bus_stops', 0, 1, 254)
     for k in range(3):
-        w('ui8_motor_enabled', 0, 1, 1)
+        w('ui8_motor_enabled', 0, 1, 1); w('diag_bus_stop_armed', 0, 1, 1)
         C.call('diag_bus_stop_ms')
     if r('diag_bus_stops', 0, 1) != 255: bad.append('the count from 254 after three stops is %d, want 255' % r('diag_bus_stops', 0, 1))
     # wired (objdump): SysTick calls S; every call of motor_enable_pwm outside the boot comes right after diag_bus_stop_take

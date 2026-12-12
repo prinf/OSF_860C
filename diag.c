@@ -1264,20 +1264,27 @@ static void diag_save_poll(void)
 // S (bus_rec.h): its line (0: not taken) and its count. Written by the enable branch (the line, once) and SysTick (the count)
 uint16_t diag_bus_stop_line BSS_TAIL(06);
 uint8_t diag_bus_stops BSS_TAIL(07);
-// the main loop's enable branch, just before motor_enable_pwm: the first enable of the power-on takes the line
+// armed: the target was over 0 since the last enable (the review of 767fabb, B2: the enabling pass leaves the target 0 for
+// 25 ms, the duty 0; a stop there protects nothing, and with the rest over the line it would stop every enable)
+uint8_t diag_bus_stop_armed BSS_TAIL(08);
+// the main loop's enable branch, just before motor_enable_pwm: the first enable of the power-on takes the line; every
+// enable disarms
 void diag_bus_stop_take(uint16_t filtered)
 {
     if (!diag_bus_stop_line) diag_bus_stop_line = bus_stop_line(filtered);
+    diag_bus_stop_armed = 0;
 }
 // SysTick (update_lead_angle), each ms but a recorder's frame ms, after this ms's ui16_adc_voltage and brake are read: the
 // stop, as the phase trip's cut (motor.c phase_trip_cut).
 // motor_enable_pwm reads ui8_motor_enabled again under the mask, so a stop between the enable branch's tests and its start holds
 void diag_bus_stop_ms(void)
 {
-    if (bus_stop_fires(diag_bus_stop_line, ui8_motor_enabled, ui8_controller_adc_battery_current_target, ui8_brake_state,
-                       ui16_adc_voltage)) {
+    uint32_t en = ui8_motor_enabled, target = ui8_controller_adc_battery_current_target;
+    if (en && target) diag_bus_stop_armed = 1;
+    if (diag_bus_stop_armed && bus_stop_fires(diag_bus_stop_line, en, target, ui8_brake_state, ui16_adc_voltage)) {
         motor_disable_pwm();
         ui8_motor_enabled = 0;
+        diag_bus_stop_armed = 0;
         if (diag_bus_stops != 255u) diag_bus_stops++;
     }
 }

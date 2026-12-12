@@ -341,6 +341,8 @@ SECTIONS
            "image 2 (f): diag_bus_stop_line (BSS_TAIL 06) is not in the tail of .bss")
     ASSERT(DEFINED(diag_bus_stops) ? (diag_bus_stops >= __bss_tail_start && diag_bus_stops < __bss_tail_end) : 1,
            "image 2 (f): diag_bus_stops (BSS_TAIL 07) is not in the tail of .bss")
+    ASSERT(DEFINED(diag_bus_stop_armed) ? (diag_bus_stop_armed >= __bss_tail_start && diag_bus_stop_armed < __bss_tail_end) : 1,
+           "image 2 (f): diag_bus_stop_armed (BSS_TAIL 08) is not in the tail of .bss")
 
     /DISCARD/ :
     {
