@@ -31,7 +31,9 @@ typedef double complex cplx;
 #define PWM_T       (1.0 / 19047.6)
 #define SUB         8
 #define CNT_MAX     1680
-#define SAMPLE_FRAC (0.5 + 5e-6 / PWM_T)
+#define SAMPLE_FRAC 0.5     // 26.25 us: the ADC queue starts at the cycle's middle (the decisions page D3, 10:53);
+                            // 0.5 + 5 us / T until 2026-12-12 (the hub's ruling (a) of 14:31: research/foc/
+                            // l1-duty-fit-shift-2026-12-12.md: the fit's shift was the model's trajectory, not this)
 #define COUNTS_PER_A 25.0
 #define TRIP_A      56.0
 #define TWO_PI      (2.0 * M_PI)

@@ -23,8 +23,22 @@ rec_window and rec_begin from its 16 ARM bytes.
 Then the trigger's pass ALONE (rec_pass): every arming x hold x width and sign x comparison an ARM accepts, in each
 state a pass can find it in; the dearest of them in the whole SysTick.
 
-    python3 -I tqrec_cost.py A.elf B.elf             the table; exit 1 if the worst ms adds more than BOUND cycles or
-                                                     anything but the recorder's own RAM differs
+    python3 -I tqrec_cost.py IMAGE.elf [options]     THE RECORDER'S BOUND (make tqrec_cost, from L1, the hub's ruling of
+                                                     2026-12-12 14:59): the image against ITSELF. Only B is armed, so B - A
+                                                     is the card's work and nothing else; and A, never armed, must never
+                                                     take a frame. (A base without the recorder differs in more than the
+                                                     recorder: excess373's Id regulator hid the recorder's cost both ways)
+    python3 -I tqrec_cost.py A.elf B.elf [options]   two images: the writes and RAM against a base (make tqrec_cost_base,
+                                                     --bound none), or the loop's own cost (loop_base.py)
+      [--bound N]       the bound (default BOUND); "none": B - A is reported, not bounded (L1: the loop's own cost)
+      [--own a,b,...]   RAM objects B may differ in too, named (L1: the loop's; the regulator's against excess373)
+      [--allow ROW=N]   the row (its kind, as the table prints it) may add up to N, and the bound holds for every other
+                        row (L1: 553's fire's pass, RECORDING, recipe 6; the pass, +257 accepted by the hub,
+                        research/image3-553-post-review-2026-12-12.md L1). Its own figure is printed and checked
+      [--dump FILE]     every ms's (ms, row, A's cycles, B's cycles) of each scenario, as JSON (loop_base.py's (b))
+      [--math-by f,g*]  MATH-block writes made in, or called from, the functions named (g*: a prefix) are left out of the
+                        comparison and counted; every other write, MATH's too, is compared (L1: the loop's, loop_*, in
+                        557; the Id regulator's, foc_act_step and its corridor, lead_trim_corridor, in excess373)
 """
 import json
 import os
@@ -39,12 +53,14 @@ import isr_cycles as ic                 # noqa: E402
 BOUND = 200                             # cycles a ms may add (the hub's M48 brief)
 IRQ0_BOUND = 144                        # cycles recipe 6 may add to an ISR0: the contract's +4.5 us (section 9.2) at 32 MHz
 PWM_HZ = 19047.6
-WS = 3                                  # flash wait states an instruction from flash, at most (an upper bound: no prefetch)
+WS = 1                                  # flash wait states an instruction from flash, at most (an upper bound: no prefetch):
+                                        # the manual's fixed scheme, NVMCONF.WS 1 (XMC1300 RM 9.4.2.1; 3 before L1, 2026-12-12)
 VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cycles.py: G0 RES0 at 0x48030700)
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 CCU8_U_TCST = 0x50000108               # XMC1300.h CCU80_CC80->TCST, bit 0: slice U runs
 BRAKE_BIT = 1 << 10                     # cycfg_pins.h IN_BRAKE_PIN 10, low = braking
-OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig', 'rec_smp', 'pw_on')
+OWN_B = ('tqrec', 'tqrec_a', 'tqrec_ring', 'tqrec_ev', 'rec_card', 'rec_trig', 'rec_smp', 'pw_on',
+         'tqrec_q')     # (the strokes card's ms queue: only B is armed here, so only B's fills; L1, where A has one too)
 FIELDS = ('tqrec.on', 'tqrec.n', 'tqrec.w', 'tqrec.cap', 'tqrec.f', 'tqrec.cnt', 'tqrec.end', 'tqrec_a.hdr.data_len', 'rec_card.state', 'rec_card.arm', 'rec_card.row', 'rec_card.end', 'rec_card.t0',
           'rec_trig.on', 'rec_trig.level', 'rec_trig.run', 'rec_trig.arm_n', 'rec_trig.arm_t', 'rec_trig.hold', 'rec_trig.still', 'pw.post', 'pw.frz')
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
@@ -72,6 +88,9 @@ def offsets():
     return dict(zip(('size', 'ring', 'pw') + FIELDS, v))
 
 
+REC_RING_FRAMES = 2         # rec_ring.h: enum { REC_RING_OFF, REC_RING_STROKES, REC_RING_FRAMES, REC_RING_PWM }
+
+
 def arm(I, field, O, **p):
     """a card begun as an accepted ARM begins it: the image's own rec_window and rec_begin on the 16 bytes.
     Returns [(what, whether it was so)]"""
@@ -84,6 +103,28 @@ def arm(I, field, O, **p):
     met = [('the ARM %s is accepted' % p, 0 < e.r[0] <= 7936)]
     e.call(I.elf.sym('rec_begin'), I.sp - 64, regs={0: e.rd(I.addr('ui32_ms_counter'), 4)})
     return met + [('the card %s begins' % p, field('rec_card.state', 1) == (2 if b[8] else 3))]
+
+
+class MathBy:
+    """a Periph's write, less the MATH-block writes made in, or called from, the functions named (at the pc, or at the
+    return address: XMCLib's divides; 'g*' a prefix), counted in n. A class, not a closure: the Pair comes back from its
+    worker process pickled"""
+    def __init__(self, I, names):
+        self.p, self.w0, self.names, self.n = I.p, I.p.write, tuple(names), 0
+        self.fn = sorted((v[0] & ~1, nm) for nm, v in I.elf.syms.items() if v[1] > 0 and v[0] < 0x20004000 and nm[0] != '.')
+        self.at = [x[0] for x in self.fn]
+
+    def named(self, pc):
+        import bisect
+        j = bisect.bisect_right(self.at, pc & ~1) - 1
+        f = self.fn[j][1] if j >= 0 else ''
+        return any(f.startswith(x[:-1]) if x.endswith('*') else f == x for x in self.names)
+
+    def __call__(self, a, n, v, emu):
+        self.w0(a, n, v, emu)
+        if a >> 12 == ic.MATH >> 12 and (self.named(emu.r[15]) or self.named(emu.r[14])):
+            self.p.log.pop()
+            self.n += 1
 
 
 class Pair:
@@ -99,7 +140,22 @@ class Pair:
         self.common = sorted(set(self.oa) & set(self.ob))
         # image 2 (A3): where B has no regulator pass (its only state, diag_regp_prev, is gone), B's page stands still and
         # A's moves: the page is B's own difference, not the recorder's (and only then)
-        self.own = OWN_B + (('diag_regp',) if (has(self.oa, 'diag_regp_prev') and not has(self.ob, 'diag_regp_prev')) else ())
+        self.own = OWN_B + tuple(O.get('own', ())) + (('diag_regp',) if (has(self.oa, 'diag_regp_prev') and not has(self.ob, 'diag_regp_prev')) else ())
+        self.mb = [None, None]
+        self.self_pair = O.get('self', False)
+        self.a_framed = 0               # the self-pair: ms in which the never-armed A took a frame
+        self.frames = self.same_ms = self.close = 0     # B's frames; with the trigger's pass in their ms; < 5 ms apart
+        self.last_frame = None
+        self.dump = [] if O.get('dump') else None
+        self.rf = [(I.elf.sym('rec_frame') & ~1) if 'rec_frame' in I.elf.syms else None for I in (self.A, self.B)]   # (no recorder: none)
+        for I in (self.A, self.B):      # a recorder (tqrec) without rec_frame would switch the check off: refused
+            if 'tqrec' in I.elf.syms and 'rec_frame' not in I.elf.syms:
+                raise SystemExit('tqrec_cost: side %s has tqrec but no rec_frame symbol: the frame checks cannot run' % ('A' if I is self.A else 'B'))
+        self.stray = [0, 0]             # ms in which a side entered rec_frame with its ring not FRAMES (A, B)
+        self.phase = 0                  # B's frames in a ms not begun at tick_5ms 0 (the frame's ms is tick 1)
+        if O.get('math_by'):
+            for k, I in enumerate((self.A, self.B)):
+                self.math_by(k, I, O['math_by'])
         self.ms = 0
         self.ticks = 0.0
         self.trans = 0
@@ -115,6 +171,10 @@ class Pair:
             I.p.mem[PORT0_IN] = BRAKE_BIT          # the brake off
             I.w('ui16_motor_speed_erps', 0, 2, 0)
 
+    def math_by(self, k, I, names):
+        """I's MATH-block writes from the functions named leave I's log as they are made (MathBy), counted"""
+        I.p.write = self.mb[k] = MathBy(I, names)
+
     def field(self, f, n, v=None, i=0):
         a = self.B.addr(f.split('.')[0]) + self.O[f] + i * n
         if v is None:
@@ -122,6 +182,7 @@ class Pair:
         self.B.emu.wr(a, n, v)
 
     def arm(self, **p):
+        self.last_frame = None
         self.met += arm(self.B, self.field, self.O, **p)
 
     def one(self, label, raw12, brake, transition, still, main=True):
@@ -136,11 +197,17 @@ class Pair:
             self.trans += 1
         cyc, logs = [], []
         was = (self.field('tqrec.cnt', 4), self.field('rec_trig.run', 1), self.field('rec_trig.on', 1), self.field('rec_trig.arm_n', 2))
+        tick0 = self.B.emu.rd(self.B.addr('tick_5ms'), 2)
         for k, I in enumerate((self.A, self.B)):
+            on0 = I.emu.rd(I.addr('tqrec') + self.O['tqrec.on'], 1) if self.rf[k] is not None else 0
+            I.emu.trace = []
             I.p.log = []
             f0 = I.emu.flash_instr
             cyc.append(I.emu.call(self.st[k], I.sp - 64, limit=400000))
             logs.append(list(I.p.log))
+            if self.rf[k] is not None and self.rf[k] in I.emu.trace and on0 != REC_RING_FRAMES:
+                self.stray[k] += 1
+            I.emu.trace = None
             ws = cyc[-1] + WS * (I.emu.flash_instr - f0)     # the pass with every flash instruction's wait states
             if ws > self.st_ws[k][0]: self.st_ws[k] = (ws, label)
         if logs[0] != logs[1]:
@@ -155,9 +222,20 @@ class Pair:
             if sa == sb and not ic.ram_equal(name.split('#')[0], x, y):
                 self.diff_ram[name] = self.diff_ram.get(name, 0) + 1
                 self.diff_at.setdefault(name, set()).update(i for i in range(sa) if x[i] != y[i])
+        if self.self_pair and (self.A.emu.rd(self.A.addr('tqrec') + self.O['tqrec.cnt'], 4)
+                               or self.A.emu.rd(self.A.addr('rec_card') + self.O['rec_card.state'], 1)):
+            self.a_framed += 1
         d = cyc[1] - cyc[0]
         self.did = (self.field('tqrec.cnt', 4) != was[0], (self.field('rec_trig.run', 1), self.field('rec_trig.on', 1), self.field('rec_trig.arm_n', 2)) != was[1:])
         kind = label + (('; a frame' if self.did[0] else '; the pass' if self.did[1] else '; else') if 'recipe' in label else '')
+        if self.did[0]:
+            self.frames += 1
+            self.same_ms += self.did[1]
+            self.phase += tick0 != 0
+            self.close += self.last_frame is not None and self.ms - self.last_frame < 5
+            self.last_frame = self.ms
+        if self.dump is not None:
+            self.dump.append((self.ms, kind, cyc[0], cyc[1]))
         r = self.rows.setdefault(kind, [0, 0, 0, 0, 0, 10 ** 9, -10 ** 9])
         r[0] += 1; r[1] += cyc[0]; r[2] = max(r[2], cyc[0]); r[3] += cyc[1]; r[4] = max(r[4], cyc[1])
         r[5] = min(r[5], d); r[6] = max(r[6], d)
@@ -230,19 +308,34 @@ def strokes(a, b, O):
     return P
 
 
-def sampled():
-    """{recipe: frame bytes} of the sampled recipes (source pass200) of the tree's catalogue (tools/diag/rec_catalogue.json):
-    2 and 4 in catalogue 2; 5 (15 B) and 7 (14 B) too in catalogue 3"""
+def image_level(I):
+    """the image's recorder level as it answers it (page 6 v0, rec_page6 run on the elf): 2 for 553, 3 for 557"""
+    v = I.sp - 256
+    I.emu.call(I.elf.sym('rec_page6'), I.sp - 64, regs={0: v, 1: 0, 2: 0})
+    return I.emu.rd(v, 2)
+
+
+def sampled(level):
+    """{recipe: frame bytes} of the sampled recipes (source pass200) of the tree's catalogue (tools/diag/rec_catalogue.json)
+    that an image of this recorder level has: 2 and 4 in catalogue 2; 5 (15 B) and 7 (14 B) from catalogue 3; 8 (30 B,
+    level 3: the loop image only) from catalogue 4"""
+    import rec_catalogue
     c = json.load(open(os.path.join(REPO, 'tools', 'diag', 'rec_catalogue.json')))
-    return {r['id']: r['frame_bytes'] for r in c['recipes'] if r['source'] == 'pass200' and not r['retired']}
+    return {r['id']: r['frame_bytes'] for r in c['recipes'] if r['source'] == 'pass200' and not r['retired']
+            and rec_catalogue.LEVEL_OF[r['since']] <= level}
 
 
 def frames(a, b, O):
     """the sampled cards: the trigger's passes and the frames, never in one ms"""
     P = Pair(a, b, O)
-    for recipe, fb in sorted(sampled().items()):
-        # a hold that runs (255 passes: the pass counts in every one of them) while the frames are sampled; then the trigger
-        P.arm(recipe=recipe, period=1, pre=5, length=20, sig=13, mode=3, level=0x1234, hold=255)
+    lv = image_level(P.B)
+    rs = sampled(lv)
+    P.met.append(('the sampled recipes of level %d: %s' % (lv, sorted(rs)), lv >= 2 and {2, 4} <= set(rs)))
+    for recipe, fb in sorted(rs.items()):
+        # a hold that runs (255 passes: the pass counts in every one of them) while the frames are sampled; then the trigger.
+        # The window (pre 0.5 s + length) must fit the ring: 2 s for frames up to 13 B, 0.8 s for recipe 8's 30 B (L1)
+        ln = min(20, O['ring'] // (20 * fb) - 5)
+        P.arm(recipe=recipe, period=1, pre=5, length=ln, sig=13, mode=3, level=0x1234, hold=255)
         both = framed = passed = 0
         for i in range(1300):
             ride(P, 'WAITING, recipe %d' % recipe, 1, 60, main=False)
@@ -253,7 +346,7 @@ def frames(a, b, O):
         P.met.append(('recipe %d: triggered' % recipe, P.field('rec_card.state', 1) == 3))
         P.field('rec_card.t0', 4, P.B.emu.rd(P.B.addr('ui32_ms_counter'), 4))
         ride(P, 'RECORDING, recipe %d' % recipe, 3000, 60)
-        P.met.append(('recipe %d: PENDING, %d B' % (recipe, P.field('tqrec.n', 2)), P.field('rec_card.state', 1) == 4 and P.field('rec_card.end', 4) in (400, 401) and P.field('tqrec.n', 2) == fb * P.field('rec_card.end', 4)))     # (the hold began at the first pass: all before it, and 20 x 0.1 s)
+        P.met.append(('recipe %d: PENDING, %d B' % (recipe, P.field('tqrec.n', 2)), P.field('rec_card.state', 1) == 4 and P.field('rec_card.end', 4) in (20 * ln, 20 * ln + 1) and P.field('tqrec.n', 2) == fb * P.field('rec_card.end', 4)))     # (the hold began at the first pass: all before it, and ln x 0.1 s)
         # every phase of the 5 ms, a ring gone round its end: a frame a 5 ms, no window's end
         P.arm(recipe=recipe, period=1, length=min(30, O['ring'] * 10 // (200 * fb)))     # the longest window the ring holds, at most 3 s
         P.field('tqrec.end', 4, 0xFFFFFFFF)
@@ -380,10 +473,36 @@ def passes(a, b, O):
 
 
 def main(argv):
-    if len(argv) != 3:
+    bound, extra = BOUND, {}
+    if len(argv) >= 2 and (len(argv) == 2 or argv[2].startswith('--')):
+        argv = argv[:2] + argv[1:]          # the self-pair: B is A's own elf
+        extra['self'] = True
+    try:
+        rest = argv[3:]
+        while rest:
+            k = rest.pop(0)
+            if k == '--bound':
+                v = rest.pop(0)
+                bound = None if v == 'none' else int(v)
+            elif k == '--own':
+                extra['own'] = [x for x in rest.pop(0).split(',') if x]
+            elif k == '--allow':
+                row, n = rest.pop(0).rsplit('=', 1)
+                extra.setdefault('allow', {})[row] = int(n)
+            elif k == '--dump':
+                extra['dump'] = rest.pop(0)
+            elif k == '--math-by':
+                extra['math_by'] = [x for x in rest.pop(0).split(',') if x]
+            else:
+                raise ValueError(k)
+    except (IndexError, ValueError):
+        print(__doc__)
+        return 2
+    if len(argv) < 3:
         print(__doc__)
         return 2
     O = offsets()
+    O.update(extra)
     from concurrent.futures import ProcessPoolExecutor
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
     import runbudget
@@ -393,21 +512,31 @@ def main(argv):
     print('            B %s' % os.path.basename(argv[2]))
     print('  SysTick_Handler, cycles a ms                     n   A mean  A max   B mean  B max   B-A min  B-A max')
     worst, wbad, rbad, mm = (0, ''), 0, {}, (0, '')
+    rest_worst, allowed = (0, ''), {}
     for P in got:
         for k, r in P.rows.items():
             print('    %-46s %5d   %6.0f %5d   %6.0f %5d   %6d %7d' % (k, r[0], r[1] / r[0], r[2], r[3] / r[0], r[4], r[5], r[6]))
         worst = max(worst, P.worst)
+        for kind, r in P.rows.items():
+            if kind not in extra.get('allow', {}):
+                rest_worst = max(rest_worst, (r[6], kind))
+            else:
+                allowed[kind] = max(allowed.get(kind, -10 ** 9), r[6])
         wbad += P.diff_w
         for n, c in P.diff_ram.items():
             rbad[n] = rbad.get(n, 0) + c
         mm = max(mm, P.main_max)
-    print('  the worst ms: B - A = %d cycles = %.2f us (%s); bound %d' % (worst[0], worst[0] / 32.0, worst[1], BOUND))
+    print('  the worst ms: B - A = %d cycles = %.2f us (%s); %s' % (worst[0], worst[0] / 32.0, worst[1], 'bound %d' % bound if bound is not None else 'not bounded (--bound none)'))
     print('  the main loop\'s rec_poll (the queue formatted): at most %d cycles = %.1f us a pass (%s)'
           % (mm[0], mm[0] / 32.0, mm[1]))
     sv = [P.save_max for P in got if hasattr(P, 'save_max')]
     if sv:
         print('                     standing, the PWM-RAW Save\'s first pass (the turn): at most %d cycles = %.1f us' % (sv[0][0], sv[0][0] / 32.0))
-    print('  peripheral writes: %s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad))
+    print('  peripheral writes: %s%s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad,
+                                       '' if not extra.get('math_by') else ' but the MATH writes of %s (left out: A %d, B %d)'
+                                       % (', '.join(extra['math_by']), sum(P.mb[0].n for P in got), sum(P.mb[1].n for P in got))))
+    if extra.get('own'):
+        print('  named as B\'s own (--own): %s' % ', '.join(extra['own']))
     at = {}
     for P in got:
         for n, o in P.diff_at.items():
@@ -426,14 +555,40 @@ def main(argv):
                   % (('on', 'off')[1 - on], pw.isr.get((on, 0, 0), 0), pw.isr.get((on, 0, 1), 0), pw.isr.get((on, 1, 0), 0), pw.isr.get((on, 1, 1), 0)))
     d = [P for P in got if hasattr(P, 'dear')][0]
     print('  the trigger\'s pass alone: at most %d cycles over %d forms (signal, comparison, arming, hold, arm_n, run, still, level, on after: %s)' % (d.dear[0], d.combos, d.dear[1]))
+    if extra.get('self'):
+        af = sum(P.a_framed for P in got)
+        print('  the self-pair: the never-armed A %s' % ('took no frame and left its card idle in every ms' if not af
+                                                         else 'took a frame or its card was not idle in %d ms  <- FAIL' % af))
+        if af:
+            P0 = got[0]
+            P0.met.append(('the never-armed A took no frame', False))
+    F = got[1]          # frames(): the sampled cards (the contract: the trigger and a frame never share a ms; 200 Hz)
+    print('  the sampled frames: %d, %d in a ms with the trigger\'s pass, %d not at tick_5ms 1, %d less than 5 ms after '
+          'the one before%s' % (F.frames, F.same_ms, F.phase, F.close, '' if F.frames and not (F.same_ms or F.phase or F.close) else '  <- FAIL'))
+    F.met.append(('the sampled frames alone in their ms, at tick 1, 5 ms apart', F.frames > 0 and not (F.same_ms or F.phase or F.close)))
+    st = [sum(P.stray[k] for P in got) for k in (0, 1)]
+    print('  rec_frame entered with the ring not FRAMES: A in %d ms, B in %d%s' % (st[0], st[1], '' if not any(st) else '  <- FAIL'))
+    F.met.append(('rec_frame only with a frames card', not any(st)))
+    if extra.get('dump'):
+        with open(extra['dump'], 'w') as f:
+            json.dump({n: P.dump for n, P in zip(('strokes', 'frames', 'passes', 'pwm'), got)}, f)
     no = [w for P in got for w, was in P.met if not was]
     met = not no
     for w in no: print('FAIL: not so: ' + w)
     if pw.pw[0] > IRQ0_BOUND:
         print('FAIL: recipe 6 adds %d cycles to an ISR0, bound %d (+4.5 us)' % (pw.pw[0], IRQ0_BOUND))
-    ok = met and worst[0] <= BOUND and not wbad and not rbad and pw.pw[0] <= IRQ0_BOUND
-    print('tqrec_cost: %s' % ('OK - the recorder adds at most %d cycles to a ms (bound %d) and changes nothing else'
-                              % (worst[0], BOUND) if ok else 'FAIL'))
+    allow = extra.get('allow', {})
+    for kind, n in sorted(allow.items()):
+        print('  allowed (--allow): %s: B - A at most %s cycles, allowed %d%s' % (
+            kind, allowed.get(kind, 'NONE: the row never ran'), n, '' if kind in allowed and allowed[kind] <= n else '  <- FAIL'))
+    if allow:
+        print('  every other row: B - A at most %d cycles (%s); bound %s' % (rest_worst[0], rest_worst[1], bound))
+        worst = rest_worst
+    allow_ok = all(kind in allowed and allowed[kind] <= n for kind, n in allow.items())
+    ok = met and allow_ok and (bound is None or worst[0] <= bound) and not wbad and not rbad and pw.pw[0] <= IRQ0_BOUND
+    print('tqrec_cost: %s' % (('OK - B adds at most %d cycles to a ms (%s) and changes nothing else%s'
+                               % (worst[0], 'bound %d' % bound if bound is not None else 'not bounded',
+                                  ' but what is named as its own' if extra else '')) if ok else 'FAIL'))
     return 0 if ok else 1
 
 

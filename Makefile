@@ -329,10 +329,11 @@ DIAG_VARIANT_LOOP := 1
 else ifneq ($(LOOP),0)
 $(error LOOP must be 0 or 1)
 endif
-# the loop's rules and its fast part (loop_rules.c, loop_fast.c; the desk builds the same files) are linked into the loop
-# image alone; the peak-hold (diag_peak.c) into every image but it. An empty object would change every other link
+# the loop's rules and its fast part (loop_rules.c, loop_fast.c; the desk builds the same files) and the firmware's side
+# (loop_hook.c) are linked into the loop image alone; the peak-hold (diag_peak.c) into every image but it. An empty
+# object would change every other link
 ifneq ($(DIAG_VARIANT_LOOP),1)
-CY_IGNORE += loop_rules.c loop_fast.c
+CY_IGNORE += loop_rules.c loop_fast.c loop_hook.c
 else
 CY_IGNORE += diag_peak.c
 endif

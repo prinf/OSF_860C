@@ -20,7 +20,10 @@
 //       40th record (2 ms). A block's stretches are 75 records (3.9 ms): the rule's 10 ms hold cannot complete in one, so on
 //       a block the ratio is what tells (over 1: the voltage does not fit the angle);
 //   - the loop itself (fast_step) at 9.5 kHz, asked for the Id and Iq it measures (2 ms means), its state started as on a
-//     motor already turning at that current: its duty beside the record's (the two voltages: a fit, not a pass line).
+//     motor already turning at the WINDOW'S MEAN current: its duty beside the record's (the two voltages: a fit, not a pass
+//     line). (Until 2026-12-12 it started at record 0's current: the replay is open loop, so record 0's ripple stayed in
+//     the integrators and the fit for the whole window, a swing of about 5 steps sd with the window's start. The hub's
+//     ruling (b') of 14:36; research/foc/l1-duty-fit-shift-2026-12-12.md section 5.)
 // --fault angle|sign|dead --at K: from record K of every window, the loop's angle 30 deg wrong / v's sign turned /
 // u read as its zero; the first firing is printed in ms after K.
 // Every number this prints is [calc] on an assumed motor; with a block from the bike the readings are [data].
@@ -103,11 +106,21 @@ int main(int argc, char **argv)
             // the loop, at 9.5 kHz, asked for what it measures
             iq_lp += (PWM_T / 2e-3) * (cimag(idq) - iq_lp);
             id_lp += (PWM_T / 2e-3) * (creal(idq) - id_lp);
-            if (K == 0) {       // the loop's state as on a motor already turning at this current: its speeds, and its
-                                // integrators holding the R drop and the dead time (the motor's own, not the record's voltage)
-                double ia = cabs(idq), vt = ia > 1 ? 4.0 / M_PI * FW_VDT / ia : 0;
-                fs.w_ff = fs.w_fw = w; fs.wm_lp = fs.wm_f = w / POLE_PAIRS; iq_lp = cimag(idq); id_lp = creal(idq);
-                fs.xd = (cfg.R + vt) * creal(idq); fs.xq = (cfg.R + vt) * cimag(idq);
+            if (K == 0) {       // the loop's state as on a motor already turning at the window's mean current: its
+                                // speeds, and its integrators holding the R drop and the dead time (the motor's own, not
+                                // the record's voltage). The mean: each record Parked at its own angle (an offline replay
+                                // looks ahead; record 0 alone carries its ripple into the whole fit)
+                cplx sm = 0;
+                for (int j = a; j < b; j++) {
+                    const row_t *r2 = &rows[j];
+                    double u2 = r2->u - r2->zu, v2 = r2->v - r2->zv, w2 = r2->w - r2->zw;
+                    cplx ab2 = -((2 * u2 - v2 - w2) / 3 + I * (v2 - w2) / sqrt(3.0)) / COUNTS_PER_A;
+                    sm += ab2 * cexp(-I * (TWO_PI * r2->ang / 65536.0 + cfg.delta_c + w * SAMPLE_FRAC * PWM_T));
+                }
+                cplx i0 = sm / (b - a);
+                double ia = cabs(i0), vt = ia > 1 ? 4.0 / M_PI * FW_VDT / ia : 0;
+                fs.w_ff = fs.w_fw = w; fs.wm_lp = fs.wm_f = w / POLE_PAIRS; iq_lp = cimag(i0); id_lp = creal(i0);
+                fs.xd = (cfg.R + vt) * creal(i0); fs.xq = (cfg.R + vt) * cimag(i0);
             }
             if ((K % cfg.every) == 0) {
                 int o[3]; double la, ld;

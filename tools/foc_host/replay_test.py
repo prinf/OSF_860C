@@ -8,6 +8,12 @@ windows of 256 records each (before, at and after the step). Lines, written befo
   2. with no fault, neither rule fires, and the voltage stays under half its level from record 40 on;
   3. the loop's duty, asked for what it measures, within 8 steps of the record's on average, 12 rms (a fit, not a
      pass line for the bike: here it catches a wrong scale or frame);
+  3b. (2026-12-12, the hub's ruling (b') of 14:36, written before its run) the fit's own swing: each window started at
+     41 points, -400 ... +400 cycles in steps of 20 about its start: the sd of a single window's mean at most 2.5 steps
+     (measured 0.81 / 1.24 at 100 / 200 erps on the scratch fix). Line 3's meaning changed with it: until then
+     replay.c started its loop at record 0's current, which the open-loop replay kept for the whole window (sd about 5
+     steps with the start; line 3 passed on where its windows fell). It now starts at the window's mean current
+     (research/foc/l1-duty-fit-shift-2026-12-12.md);
   4. a dead reading or a turned sign from record 50: the sum fires within 1 ms; the voltage is not needed for it;
   5. the angle 30 degrees wrong from record 10: the voltage fires within 13 ms (2 ms filter + 10 ms hold), the sum never.
   5b. the lead known only where a 553 block holds it (records 54-128 and 149-223): no firing either way (a stretch is
@@ -19,6 +25,7 @@ THE ENGINE'S OWN BLOCK (rec_card_test's rec_pwm.img, PWM-RAW in its real form, m
 --mutants: replay.c's frame, polarity, Clarke, lead and speed broken one at a time: each must fail a line above.
 A file that is missing is a failure, by name."""
 import os
+import statistics
 import subprocess
 import sys
 
@@ -104,6 +111,20 @@ def tests(exe, quiet=False):
             check(w.get("sum") == "never" and w.get("volt") == "never" and (w.get("vr") or 9) < 0.5,
                   "%s window %d: line 2: a rule fires with no fault (%s)" % (what, k, w))
             check(abs(w.get("mean", 99)) <= 8 and w.get("rms", 99) <= 12, "%s window %d: line 3: the loop's duty %s" % (what, k, w))
+        # 3b: a single window's swing with its start
+        path = os.path.join(OUT, "replay_model_%d.txt" % erps)
+        sds = []
+        for k, s0 in enumerate(starts):
+            starts_k = [s0 + d for d in range(-400, 401, 20)]
+            slid = [(n,) + tuple(r[1:]) for n, s in enumerate(starts_k) for r in R.model_rows(path, [s])]
+            try:
+                m = [w.get("mean", 99) for c in range(0, len(starts_k), 25)
+                     for w in windows(replay(exe, [r for r in slid if c <= r[0] < c + 25]))]
+            except RuntimeError as e:
+                check(False, "%s window %d: line 3b: %s" % (what, k, e)); continue
+            sds.append(statistics.pstdev(m) if len(m) == len(starts_k) else 99)
+            check(len(m) == len(starts_k) and sds[-1] <= 2.5,
+                  "%s window %d: line 3b: the fit's sd over %d starts %.2f steps (%d windows), bound 2.5" % (what, k, len(starts_k), sds[-1], len(m)))
         # 4, 5
         for f in ("dead", "sign"):
             for k, w in enumerate(windows(faults[f])):
@@ -123,6 +144,8 @@ def tests(exe, quiet=False):
         if not quiet:
             print("replay_test: %s: Id / Iq within %.3f A of the model's; %s" % (what, worst, "; ".join(
                 "window %d duty %+.1f / %.1f rms, voltage %.2f of its level" % (k, w["mean"], w["rms"], w["vr"]) for k, w in enumerate(windows(ok)))))
+            print("replay_test: %s: line 3b: a single window's fit over 41 starts, sd %s steps (bound 2.5)" % (
+                what, " / ".join("%.2f" % x for x in sds)))
             print("replay_test: %s: the block's stretches only: the voltage %s of its level, the angle 30 deg wrong %s" % (
                 what, " / ".join("%.2f" % w["vr"] for w in b_ok), " / ".join("%.2f" % w["vr"] for w in b_ang)))
     # 6
@@ -158,6 +181,7 @@ MUTANTS = [
     ("a record with no lead taken as lead 0", "run = (q->lead >= 0) ? run + 1 : 0;", "run = run + 1;"),
     ("the speed twice", "double we = TWO_PI * (int16_t)", "double we = 2 * TWO_PI * (int16_t)"),
     ("the sum's level 50 A", "#define SUM_A   5.0", "#define SUM_A   50.0"),
+    ("the loop started at record 0", "cplx i0 = sm / (b - a);", "cplx i0 = idq;"),
 ]
 
 

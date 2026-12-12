@@ -92,6 +92,7 @@ class Emu:
         self.trace = None
         self.sysreg = {}            # M43: MRS's special registers by SYSm (5 IPSR, 8 MSP, 9 PSP); 0 if absent
         self.primask = 0            # M43: CPSID / CPSIE (recorded only; MRS does not read it)
+        self.primask_msr = False    # L1 (opt-in, loop_cordic_race.py): MRS / MSR of PRIMASK (SYSm 16) read and set it
 
     # ---- memory ----
     def _mem(self, a):
@@ -191,9 +192,14 @@ class Emu:
             elif h in (0xF3BF,) and (h2 >> 8) == 0x8F:      # DSB / DMB / ISB
                 cyc = 4
             elif (h & 0xFFE0) == 0xF3E0 or (h & 0xFFE0) == 0xF380:              # MRS / MSR
+                sysm = h2 & 0xFF
                 if (h & 0xFFE0) == 0xF3E0:
-                    sysm = h2 & 0xFF
-                    r[(h2 >> 8) & 15] = self.sysreg.get(sysm, 0) & 0xFFFFFFFF      # as before M43 (0) unless a test sets it
+                    if self.primask_msr and sysm == 16:
+                        r[(h2 >> 8) & 15] = self.primask
+                    else:
+                        r[(h2 >> 8) & 15] = self.sysreg.get(sysm, 0) & 0xFFFFFFFF      # as before M43 (0) unless a test sets it
+                elif self.primask_msr and sysm == 16:
+                    self.primask = r[h & 15] & 1
                 cyc = 4
             else:
                 raise Halt('32-bit instruction %04x %04x at %08x' % (h, h2, pc))

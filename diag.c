@@ -38,6 +38,9 @@ extern ksum_t z_zz_ksum;
 #endif
 #if TQ_WAVE_REC
 #include "rec_engine.h"           // the guided recordings (cmd 7 / 8, page 6, the self-save)
+#if DIAG_LOOP
+#include "loop_hook.h"            // L1 (557): loop_ride, the ride record's three numbers
+#endif
 #include "rec_ring.h"
 #endif
 #if DIAG_FV
@@ -110,10 +113,15 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #else
 #define IMAGE1_TEXT EFFORT_TEXT HALL_TEXT BUS_TEXT
 #endif
-#if DIAG_LOOP                   // L1 (557): what the loop image no longer holds, named
-#define LOOP_TEXT " peak_hold=OUT(peak_all from ISR1, peak_rail_count the rail latch's)"
+#if DIAG_LOOP                   // L1 (557): what the loop image no longer holds, named, and the shadow it holds
+#define LOOP_TEXT " peak_hold=OUT(peak_all from ISR1, peak_rail_count the rail latch's)" \
+    " loop=SHADOW(acts on nothing; ISR1 stores every 16th cycle, the pass and the rules in SysTick at 1 kHz; recipe 8; ride: peak_count 0-2 = the pass's shortest, longest, the CORDIC's longest wait, cycles)"
+#define REG_TEXT " id_regulator=OUT(L1 item 3: the loop image)"
+#define CAT_TEXT "catalogue 4, level 3"
 #else
 #define LOOP_TEXT ""
+#define REG_TEXT " id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)"
+#define CAT_TEXT "catalogue 2"
 #endif
 // read back by tools/diag/ident.py from a hex or elf; read once at boot through a
 // volatile pointer so that neither the compiler nor the linker drops it
@@ -127,7 +135,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     " wheel_speed=sensor"
 #endif
 #if FOC_REL_ON
-    " lead_trim=CORRECTED(mode 2) id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1) release=R(above 250erps, -25deg)"
+    " lead_trim=CORRECTED(mode 2)" REG_TEXT " release=R(above 250erps, -25deg)"
 #if DIAG_FV                                                    // M46: 457 = 441's text plus the fixed-vector step's
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals, cap 500+7erps, start3 18, raise off; lever: plain ceiling, level 900; "
 #if DIAG_START_SAFE                                            // 489 / 493 / 497 = 457 plus M44 + M49 (the hub's ruling (a) of 2026-12-10):
@@ -147,7 +155,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #endif
     ;
 #elif DIAG_START_SAFE && TQ_WAVE_REC                           // 537 = 529 plus the recorder: the base NAMED
-    " torque_law=AS-529(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) ped_record=NONE torque_rec=GUIDED(area form 3; catalogue 2)"
+    " torque_law=AS-529(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) ped_record=NONE torque_rec=GUIDED(area form 3; " CAT_TEXT ")"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup) temperature_limit=OUT" IMAGE1_TEXT LOOP_TEXT;
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)                    // M44 + M49: 477 = 469's text, the latch to 373's law, the start path
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law, start value 30) ped_record=RECORDING(form 0x36)"
@@ -938,6 +946,9 @@ static void diag_ride_seal(void)
     for (uint8_t b = 0; b < DIAG_PEAK_LEVELS; b++) { r->peak_count[b] = 0; r->peak_pair[b] = 0; }
     r->peak_zero[0] = ADC_Bias_Iu; r->peak_zero[1] = ADC_Bias_Iv; r->peak_zero[2] = ADC_Bias_Iw;
     r->peak_rail_count = rail_n;
+    // the shadow's three numbers (contract 10.2), cycles since the power-on: the pass's shortest (0xFFFFFFFF: no pass yet)
+    // and longest, the CORDIC's longest wait. decode.py names them by the build (557 on), never as counts
+    r->peak_count[0] = loop_ride.pass_min; r->peak_count[1] = loop_ride.pass_max; r->peak_count[2] = loop_ride.cordic_max;
 #else
     const volatile uint32_t *peak_seq = &diag_peak.seq;
     uint32_t seq0;

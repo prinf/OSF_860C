@@ -38,6 +38,9 @@ static __RAM_FUNC __attribute__((always_inline)) inline bool l2_sh_tracking(void
 static __RAM_FUNC __attribute__((always_inline)) inline uint32_t l2_sh_velocity(void);
 #endif
 #include "battery_zero.h"
+#if DIAG_LOOP
+#include "loop_hook.h"              // L1 (557): the loop's shadow - ISR1's sum check and stored readings (observe only)
+#endif
 
 // two members of motor_isr (motor.h) under their old names, for this file only
 #define cordic_offset   motor_isr.m_cordic_offset
@@ -1259,6 +1262,22 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     if (i32_Iu2 > motor_isr.m_peak2[0]) motor_isr.m_peak2[0] = i32_Iu2;
     if (i32_Iv2 > motor_isr.m_peak2[1]) motor_isr.m_peak2[1] = i32_Iv2;
     if (i32_Iw2 > motor_isr.m_peak2[2]) motor_isr.m_peak2[2] = i32_Iw2;
+    // L1, the loop's shadow (loop_hook.h), after the trip: every 16th cycle, once SysTick has taken the last set (due 0),
+    // the readings with the mean NOT off (rebuilt exactly: post + i_avg) and what ISR0 left for them (the angle, the lead,
+    // the duty step), for SysTick's pass. The sum check runs there, on this set (the hub's ruling of 14:27: ISR1 keeps
+    // its margin in the shadow; in an acting image it belongs here, beside the trip)
+    #if LOOP_CALLS
+    {
+        loop_isr_t *LI = &loop_isr;
+        uint8_t lc = (uint8_t) (LI->cnt + 1u);
+        LI->cnt = lc;
+        if (((lc & 15u) == 0u) && !LI->due) {
+            LI->iu = (int16_t) (i32_Iu + i_avg); LI->iv = (int16_t) (i32_Iv + i_avg); LI->iw = (int16_t) (i32_Iw + i_avg);
+            LI->ang = ui16_angle_for_id_prev_q8_8; LI->lead = ui16_lead_total_q8_8; LI->duty = diag_isr0_duty;
+            LI->due = 1u;
+        }
+    }
+    #endif
     #endif
 
     // RMS IIR phase (assembleur-like)

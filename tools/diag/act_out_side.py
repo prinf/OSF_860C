@@ -22,7 +22,7 @@ start rule alone (ARMED), R's frame the constant 16, no angle, no hold of the tr
          regulator), and F's controls (rx_path.controls) must differ
 
 What differs and is not compared: the objects of one image only (A: foc_act, foc_poll, foc_cut_pass / _trip, rails_seen,
-the peak-hold's; B: foc_start_code),
+the peak-hold's; B: foc_start_code and the loop's shadow, loop_*),
 motor_isr's tail in B (item 1's), the handlers' own durations (irq0_max, irq1_max).
 
     act_out_side.py 553.elf 557.elf [--frames FILE] [--ride-s S] [--skip-frames]     exit 1 on any failure
@@ -44,7 +44,10 @@ PORT0_IN, BRAKE_BIT = 0x40040024, 1 << 10       # the brake pin, low = braking (
 VADC_G1_RES6, PACK = 0x48030B18, 559            # the pack's reading (bus_stop_test.py): 559 steps = 47.6 V, the Hill run's
 STEPS_A = 1 / 0.16                              # battery target steps an ampere
 ONLY_A = ('foc_act', 'foc_poll', 'foc_cut_pass', 'foc_cut_trip', 'rails_seen', 'diag_peak', 'diag_peak_ring', 'diag_peak_last_tick')
-ONLY_B = ('foc_start_code',)
+ONLY_B = ('foc_start_code',
+          # L1's shadow (loop_hook.c, loop_rules.c): it acts on nothing, so the drive compared above must not see it
+          'loop_isr', 'loop_acc', 'loop_obs', 'loop_ride', 'loop_vlen', 'loop_par', 'loop_s', 'loop_turn', 'loop_vbus_mv',
+          'loop_vbus0_mv', 'loop_iq_now', 'loop_iq_last', 'lr')
 OWN = ('irq0_max',)
 APP_OUT = ('ui8_controller_adc_battery_current_target', 'ui8_controller_duty_cycle_target', 'ui8_m_system_state', 'ui8_motor_enabled')
 

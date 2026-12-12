@@ -34,6 +34,9 @@
 #if DIAG_BUILD && DIAG_START_SAFE
 extern volatile uint8_t start_safe_main;    // M44 (motor.c): here, since motor.h is included before diag.h
 #endif
+#if DIAG_LOOP
+#include "loop_hook.h"                      // L1 (557): loop_boot
+#endif
 
 /*******************************************************************************
 * Macros
@@ -162,6 +165,9 @@ int main(void)
 
     #if DIAG_BUILD
     diag_stack_fill(); // stack watermark for P2.9 (nothing else runs yet)
+    #endif
+    #if DIAG_LOOP && LOOP_CALLS
+    loop_boot();       // L1: the loop's parameters, before SysTick's first ms reads them
     #endif
 
     uint32_t wait_time = 1200000;

@@ -855,6 +855,15 @@ static void t_trigger(void)
     static const struct { uint16_t recipe, p5, pre, len, frames, bytes, pages, seven; } rows[] = {
 #include "rec_sizing.inc"
     };
+    // a row of a recipe this build's catalogue does not hold (8: level 3, the loop image; this host build is level
+    // REC_LEVEL) is answered 7 here; its acceptance by 557 itself: loop_cards.py, through the elf's rec_command
+    static const uint8_t held[] = {
+#define X(id, name, source, frame, bps, pmin, pmax, nsig) id,
+        REC_RECIPES(X)
+#undef X
+    };
+    uint32_t higher = 0;
+#define ROW_SEVEN(r) ((r).seven || !memchr(held, (int) (r).recipe, sizeof held))
     for (uint32_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
         for (uint32_t less = 0; less < 2u; less++) {
             uint32_t pg = rows[i].pages;
@@ -864,7 +873,8 @@ static void t_trigger(void)
             if (!rows[i].seven) occupy(pg - less);
             tcard(1, (uint8_t) rows[i].pre, (uint8_t) rows[i].len, 8, 1, 0, 0, 0, 0);
             P[4] = (uint8_t) rows[i].recipe; P[5] = (uint8_t) rows[i].p5;
-            uint32_t an = C(7, 0, P, 16).an, want = rows[i].seven ? 7u : (less ? 5u : 0u);
+            uint32_t an = C(7, 0, P, 16).an, want = ROW_SEVEN(rows[i]) ? 7u : (less ? 5u : 0u);
+            higher += !rows[i].seven && ROW_SEVEN(rows[i]);
             CHECK(an == want, "the hub's sizing row %u, the pages %u short: answer %u, not %u", i, less, an, want);
         }
     // the model's copy is the catalogue the engine is generated from: its recipes, and its sizing on the hub's rows
@@ -889,8 +899,21 @@ static void t_trigger(void)
             P[4] = (uint8_t) rows[i].recipe; P[5] = (uint8_t) rows[i].p5;
             memcpy(&rx[4], P, 16);
             rm_request(&m, rx, 20, &in, mrp);
-            CHECK(mrp[1] >> 4 == (rows[i].seven ? 7u : (less ? 5u : 0u)), "the model on the hub's sizing row %u, the pages %u short: %u", i, less, mrp[1] >> 4);
+            CHECK(mrp[1] >> 4 == (ROW_SEVEN(rows[i]) ? 7u : (less ? 5u : 0u)), "the model on the hub's sizing row %u, the pages %u short: %u", i, less, mrp[1] >> 4);
         }
+#undef ROW_SEVEN
+    {
+        // only level 3's recipe (8, the loop image's) may be missing from this build's catalogue: a recipe of level 1 or 2
+        // that dropped out would be answered 7 too and pass above. The count: each such row at 0 and 1 page short
+        uint32_t want = 0;
+        for (uint32_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+            uint32_t in = memchr(held, (int) rows[i].recipe, sizeof held) != NULL;
+            CHECK(in || (rows[i].recipe == 8u && REC_LEVEL < 3u), "the hub's sizing row %u: recipe %u is not in this build's catalogue", i, rows[i].recipe);
+            want += (!in && !rows[i].seven) ? 2u : 0u;
+        }
+        CHECK(higher == want && (REC_LEVEL >= 3u || want > 0u), "the rows of a recipe above level %u: %u ARMs, not %u", (unsigned) REC_LEVEL, higher, want);
+    }
+    printf("rec_card_test: the hub's sizing rows of a recipe above level %u (answered 7 here): %u ARMs\n", (unsigned) REC_LEVEL, (unsigned) higher);
     CHECK(sizeof rows / sizeof rows[0] >= 27u, "the hub's sizing rows");
     // the trigger's parameters: every comparison, arming, end flag and signal
     for (uint32_t x = 0; x < 256u; x++)

@@ -53,7 +53,7 @@ HDR_FMT = "<I4BHBBHH4B16sHBBHBBIHHHBBHHHH"
 HDR_NAMES = ("magic form hdr_len recipe flags session index card epoch data_len frame source period nsig sig pre_n "
              "trig_sig trig_mode trig_level hold arm_t trig_ms dur minutes vbat level mode off_raw off_clamp build crc").split()
 assert struct.calcsize(HDR_FMT) == HDR
-BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3, 549: 3, 553: 3}      # the catalogue's version each build's blocks are made with (the header names the build alone)
+BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3, 549: 3, 553: 3, 557: 4}      # the catalogue's version each build's blocks are made with (the header names the build alone)
 FRAME_MS = {0: 5, 1: 1}         # a sampled block's source -> the ms a unit of `period` is
 
 CAT = json.load(open(os.path.join(HERE, "rec_catalogue.json")))

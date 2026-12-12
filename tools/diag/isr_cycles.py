@@ -37,6 +37,15 @@ VADC_RES = {0x48030B00: 0, 0x48030700: 1, 0x48030B04: 2, 0x48030704: 3}
 SEQ = None                              # the forward hall sequence, from expected_pattern_table
 
 
+def sdiv(a, b):
+    """32-bit signed division as the MATH divider and C do it: (quotient toward 0, remainder with a's sign), exact"""
+    a = a - (1 << 32) if a & 0x80000000 else a
+    b = b - (1 << 32) if b & 0x80000000 else b
+    q = abs(a) // abs(b)
+    q = -q if (a < 0) != (b < 0) else q
+    return q, a - q * b
+
+
 class Periph:
     def __init__(self):
         self.mem = {}
@@ -71,11 +80,19 @@ class Periph:
         sh = 8 * (a & 3)
         w = (w & ~(((1 << (8 * n)) - 1) << sh)) | (v << sh)
         self.mem[a & ~3] = w
-        if a == MATH + 0x24:            # DVS: the division (DIVCON unsigned); by 0: all ones and the dividend (manual 7.2.2.2)
+        if a == MATH + 0x24:            # DVS: the division; by 0: all ones and the dividend (manual 7.2.2.2)
+            # unsigned when DIVCON.USIGN (bit 2) is set, else SIGNED: the quotient toward 0, the remainder with the
+            # dividend's sign (XMCLib's __aeabi_idiv clears USIGN). Until L1 this model divided unsigned always
             if not v: self.by_zero += 1
             dvd, dvs = self.mem.get(MATH + 0x20, 0), v
-            self.mem[MATH + 0x28] = (dvd // dvs) & 0xFFFFFFFF if dvs else 0xFFFFFFFF
-            self.mem[MATH + 0x2C] = (dvd % dvs) & 0xFFFFFFFF if dvs else dvd
+            if not dvs:
+                self.mem[MATH + 0x28], self.mem[MATH + 0x2C] = 0xFFFFFFFF, dvd
+            elif self.mem.get(MATH + 0x34, 0) & 4:
+                self.mem[MATH + 0x28] = (dvd // dvs) & 0xFFFFFFFF
+                self.mem[MATH + 0x2C] = (dvd % dvs) & 0xFFFFFFFF
+            else:
+                q, r = sdiv(dvd, dvs)
+                self.mem[MATH + 0x28], self.mem[MATH + 0x2C] = q & 0xFFFFFFFF, r & 0xFFFFFFFF
         if a == MATH + 0x48:            # CORDX: rotation (CON 0x6A, MPS / 2), gain 1.646760
             def s32(x): return x - (1 << 32) if x & 0x80000000 else x
             x, y = s32(v), s32(self.mem.get(MATH + 0x4C, 0))

@@ -66,13 +66,21 @@ def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES):
         os.makedirs(os.path.dirname(os.path.join(d, f)), exist_ok=True)
         shutil.copy2(os.path.join(REPO, f), os.path.join(d, f))
 
+    ctl = []
+
     def run(label):
-        """'pass', 'fail' (the check's own verdict), 'no verdict' (it stopped) or 'no image'"""
+        """'pass', 'fail' (the check's own verdict), 'no verdict' (it stopped), 'no image', or 'dead' (the mutant's
+        hex files equal the control's: the mutated text is not compiled into any image the check runs on)"""
         r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', ' '.join('%s::1:1' % x for x in names)],
                            cwd=d, capture_output=True, text=True)
         e = [x for n in names for x in glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s-m44.elf' % (label, n)))]
         if len(e) != len(names):
             return 'no image', r.stdout[-300:] + r.stderr[-300:]
+        hx = [open(x[:-4] + '.hex', 'rb').read() for x in e]
+        if label == 'control':
+            ctl[:] = hx
+        elif hx == ctl:
+            return 'dead', 'the built hex equals the control\'s: the mutated text is not compiled'
         r = subprocess.run([sys.executable, '-I', os.path.join(d, check[0])] + e + check[1:],
                            capture_output=True, text=True)
         last = [x for x in r.stdout.splitlines() if 'FAIL' in x or 'OK' in x]

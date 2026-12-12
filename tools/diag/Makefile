@@ -936,7 +936,7 @@ c5_mut: c5_run.py c5_test.c crc16_extract.inc m0emu.py safe_rm.py $(REPO)/diag_s
 # header it generates, and every signal's symbol is in the recorder's image
 rec_catalogue: rec_catalogue.py rec_catalogue.json rec_sizing.inc $(REPO)/rec_catalogue.h
 	@python3 -I rec_catalogue.py selftest
-	@set -e; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44); python3 -I rec_catalogue.py check $$e
+	@set -e; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44); l=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop); python3 -I rec_catalogue.py check $$e $$l
 .PHONY: rec_catalogue
 capout_mut: capout_run.py capout_test.c crc16_extract.inc safe_rm.py $(REPO)/diag_store.h $(REPO)/diag_store.c
 	python3 -I capout_run.py $(REPO) --mutants
@@ -1217,6 +1217,21 @@ act_out: act_out_side.py isr_cycles.py m0emu.py rx_path.py
 	@set -e; s="systick.c diag.c diag.h foc_act.c foc_act.h foc_rel.h lead_trim.h motor.c motor.h ebike_app.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s); o=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
 	  python3 -I act_out_side.py $$o $$e --frames $(DISPLAY_FRAMES)
 .PHONY: act_out
+# L1 (the hub's rulings of 2026-12-12 14:13): the shadow pass in SysTick against the PWM handlers that cut into it: no handler
+# writes a CORDIC register (the pass's vectoring is unmasked); ISR0 (dividing) and ISR1 at every unmasked boundary of the
+# pass leave both results right. Controls: the count over the pass itself; a cut inside the divide's mask corrupts it
+loop_race: loop_race.py isr_cycles.py m0emu.py
+	@set -e; s="loop_hook.c loop_hook.h loop_fast.c motor.c systick.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s); \
+	  python3 -I loop_race.py $$e
+.PHONY: loop_race
+# L1 (the hub's rulings of 2026-12-12 14:24 / 14:30): 557's SysTick against its true bases: a test-only build of 557 with
+# the loop's calls compiled out (never an image id); the loop's own cost against it (MATH writes of loop_* and the loop's
+# RAM named). (The recorder's bound on 557 is make tqrec_cost's self-pair.)
+# About 25 minutes
+loop_base: loop_base.py tqrec_cost.py isr_cycles.py m0emu.py
+	@set -e; s="loop_hook.c loop_hook.h motor.c systick.c main.c rec_sample.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s); \
+	  python3 -I loop_base.py $$e
+.PHONY: loop_base
 # decode.py's build-id lists (HALL_IDS, BUS_IDS, RIDE_IDS) against every image's identity in $(REL), and a record sealed by
 # each image with all three features decoded with its rail, hall, bus and watchdog-gap lines (the hub 2026-12-12 11:13:
 # the lists had stopped at 545). Controls: 553 out of HALL_IDS; the sealed record under the id 529
@@ -1230,10 +1245,34 @@ bus_stop: bus_stop_test.py isr_cycles.py m0emu.py
 .PHONY: bus_stop
 # the recorder's image's SysTick against the base's, ms by ms (the hub's bound: 200 cycles a ms; the review of 767fabb, B4:
 # in `test` from image 2 on). A = 529, B = 545. Several minutes
-tqrec_cost: tqrec_cost.py isr_cycles.py m0emu.py
+# From L1 (the hub's ruling of 2026-12-12 14:59): the recorder's bound is each recorder image against ITSELF (only one
+# side armed: the card's work and nothing else), 553 and 557; the one row allowed more is recipe 6's fire's pass (+249,
+# accepted at 257: research/image3-553-post-review-2026-12-12.md L1). The pair against excess373 measured the base's Id
+# regulator with it ("200 of 200"); it stays, as tqrec_cost_base, for the writes and RAM against a base only
+tqrec_cost: tqrec_cost.py isr_cycles.py m0emu.py rec_catalogue.json rec_catalogue.py
 	@set -e; s="diag.c diag.h bus_rec.h systick.c ebike_app.c rec_engine.c rec_sample.c rec_pwm.c rec_pwm.h"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44); python3 -I tqrec_cost.py $$o $$e
+	  l=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s loop_hook.c loop_hook.h); \
+	  python3 -I tqrec_cost.py $$e --allow "RECORDING, recipe 6; the pass=257"; \
+	  python3 -I tqrec_cost.py $$l --allow "RECORDING, recipe 6; the pass=257"
 .PHONY: tqrec_cost
+# 553 against excess373 (no recorder): every peripheral write and RAM variable but the recorder's own the same in every
+# ms. Its cycles are not a bound (the base's regulator works in the same ms): printed, not judged
+tqrec_cost_base: tqrec_cost.py isr_cycles.py m0emu.py
+	@set -e; s="diag.c diag.h bus_rec.h systick.c ebike_app.c rec_engine.c rec_sample.c rec_pwm.c rec_pwm.h"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
+	  o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m44); python3 -I tqrec_cost.py $$o $$e --bound none
+.PHONY: tqrec_cost_base
+# L1 (the hub's ruling of 2026-12-12 16:05): the two LOOP cards as they ship, run whole on 557 as a self-pair: every
+# frame against its span (the host build of loop_fast.c on each pass's set), 250 frames, 30 pages, the ms cost
+loop_cards: loop_cards.py div_paths.py tqrec_cost.py isr_cycles.py m0emu.py
+	@set -e; s="loop_hook.c loop_hook.h loop_fast.c loop_rules.c rec_sample.c systick.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s); \
+	  python3 -I loop_cards.py $$e
+.PHONY: loop_cards
+# L1 (the hub's ruling of 2026-12-12 16:22): the emulator's divider against C (until L1 it divided unsigned always), XMCLib's
+# divides on 553 and 557, and the firmware's signed divides that can go negative on a ride against the host's C; controls
+div_paths: div_paths.py isr_cycles.py m0emu.py
+	@set -e; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44 foc_act.c foc_act.h systick.c); \
+	  l=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop loop_hook.c loop_rules.c loop_fast.c systick.c); python3 -I div_paths.py $$e $$l
+.PHONY: div_paths
 # the 553 recheck's N1: where in the 200 Hz pass the lead is written, against the decoder's spans (rec_decode.py PW_LEAD_START)
 lead_at: lead_at.py tqrec_cost.py isr_cycles.py m0emu.py rec_decode.py
 	@set -e; s="systick.c rec_pwm.c rec_pwm.h rec_engine.c diag.h"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); python3 -I lead_at.py $$e
@@ -1493,7 +1532,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep act_out decode_ids rail_latch rx_path image1 hall bus bus_stop tqrec_cost lead_at border_proof tqrec_mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep act_out loop_race loop_base decode_ids rail_latch rx_path image1 hall bus bus_stop tqrec_cost tqrec_cost_base tqrec_cost_mut loop_cards div_paths lead_at border_proof tqrec_mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

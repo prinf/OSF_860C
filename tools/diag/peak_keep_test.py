@@ -5,7 +5,8 @@ ride record) on the built image, on m0emu: diag_ride_seal run with known values 
 
   peak_all          the roots of ISR1's three squares (motor_isr.m_peak2), each written over what the record held
   peak_rail_count   the rail latch's count (rail_n)
-  the hold's fields peak_ringed, peak_updated, peak_count[6], peak_pair[6], peak_rail_pair and the two splits: 0
+  the hold's fields peak_ringed, peak_updated, peak_count[6], peak_pair[6], peak_rail_pair and the two splits: 0, but
+                    peak_count[0..2]: loop_ride's pass_min / pass_max / cordic_max (contract 10.2), known values set
   peak_zero         the zero levels in use (motor_isr's biases)
   decode.py         on the sealed record: names the build's peak-hold as not in it, peak_rail_count as the latch's count
   (ISR1's keep itself: isr_cycles.py --skew, the squares recomputed from the ADC inputs)
@@ -25,6 +26,7 @@ import decode                       # noqa: E402
 SQ = (889 * 889, 700 * 700 + 5, 2047 * 2047)     # 889: the largest read on the bike (of the 1,400 trip); 2047: the ADC's end
 RAIL = 123456
 BIAS = (2041, 2050, 2047)
+RIDE = (1111, 2222, 333)                            # loop_ride: pass_min, pass_max, cordic_max
 
 
 def run(path):
@@ -42,6 +44,10 @@ def run(path):
         for c in range(3):
             w('motor_isr', 64 + 4 * c, 4, SQ[c])
     w('rail_n', 0, 4, RAIL)
+    ride = I.has('loop_ride')
+    if ride:
+        for k, v in enumerate(RIDE):
+            w('loop_ride', 4 * k, 4, v)
     for off in range(310, 384, 2):                              # the hold's fields: anything
         if off not in (376, 378, 380):
             w('diag_ride', off, 2, 0x5A5A)
@@ -54,6 +60,10 @@ def run(path):
     if r('diag_ride', 368, 4) != RAIL:
         bad.append('peak_rail_count %d, not rail_n %d' % (r('diag_ride', 368, 4), RAIL))
     hold = [r('diag_ride', o, 4) for o in [312, 316] + list(range(320, 368, 4)) + [372]] + [r('diag_ride', 310, 2), r('diag_ride', 382, 2)]
+    if ride:
+        if hold[2:5] != list(RIDE):
+            bad.append('peak_count[0..2] %s, not loop_ride\'s %s (contract 10.2)' % (hold[2:5], list(RIDE)))
+        hold = hold[:2] + hold[5:]
     if any(hold):
         bad.append('the hold\'s fields not all 0: %s' % hold)
     zero = [r('diag_ride', 376 + 2 * c, 2) for c in range(3)]

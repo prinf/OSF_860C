@@ -23,6 +23,9 @@ extern diag_peak_t diag_peak;
 #if DIAG_REC_PWM
 #include "rec_pwm.h"                          // image 3: recipe 6, PWM-RAW
 #endif
+#if DIAG_LOOP
+#include "loop_hook.h"                        // L1 (557): the loop's shadow - its 1 kHz rules and loop_obs's publish
+#endif
 static uint8_t tqrec_ev;                    // M48: this ms's PAS events (TQREC_EV_*)
 #endif
 #endif
@@ -1149,6 +1152,10 @@ static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_
 void update_lead_angle(void)
 {
     tick_5ms++;
+#if DIAG_LOOP && LOOP_CALLS
+    loop_tick_ms();         // L1: the loop's rules every ms, a frame's ms included (they act on nothing; loop_hook.c)
+    if (loop_isr.due) loop_pass();      // L1: the shadow's pass on ISR1's last stored set (the hub's ruling (A), 14:06)
+#endif
 #if DIAG_BUILD && TQ_WAVE_REC
 #if DIAG_BUS_STOP
     // image 2, S (bus_rec.h): this ms's bus reading over the line stops the drive. Not in a frame's ms: the recorder's
@@ -1170,6 +1177,9 @@ void update_lead_angle(void)
     if (rec_trig.on == REC_TRIG_WAITS) rec_pass();    // the recordings: a waiting card's trigger (it reads; nothing here uses it)
 #if DIAG_REC_PWM
     if (tqrec.on == REC_RING_PWM) pw_pass();          // image 3: a PWM-RAW card's fire, after the trigger's pass (rec_pwm.h)
+#endif
+#if DIAG_LOOP && LOOP_CALLS
+    if (!rec_frame_loop_skip()) loop_publish();       // L1: loop_obs for the next ms's frame (loop_hook.h: when)
 #endif
 #endif
 
