@@ -38,6 +38,9 @@ static __RAM_FUNC __attribute__((always_inline)) inline bool l2_sh_tracking(void
 static __RAM_FUNC __attribute__((always_inline)) inline uint32_t l2_sh_velocity(void);
 #endif
 #include "battery_zero.h"
+#if DIAG_LOOP
+#include "loop_hook.h"              // L1 (557): the loop's shadow - ISR1's sum check and readings, ISR0's pass (observe only)
+#endif
 
 // two members of motor_isr (motor.h) under their old names, for this file only
 #define cordic_offset   motor_isr.m_cordic_offset
@@ -1059,6 +1062,11 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         if (irq0_max < temp) irq0_max = temp; // store the max enlapsed time in the irq
     }
     #endif
+    #if DIAG_LOOP
+    // L1: the loop's shadow pass, every 16th cycle, at the very end: after the compare writes and after irq0_max, so
+    // neither the drive nor today's measure of ISR0 sees it. It acts on nothing (loop_hook.c; flash, by a veneer)
+    if (loop_isr.due) loop_isr0_pass();
+    #endif
 
     
     #if (uCPROBE_GUI_OSCILLOSCOPE == MY_ENABLED)
@@ -1259,6 +1267,23 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     if (i32_Iu2 > motor_isr.m_peak2[0]) motor_isr.m_peak2[0] = i32_Iu2;
     if (i32_Iv2 > motor_isr.m_peak2[1]) motor_isr.m_peak2[1] = i32_Iv2;
     if (i32_Iw2 > motor_isr.m_peak2[2]) motor_isr.m_peak2[2] = i32_Iw2;
+    // L1, the loop's shadow (loop_hook.h), after the trip: the sum check each cycle (the readings' sum before the mean is
+    // taken off is 3 x i_avg's sum, here rebuilt exactly as post + i_avg), and every 16th cycle the readings with the mean
+    // NOT off, with what ISR0 left for them (the angle, the lead, the duty step), for ISR0's pass
+    {
+        loop_isr_t *LI = &loop_isr;
+        int32_t lu = i32_Iu + i_avg, lv = i32_Iv + i_avg, lw = i32_Iw + i_avg;
+        int32_t ls = lu + lv + lw;
+        uint32_t la = (uint32_t) ((ls < 0) ? -ls : ls);
+        if (la > LI->sum_max) { LI->sum_max = la; LI->sum_duty = diag_isr0_duty; }
+        uint8_t lc = (uint8_t) (LI->cnt + 1u);
+        LI->cnt = lc;
+        if ((lc & 15u) == 0u) {
+            LI->iu = (int16_t) lu; LI->iv = (int16_t) lv; LI->iw = (int16_t) lw;
+            LI->ang = ui16_angle_for_id_prev_q8_8; LI->lead = ui16_lead_total_q8_8; LI->duty = diag_isr0_duty;
+            LI->due = 1u;
+        }
+    }
     #endif
 
     // RMS IIR phase (assembleur-like)

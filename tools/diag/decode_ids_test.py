@@ -7,12 +7,17 @@ string (ident.py), and each feature it names must put its id in decode.py's list
   " halls"                     HALL_IDS  (hall_count.h: the hall counters in the ride record)
   " bus" / " bus stop"         BUS_IDS   (bus_rec.h: the bus record, S's count and line)
   "start_safe", not "STAND"    RIDE_IDS  (M44's start path, diag_standstill C1, C5's watchdog gap; the rail latch)
+  " loop=SHADOW("               LOOP_IDS  (L1: the ride record's peak_count[0..2] are the shadow's three numbers, cycles)
 
 and no id may stand in a list whose feature its identity lacks. Then, for each image in REL with all three (553, 557): a
 record sealed by the image itself (diag_ride_seal on m0emu) decodes with its rail, hall, bus (the 57 / 60 V counts, S's
 line) and watchdog-gap lines; the same record with its id set to 529 (halls, no bus) must lose the bus lines (a control). The frozen ids this tree no longer builds are checked from
 FROZEN (their identities read from their branches: 545 image3, 549 image4). A CONTROL: the same check with 553 taken out of
 HALL_IDS must fail, or the test cannot see a stale list.
+
+The hub 2026-12-12 13:46 (contract 10.2): nobody may read a count as a time. For each loop image in REL, loop_ride is set
+to three known values before the seal: they must decode as loop_pass_min / loop_pass_max / loop_cordic_wait_max with
+those cycles, and no peak_count line; the same record with the id 553 (a CONTROL) must decode as peak_count, no loop line.
 
     decode_ids_test.py REL_DIR        exit 1 on any failure
 """
@@ -40,13 +45,19 @@ def features(text):
         f.add('BUS_IDS')
     if 'start_safe' in text and 'STAND' not in text:
         f.add('RIDE_IDS')
+    if ' loop=SHADOW(' in text:
+        f.add('LOOP_IDS')
     return f
+
+
+LISTS = ('HALL_IDS', 'BUS_IDS', 'RIDE_IDS', 'LOOP_IDS')
+BASE = {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}
 
 
 def check(images, lists):
     bad = []
     for bid, feat in sorted(images.items()):
-        for name in ('HALL_IDS', 'BUS_IDS', 'RIDE_IDS'):
+        for name in LISTS:
             if (name in feat) != (bid in lists[name]):
                 bad.append('%d: %s %s' % (bid, 'missing from' if name in feat else 'wrongly in', name))
     return bad
@@ -55,8 +66,10 @@ def check(images, lists):
 NEED = ('  rail_samples = ', '  hall, ', '  bus: at or over 57 V: ', '  bus: S: ', '  wdt_gap_nopage_max = ')
 
 
-def sealed_lines(elf, as_id=None):
+def sealed_lines(elf, as_id=None, ride=None):
     I = isr_cycles.Img(elf)
+    for k, v in enumerate(ride or ()):
+        I.w('loop_ride', 4 * k, 4, v)
     if I.emu.call(I.elf.sym('diag_ride_seal'), I.sp - 64, limit=200000) is None:
         return None
     sb = bytearray(I.emu.ram[I.addr('diag_ride') - 0x20000000:][:I.elf.syms['diag_ride'][1]])
@@ -79,6 +92,7 @@ def main(argv):
     images = dict(FROZEN)
     hexes = sorted(glob.glob(os.path.join(argv[1], 'tsdz8-fw-*.hex')))
     full = []                           # (id, elf) of the images with all three
+    nloop = 0
     for h in hexes:
         m = re.search(rb'OSF860C-DIAG [\x20-\x7e]*', ident.image_bytes(h))
         if not m:
@@ -87,12 +101,12 @@ def main(argv):
         text = m.group(0).decode()
         bid = int(re.search(r'build=(\d+)', text).group(1))
         images[bid] = features(text)
-        if len(images[bid]) == 3:
+        if BASE <= images[bid]:
             full.append((bid, h[:-4] + '.elf'))
     if len(hexes) < 20 or 553 not in images:
         print('decode_ids_test: FAIL: %d images in %s, 553 %s: the check cannot run' % (len(hexes), argv[1], 'in' if 553 in images else 'NOT in'))
         return 1
-    lists = {n: getattr(decode, n) for n in ('HALL_IDS', 'BUS_IDS', 'RIDE_IDS')}
+    lists = {n: getattr(decode, n) for n in LISTS}
     bad = check(images, lists)
     for b in bad:
         print('decode_ids_test: FAIL: %s' % b)
@@ -109,14 +123,28 @@ def main(argv):
               % (bid, ('MISSING %s  <- FAIL' % miss) if miss else 'rail, hall, bus and watchdog-gap lines all there',
                  'no bus lines, as it must' if ctl_ok else 'bus lines still there  <- FAIL: the check cannot see the id'))
         bad += miss + ([] if ctl_ok else ['control %d' % bid])
+        if 'LOOP_IDS' in images[bid]:
+            want = ('  loop_pass_min = 1111 cycles', '  loop_pass_max = 2222 cycles', '  loop_cordic_wait_max = 333 cycles')
+            ll = sealed_lines(elf, ride=(1111, 2222, 333)) or []
+            lmiss = [w for w in want if not has(ll, w)] + (['a peak_count line'] if has(ll, '  peak_count = ') else [])
+            cl = sealed_lines(elf, 553, ride=(1111, 2222, 333)) or []
+            lctl = has(cl, '  peak_count = 1111 2222 333 ') and not has(cl, '  loop_')
+            print('decode_ids_test: %d, the shadow\'s three numbers set to 1111 / 2222 / 333 before the seal: %s; CONTROL (the id 553): %s'
+                  % (bid, ('WRONG %s  <- FAIL' % lmiss) if lmiss else 'named as cycles, no peak_count line',
+                     'the same words as peak_count, as they must' if lctl else 'not read as peak_count  <- FAIL: the check cannot see the id'))
+            bad += lmiss + ([] if lctl else ['loop control %d' % bid])
+            nloop += 1
     if not full:
         bad.append('no image with all three features in REL: the sealed-record check cannot run')
+        print('decode_ids_test: FAIL: %s' % bad[-1])
+    if not nloop:
+        bad.append('no loop image in REL: the check of the shadow\'s three numbers cannot run')
         print('decode_ids_test: FAIL: %s' % bad[-1])
     if bad or not cbad:
         return 1
     print('decode_ids_test: ALL OK - %d images (%d from REL, %s frozen): every id in exactly the lists its identity names (%s)'
           % (len(images), len(hexes), '/'.join(map(str, FROZEN)),
-             '; '.join('%s %s' % (n, ','.join(str(i) for i in sorted(images) if n in images[i])) for n in ('HALL_IDS', 'BUS_IDS', 'RIDE_IDS'))))
+             '; '.join('%s %s' % (n, ','.join(str(i) for i in sorted(images) if n in images[i])) for n in LISTS)))
     return 0
 
 

@@ -1185,6 +1185,13 @@ def decode_summary(sb, title="ride summary"):
                   " peak_count, peak_pair, peak_rail_pair and the two splits read 0 and count nothing" % build_id)
             print("  peak_rail_count = %d" % rail_count)
             print("    -> the rail latch's count: every sample with a phase channel at a rail, the drive on, since power-on")
+            # contract 10.2 (the hub 13:46): in the loop image peak_count[0..2] are the shadow's three numbers, CYCLES
+            # (MCLK, 32 MHz), never counts; before 557 they are the peak-hold's band counts (the branch below)
+            print("  loop_pass_min = %s" % ("no pass yet" if count[0] == 0xFFFFFFFF else "%d cycles (%.2f us)" % (count[0], count[0] / 32.0)))
+            print("  loop_pass_max = %d cycles (%.2f us)" % (count[1], count[1] / 32.0))
+            print("  loop_cordic_wait_max = %d cycles (%.2f us)" % (count[2], count[2] / 32.0))
+            print("    -> the loop's shadow pass at ISR0's tail since power-on, its shortest and longest (from the flash's wait"
+                  " states); the CORDIC's longest wait in it (peak_count[0..2] in this build: cycles, not counts)")
         else:
             print("  peak_ringed = %d" % ringed)
             print("  peak_updated = %d" % updated)

@@ -16,6 +16,9 @@ extern uint16_t ui16_motor_speed_erps, ui16_adc_pedal_torque_delta, ui16_wheel_s
 extern uint16_t ui16_battery_voltage_filtered_x1000;
 extern uint8_t ui8_throttle_adc_in, ui8_pedal_cadence_RPM, ui8_duty_cycle_target, ui8_riding_mode_parameter;
 extern volatile uint32_t ui32_ms_counter;
+#if DIAG_LOOP
+#include "loop_hook.h"          // L1: loop_obs, recipe 8's frame (catalogue version 4, level 3)
+#endif
 #endif
 #define REC_COPY_FRAMES
 #include "rec_catalogue.h"
@@ -103,6 +106,15 @@ void rec_frame_set(uint32_t recipe, uint32_t period)
     rec_smp.period = (uint8_t) period;
     rec_smp.left = 0;
 }
+
+#if DIAG_LOOP
+// L1 (contract 10.5): the 200 Hz pass publishes loop_obs unless this is true: a recipe-8 card takes frames and the next ms
+// puts none (rec_frame below: left over 1). So each frame holds the values since the card's last frame, at any period
+uint32_t rec_frame_loop_skip(void)
+{
+    return (tqrec.on == REC_RING_FRAMES) && (rec_smp.recipe == 8u) && (rec_smp.left > 1u);
+}
+#endif
 
 void rec_frame(void)
 {
