@@ -94,6 +94,9 @@ uint8_t sig8[16] = { [1] = 0xAA, [3] = 0xAA, [5] = 0xAA, [7] = 0xAA, [9] = 0xAA,
 uint16_t motor_isr[8], lead_trim_obs[8], pw_host_level;
 int32_t fw_lead_offset_q8_8;
 uint32_t ui32_ms_counter;
+uint16_t ui16_lead_total_q8_8;
+// the lead the 200 Hz pass at ms t makes, after pw_pass (systick.c update_lead_angle): a value of its own every pass
+static uint16_t pw_lead(uint32_t t) { return (uint16_t) (0x1234u + 13u * t); }
 uint8_t diag_standstill(void) { return M.still; }
 
 // ---- the bike: a ms of it. t8 of the ms: what the recording must hold
@@ -105,7 +108,7 @@ static uint32_t world;              // the signals move by themselves (sig_val)
 static void signals(void);
 // the PWM cycles (recipe 6): about 19.05 a ms before each SysTick ms, ISR0 then ISR1 (motor.c). Cycle c's readings and
 // what its ISR0 leaves are functions of c alone, so that a record says which cycle it is (pw_cyc_ok)
-static uint32_t pw_cyc, pw_acc, pw_fires[4], pw_nf;          // pw_fires: the cycles done at each pass that set a freeze
+static uint32_t pw_cyc, pw_acc, pw_fires[4], pw_fire_ms[4], pw_nf;  // pw_fires: the cycles done at each pass that set a freeze
 static uint32_t pw_i(uint32_t c, uint32_t k) { return ((c * (k ? 7u * k : 1u)) + k * 1000u) & 0xFFFu; }
 static uint32_t pw_angle(uint32_t c) { return (c * 37u + 5u) & 0xFFFFu; }
 static uint32_t pw_duty(uint32_t c) { return (c * 3u) & 0xFFu; }
@@ -127,7 +130,8 @@ static void systick(void)
     if (tqrec.cap && (tqrec.w + tqrec.f > tqrec.cap)) CHECK(0, "the ring's next slot leaves the ring: %u of %u", tqrec.w, tqrec.cap);
     ui32_ms_counter = now;
     if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
-    if (!(now % 5u) && (tqrec.on == REC_RING_PWM)) { pw_pass(); if (PW->post == PW_POST) pw_fires[pw_nf++ & 3u] = pw_cyc; }
+    if (!(now % 5u) && (tqrec.on == REC_RING_PWM)) { pw_pass(); if (PW->post == PW_POST) { pw_fire_ms[pw_nf & 3u] = now; pw_fires[pw_nf++ & 3u] = pw_cyc; } }
+    if (!(now % 5u)) ui16_lead_total_q8_8 = pw_lead(now);
     now++;
 }
 static void ms(uint32_t n)
@@ -1403,10 +1407,14 @@ static void pw_block_ok(uint32_t p, uint32_t n, uint32_t f0, uint32_t f1, uint32
         const pw_evt_t *e = (const pw_evt_t *) (const void *) (d + k * PW_WIN);
         uint32_t f = k ? f1 : f0, bad = pw_win_bad(d + k * PW_WIN, f - 130u);     // 129 records before the pass, 127 after
         CHECK(!bad, "PWM: window %u: %u of 256 records not the cycles %u ... %u", k, bad, f - 130u, f + 125u);
+        uint32_t at = ms0 + (uint16_t) (e->ms - (uint16_t) ms0);        // the fire's whole ms (the first: the header's)
         CHECK(e->window == k && e->erps == 300u && e->bias_u == 2041u && e->bias_v == 2042u && e->bias_w == 2043u && e->cordic == 128u
-              && e->level == 77u && e->id_mean == -12 && e->iq_mean == 345 && e->iq_prev == 345 && e->seq == 0x00090008u && !e->spare,
-              "PWM: window %u's state: erps %u bias %u %u %u cordic %u level %u id %d iq %d prev %d", k, e->erps, e->bias_u, e->bias_v,
-              e->bias_w, e->cordic, e->level, e->id_mean, e->iq_mean, e->iq_prev);
+              && e->level == 77u && e->id_mean == -12 && e->iq_mean == 345 && e->iq_prev == 345 && e->seq == 0x0008u && e->vbus == 577u
+              && (k || (at == ms0)) && !(at % 5u) && (!k || (at >= ms0 + 20u)),
+              "PWM: window %u's state: erps %u bias %u %u %u cordic %u level %u id %d iq %d prev %d seq %u vbus %u ms %u", k, e->erps, e->bias_u, e->bias_v,
+              e->bias_w, e->cordic, e->level, e->id_mean, e->iq_mean, e->iq_prev, e->seq, e->vbus, e->ms);
+        CHECK(e->lead == pw_lead(at - 5u) && e->lead_next == pw_lead(at), "PWM: window %u's leads %04x %04x, want the pass before's %04x and "
+              "the fire's own pass's %04x", k, e->lead, e->lead_next, pw_lead(at - 5u), pw_lead(at));
     }
     if (n == 2u) CHECK(f1 - f0 >= 20u * 19u, "PWM: the second fire %u cycles after the first", f1 - f0);
 }
@@ -1415,6 +1423,7 @@ static void pw_world(uint16_t erps)
     motor_isr[3] = 2041u; motor_isr[4] = 2042u; motor_isr[5] = 2043u; ((uint8_t *) motor_isr)[0] = 128u;
     pw_host_level = 77u; lead_trim_obs[0] = 8u; lead_trim_obs[1] = 9u; lead_trim_obs[2] = (uint16_t) -12; lead_trim_obs[3] = 345u;
     ui16_motor_speed_erps = erps;
+    ui16_adc_voltage = 577u;
 }
 static void t_pwm(void)
 {
@@ -1529,7 +1538,7 @@ static void t_pwm(void)
 
 // a PWM-RAW block of two windows for rec_decode_test.py: the area, and each window's first cycle (record 0 of window k
 // is cycle c0[k]; its readings and what its ISR0 left are pw_i / pw_angle / pw_duty of the cycle, the hall c % 6 + 1,
-// the enable c & 1 - pw_rec_of)
+// the enable c & 1 - pw_rec_of), then each fire's ms and the two leads it must hold (pw_lead: the pass before's, its own)
 static int dump_pwm(const char *fn, const char *cyc)
 {
     fresh(); pw_world(300); pw_nf = 0;
@@ -1543,7 +1552,8 @@ static int dump_pwm(const char *fn, const char *cyc)
     if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", fn); return 2; }
     fclose(f);
     f = fopen(cyc, "w");
-    if (!f || (fprintf(f, "%u %u\n", f0 - 130u, f1 - 130u) < 0)) { printf("cannot write %s\n", cyc); return 2; }
+    if (!f || (fprintf(f, "%u %u %u %u %u %u %u %u\n", f0 - 130u, f1 - 130u, pw_fire_ms[0], pw_fire_ms[1], pw_lead(pw_fire_ms[0] - 5u),
+                       pw_lead(pw_fire_ms[0]), pw_lead(pw_fire_ms[1] - 5u), pw_lead(pw_fire_ms[1])) < 0)) { printf("cannot write %s\n", cyc); return 2; }
     fclose(f);
     return 0;
 }

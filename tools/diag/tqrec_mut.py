@@ -429,6 +429,12 @@ MUTANTS = [
     ('pw-rearm-at-once', 'rec_engine.c', '(R->trig == 1u) && !R->end && (t >= PW_REARM_MS)', '(R->trig == 1u) && !R->end'),
     ('pw-first-arming-at-once', 'rec_engine.c', '(rec_trig.on == REC_TRIG_OFF) && (t >= PW_FILL_MS)', '(rec_trig.on == REC_TRIG_OFF)'),
     ('pw-pre-n-wrong', 'rec_engine.c', 'h->pre_n = PW_N - PW_POST;', 'h->pre_n = PW_POST;'),
+    ('pw-lead-next-not-written', 'rec_pwm.c', '        pw_evt(L->late - 1u)->lead_next = ui16_lead_total_q8_8;\n', ''),
+    ('pw-lead-next-at-the-fire', 'rec_pwm.c', '            L->late = (uint8_t) (k + 1u);\n', '            L->late = 0; e->lead_next = ui16_lead_total_q8_8;\n'),
+    ('pw-lead-next-window-0', 'rec_pwm.c', 'pw_evt(L->late - 1u)->lead_next', 'pw_evt(0)->lead_next'),
+    ('pw-lead-next-every-pass', 'rec_pwm.c', '        L->late = 0;\n    }', '    }'),
+    ('pw-lead-not-at-fire', 'rec_pwm.c', '            e->lead = ui16_lead_total_q8_8;\n', ''),
+    ('pw-vbus-not-written', 'rec_pwm.c', '            e->vbus = ui16_adc_voltage;\n', ''),
     ('pw-dur-not-windows', 'rec_engine.c', '    h->dur = (uint16_t) n;', '    h->dur = 0;'),
     ('pw-stop-before-freeze', 'rec_engine.c', '    if (stop && !coming) {', '    if (stop && (coming | 1u)) {'),
 ]

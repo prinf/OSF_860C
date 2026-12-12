@@ -53,8 +53,12 @@ MUTANTS = [
     ("PWM: the duty's top bit lost", '(((w0 >> 15) & 1) << 7) | ', ''),
     ("PWM: the time from the window's start", '"%.1f" % ((i - h["pre_n"]) * PW_US)', '"%.1f" % (i * PW_US)'),
     ("PWM: the zero of u for all three", 'r["i2"] - st["bias_v"], r["i3"] - st["bias_w"]', 'r["i2"] - st["bias_u"], r["i3"] - st["bias_u"]'),
-    ("PWM: the zero levels of v and w swapped", 'level oldest bias_v duty target cordic window bias_w spare', 'level oldest bias_w duty target cordic window bias_v spare'),
+    ("PWM: the zero levels of v and w swapped", 'level oldest bias_v duty target cordic window bias_w "', 'level oldest bias_w duty target cordic window bias_v "'),
     ("PWM: dur read as seconds", 'if name(h) == "PWM-RAW" else "%.1f s"', 'if 0 else "%.1f s"'),
+    ("PWM: the two leads swapped", '        return st["lead"]\n', '        return st["lead_next"]\n'),
+    ("PWM: no records left out where a pass falls", "PW_LEAD_MARGIN = 3 ", "PW_LEAD_MARGIN = 0 "),
+    ("PWM: the fire's ms as its 16 bits", 'h["trig_ms"] + ((st["ms"] - h["trig_ms"]) & 0xFFFF)', 'st["ms"]'),
+    ("PWM: the bus unscaled", 'st["vbus"] * D.V_PER_STEP,', 'st["vbus"] * 0.087,'),
     ("PWM: a part window passes", 'else PW_WIN if r and r["name"] == "PWM-RAW" else 0', 'else 0'),
 ]
 fails = []
@@ -158,10 +162,17 @@ def engine(D, d, img, recipe, ids):
         check(rc == 0 and "signal 21: no --batt-zero" in out, "%s: no zero: %s" % (what, out))
 
 
-def pwm(D, d, img, c0):
+def pwm(D, d, img, cyc):
     """the engine's PWM-RAW block (rec_card_test's dump_pwm): every record of both windows, decoded, is its cycle's
-    (rec_card_test pw_rec_of: the readings pw_i, the angle, the duty, the hall c % 6 + 1, the enable c & 1); the states"""
+    (rec_card_test pw_rec_of: the readings pw_i, the angle, the duty, the hall c % 6 + 1, the enable c & 1); the states.
+    THE LEADS: rec_card_test's pass makes a lead of its own every 5 ms (pw_lead); the window's lead is the pass before the
+    fire's, its lead_next the fire's own pass's. With 129 records before the fire and 95.2 a pass, 3 left out at each end:
+    the lead stands at records 37 ... 125, lead_next at 132 ... 220 (the numbers written here, not the decoder's)"""
     what = "the engine's PWM-RAW block"
+    if len(cyc) != 8:
+        check(False, "%s: rec_pwm.cyc holds %d numbers, not 8 (an old file?)" % (what, len(cyc)))
+        return
+    c0, fire_ms, leads = cyc[:2], cyc[2:4], (cyc[4:6], cyc[6:8])
     rc, out = run(D, d, img, "--verify")
     check(rc == 0 and "blocks 1 pages 17" in out, "%s: %s" % (what, out))
     h = D.walk(img, D.area(img)[0]["epoch"])[0][0]
@@ -175,12 +186,15 @@ def pwm(D, d, img, c0):
         c = c0[k] + n
         dt = c * 3 & 0xFF
         want = [k, n, "%.1f" % ((n - 129) * 52.5), i(c, 0), i(c, 1), i(c, 2), i(c, 0) - 2041, i(c, 1) - 2042, i(c, 2) - 2043,
-                (c * 37 + 5) & 0xFFFF, "%.2f" % (((c * 37 + 5) & 0xFFFF) * 360.0 / 65536), dt, c % 6 + 1, c & 1]
+                (c * 37 + 5) & 0xFFFF, "%.2f" % (((c * 37 + 5) & 0xFFFF) * 360.0 / 65536), dt, c % 6 + 1, c & 1,
+                leads[k][0] if 37 <= n <= 125 else leads[k][1] if 132 <= n <= 220 else ""]
         bad += row != want
     check(not bad, "%s: %d of 512 rows wrong (the first: %s)" % (what, bad, next((r for r in rows if r[0] == 0), None)))
     rc, out = run(D, d, img)
     check(rc == 0 and out.count("  window ") == 2 and "window 1: the fire at" in out and "erps 300" in out and "4160 B, 2 windows" in out
-          and "the zero levels u / v / w 2041 2042 2043, CORDIC offset 128" in out and "ITS OWN NUMBER" not in out,
+          and "the zero levels u / v / w 2041 2042 2043, CORDIC offset 128" in out and "ITS OWN NUMBER" not in out
+          and all("window %d: the fire at %d ms," % (k, fire_ms[k]) in out and "the lead %d then %d (%.2f then %.2f deg), the bus 577 "
+                  "(49.16 V)" % (leads[k][0], leads[k][1], leads[k][0] * 360.0 / 65536, leads[k][1] * 360.0 / 65536) in out for k in (0, 1)),
           "%s: the windows' states: %s" % (what, out[-600:]))
     part = D.form_problems(dict(h, data_len=2088))
     check("2088 B of data are not whole records of 2080 B" in part, "%s: a window and 8 B more: %s" % (what, part))

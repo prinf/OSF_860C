@@ -20,6 +20,7 @@ extern uint16_t motor_isr[8], lead_trim_obs[8];         // (the firmware's struc
 extern uint16_t pw_host_level;                          // rec_pwm.c's PW_LEVEL() (the firmware: tq_lim.level_used)
 extern int32_t fw_lead_offset_q8_8;
 extern uint32_t ui32_ms_counter;
+extern uint16_t ui16_lead_total_q8_8;                   // rec_pwm.c: the lead (the firmware: systick.c)
 uint8_t diag_standstill(void);
 #define DIAG_STANDSTILL() diag_standstill()
 #endif
