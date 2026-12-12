@@ -41,6 +41,16 @@ volatile uint8_t pw_on BSS_TAIL(09);
 #define PW_ID()     ((int16_t) PW_U16(lead_trim_obs, 4))
 #define PW_IQ()     ((int16_t) PW_U16(lead_trim_obs, 6))
 
+#ifndef DIAG_HOST
+// the byte offsets read above, against the structures themselves (549's review, L7): a field moved fails the build
+#include <stddef.h>
+typedef char pw_offsets_check[((offsetof(motor_isr_t, m_cordic_offset) == 0u) && (offsetof(motor_isr_t, m_bias_u) == 6u)
+                               && (offsetof(motor_isr_t, m_bias_v) == 8u) && (offsetof(motor_isr_t, m_bias_w) == 10u)
+                               && (offsetof(lead_trim_obs_t, seq) == 0u) && (sizeof(lead_trim_obs.seq) == 4u)
+                               && (offsetof(lead_trim_obs_t, id_corr) == 4u) && (offsetof(lead_trim_obs_t, iq_corr) == 6u)
+                               && (sizeof(motor_isr.m_bias_u) == 2u) && (sizeof(motor_isr.m_cordic_offset) == 1u)) ? 1 : -1];
+#endif
+
 static pw_evt_t *pw_evt(uint32_t k) { return (pw_evt_t *) (void *) &tqrec_ring[k * PW_WIN]; }
 
 
@@ -50,14 +60,19 @@ void pw_pass(void)
     pw_t *L = PW;
     int32_t iq = PW_IQ();
     uint32_t k = L->frz;
+    if (L->late) {                                  // the pass after a fire: the lead the fire's own pass made
+        pw_evt(L->late - 1u)->lead_next = ui16_lead_total_q8_8;
+        L->late = 0;
+    }
     if ((rec_trig.on == REC_TRIG_FIRED) && !L->fired) {
         L->fired = 1u;
         if (!L->post && (k < PW_WINDOWS)) {         // (always so: the engine arms the trigger again only after the freeze)
             pw_evt_t *e = pw_evt(k);
             e->bias_u = PW_U16(motor_isr, 6);
             e->erps = ui16_motor_speed_erps;
-            e->seq = PW_SEQ();
-            e->ms = ui32_ms_counter;
+            e->seq = (uint16_t) PW_SEQ();
+            e->lead = ui16_lead_total_q8_8;
+            e->ms = (uint16_t) ui32_ms_counter;
             e->id_mean = PW_ID();
             e->iq_mean = (int16_t) iq;
             e->iq_prev = L->iq_prev;
@@ -68,6 +83,8 @@ void pw_pass(void)
             e->cordic = *(const volatile uint8_t *) (const volatile void *) &motor_isr;
             e->window = (uint8_t) k;
             e->bias_w = PW_U16(motor_isr, 10);
+            e->vbus = ui16_adc_voltage;
+            L->late = (uint8_t) (k + 1u);
             REC_FENCE();
             L->post = (uint16_t) PW_POST;           // LAST: ISR0 sees no freeze or a whole one
         }

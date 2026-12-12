@@ -94,6 +94,9 @@ uint8_t sig8[16] = { [1] = 0xAA, [3] = 0xAA, [5] = 0xAA, [7] = 0xAA, [9] = 0xAA,
 uint16_t motor_isr[8], lead_trim_obs[8], pw_host_level;
 int32_t fw_lead_offset_q8_8;
 uint32_t ui32_ms_counter;
+uint16_t ui16_lead_total_q8_8;
+// the lead the 200 Hz pass at ms t makes, after pw_pass (systick.c update_lead_angle): a value of its own every pass
+static uint16_t pw_lead(uint32_t t) { return (uint16_t) (0x1234u + 13u * t); }
 uint8_t diag_standstill(void) { return M.still; }
 
 // ---- the bike: a ms of it. t8 of the ms: what the recording must hold
@@ -105,17 +108,28 @@ static uint32_t world;              // the signals move by themselves (sig_val)
 static void signals(void);
 // the PWM cycles (recipe 6): about 19.05 a ms before each SysTick ms, ISR0 then ISR1 (motor.c). Cycle c's readings and
 // what its ISR0 leaves are functions of c alone, so that a record says which cycle it is (pw_cyc_ok)
-static uint32_t pw_cyc, pw_acc, pw_fires[4], pw_nf;          // pw_fires: the cycles done at each pass that set a freeze
+static uint32_t pw_cyc, pw_acc, pw_fires[4], pw_fire_ms[4], pw_nf;  // pw_fires: the cycles done at each pass that set a freeze
 static uint32_t pw_i(uint32_t c, uint32_t k) { return ((c * (k ? 7u * k : 1u)) + k * 1000u) & 0xFFFu; }
 static uint32_t pw_angle(uint32_t c) { return (c * 37u + 5u) & 0xFFFFu; }
 static uint32_t pw_duty(uint32_t c) { return (c * 3u) & 0xFFu; }
+static void pw_cycle(void)
+{
+    if (pw_on) pw_isr0(pw_angle(pw_cyc), pw_duty(pw_cyc), pw_cyc % 6u + 1u, pw_cyc & 1u);
+    pw_isr1(pw_i(pw_cyc, 0), pw_i(pw_cyc, 1), pw_i(pw_cyc, 2));
+    pw_cyc++;
+}
 static void pwm_ms(void)
 {
-    for (pw_acc += 19048u; pw_acc >= 1000u; pw_acc -= 1000u) {
-        if (pw_on) pw_isr0(pw_angle(pw_cyc), pw_duty(pw_cyc), pw_cyc % 6u + 1u, pw_cyc & 1u);
-        pw_isr1(pw_i(pw_cyc, 0), pw_i(pw_cyc, 1), pw_i(pw_cyc, 2));
-        pw_cyc++;
-    }
+    for (pw_acc += 19048u; pw_acc >= 1000u; pw_acc -= 1000u) pw_cycle();
+}
+// the engine's rec_pwm_poll between its read of `post` and its take (REC_HOST_BETWEEN): with pw_race, ISR0 makes the freeze
+// there, as it can on the chip (L3's race), once the card's RECORDING is pw_race ms old (0: never)
+static uint32_t pw_race, pw_raced;
+void rec_host_between(void)
+{
+    if (!pw_race || (now - rec_card.t0 < pw_race) || !pw_on || !PW->post) return;
+    while (pw_on && PW->post) pw_cycle();
+    pw_raced++;
 }
 // SysTick's ms: the trigger's pass in the 5 ms's last tick, a sampled frame in the first of the next (systick.c)
 static void systick(void)
@@ -127,7 +141,8 @@ static void systick(void)
     if (tqrec.cap && (tqrec.w + tqrec.f > tqrec.cap)) CHECK(0, "the ring's next slot leaves the ring: %u of %u", tqrec.w, tqrec.cap);
     ui32_ms_counter = now;
     if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
-    if (!(now % 5u) && (tqrec.on == REC_RING_PWM)) { pw_pass(); if (PW->post == PW_POST) pw_fires[pw_nf++ & 3u] = pw_cyc; }
+    if (!(now % 5u) && (tqrec.on == REC_RING_PWM)) { pw_pass(); if (PW->post == PW_POST) { pw_fire_ms[pw_nf & 3u] = now; pw_fires[pw_nf++ & 3u] = pw_cyc; } }
+    if (!(now % 5u)) ui16_lead_total_q8_8 = pw_lead(now);
     now++;
 }
 static void ms(uint32_t n)
@@ -1393,7 +1408,7 @@ static void pw_block_ok(uint32_t p, uint32_t n, uint32_t f0, uint32_t f1, uint32
     const tqrec_hdr_t *h = H(p);
     const uint8_t *d = (const uint8_t *) h + 64;
     CHECK(h->magic == TQREC_BLOCK_MAGIC && h->recipe == 6u && h->source == 3u && h->frame == 8u && !h->period && !h->nsig
-          && h->pre_n == 129u && !h->dur && h->card == 19u, "PWM: the header: recipe %u source %u frame %u period %u nsig %u pre_n %u dur %u",
+          && h->pre_n == 129u && h->dur == n && h->card == 19u, "PWM: the header: recipe %u source %u frame %u period %u nsig %u pre_n %u dur %u",
           h->recipe, h->source, h->frame, h->period, h->nsig, h->pre_n, h->dur);
     if (h->data_len != n * PW_WIN) { CHECK(0, "PWM: %u B, want %u windows", h->data_len, n); return; }
     CHECK(rec_pages(h->data_len) == (n == 2u ? 17u : 9u), "PWM: %u pages", rec_pages(h->data_len));
@@ -1403,10 +1418,14 @@ static void pw_block_ok(uint32_t p, uint32_t n, uint32_t f0, uint32_t f1, uint32
         const pw_evt_t *e = (const pw_evt_t *) (const void *) (d + k * PW_WIN);
         uint32_t f = k ? f1 : f0, bad = pw_win_bad(d + k * PW_WIN, f - 130u);     // 129 records before the pass, 127 after
         CHECK(!bad, "PWM: window %u: %u of 256 records not the cycles %u ... %u", k, bad, f - 130u, f + 125u);
+        uint32_t at = ms0 + (uint16_t) (e->ms - (uint16_t) ms0);        // the fire's whole ms (the first: the header's)
         CHECK(e->window == k && e->erps == 300u && e->bias_u == 2041u && e->bias_v == 2042u && e->bias_w == 2043u && e->cordic == 128u
-              && e->level == 77u && e->id_mean == -12 && e->iq_mean == 345 && e->iq_prev == 345 && e->seq == 0x00090008u && !e->spare,
-              "PWM: window %u's state: erps %u bias %u %u %u cordic %u level %u id %d iq %d prev %d", k, e->erps, e->bias_u, e->bias_v,
-              e->bias_w, e->cordic, e->level, e->id_mean, e->iq_mean, e->iq_prev);
+              && e->level == 77u && e->id_mean == -12 && e->iq_mean == 345 && e->iq_prev == 345 && e->seq == 0x0008u && e->vbus == 577u
+              && (k || (at == ms0)) && !(at % 5u) && (!k || (at >= ms0 + 20u)),
+              "PWM: window %u's state: erps %u bias %u %u %u cordic %u level %u id %d iq %d prev %d seq %u vbus %u ms %u", k, e->erps, e->bias_u, e->bias_v,
+              e->bias_w, e->cordic, e->level, e->id_mean, e->iq_mean, e->iq_prev, e->seq, e->vbus, e->ms);
+        CHECK(e->lead == pw_lead(at - 5u) && e->lead_next == pw_lead(at), "PWM: window %u's leads %04x %04x, want the pass before's %04x and "
+              "the fire's own pass's %04x", k, e->lead, e->lead_next, pw_lead(at - 5u), pw_lead(at));
     }
     if (n == 2u) CHECK(f1 - f0 >= 20u * 19u, "PWM: the second fire %u cycles after the first", f1 - f0);
 }
@@ -1415,6 +1434,7 @@ static void pw_world(uint16_t erps)
     motor_isr[3] = 2041u; motor_isr[4] = 2042u; motor_isr[5] = 2043u; ((uint8_t *) motor_isr)[0] = 128u;
     pw_host_level = 77u; lead_trim_obs[0] = 8u; lead_trim_obs[1] = 9u; lead_trim_obs[2] = (uint16_t) -12; lead_trim_obs[3] = 345u;
     ui16_motor_speed_erps = erps;
+    ui16_adc_voltage = 577u;
 }
 static void t_pwm(void)
 {
@@ -1527,9 +1547,63 @@ static void t_pwm(void)
     for (uint32_t i = 0; (i < 3000u) && (rec_card.state != REC_IDLE) && (rec_card.state != REC_SAVED); i++) { ms(1); CHECK(!pw_on, "PWM: the ring runs for a STROKES card"); if (pw_on) break; }
 }
 
+// 549's review, M1: a card with a trigger that ends normally leaves the trigger FIRED; the next card's begin must not
+// take it. A STROKES card (trigger erps > 200) to SAVED, then card 19's ARM at each ms of the 5 ms pass: WAITING lasts
+// at least ring 0's filling, both windows come, the block is whole and SAVED. And a card with no trigger after it.
+static void t_pwm_after(void)
+{
+    for (uint32_t ph = 0; ph < 5u; ph++) {
+        fresh(); pw_world(300); pw_nf = 0;
+        CHECK(C(REC_CMD_ARM, 0, tcard(3, 0, 10, 1, 1, 200, 0, 0, 3), 16).an == REC_ANS_OK, "M1 phase %u: the STROKES card is refused", ph);
+        (void) leave(REC_WAITING, 1000u); (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+        CHECK(rec_card.state == REC_SAVED && rec_trig.on == REC_TRIG_FIRED, "M1 phase %u: the first card: state %u, trigger %u (the case "
+              "needs a card that ends with its trigger FIRED)", ph, rec_card.state, rec_trig.on);
+        uint32_t blocks = rec_blocks();
+        while ((now % 5u) != ph) ms(1);
+        uint32_t t0 = now; pw_nf = 0;
+        CHECK(pwarm(0, 0, 10, 1, 1, 200).an == REC_ANS_OK, "M1 phase %u: card 19's ARM is refused", ph);
+        uint32_t w = leave(REC_WAITING, 1000u);
+        CHECK(w >= PW_FILL_MS, "M1 phase %u: WAITING lasted %u ms, not ring 0's filling (%u)", ph, w, PW_FILL_MS);
+        (void) leave(REC_RECORDING, 2000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+        const tqrec_hdr_t *h = rec_nth(0);
+        CHECK(rec_card.state == REC_SAVED && pw_nf == 2u && rec_blocks() == blocks + 1u && h && h->recipe == 6u && h->data_len == 2u * PW_WIN
+              && h->dur == 2u && h->flags == 0u && h->trig_ms >= t0 + PW_FILL_MS,
+              "M1 phase %u: state %u, %u fires, %u blocks (before %u), the newest: recipe %u, %u B, dur %u, flags %02x, trig_ms %u (the ARM at %u)",
+              ph, rec_card.state, pw_nf, rec_blocks(), blocks, h ? h->recipe : 0u, h ? h->data_len : 0u, h ? h->dur : 0u, h ? h->flags : 0u,
+              h ? h->trig_ms : 0u, t0);
+    }
+    // L3: the length runs out while a freeze is coming (a hold of 19 passes: the fire 95 ms after the hold began, the length
+    // 100 ms, the freeze 6.7 ms after the fire), and ISR0 makes the freeze between the engine's two reads: the trigger is
+    // never armed again once the length ran out (before the cure it was, for one poll: the next one cleared it, and a hold
+    // that long cannot fire in 1 ms; a main loop held 15 ms or more could have taken a third fire), one window is saved
+    fresh(); pw_world(300); pw_nf = 0; pw_raced = 0;
+    (void) pwcard(0, 0, 1, 1, 1, 200);
+    P[12] = 19u;
+    CHECK(C(REC_CMD_ARM, 0, P, 16).an == REC_ANS_OK, "L3: the card (length 1, hold 19) is refused");
+    (void) leave(REC_WAITING, 1000u);
+    pw_race = 100u;                     // (the length: the stop)
+    uint32_t again = 0;
+    for (uint32_t i = 0; (i < 2000u) && (rec_card.state == REC_RECORDING); i++) { ms(1); again |= (rec_trig.on == REC_TRIG_WAITS) && (now - rec_card.t0 >= 100u); }
+    pw_race = 0;
+    CHECK(pw_raced == 1u && rec_card.state == REC_PENDING && rec_trig.on == 0u && !again && rec_card.trig == 1u,
+          "L3: the race met %u times; state %u, the trigger %u after RECORDING, %u windows", pw_raced, rec_card.state, rec_trig.on, rec_card.trig);
+    (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(rec_card.state == REC_SAVED && pw_nf == 1u && rec_nth(0) && rec_nth(0)->data_len == PW_WIN && rec_nth(0)->dur == 1u,
+          "L3: state %u, %u fires, the block %u B", rec_card.state, pw_nf, rec_nth(0) ? rec_nth(0)->data_len : 0u);
+
+    // a card with no trigger after a triggered one: its begin leaves no trigger set
+    fresh(); pw_world(300);
+    (void) C(REC_CMD_ARM, 0, tcard(3, 0, 10, 1, 1, 200, 0, 0, 3), 16);
+    (void) leave(REC_WAITING, 1000u); (void) leave(REC_RECORDING, 60000u); (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+    CHECK(rec_trig.on == REC_TRIG_FIRED, "M1: the first card left its trigger %u", rec_trig.on);
+    CHECK(arm(7, 0, 10).an == REC_ANS_OK, "M1: the card with no trigger is refused");
+    (void) leave(REC_DELAY, 1000u);
+    CHECK(rec_card.state == REC_RECORDING && rec_trig.on == 0u, "M1: a card with no trigger began in state %u with the trigger %u", rec_card.state, rec_trig.on);
+}
+
 // a PWM-RAW block of two windows for rec_decode_test.py: the area, and each window's first cycle (record 0 of window k
 // is cycle c0[k]; its readings and what its ISR0 left are pw_i / pw_angle / pw_duty of the cycle, the hall c % 6 + 1,
-// the enable c & 1 - pw_rec_of)
+// the enable c & 1 - pw_rec_of), then each fire's ms and the two leads it must hold (pw_lead: the pass before's, its own)
 static int dump_pwm(const char *fn, const char *cyc)
 {
     fresh(); pw_world(300); pw_nf = 0;
@@ -1543,7 +1617,8 @@ static int dump_pwm(const char *fn, const char *cyc)
     if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", fn); return 2; }
     fclose(f);
     f = fopen(cyc, "w");
-    if (!f || (fprintf(f, "%u %u\n", f0 - 130u, f1 - 130u) < 0)) { printf("cannot write %s\n", cyc); return 2; }
+    if (!f || (fprintf(f, "%u %u %u %u %u %u %u %u\n", f0 - 130u, f1 - 130u, pw_fire_ms[0], pw_fire_ms[1], pw_lead(pw_fire_ms[0] - 5u),
+                       pw_lead(pw_fire_ms[0]), pw_lead(pw_fire_ms[1] - 5u), pw_lead(pw_fire_ms[1])) < 0)) { printf("cannot write %s\n", cyc); return 2; }
     fclose(f);
     return 0;
 }
@@ -1568,6 +1643,7 @@ int main(int argc, char **argv)
     t_list();
     t_model();
     t_pwm();
+    t_pwm_after();
     CHECK(!gap_bad, "C5: passes over 256 B of checksum, or a page with one: %u", gap_bad);
     CHECK(!still_bad, "page operations while the bike moved: %u", still_bad);
     CHECK(!own_bad, "the passes of a self-save alone keep the ride record's Save out: %u wrong", own_bad);

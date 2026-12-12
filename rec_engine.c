@@ -110,6 +110,7 @@ TQREC_CODE static void rec_record(uint32_t trig, uint32_t at_ms)
 // the delay is over: the ring starts, and the trigger if there is one
 TQREC_CODE static void rec_begin(uint32_t now_ms)
 {
+    rec_trig.on = 0;                    // the card before's trigger: a card that ended normally leaves it FIRED (549's review, M1)
     tqrec_hdr_t *h = rec_save_hdr(R->session);
     (void) tqrec_app_values(h);
     if (rec_pwm()) {                    // the trigger once ring 0 is whole (rec_poll)
@@ -157,11 +158,17 @@ TQREC_CODE static void rec_freeze_pwm(uint32_t n)
     tqrec.w = (uint16_t) bytes;
     tqrec.n = (uint16_t) bytes;
     h->data_len = (uint16_t) bytes;
-    h->dur = 0;                         // (the data's length in 0.1 s: 2 x 13.4 ms is 0)
+    h->dur = (uint16_t) n;              // the windows saved (contract 9.5 item 4, agreed 2026-12-12): not 0.1 s, which 13.4 ms is not
     h->pre_n = PW_N - PW_POST;
     h->flags = rec_ring_lost(0) ? TQREC_F_LOST : 0u;
 }
 
+#ifdef DIAG_HOST
+void rec_host_between(void);            // rec_card_test: ISR0 between the two reads below (the race of 549's review, L3)
+#define REC_HOST_BETWEEN() rec_host_between()
+#else
+#define REC_HOST_BETWEEN() ((void) 0)
+#endif
 // one pass of a PWM-RAW card's RECORDING (t: since the first fire)
 TQREC_CODE static void rec_pwm_poll(uint32_t now_ms, uint32_t t)
 {
@@ -170,12 +177,13 @@ TQREC_CODE static void rec_pwm_poll(uint32_t now_ms, uint32_t t)
     REC_FENCE();
     uint32_t coming = PW->post;         // a freeze set and not yet made (read BEFORE the take: 0 = every fire's is made)
     REC_FENCE();
+    REC_HOST_BETWEEN();
     R->trig = pw_take(R->trig);
     if (stop && !coming) {
         pw_stop();
         rec_freeze_pwm(R->trig);
         rec_enter(REC_PENDING, now_ms);
-    } else if ((R->trig == 1u) && !R->end && (t >= PW_REARM_MS)) {
+    } else if (!stop && (R->trig == 1u) && !R->end && (t >= PW_REARM_MS)) {     // (never once the length ran out: 549's review, L3)
         R->end = 1u;
         pw_rearm(R->arm);
     }

@@ -22,7 +22,11 @@
  * Who writes what (one writer per field, as foc_l2.h):
  *   ISR1:      lat[3] (while pw_on)
  *   ISR0:      the running ring's records, meta_w, idx, run, ring, frz, frz_idx (post: counts it down)
- *   the pass:  the window's pw_evt_t but its oldest index, iq_prev, fired; post when 0 -> 127, written LAST
+ *   the pass:  the window's pw_evt_t but its oldest index, iq_prev, fired, late; post when 0 -> 127, written LAST;
+ *              at the next pass the window's lead_next (ISR0 then writes that window's records, never its state)
+ * THE LEAD: ISR0 applies ui16_lead_total_q8_8, which the 200 Hz pass makes after pw_pass (systick.c update_lead_angle).
+ * The lead read at the fire is the pass before's, in force for about the 95 records before the fire; lead_next is the
+ * fire's own pass's, in force for about the 95 after it. Records 0 ... 33 and 225 ... 255 have no lead in the block.
  *   the engine (main loop): pw_on, the start; fired back to 0 (the trigger stopped first); the turned rings
  * pw_on is a byte of its own in RAM (BSS_TAIL 09): when it is 0 nothing here writes anything.
  */
@@ -45,8 +49,12 @@
 typedef struct {                    // 32 B, at the start of each window (ride_ring.h rr_evt_t's offsets)
     uint16_t bias_u;                // 0: ADC_Bias_Iu at the fire (the zero level, 12-bit)
     uint16_t erps;                  // 2
-    uint32_t seq;                   // 4: lead_trim_obs.seq: the 64-cycle mean that id / iq are
-    uint32_t ms;                    // 8: the fire's ms
+    uint16_t seq;                   // 4: lead_trim_obs.seq's low 16 bits: the 64-cycle mean that id / iq are
+    uint16_t lead;                  // 6: ui16_lead_total_q8_8 at the fire: the pass before's lead, in force for the records
+                                    //    about 34 ... 128 (PW_LEAD_SPANS)
+    uint16_t ms;                    // 8: the fire's ms, its low 16 bits (the block header's trig_ms is the first fire's whole)
+    uint16_t lead_next;             // 10: ui16_lead_total_q8_8 at the next pass (5 ms on, before the freeze at 6.7 ms): the
+                                    //    fire's own pass's lead, in force for the records about 129 ... 224
     int16_t  id_mean;               // 12: lead_trim_obs.id_corr
     int16_t  iq_mean;               // 14: lead_trim_obs.iq_corr
     int16_t  iq_prev;               // 16: the pass before's
@@ -58,7 +66,7 @@ typedef struct {                    // 32 B, at the start of each window (ride_r
     uint8_t  cordic;                // 26: the CORDIC offset (motor_isr's m_cordic_offset)
     uint8_t  window;                // 27: 0, 1
     uint16_t bias_w;                // 28: ADC_Bias_Iw
-    uint16_t spare;                 // 30
+    uint16_t vbus;                  // 30: ui16_adc_voltage at the fire (10-bit steps; signal 20)
 } pw_evt_t;
 
 typedef struct {                    // at tqrec_ring + PW_STATE_AT
@@ -69,7 +77,7 @@ typedef struct {                    // at tqrec_ring + PW_STATE_AT
     volatile uint8_t  frz;          // 11: freezes done (0, 1, 2)
     volatile uint16_t frz_idx[2];   // 12: idx at each freeze = that ring's oldest record
     volatile uint8_t  fired;        // 16: the pass took this fire (the engine clears it, the trigger stopped)
-    uint8_t  pad;                   // 17
+    uint8_t  late;                  // 17: the window whose lead_next the next pass writes, + 1; 0: none
     int16_t  iq_prev;               // 18: the pass's Iq, for the next pass
     volatile uint32_t meta_w[2];    // 20: what this ISR0 left for the next record
     uint32_t *volatile ring;        // 28: the running ring's first record (ISR0 moves it on at a freeze)

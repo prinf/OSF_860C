@@ -429,6 +429,15 @@ MUTANTS = [
     ('pw-rearm-at-once', 'rec_engine.c', '(R->trig == 1u) && !R->end && (t >= PW_REARM_MS)', '(R->trig == 1u) && !R->end'),
     ('pw-first-arming-at-once', 'rec_engine.c', '(rec_trig.on == REC_TRIG_OFF) && (t >= PW_FILL_MS)', '(rec_trig.on == REC_TRIG_OFF)'),
     ('pw-pre-n-wrong', 'rec_engine.c', 'h->pre_n = PW_N - PW_POST;', 'h->pre_n = PW_POST;'),
+    ('pw-lead-next-not-written', 'rec_pwm.c', '        pw_evt(L->late - 1u)->lead_next = ui16_lead_total_q8_8;\n', ''),
+    ('pw-lead-next-at-the-fire', 'rec_pwm.c', '            L->late = (uint8_t) (k + 1u);\n', '            L->late = 0; e->lead_next = ui16_lead_total_q8_8;\n'),
+    ('pw-lead-next-window-0', 'rec_pwm.c', 'pw_evt(L->late - 1u)->lead_next', 'pw_evt(0)->lead_next'),
+    ('pw-lead-next-every-pass', 'rec_pwm.c', '        L->late = 0;\n    }', '    }'),
+    ('pw-lead-not-at-fire', 'rec_pwm.c', '            e->lead = ui16_lead_total_q8_8;\n', ''),
+    ('pw-vbus-not-written', 'rec_pwm.c', '            e->vbus = ui16_adc_voltage;\n', ''),
+    ('begin-keeps-the-trigger', 'rec_engine.c', '    rec_trig.on = 0;                    // the card before', '    (void) 0;                           // the card before'),
+    ('pw-rearm-after-stop', 'rec_engine.c', '} else if (!stop && (R->trig == 1u)', '} else if ((R->trig == 1u)'),
+    ('pw-dur-not-windows', 'rec_engine.c', '    h->dur = (uint16_t) n;', '    h->dur = 0;'),
     ('pw-stop-before-freeze', 'rec_engine.c', '    if (stop && !coming) {', '    if (stop && (coming | 1u)) {'),
 ]
 
@@ -452,14 +461,28 @@ def remove(d, root):
         raise SystemExit('tqrec_mut: the removal of %s was REFUSED or failed (above): stopped' % d)
 
 
+def stale():
+    """the mutants whose text is not found exactly once in the tree (in make test: a list that went stale unseen, nine of them at
+    549's freeze); no mutant is built or run"""
+    return [(name, fn, open(os.path.join(REPO, fn)).read().count(old)) for name, fn, old, new in MUTANTS
+            if open(os.path.join(REPO, fn)).read().count(old) != 1]
+
+
 def main():
     keep = '--keep' in sys.argv
+    if '--stale' in sys.argv:
+        if not MUTANTS:
+            print('tqrec_mut --stale: FAIL - no mutants listed (the check cannot run)')
+            return 1
+        bad = stale()
+        for name, fn, n in bad:
+            print('tqrec_mut --stale: FAIL %s: its text is found %d times in %s' % (name, n, fn))
+        print('tqrec_mut --stale: %s - %d mutants, %d stale' % ('FAIL' if bad else 'ALL OK', len(MUTANTS), len(bad)))
+        return 1 if bad else 0
     jobs = []
-    for name, fn, old, new in MUTANTS:
-        src = open(os.path.join(REPO, fn)).read()
-        if src.count(old) != 1:
-            print('tqrec_mut: %s: the text to mutate is found %d times in %s - the mutant list is stale' % (name, src.count(old), fn))
-            return 2
+    for name, fn, n in stale():
+        print('tqrec_mut: %s: the text to mutate is found %d times in %s - the mutant list is stale' % (name, n, fn))
+        return 2
     killed, alive = [], []
     # the timeout's own check: a command with a child that would outlive it; after the kill no process of its group is left
     rc, out, to = run_pg(['sh', '-c', 'sleep 120 & echo $!; sleep 120'], 1.0)
