@@ -185,7 +185,7 @@ static uint32_t rec_giveup_ms(void) { return (R->arm[14] ? R->arm[14] : 30u) * 1
 
 static uint32_t rec_in_flight(void) { return (R->state >= REC_DELAY) && (R->state <= REC_SAVING); }
 
-__attribute__((noinline)) TQREC_CODE static uint32_t rec_arm(const volatile uint8_t *rx, uint32_t now_ms, uint8_t still, uint8_t saving)
+TQREC_CODE static uint32_t rec_arm(const volatile uint8_t *rx, uint32_t now_ms, uint8_t still, uint8_t saving)
 {
     uint8_t p[REC_ARM_BYTES];
     tqrec_hdr_t h;

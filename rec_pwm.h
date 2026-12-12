@@ -89,12 +89,38 @@ __attribute__((always_inline)) static inline void pw_isr1(uint32_t I1, uint32_t 
     l[1] = (uint16_t) I2;
     l[2] = (uint16_t) I3;
 }
-// ISR0, after its three compare writes (motor.c), while pw_on: the record. In the code pages: ISR0 (in RAM) calls it
-// through its address (long_call: no veneer in RAM)
-#ifndef DIAG_HOST
-__attribute__((long_call))
-#endif
-void pw_isr0(uint32_t angle, uint32_t duty, uint32_t hall, uint32_t en);
+// ISR0, after its three compare writes (motor.c), while pw_on: the record. Inlined into ISR0 (its one caller), so it
+// runs from RAM as ISR0 does: no call, no frame of its own, no flash wait state (from the code pages it was 123 cycles
+// before wait states, about 12 us at 3; as a .ram_code function ISR0's stack grew 28 B and RAM 16 B more)
+__attribute__((always_inline)) static inline void pw_isr0(uint32_t angle, uint32_t duty, uint32_t hall, uint32_t en)
+{
+    pw_t *L = PW;
+    __asm volatile ("" : "+l" (L));                 // one base register, the fields at small offsets from it
+    // what this ISR0 leaves for the next record (first: the arguments are then dead)
+    uint32_t m0 = (hall << 12) | ((duty & 0x80u) << 8) | ((en & 1u) << 28) | ((duty & 0x70u) << 25);
+    uint32_t m1 = ((duty & 0x0Fu) << 12) | (angle << 16);
+    __asm volatile ("" : "+l" (m0), "+l" (m1));     // (made here: else the compiler sinks them and spills the arguments)
+    uint32_t run = L->run, idx = L->idx & (PW_N - 1u);
+    if (run >= PW_WINDOWS) return;                  // (after the second freeze; the index is checked BEFORE the store)
+    volatile uint32_t *r = L->ring + 2u * idx;
+    r[0] = L->meta_w[0] | L->lat[0] | ((uint32_t) L->lat[1] << 16);
+    r[1] = L->meta_w[1] | L->lat[2];
+    L->meta_w[0] = m0;
+    L->meta_w[1] = m1;
+    idx = (idx + 1u) & (PW_N - 1u);
+    L->idx = (uint16_t) idx;
+    uint32_t post = L->post;
+    if (post) {
+        post--;
+        if (!post) {                                // the freeze: the running ring is window `run`, the next one runs
+            L->frz_idx[run] = (uint16_t) idx;       // its oldest record
+            L->ring = L->ring + PW_WIN / 4u;
+            L->run = (uint8_t) (run + 1u);
+            L->frz = (uint8_t) (run + 1u);
+        }
+        L->post = (uint16_t) post;
+    }
+}
 // the 200 Hz pass, after rec_pass, while tqrec.on is REC_RING_PWM
 void pw_pass(void);
 

@@ -43,35 +43,6 @@ volatile uint8_t pw_on BSS_TAIL(09);
 
 static pw_evt_t *pw_evt(uint32_t k) { return (pw_evt_t *) (void *) &tqrec_ring[k * PW_WIN]; }
 
-TQREC_CODE void pw_isr0(uint32_t angle, uint32_t duty, uint32_t hall, uint32_t en)
-{
-    pw_t *L = PW;
-    __asm volatile ("" : "+l" (L));                 // one base register, the fields at small offsets from it
-    // what this ISR0 leaves for the next record (first: the arguments are then dead)
-    uint32_t m0 = (hall << 12) | ((duty & 0x80u) << 8) | ((en & 1u) << 28) | ((duty & 0x70u) << 25);
-    uint32_t m1 = ((duty & 0x0Fu) << 12) | (angle << 16);
-    __asm volatile ("" : "+l" (m0), "+l" (m1));     // (made here: else the compiler sinks them and spills the arguments)
-    uint32_t run = L->run, idx = L->idx & (PW_N - 1u);
-    if (run >= PW_WINDOWS) return;                  // (after the second freeze; the index is checked BEFORE the store)
-    volatile uint32_t *r = L->ring + 2u * idx;
-    r[0] = L->meta_w[0] | L->lat[0] | ((uint32_t) L->lat[1] << 16);
-    r[1] = L->meta_w[1] | L->lat[2];
-    L->meta_w[0] = m0;
-    L->meta_w[1] = m1;
-    idx = (idx + 1u) & (PW_N - 1u);
-    L->idx = (uint16_t) idx;
-    uint32_t post = L->post;
-    if (post) {
-        post--;
-        if (!post) {                                // the freeze: the running ring is window `run`, the next one runs
-            L->frz_idx[run] = (uint16_t) idx;       // its oldest record
-            L->ring = L->ring + PW_WIN / 4u;
-            L->run = (uint8_t) (run + 1u);
-            L->frz = (uint8_t) (run + 1u);
-        }
-        L->post = (uint16_t) post;
-    }
-}
 
 // in the main flash: the code pages' room is the area's (linker.ld)
 void pw_pass(void)

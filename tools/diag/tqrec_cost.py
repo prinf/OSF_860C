@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isr_cycles as ic                 # noqa: E402
 
 BOUND = 200                             # cycles a ms may add (the hub's M48 brief)
+IRQ0_BOUND = 144                        # cycles recipe 6 may add to an ISR0: the contract's +4.5 us (section 9.2) at 32 MHz
 PWM_HZ = 19047.6
 VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cycles.py: G0 RES0 at 0x48030700)
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
@@ -87,6 +88,7 @@ def arm(I, field, O, **p):
 class Pair:
     def __init__(self, a, b, O):
         self.A, self.B, self.O = ic.Img(a), ic.Img(b), O
+        ic.EXEMPT_FIELDS['motor_isr'] = [(ic.irq1_max_offset(REPO), 2)]     # (here: each scenario's own process)
         self.st = [self.A.elf.sym('SysTick_Handler'), self.B.elf.sym('SysTick_Handler')]
         self.main = self.B.elf.sym('rec_poll')
         self.oa, self.ob = ic.objects(self.A), ic.objects(self.B)
@@ -104,6 +106,7 @@ class Pair:
         self.main_max = (0, '')
         self.diff_w = 0
         self.diff_ram = {}
+        self.diff_at = {}                # name -> the byte offsets that differed
         self.worst = (0, '')
         self.met = []                   # (what, whether it was so): the scenarios are what they say
         for I in (self.A, self.B):
@@ -142,8 +145,11 @@ class Pair:
                 continue
             va, sa = self.oa[name]
             vb, sb = self.ob[name]
-            if sa == sb and self.A.emu.ram[va - 0x20000000:va - 0x20000000 + sa] != self.B.emu.ram[vb - 0x20000000:vb - 0x20000000 + sb]:
+            # (ic.ram_equal: the handlers' own durations exempt, as isr_cycles' - recipe 6 runs the real ISR0 / ISR1 here)
+            x, y = self.A.emu.ram[va - 0x20000000:va - 0x20000000 + sa], self.B.emu.ram[vb - 0x20000000:vb - 0x20000000 + sb]
+            if sa == sb and not ic.ram_equal(name.split('#')[0], x, y):
                 self.diff_ram[name] = self.diff_ram.get(name, 0) + 1
+                self.diff_at.setdefault(name, set()).update(i for i in range(sa) if x[i] != y[i])
         d = cyc[1] - cyc[0]
         self.did = (self.field('tqrec.cnt', 4) != was[0], (self.field('rec_trig.run', 1), self.field('rec_trig.on', 1), self.field('rec_trig.arm_n', 2)) != was[1:])
         kind = label + (('; a frame' if self.did[0] else '; the pass' if self.did[1] else '; else') if 'recipe' in label else '')
@@ -263,23 +269,30 @@ def frames(a, b, O):
 
 def pwm(a, b, O):
     """image 3, recipe 6 (PWM-RAW): WAITING (the trigger armed after 14 ms by the main loop), the fire's pass, RECORDING
-    with the second arming and fire, PENDING. ISR0's writer is the image's own pw_isr0, run 19 or 20 times between the ms
-    as the PWM would (its own cycles printed apart: they are ISR0's, not SysTick's)"""
+    with the second arming and fire, PENDING. Between the ms the REAL ISR0 and ISR1 of both images run 19 or 20 times as
+    the PWM would (isr_cycles' peripherals; the writer is inlined in B's ISR0): their cycles are ISR0's, not SysTick's,
+    printed apart as B - A per ISR0 with the ring running (the writer's whole cost in the handler)"""
     P = Pair(a, b, O)
-    P.pw = (0, 0)
+    P.pw, P.pw_off = (0, 0), (-10 ** 9, 0)
     if not has(P.ob, 'pw_on'):
         return P
     I, e = P.B, P.B.emu
-    isr0, st = I.elf.sym('pw_isr0'), I.addr('tqrec_ring') + O['pw']
+    st = I.addr('tqrec_ring') + O['pw']
     P.pw_calls = 0
 
     def pwm_ms():
         n = int(P.ticks + PWM_HZ / 1000.0) - int(P.ticks)
         for k in range(n):
-            if e.rd(I.addr('pw_on'), 1):
-                c = e.call(isr0, I.sp - 64, regs={0: (P.ms * 37 + k) & 0xFFFF, 1: (P.ms + k) & 0xFF, 2: k % 6 + 1, 3: 1})
-                P.pw = max(P.pw, (c, P.ms))
+            on = e.rd(I.addr('pw_on'), 1)
+            t_us = (P.ms * 1000.0) + k * 1e6 / PWM_HZ
+            c = [J.run(0, t_us)[0] for J in (P.A, P.B)]
+            for J in (P.A, P.B):
+                J.run(1, t_us)
+            if on:
+                P.pw = max(P.pw, (c[1] - c[0], P.ms))
                 P.pw_calls += 1
+            else:
+                P.pw_off = max(P.pw_off, (c[1] - c[0], P.ms))
     for J in (P.A, P.B):
         J.w('ui16_motor_speed_erps', 0, 2, 100)
     P.arm(recipe=6, period=0, pre=0, length=10, sig=1, mode=1, level=200)
@@ -375,16 +388,23 @@ def main(argv):
     print('  the main loop\'s rec_poll (the queue formatted): at most %d cycles = %.1f us a pass (%s)'
           % (mm[0], mm[0] / 32.0, mm[1]))
     print('  peripheral writes: %s' % ('the same in every ms (value and order)' if not wbad else '%d ms DIFFER' % wbad))
-    print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d)' % x for x in sorted(rbad.items())) or 'none'))
+    at = {}
+    for P in got:
+        for n, o in P.diff_at.items():
+            at.setdefault(n, set()).update(o)
+    print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d; bytes %s)' % (x[0], x[1], sorted(at.get(x[0], ()))[:8]) for x in sorted(rbad.items())) or 'none'))
     pw = [P for P in got if hasattr(P, 'pw')][0]
     if pw.pw[0]:
-        print('  recipe 6: ISR0\'s writer pw_isr0 alone: at most %d cycles = %.2f us a PWM cycle (ms %d; wait states not counted)' % (pw.pw[0], pw.pw[0] / 32.0, pw.pw[1]))
+        print('  recipe 6: ISR0 with the ring running, B - A: at most %d cycles = %.2f us a PWM cycle (ms %d; the writer in RAM, as ISR0)' % (pw.pw[0], pw.pw[0] / 32.0, pw.pw[1]))
+        print('            the same with the ring off (PENDING): at most %d cycles' % pw.pw_off[0])
     d = [P for P in got if hasattr(P, 'dear')][0]
     print('  the trigger\'s pass alone: at most %d cycles over %d forms (signal, comparison, arming, hold, arm_n, run, still, level, on after: %s)' % (d.dear[0], d.combos, d.dear[1]))
     no = [w for P in got for w, was in P.met if not was]
     met = not no
     for w in no: print('FAIL: not so: ' + w)
-    ok = met and worst[0] <= BOUND and not wbad and not rbad
+    if pw.pw[0] > IRQ0_BOUND:
+        print('FAIL: recipe 6 adds %d cycles to an ISR0, bound %d (+4.5 us)' % (pw.pw[0], IRQ0_BOUND))
+    ok = met and worst[0] <= BOUND and not wbad and not rbad and pw.pw[0] <= IRQ0_BOUND
     print('tqrec_cost: %s' % ('OK - the recorder adds at most %d cycles to a ms (bound %d) and changes nothing else'
                               % (worst[0], BOUND) if ok else 'FAIL'))
     return 0 if ok else 1
