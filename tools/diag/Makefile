@@ -1121,7 +1121,8 @@ feel_smoke: $(REPO)/ebike_app.c $(REPO)/motor.c $(REPO)/systick.c
 
 # The rest of tools/ that is quick (2026-12-09): hall_cure_sim and trim_proof run with their own verdict, lead_sim runs
 # to its end into a folder in the build tree (cleared first), mode_trace and foc_host's l1w are built only (a trace and
-# a model study, nothing to assert). After feel_smoke: l1w's build makes feel_sim's extracts, and two makes writing the
+# a model study, nothing to assert); foc_host's loop_rules_test (L1: the loop's rules in integers against doubles) runs
+# with its verdict. After feel_smoke: l1w's build makes feel_sim's extracts, and two makes writing the
 # same .inc files at once would race.
 LEAD := ../lead_sim
 LEAD_OUT := $(REPO)/build/tools_test/lead_sim
@@ -1136,7 +1137,9 @@ tools_smoke: feel_smoke
 	cd $(LEAD) && ./lead_sim $(abspath $(LEAD_OUT)) > $(abspath $(LEAD_OUT))/lead_sim.txt 2>&1 || (tail -30 $(abspath $(LEAD_OUT))/lead_sim.txt; echo "ERROR: lead_sim failed"; exit 1)
 	[ -s $(LEAD_OUT)/grid_calA.csv ] || (echo "ERROR: lead_sim wrote no grid"; exit 1)
 	$(MAKE) -s -C ../foc_host
-	@echo "tools_smoke: ALL OK (hall_cure_sim PASS, trim_proof ALL OK, lead_sim ran to its end; mode_trace and l1w built)"
+	$(MAKE) -s -C ../foc_host loop_rules_test > $(abspath $(LEAD_OUT))/loop_rules_test.txt 2>&1 || (tail -10 $(abspath $(LEAD_OUT))/loop_rules_test.txt; echo "ERROR: loop_rules_test failed"; exit 1)
+	grep -q '^loop_rules_test: ALL OK' $(LEAD_OUT)/loop_rules_test.txt || (echo "ERROR: loop_rules_test did not pass"; exit 1)
+	@echo "tools_smoke: ALL OK (hall_cure_sim PASS, trim_proof ALL OK, lead_sim ran to its end; mode_trace and l1w built; loop_rules_test ALL OK)"
 .PHONY: tools_smoke
 
 # M42 (hub, 2026-12-09), the standing check: each recording image (417 / 421 / 425 / 429) drives as its base in the

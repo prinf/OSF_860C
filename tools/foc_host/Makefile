@@ -44,9 +44,17 @@ replay_mut: $(OUT)/replay $(OUT)/l1w replay.py replay_test.py
 	python3 -I replay_test.py --mutants
 .PHONY: replay_test replay_mut
 
+# L1: the loop's 1 kHz rules in integers (loop_rules.c, the firmware's file) against loop_ref.h's doubles, on the same
+# inputs, with a control that must fail; part of ../diag's tools_smoke
+$(OUT)/loop_rules_test: loop_rules_test.c loop_ref.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h
+	$(CC) -O2 -Wall -Wextra -I . -I $(REPO) -o $@ loop_rules_test.c $(REPO)/loop_rules.c -lm
+loop_rules_test: $(OUT)/loop_rules_test
+	./$(OUT)/loop_rules_test
+.PHONY: loop_rules_test
+
 # the loop as the only drive with 3-real-foc.md section 3's stops (drive.c includes l1w.c whole); drive_test.py runs its lines
-$(OUT)/drive: drive.c l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
-	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I . -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ drive.c \
+$(OUT)/drive: drive.c loop_ref.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
+	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I . -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ drive.c $(REPO)/loop_rules.c \
 	      $(OUT)/l1w_today.o $(OUT)/l1w_focact.o -lm
 drive_test: $(OUT)/drive drive_test.py
 	python3 -I drive_test.py

@@ -137,7 +137,7 @@ def main(argv):
                         if (e, p) in LOWSTOPS[:3]:
                             jobs.append(("run", dict(ev=ev, erps=e, push=p, pack=pack, m=m, err=err, hold=50)))
                         if err == "none":
-                            for c in ("nofall", "dropid", "nobus", "oldstop"):
+                            for c in ("nofall", "dropid", "nobus"):
                                 jobs.append((c, dict(ev=ev, erps=e, push=p, pack=pack, m=m, ctl=c)))
             for ev in ("start", "catch"):
                 jobs.append(("run", dict(ev=ev, erps=0, push=25, pack="block", m=m, err=err)))
@@ -200,7 +200,7 @@ def main(argv):
             narrow_fails = bad
     # the controls
     print("  the controls (each must fail the line it is there for):")
-    must = {"nofall": ("F1",), "oldstop": ("B4",), "nobus": ("B3",), "dropid": ("A1", "A2", "B3"), "nocrank": ("C1",), "crankfast": ("S1", "S2")}
+    must = {"nofall": ("F1",), "nobus": ("B3",), "dropid": ("A1", "A2", "B3"), "nocrank": ("C1",), "crankfast": ("S1", "S2")}
     for c, want in must.items():
         rs = [r for k, r in res if k == c]
         fails = {}

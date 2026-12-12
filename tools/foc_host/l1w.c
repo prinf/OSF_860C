@@ -245,7 +245,8 @@ typedef struct {
 
 // field weakening (step 4): 1 = the design below (default), 0 = round 6's sketch (L1W_FW=sketch), 2 = row 6's third run
 // (drive.c; ebike-docs research/foc/fable-read-row6-2026-12-12.md section 2): no flux in it, Id an integrator on the
-// voltage asked over 0.95 of the reach, gain g_fw_wc / (speed x L), held to 0 ... -g_fw_budget
+// voltage asked over 0.95 of the reach, gain g_fw_wc / (speed x L), held to 0 ... -g_fw_budget; 3 = L1: Id_ref comes in
+// from the loop's rules (loop_rules.c, which own that integrator at 1 kHz), held to 0 ... -g_fw_budget
 static int g_fw_design = 1;
 static double g_fw_budget = 15.0, g_fw_wc = 2 * M_PI * 40.0;
 #define FW_VMARGIN   (getenv("L1W_FW_MARGIN") ? atof(getenv("L1W_FW_MARGIN")) : 0.92)     // the voltage circle used: 92 % of the modulator's reach (8 % for the loop's own action)
@@ -275,6 +276,7 @@ typedef struct {
     double wm_lp;             // the damping term's slow mechanical speed (DAMP_TAU)
     double wm_f;              // the damping term's filtered mechanical speed (g_damp_lp)
     double iq_damp;           // the damping term's last value, A
+    double want;              // the voltage length asked before the limiter (design 3 hands it to the rules)
     double vd, vq;            // the last output (d integrator's voltage etc. for the check)
     int sat_periods;
     double id_ref_now, iq_ref_now;       // what it is asked for, after the field weakening's circle
@@ -323,6 +325,7 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
         }
         id_ref = sat(id_ref_in + id_ff + f->id_fw, -FW_ID_MAX, 0.0);
         if (g_fw_design == 2) id_ref = sat(id_ref_in + f->id_fw, -g_fw_budget, 0.0);
+        if (g_fw_design == 3) id_ref = sat(id_ref_in, -g_fw_budget, 0.0);
         if (id_ref_in > 0) id_ref = id_ref_in;           // (the fixed-vector case: a positive d current, no weakening)
         double iq_max = sqrt(FW_I_MAX * FW_I_MAX - id_ref * id_ref);
         iq_ref = sat(iq_ref, -iq_max, iq_max);
@@ -346,7 +349,10 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
     if (!saturated || eq * f->xq < 0) f->xq += ki * eq * Ts;
     f->xd = sat(f->xd, -vm, vm); f->xq = sat(f->xq, -vm, vm);
     double want = hypot(kp * ed + f->xd + vd_ff, kp * eq + f->xq + vq_ff);
-    if (g_fw_design == 2) {
+    f->want = want;
+    if (g_fw_design == 3) {
+        // (the rules' integrator)
+    } else if (g_fw_design == 2) {
         double w = fmax(fabs(f->w_fw), TWO_PI * 30.0);
         f->id_fw -= g_fw_wc / (w * c->L) * (want - 0.95 * vm) * Ts;
         f->id_fw = sat(f->id_fw, -g_fw_budget, 0.0);
