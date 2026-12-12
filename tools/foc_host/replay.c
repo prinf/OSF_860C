@@ -6,8 +6,8 @@
 // Input (stdin or a file): one line a record, as tools/foc_host/replay.py writes them from a block or from the model:
 //     window record u v w zero_u zero_v zero_w angle duty lead vbus
 // u, v, w: the 12-bit readings; angle: ISR1's Park angle (ui16_angle_for_id_prev_q8_8); duty: 8-bit; lead: ISR0's lead
-// (ui16_lead_total_q8_8) in force at the record, -1 where it is not known (553's block: records 37-125 and 132-220 of a
-// window have it, rec_decode pw_lead; 549's: none); vbus: volts (553: the window state's; 549: replay.py's --vbus).
+// (ui16_lead_total_q8_8) in force at the record, -1 where it is not known (553's block: records 54-128 and 149-223 of a
+// window have it, from 20 records after a pass: the 553 recheck's N1, rec_decode pw_lead; 549's: none); vbus: volts (553: the window state's; 549: replay.py's --vbus).
 //
 // For each record [calc, on the controller's nominal motor: 210 uH, 68 mOhm, 15 mWb, the frame at 33 deg]:
 //   - Clarke as motor.c:1283-1284, the current -1/25 A a count (the S2 fit's polarity, l1w.c:653), the Park at the angle
@@ -17,7 +17,7 @@
 //       the voltage (only where the lead is known, only above 30 erps): the applied voltage in the loop's frame against the
 //       motor's own, (R + j w L) i + j w psi + the dead time, low-passed 2 ms (as f2.h's rule_v), over 0.3 w psi + 0.5 V for
 //       10 ms. The filter and the hold start again at each stretch with a lead; its level ratio counts from the stretch's
-//       40th record (2 ms). A block's stretches are 89 records (4.7 ms): the rule's 10 ms hold cannot complete in one, so on
+//       40th record (2 ms). A block's stretches are 75 records (3.9 ms): the rule's 10 ms hold cannot complete in one, so on
 //       a block the ratio is what tells (over 1: the voltage does not fit the angle);
 //   - the loop itself (fast_step) at 9.5 kHz, asked for the Id and Iq it measures (2 ms means), its state started as on a
 //     motor already turning at that current: its duty beside the record's (the two voltages: a fit, not a pass line).
