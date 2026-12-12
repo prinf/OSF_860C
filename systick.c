@@ -450,7 +450,9 @@ void SysTick_Handler(void) {
     // was spent on the first samples of the tick, and a tick longer than that look-back (the FOC
     // shadow made it longer) lost them. Refilled here, the samples it admits are the ones right
     // before the update can run.
+    #if !DIAG_LOOP                      // (L1: the peak-hold is out of the loop image)
     diag_peak.budget = diag_peak.refill;
+    #endif
     #endif
          
 } // end systick_handler

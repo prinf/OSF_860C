@@ -464,6 +464,8 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #define DIAG_BUILD_ID           513     // OPEN (next base): 497 + B1 + B2, STAND ONLY
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
+#elif DIAG_LOOP
+#define DIAG_BUILD_ID           557     // OPEN (L1, branch loop-image; the id the hub's to confirm): 553 + the retired observe-only code out + the loop's shadow
 #elif DIAG_START_SAFE && TQ_WAVE_REC
 #define DIAG_BUILD_ID           553     // OPEN (image 3 after its review, branch image4-post): 549 (frozen on image4 at 93d9a1df) + the review's cures + the window state's leads and bus (rec_pwm.h)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)

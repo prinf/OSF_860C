@@ -316,10 +316,25 @@ endif
 ifneq ($(DIAG_VARIANT_TQREC),1)
 CY_IGNORE += rec_engine.c rec_ring.c rec_sample.c rec_store.c rec_pwm.c
 endif
-# L1: the loop's rules and its fast part (loop_rules.c, loop_fast.c; the desk builds the same files) are linked into the
-# loop images alone, and there are none yet: an empty object would change every other link
+# L1 (2026-12-12): LOOP=1 is the loop image, OPEN id 557: 553's build (VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1
+# LATCH373=1 CAP_PHASE_OUT=1) with the retired observe-only code out (the hub's ruling of 11:08: the peak-hold, then the
+# old regulator) and the loop's shadow in. Its name ends -loop. Any other set: an error
+LOOP ?= 0
+DIAG_VARIANT_LOOP := 0
+ifeq ($(LOOP),1)
+ifneq ($(VARIANT)$(FAULT_OFF)$(START_SAFE)$(LATCH373)$(CAP_PHASE_OUT),reg-rel-tqrec1111)
+$(error LOOP=1 is 553's build plus the loop: VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1 LATCH373=1 CAP_PHASE_OUT=1)
+endif
+DIAG_VARIANT_LOOP := 1
+else ifneq ($(LOOP),0)
+$(error LOOP must be 0 or 1)
+endif
+# the loop's rules and its fast part (loop_rules.c, loop_fast.c; the desk builds the same files) are linked into the loop
+# image alone; the peak-hold (diag_peak.c) into every image but it. An empty object would change every other link
 ifneq ($(DIAG_VARIANT_LOOP),1)
 CY_IGNORE += loop_rules.c loop_fast.c
+else
+CY_IGNORE += diag_peak.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant
 # M43 generation: the L2 images on the M43 bases (441 / 445 / 449 / 453) end -m43 as well
@@ -335,6 +350,8 @@ else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),10)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
 else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),01)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
+else ifeq ($(START_SAFE)$(DIAG_VARIANT_LOOP),11)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m44-loop
 else ifeq ($(START_SAFE),1)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m44
 else ifeq ($(FAULT_OFF),1)
@@ -370,6 +387,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_START_SAFE $(START_SAFE)' \
     '\043define DIAG_LATCH373 $(LATCH373)' \
     '\043define DIAG_CAP_PHASE_OUT $(CAP_PHASE_OUT)' \
+    '\043define DIAG_LOOP $(DIAG_VARIANT_LOOP)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \
@@ -388,6 +406,8 @@ APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)-m43
 else
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)
 endif
+else ifeq ($(START_SAFE)$(DIAG_VARIANT_LOOP),11)
+APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m44-loop
 else ifeq ($(START_SAFE),1)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m44
 else ifeq ($(FAULT_OFF),1)

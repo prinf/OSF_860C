@@ -192,6 +192,7 @@ def main(argv):
     ap.add_argument('--glitch', type=int, default=0, help='every Nth front a glitch (types in turn), 0 = none')
     ap.add_argument('--freeze-every', type=int, default=0, help='B: set l2_ram.r_post = 1 before every Nth ISR0')
     ap.add_argument('--peaks', action='store_true', help='narrow peak windows: some samples take the peak path')
+    ap.add_argument('--skew', action='store_true', help='channel c\'s amplitude x (1 + 0.05 c): the three channels differ')
     ap.add_argument('--check', action='store_true', help='exit 1 on any difference the drive could see (the standing check)')
     ap.add_argument('--selftest', action='store_true', help='the check\'s own control: B\'s duty one step up at one cycle '
                     '(the check must then FAIL)')
@@ -203,6 +204,7 @@ def main(argv):
     rec = B.has('l2_ram')               # image 1: l2_t, r_post at offset 8
     shb = B.has('l2h_ram')              # image 2: l2h_t, hall_shadow_t at offset 0 (hold +6, cnt +8, resync_diff +20)
     m43 = B.has('fault_mark')           # M43 (433 / 437): the fault handler only; its handlers must equal the base's
+    loop = A.has('diag_peak') and not B.has('diag_peak')    # L1: the loop image (557), the peak-hold out
     global SEQ
     exp = [A.r('expected_pattern_table', i, 1) for i in range(8)]
     SEQ = [1]
@@ -214,6 +216,8 @@ def main(argv):
         I.w('hall_calib_state', 0, 1, 5)            # HALL_CALIBRATED: irq0_max / irq1_max are measured
         I.w('ui16_g_duty_cycle', 0, 2, 160 << 8)
         I.w('hall_irq_sample', 0, 4, SEQ[0] << 16)
+        if not I.has('diag_peak'):
+            continue
         for c in range(3):
             I.w('diag_peak', 8 + 2 * c, 2, 1900 if a.peaks else 0)
             I.w('diag_peak', 14 + 2 * c, 2, 300 if a.peaks else 0xFFFF)
@@ -253,6 +257,7 @@ def main(argv):
         t += dfront
         j += 1
     fi = 0
+    want2 = [0, 0, 0]                   # L1: the largest of the trip's squares, recomputed from the ADC inputs
     rows = {0: collections.defaultdict(list), 1: collections.defaultdict(list)}
     out_diff = 0
     first_out_diff = None
@@ -269,7 +274,7 @@ def main(argv):
                 I.w('hall_event_pending', 0, 1, 1)
             if k % 19 == 0:
                 I.w('diag_latch', 11, 1, 0)         # the 1 kHz consumer asks for a sample
-                if a.peaks:
+                if a.peaks and I.has('diag_peak'):
                     I.w('diag_peak', 237, 1, 2)
         if frz:
             B.w('l2_ram', 8, 2, 1)              # r_post
@@ -277,13 +282,20 @@ def main(argv):
             B.w('ui16_g_duty_cycle', 0, 2, B.r('ui16_g_duty_cycle', 0, 2) + 256)
         th = 2 * math.pi * a.erps * (t0 + ISR1_AT) / 1e6
         amp = 400 if not a.peaks or k % 37 else 900
-        cur = tuple(int(2048 + amp * math.cos(th - c * 2 * math.pi / 3)) for c in range(3))
+        cur = tuple(int(2048 + amp * (1 + 0.05 * c * a.skew) * math.cos(th - c * 2 * math.pi / 3)) for c in range(3))
         A.p.adc = B.p.adc = cur
         try:
             r0a = A.run(0, t0); r0b = B.run(0, t0)
             r1a = A.run(1, t0 + ISR1_AT); r1b = B.run(1, t0 + ISR1_AT)
         except Halt as e:
             print('cycle %d: %s' % (k, e)); return 2
+        if loop:
+            dv = [((cur[c] - B.r('motor_isr', 6 + 2 * c, 2)) << 3) for c in range(3)]
+            avg = ((dv[0] + dv[1] + dv[2]) * 5461) >> 14         # motor.c's DIV_3 / SCALE_DIV_3
+            for c in range(3):
+                q = ((dv[c] - avg) >> 3) & 0xFFFFFFFF
+                q = q - (1 << 32) if q >> 31 else q
+                want2[c] = max(want2[c], (q * q) & 0xFFFFFFFF)
         for which, ra, rb in ((0, r0a, r0b), (1, r1a, r1b)):
             if ra[2] != rb[2]:
                 out_diff += 1
@@ -299,6 +311,8 @@ def main(argv):
                 rows[which][cls].append((ra[0], rb[0], ra[1], rb[1]))
             for name in common:
                 va, sa = oa[name]; vb, sb = ob[name]
+                if name.split('#')[0] == 'motor_isr' and loop and sb > sa:
+                    sb = sa                     # L1: B's struct is A's with a tail (motor.h): the common part compared
                 if sa == sb and not ram_equal(name.split('#')[0], A.emu.ram[va - 0x20000000:va - 0x20000000 + sa],
                                               B.emu.ram[vb - 0x20000000:vb - 0x20000000 + sb]):
                     differs[name] += 1
@@ -328,16 +342,23 @@ def main(argv):
         c = [B.r('l2h_ram', 8 + 2 * i, 2) for i in range(6)]
         print('  B, the hall shadow\'s counters (rules 1 / 2 / 4, assist not asked): %d / %d / %d, re-sync differences %d'
               % (c[0], c[2], c[4], B.r('l2h_ram', 20, 2)))
+    keep_bad = 0
+    if loop:
+        got = [B.r('motor_isr', 64 + 4 * c, 4) for c in range(3)]
+        keep_bad = int(got != want2 or min(want2) == 0)
+        print('  B, the largest squares kept (peak_all = their roots): %s, recomputed %s%s'
+              % (got, want2, '  <- FAIL' if keep_bad else ''))
     only_b = sorted(set(ob) - set(oa))
     print('  RAM variables in both images that ever differed after a cycle: %s'
           % (', '.join('%s (%d)' % (n, c) for n, c in sorted(differs.items())) or 'none'))
     print('  in B only: %s' % ', '.join(only_b))
+    print('  in A only: %s' % (', '.join(sorted(set(oa) - set(ob))) or 'none'))
     if a.check:
         own = {'irq0_max', 'irq1_max'}       # (irq1_max as a variable of its own in older trees; here a field, above)
         bad = sorted(n for n in differs if n.split('#')[0] not in own)     # (name#k: the k-th object of that name)
-        if out_diff or bad or not (rec or shb or m43):
+        if out_diff or bad or keep_bad or not (rec or shb or m43 or loop):
             print('isr_cycles --check: FAIL (%d handler runs with other peripheral writes; RAM differs: %s%s)'
-                  % (out_diff, ', '.join(bad) or 'none', '' if (rec or shb or m43) else '; B is no recording image'))
+                  % (out_diff, ', '.join(bad) or 'none', '' if (rec or shb or m43 or loop) else '; B is no recording image'))
             return 1
         print('isr_cycles --check: OK - B drives as A (every peripheral write, every shared RAM variable but %s)'
               % (' / '.join(sorted(differs)) or 'none'))

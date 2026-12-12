@@ -327,7 +327,7 @@ motor_isr_t motor_isr = {
     // one above the level: 31 / 63 hours of power-on.
     .m_trip_tick = 0x80000000u,
 };
-typedef char motor_isr_size_check[(sizeof(motor_isr_t) == 64) ? 1 : -1];
+typedef char motor_isr_size_check[(sizeof(motor_isr_t) == (DIAG_LOOP ? 76 : 64)) ? 1 : -1];
 
 // Phase-current trip (phase_trip.h): what the debug link reads; lower_by is THE SETTING.
 extern uint16_t ui16_motor_speed_erps;
@@ -1111,7 +1111,9 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     uint16_t I3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG]&0X0FFF; // third conversion = G1 ch 1
     #if DIAG_BUILD
     diag_isr_store(I1, I2, I3); // diagnostics capture: store or not, nothing else
+    #if !DIAG_LOOP
     diag_isr_peak(I1, I2, I3);  // phase-current peak-hold and counters: observe only, nothing acts on them
+    #endif
     diag_isr_latch(I1, I2, I3); // FOC shadow: one sample per millisecond for the 1 kHz consumer, observe only
     #if DIAG_L2_REC
     l2_isr1_latch(&l2_ram, I1, I2, I3);  // M42 R: the three readings for ISR0's record (three stores)
@@ -1250,6 +1252,13 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     if(__builtin_expect(i32_Iu2 > ui32_trip_level2 || i32_Iv2 > ui32_trip_level2 || i32_Iw2 > ui32_trip_level2, 0)) {
         phase_trip_above(i32_Iu, i32_Iv, i32_Iw, i_avg);    // ordinary flash code, as motor_disable_pwm()
     }
+    #endif
+    #if DIAG_LOOP
+    // L1 (the hub's ruling of 2026-12-12 11:08): the peak-hold is out; the ride record keeps the three channels' largest
+    // since the first second (peak_all), as the trip's own squares (the save takes the root): a compare and a store a channel
+    if (i32_Iu2 > motor_isr.m_peak2[0]) motor_isr.m_peak2[0] = i32_Iu2;
+    if (i32_Iv2 > motor_isr.m_peak2[1]) motor_isr.m_peak2[1] = i32_Iv2;
+    if (i32_Iw2 > motor_isr.m_peak2[2]) motor_isr.m_peak2[2] = i32_Iw2;
     #endif
 
     // RMS IIR phase (assembleur-like)

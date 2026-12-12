@@ -42,6 +42,7 @@
 // The host harnesses (tools/) define these variables themselves: there they stay ordinary
 // globals, declared below.
 #if defined(__arm__)
+#include "diag_variant.h"                  // DIAG_LOOP: the struct's tail (every file that sees motor_isr_t must have it)
 typedef struct {
     uint8_t           m_cordic_offset;             // 0   cordic_offset
     volatile uint8_t  m_id_iq_counter;             // 1   ui8_id_iq_counter
@@ -64,7 +65,12 @@ typedef struct {
     // phase-current trip (M14, phase_trip.h)
     volatile uint32_t m_trip_level2;               // 56  the level in force, squared (counts^2); written by the 1 kHz service only
     uint32_t          m_trip_tick;                 // 60  ui32_pwm_ticks of the last cycle above the level (start: 0x80000000)
-} motor_isr_t;                                     // 64 bytes
+#if DIAG_LOOP
+    // L1: the three channels' largest squares since the first second (the trip's own measure, the mean of three off),
+    // kept for the ride record's peak_all: in ISR1 a compare and a store per channel
+    uint32_t          m_peak2[3];                  // 64, 68, 72
+#endif
+} motor_isr_t;                                     // 64 bytes (the loop image: 76)
 extern motor_isr_t motor_isr;
 // (cordic_offset and irq1_max are also names of members of other structs, so they get no macro
 // here: motor.c defines the two for itself, other files name the members)

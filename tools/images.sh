@@ -9,6 +9,7 @@
 #   m37: 477 / 481); with v = reg-rel-tqrec also CAP_PHASE_OUT=1 (OPEN 537; m37 485: the recorder, the capture phase out);
 #   v = reg-rel-fv: OPEN 513 (m37 497: 457 + M44 + M49 + the hold count, never silent). An OPEN id's line in images.ref
 #   carries a third word "open": its bytes may change from commit to commit until the generation's freeze
+# loop = 1 (L1, 2026-12-12; with m44 and v = reg-rel-tqrec alone): LOOP=1, the loop image (OPEN 557), named <v>-m44-loop
 # guided-rec (G1-0, the hub's ruling (a) of 2026-12-10): 473 (reg-rel-tqrec-m43) is NOT built here - its recorder is
 #   retired in this tree; it is built from m37 (007f3de) only, and the tools read the hub's archived image (osftools)
 #
@@ -47,7 +48,7 @@ SPECS="ride stand trim reg-hold reg-edge reg-rel-limit-off reg-rel-limit-rec reg
 reg-rel-limit-ped reg-rel-limit-ped0 reg-rel-limit-k reg-rel-math reg-rel-l2:409 reg-rel-l2:373 reg-rel-l2h:409
 reg-rel-l2h:373 reg-rel-limit-ped::1 reg-rel-limit-on::1 reg-rel-l2:409:1 reg-rel-l2:373:1 reg-rel-l2h:409:1
 reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1
-reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1 reg-rel-tqrec::1:1 reg-rel-fv::1:1"
+reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1 reg-rel-tqrec::1:1 reg-rel-fv::1:1 reg-rel-tqrec::1:1:1"
 while [ $# -gt 0 ]; do
   case $1 in
     --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; SUBSET=1; shift 2;;
@@ -83,12 +84,13 @@ fi
 tar -tf "$ROOT/src.tar" | grep -qx '\(\./\)\?libs/mtb\.mk' || { echo "images.sh: STOP: the source has no libs/mtb.mk (libs/ is tracked: commit or stage it)"; exit 1; }
 
 one() {   # one spec -> one line in $ROOT/res/<i>
-  local spec=$1 i=$2 v b f m name extra t cc
-  IFS=: read -r v b f m <<< "$spec"
+  local spec=$1 i=$2 v b f m lp name extra t cc
+  IFS=: read -r v b f m lp <<< "$spec"
   name=$v; extra=""
   [ -n "$b" ] && { name="$name-$b"; extra="L2_BASE=$b"; }
   if [ "$m" = "1" ]; then name="$name-m44"; extra="$extra FAULT_OFF=1 START_SAFE=1 LATCH373=1"
     [ "$v" = "reg-rel-tqrec" ] && extra="$extra CAP_PHASE_OUT=1"
+    [ "$lp" = "1" ] && { name="$name-loop"; extra="$extra LOOP=1"; }
   elif [ "$f" = "1" ]; then name="$name-m43"; extra="$extra FAULT_OFF=1"; fi
   t=$ROOT/t$i
   mkdir -p "$t" && tar -xf "$ROOT/src.tar" -C "$t" || { echo "$i $name SETUP_FAILED" > "$ROOT/res/$i"; return; }

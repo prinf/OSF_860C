@@ -167,6 +167,7 @@ def bus_words(sb):
     return out
 
 
+LOOP_IDS = (557,)               # L1: the loop image, the peak-hold out (peak_all from ISR1, peak_rail_count = the rail latch)
 RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537, 545)     # the ride images since next-base: M44's start path, the watchdog's gap
 
 
@@ -1167,34 +1168,45 @@ def decode_summary(sb, title="ride summary"):
     print("  faults_or = %d" % faults_or)
     print("  saves = %d" % saves)
     print("  peak_all = %d %d %d" % peak_all)
-    print("    -> largest |raw - zero| per channel since power-on")
+    if build_id in LOOP_IDS:
+        print("    -> largest |current| per channel in counts as the trip measures it (raw - zero, the mean of the three off; the trip"
+              " at 1400), every sample from the first second on")
+    else:
+        print("    -> largest |raw - zero| per channel since power-on")
     if version >= 3:
         ringed, updated = struct.unpack_from("<II", sb, 312)
         count = struct.unpack_from("<6I", sb, 320)
         pair = struct.unpack_from("<6I", sb, 344)
         rail_count, rail_pair = struct.unpack_from("<II", sb, 368)
         print("  peak_zero = %d %d %d" % struct.unpack_from("<3H", sb, 376))
-        print("  peak_ringed = %d" % ringed)
-        print("  peak_updated = %d" % updated)
-        if ringed:
-            print("    -> %d of %d samples that mattered are in the counters (2 per ms at most)" % (updated, ringed))
-        print("  peak_count = %d %d %d %d %d %d" % count)
-        print("  peak_pair = %d %d %d %d %d %d" % pair)
-        print("    -> all three channels together, by band of |raw - zero| in counts: %s" % " / ".join(PEAK_BANDS))
-        for lv, name in enumerate(["650", "800", "1200", "1400", "1600", "1800"]):
-            if sum(count[lv:]):
-                print("    -> above %s counts: %d samples, %d times two in a row" % (name, sum(count[lv:]), sum(pair[lv:])))
-        print("  peak_rail_count = %d" % rail_count)
-        print("  peak_rail_pair = %d" % rail_pair)
-        # from build 79 (M14): the band above 1200 up to 1400 counts split at 1300 (0 in older records)
-        c_split, = struct.unpack_from("<H", sb, 310)
-        p_split, = struct.unpack_from("<H", sb, 382)
-        print("  peak_count_split = %d" % c_split)
-        print("  peak_pair_split = %d" % p_split)
-        if count[2] or c_split:
-            print("    -> of the %d samples above 1200 up to 1400 counts: %d up to 1300, %s%d above 1300 (two in a row: %d up to 1300 or mixed, %s%d above 1300)"
-                  % (count[2], count[2] - c_split, "at least " if c_split == 65535 else "", c_split,
-                     pair[2] - p_split, "at least " if p_split == 65535 else "", p_split))
+        if build_id in LOOP_IDS:
+            print("    -> the zero levels in use at the save")
+            print("  peak-hold: NOT IN THIS BUILD (%d, the loop image; the hub's ruling of 2026-12-12 11:08): peak_ringed, peak_updated,"
+                  " peak_count, peak_pair, peak_rail_pair and the two splits read 0 and count nothing" % build_id)
+            print("  peak_rail_count = %d" % rail_count)
+            print("    -> the rail latch's count: every sample with a phase channel at a rail, the drive on, since power-on")
+        else:
+            print("  peak_ringed = %d" % ringed)
+            print("  peak_updated = %d" % updated)
+            if ringed:
+                print("    -> %d of %d samples that mattered are in the counters (2 per ms at most)" % (updated, ringed))
+            print("  peak_count = %d %d %d %d %d %d" % count)
+            print("  peak_pair = %d %d %d %d %d %d" % pair)
+            print("    -> all three channels together, by band of |raw - zero| in counts: %s" % " / ".join(PEAK_BANDS))
+            for lv, name in enumerate(["650", "800", "1200", "1400", "1600", "1800"]):
+                if sum(count[lv:]):
+                    print("    -> above %s counts: %d samples, %d times two in a row" % (name, sum(count[lv:]), sum(pair[lv:])))
+            print("  peak_rail_count = %d" % rail_count)
+            print("  peak_rail_pair = %d" % rail_pair)
+            # from build 79 (M14): the band above 1200 up to 1400 counts split at 1300 (0 in older records)
+            c_split, = struct.unpack_from("<H", sb, 310)
+            p_split, = struct.unpack_from("<H", sb, 382)
+            print("  peak_count_split = %d" % c_split)
+            print("  peak_pair_split = %d" % p_split)
+            if count[2] or c_split:
+                print("    -> of the %d samples above 1200 up to 1400 counts: %d up to 1300, %s%d above 1300 (two in a row: %d up to 1300 or mixed, %s%d above 1300)"
+                      % (count[2], count[2] - c_split, "at least " if c_split == 65535 else "", c_split,
+                         pair[2] - p_split, "at least " if p_split == 65535 else "", p_split))
         # FOC shadow (foc_shadow.h): forced integrator value per cell, c16 = compare counts x 16
         # Format 0 (builds 47-66): 32-bit sums in c16, which WRAP unnoticed (a mean of 2000 c16 after
         # 18 minutes in one cell). Format 1 (from build 67): 40-bit sums, deviation sums in units of 16 c16,
@@ -1251,7 +1263,7 @@ def decode_summary(sb, title="ride summary"):
         print("  shadow_format = %d" % sh_format)
         if 2 <= sh_format < 0xFF:
             print("    -> format 2: the cells as format 1; the shadow's feed-forward has the resistance term (2.7 mV per count), so I_f no longer contains R i")
-        if build_id in RIDE_IDS + (513,):     # the rail latch (next-base D2): the field is its count
+        if build_id in RIDE_IDS + (513,) + LOOP_IDS:     # the rail latch (next-base D2): the field is its count
             print("  rail_samples = %s%d" % ("at least " if sh_full == 65535 else "", sh_full))
             print("    -> samples with a phase channel at a rail, the drive on, since power-on: every one (peak_rail_count: those the peak-hold looked at)")
         else:

@@ -110,6 +110,11 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #else
 #define IMAGE1_TEXT EFFORT_TEXT HALL_TEXT BUS_TEXT
 #endif
+#if DIAG_LOOP                   // L1 (557): what the loop image no longer holds, named
+#define LOOP_TEXT " peak_hold=OUT(peak_all from ISR1, peak_rail_count the rail latch's)"
+#else
+#define LOOP_TEXT ""
+#endif
 // read back by tools/diag/ident.py from a hex or elf; read once at boot through a
 // volatile pointer so that neither the compiler nor the linker drops it
 const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " variant=" DIAG_VARIANT_NAME
@@ -143,7 +148,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
     ;
 #elif DIAG_START_SAFE && TQ_WAVE_REC                           // 537 = 529 plus the recorder: the base NAMED
     " torque_law=AS-529(excess over demand+60, never above 373's law; latch to 373's law, start value 30; start_safe M44) ped_record=NONE torque_rec=GUIDED(area form 3; catalogue 2)"
-    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup) temperature_limit=OUT" IMAGE1_TEXT;
+    " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup) temperature_limit=OUT" IMAGE1_TEXT LOOP_TEXT;
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)                    // M44 + M49: 477 = 469's text, the latch to 373's law, the start path
     " torque_law=MODE-3-AT-POWER-ON(Power-mode pedals: only the excess over demand+60 limited, never above 373's law at the level setting, start 30, cap 500+7erps, raise off; lever: plain ceiling, level 900; latch to 373's law, start value 30) ped_record=RECORDING(form 0x36)"
     " fault_off=M43(any fault: the six gate pins released, mark at 0x20003FDC; reset on lockup)"
@@ -235,9 +240,11 @@ const char diag_ident_end[0] __attribute__((section(".rodata.diag_ident\n\t.subs
 // phase-current peak-hold and counters, read by address over the debug link. Observe
 // only. ISR1 (diag_isr.h) tests each sample and rings the ones that matter; PendSV below
 // updates the struct.
+#if !DIAG_LOOP                          // L1: the peak-hold is out of the loop image (the hub's ruling of 2026-12-12 11:08)
 diag_peak_t diag_peak;
 volatile diag_peak_slot_t diag_peak_ring[DIAG_PEAK_RING];
 static uint32_t diag_peak_last_tick = 0;
+#endif
 
 // Lowest exception priority, the same as SysTick: both PWM interrupts and the hall
 // interrupt preempt it, so it can not delay them. Pended by ISR1 for every sample that
@@ -248,6 +255,7 @@ static uint32_t diag_peak_last_tick = 0;
 extern foc_act_t foc_act;                   // systick.c
 extern foc_rec_t foc_rec;
 #endif
+#if !DIAG_LOOP                          // (in the loop image nothing pends PendSV: only the peak-hold did)
 void PendSV_Handler(void)
 {
     uint32_t now = ui32_pwm_ticks;
@@ -264,6 +272,7 @@ void PendSV_Handler(void)
         (void) diag_peak_update(&diag_peak, raw01, raw2 | ((uint32_t) (ui8_motor_enabled ? 1u : 0u) << 16));
     }
 }
+#endif
 
 // ---- states (status low nibble) and answers (high nibble) ----
 #define ST_NO_DATA      0u
@@ -596,12 +605,20 @@ void __attribute__((optimize("Os"))) hall_count_tick(void)
 #endif
 
 // the largest phase-current deviations survive the clears of the peak-hold table
+#if DIAG_LOOP
+// motor_isr.m_peak2: ISR1's largest squares (12-bit counts, the mean of three off)
+static void diag_ride_keep_peaks(void)
+{
+    for (uint8_t c = 0; c < 3u; c++) diag_ride.peak_all[c] = (uint16_t) diag_isqrt32(motor_isr.m_peak2[c]);
+}
+#else
 static void diag_ride_keep_peaks(void)
 {
     for (uint8_t c = 0; c < 3u; c++) {
         if (diag_peak.peak[c] > diag_ride.peak_all[c]) diag_ride.peak_all[c] = diag_peak.peak[c];
     }
 }
+#endif
 
 // =====================================================================================
 // FOC shadow (foc_shadow.h): observe only. Once per millisecond, in the 1 kHz tick, the
@@ -876,7 +893,9 @@ static uint8_t diag_decimation(uint8_t arg)
 static void diag_peak_restart(void)
 {
     diag_ride_keep_peaks();
+#if !DIAG_LOOP
     diag_peak_clear(&diag_peak, ui32_ms_counter);
+#endif
 }
 
 // the values of the ride record that are taken at a save (session, number and checksum
@@ -909,6 +928,13 @@ static void diag_ride_seal(void)
     // The update exception can cut in: the sums are taken again until the struct's sequence
     // number is the same before and after (M12, review N7; diag_peak.h). At most 2 updates run
     // per millisecond, so this ends.
+#if DIAG_LOOP
+    // L1: the peak-hold is out. Its counters read 0 (the decoder knows by the build); the rail count is ISR1's rail latch
+    r->peak_ringed = 0; r->peak_updated = 0; r->peak_rail_pair = 0; r->peak_count_split = 0; r->peak_pair_split = 0;
+    for (uint8_t b = 0; b < DIAG_PEAK_LEVELS; b++) { r->peak_count[b] = 0; r->peak_pair[b] = 0; }
+    r->peak_zero[0] = ADC_Bias_Iu; r->peak_zero[1] = ADC_Bias_Iv; r->peak_zero[2] = ADC_Bias_Iw;
+    r->peak_rail_count = rail_n;
+#else
     const volatile uint32_t *peak_seq = &diag_peak.seq;
     uint32_t seq0;
     do {
@@ -933,6 +959,7 @@ static void diag_ride_seal(void)
         r->peak_count_split = diag_peak.count_split;
         r->peak_pair_split = diag_peak.pair_split;
     } while ((seq0 & 1u) || (seq0 != *peak_seq));
+#endif
 #if !DIAG_SHADOW_OUT
     r->shadow_samples = foc_shadow.samples;
     r->shadow_skipped = foc_shadow.skipped;
@@ -1335,6 +1362,7 @@ void diag_task(void)
     diag_header_fields_t *h = &diag_hdr.f;
 #endif
     // peak-hold: follow the firmware's zero levels (they move only while the drive is off)
+#if !DIAG_LOOP
     uint16_t zu = ADC_Bias_Iu, zv = ADC_Bias_Iv, zw = ADC_Bias_Iw;
     if ((zu != diag_peak.zero[0]) || (zv != diag_peak.zero[1]) || (zw != diag_peak.zero[2])) {
         diag_peak_set_zero(&diag_peak, zu, zv, zw);
@@ -1347,6 +1375,11 @@ void diag_task(void)
         diag_peak_restart();
         diag_peak.refill = DIAG_PEAK_BUDGET;
     }
+#else
+    // L1: the largest currents count from the first second ("not initialised" left: the zero levels are filtered), as
+    // the peak-hold's statistics did; before it they are cleared
+    if (ui8_m_system_state & ERROR_NOT_INIT) { motor_isr.m_peak2[0] = 0; motor_isr.m_peak2[1] = 0; motor_isr.m_peak2[2] = 0; }
+#endif
 #if DIAG_CAPTURE_RETIRED
     diag_isr_rearm();
 #else
