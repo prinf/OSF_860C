@@ -4,8 +4,9 @@
 
     python3 -I replay.py block DUMP [--base B] [--vbus V] [--block N]
         a PWM-RAW block of a recorder dump (a dump of the region or of the area, as rec_decode.py reads it), by
-        rec_decode.py's own decoder (locate, area, walk, pw_windows): every window, its records oldest first, the zero
-        levels of its own state. The block holds no lead (-1) and no bus voltage (--vbus, default 49 V)
+        rec_decode.py's own decoder (locate, area, walk, pw_windows, pw_lead): every window, its records oldest first,
+        the zero levels of its own state, the lead in force where the block holds it (553 on; -1 elsewhere) and the
+        window's bus. 549's blocks hold neither: no lead, the bus from --vbus (default 49 V)
     python3 -I replay.py model DUMP START [START ...]
         the model's records (l1w's L1W_PWMRAW file): a window of 256 records from each START (a cycle number), zero
         2048, the model's own lead and bus
@@ -35,10 +36,18 @@ def block_rows(path, base=None, vbus=49.0, which=0):
     bad = D.form_problems(h)
     if bad:
         raise SystemExit("replay.py: the block's form: %s" % bad)
+    return rows_of(h, vbus)
+
+
+def rows_of(h, vbus=49.0):
+    """the rows of a decoded PWM-RAW block (rec_decode's header dict)"""
     out = []
     for k, (st, recs) in enumerate(D.pw_windows(h)):
         for i, r in enumerate(recs):
-            out.append((k, i, r["i1"], r["i2"], r["i3"], st["bias_u"], st["bias_v"], st["bias_w"], r["angle"], r["duty"], -1, vbus))
+            lead = D.pw_lead(st, i, h["pre_n"])
+            vb = vbus if st["vbus"] is None else st["vbus"] * D.D.V_PER_STEP
+            out.append((k, i, r["i1"], r["i2"], r["i3"], st["bias_u"], st["bias_v"], st["bias_w"], r["angle"], r["duty"],
+                        -1 if lead is None else lead, vb))
     return out
 
 

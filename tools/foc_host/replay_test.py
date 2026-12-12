@@ -10,9 +10,12 @@ windows of 256 records each (before, at and after the step). Lines, written befo
      pass line for the bike: here it catches a wrong scale or frame);
   4. a dead reading or a turned sign from record 50: the sum fires within 1 ms; the voltage is not needed for it;
   5. the angle 30 degrees wrong from record 10: the voltage fires within 13 ms (2 ms filter + 10 ms hold), the sum never.
-THE ENGINE'S OWN BLOCK (rec_card_test's rec_pwm.img, PWM-RAW in its real form):
-  6. replay.py reads 2 windows x 256 records, each row equal to rec_decode's table; replay.c runs on it and says the
-     voltage is NOT CHECKABLE (the block holds no lead).
+  5b. the lead known only where a 553 block holds it (records 37-125 and 132-220): no firing either way (a stretch is
+     4.7 ms, under the hold); with no fault the voltage under half its level, with the angle 30 degrees wrong over it.
+THE ENGINE'S OWN BLOCK (rec_card_test's rec_pwm.img, PWM-RAW in its real form, made by 553's code):
+  6. replay.py reads 2 windows x 256 records, each row equal to rec_decode's table, its lead column too (178 records a
+     window with a lead); replay.c checks the voltage on them; the same bytes as a block of 549: no lead in any row, the
+     voltage NOT CHECKABLE. (Its readings are the engine test's patterns, not a motor's: their fit means nothing.)
 --mutants: replay.c's frame, polarity, Clarke, lead and speed broken one at a time: each must fail a line above.
 A file that is missing is a failure, by name."""
 import os
@@ -108,23 +111,40 @@ def tests(exe, quiet=False):
         for k, w in enumerate(windows(faults["angle"])):
             check(w.get("sum") == "never" and w.get("volt") not in ("never", "na", None) and w["volt"] <= 13.0,
                   "%s window %d: line 5: angle: the sum %s, the voltage %s" % (what, k, w.get("sum"), w.get("volt")))
+        # 5b
+        span = [(k, i, *rest[:8], rest[8] if (37 <= i <= 125 or 132 <= i <= 220) else -1, rest[9]) for (k, i, *rest) in rows]
+        try:
+            b_ok, b_ang = windows(replay(exe, span)), windows(replay(exe, span, "--fault", "angle", "--at", "10"))
+        except RuntimeError as e:
+            check(False, "%s: line 5b: %s" % (what, e)); b_ok = b_ang = []
+        check(len(b_ok) == 3 and all(w.get("volt") == "never" and w["vr"] < 0.5 for w in b_ok)
+              and len(b_ang) == 3 and all(w.get("volt") == "never" and w["vr"] > 1.0 for w in b_ang),
+              "%s: line 5b: the block's stretches: no fault %s, the angle %s" % (what, [w.get("vr") for w in b_ok], [w.get("vr") for w in b_ang]))
         if not quiet:
             print("replay_test: %s: Id / Iq within %.3f A of the model's; %s" % (what, worst, "; ".join(
                 "window %d duty %+.1f / %.1f rms, voltage %.2f of its level" % (k, w["mean"], w["rms"], w["vr"]) for k, w in enumerate(windows(ok)))))
+            print("replay_test: %s: the block's stretches only: the voltage %s of its level, the angle 30 deg wrong %s" % (
+                what, " / ".join("%.2f" % w["vr"] for w in b_ok), " / ".join("%.2f" % w["vr"] for w in b_ang)))
     # 6
     if check(os.path.isfile(IMG), "line 6: %s is missing (make -C ../diag tqrec_run makes it)" % IMG):
         rows = R.block_rows(IMG)
         img, _ = D.locate(open(IMG, "rb").read())
         h = [b for b in D.walk(img, D.area(img)[0]["epoch"])[0] if D.name(b) == "PWM-RAW"][0]
         cols, table = D.table(h)
-        c = {n: cols.index(n) for n in ("I1 (u)", "I2 (v)", "I3 (w)", "angle", "duty")}
+        c = {n: cols.index(n) for n in ("I1 (u)", "I2 (v)", "I3 (w)", "angle", "duty", "lead")}
         same = len(rows) == len(table) == 512 and all(
-            (r[0], r[1], r[2], r[3], r[4], r[8], r[9]) == (t[0], t[1], t[c["I1 (u)"]], t[c["I2 (v)"]], t[c["I3 (w)"]], t[c["angle"]], t[c["duty"]])
+            (r[0], r[1], r[2], r[3], r[4], r[8], r[9], r[10]) == (t[0], t[1], t[c["I1 (u)"]], t[c["I2 (v)"]], t[c["I3 (w)"]], t[c["angle"]],
+                                                              t[c["duty"]], -1 if t[c["lead"]] == "" else t[c["lead"]])
             for r, t in zip(rows, table))
-        check(same, "line 6: replay.py's rows are not rec_decode's table (%d / %d rows)" % (len(rows), len(table)))
+        led = sum(1 for r in rows if r[10] >= 0)
+        check(same and led == 2 * 178, "line 6: replay.py's rows are not rec_decode's table (%d / %d rows; %d with a lead, want 356)"
+              % (len(rows), len(table), led))
+        r549 = R.rows_of(dict(h, build=549))
+        check(len(r549) == 512 and all(r[10] == -1 and r[11] == 49.0 for r in r549), "line 6: read as 549's, a row has a lead or its bus")
         try:
-            ws = windows(replay(exe, rows))
-            check(len(ws) == 2 and all(w.get("volt") == "na" for w in ws), "line 6: the engine's block: %s" % ws)
+            ws, w549 = windows(replay(exe, rows)), windows(replay(exe, r549))
+            check(len(ws) == 2 and all(w.get("volt") not in ("na", None) for w in ws) and len(w549) == 2 and all(w.get("volt") == "na" for w in w549),
+                  "line 6: the engine's block: %s; as 549's: %s" % (ws, w549))
         except RuntimeError as e:
             check(False, "line 6: %s" % e)
     return list(fails)
@@ -135,6 +155,7 @@ MUTANTS = [
     ("the polarity turned", "cplx ab = -((2 * cu", "cplx ab = ((2 * cu"),
     ("Clarke's beta turned", "I * (cv - cw) / sqrt(3.0)", "I * (cw - cv) / sqrt(3.0)"),
     ("the lead left out", "((q->ang + q->lead) / 65536.0", "((q->ang) / 65536.0"),
+    ("a record with no lead taken as lead 0", "run = (q->lead >= 0) ? run + 1 : 0;", "run = run + 1;"),
     ("the speed twice", "double we = TWO_PI * (int16_t)", "double we = 2 * TWO_PI * (int16_t)"),
     ("the sum's level 50 A", "#define SUM_A   5.0", "#define SUM_A   50.0"),
 ]

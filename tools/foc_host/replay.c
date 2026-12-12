@@ -6,16 +6,19 @@
 // Input (stdin or a file): one line a record, as tools/foc_host/replay.py writes them from a block or from the model:
 //     window record u v w zero_u zero_v zero_w angle duty lead vbus
 // u, v, w: the 12-bit readings; angle: ISR1's Park angle (ui16_angle_for_id_prev_q8_8); duty: 8-bit; lead: ISR0's lead
-// (ui16_lead_total_q8_8), -1 when the record does not hold it (549's block does not); vbus: volts (the block does not
-// hold it either: replay.py's --vbus).
+// (ui16_lead_total_q8_8) in force at the record, -1 where it is not known (553's block: records 37-125 and 132-220 of a
+// window have it, rec_decode pw_lead; 549's: none); vbus: volts (553: the window state's; 549: replay.py's --vbus).
 //
 // For each record [calc, on the controller's nominal motor: 210 uH, 68 mOhm, 15 mWb, the frame at 33 deg]:
 //   - Clarke as motor.c:1283-1284, the current -1/25 A a count (the S2 fit's polarity, l1w.c:653), the Park at the angle
 //     + 33 deg + the speed x the sample's time, as the loop's (l1w.c:678); the speed from the angle's steps (1 ms low-pass);
 //   - THE PROPOSED FAULT RULE (3-real-foc.md section 2) [proposal]:
 //       the sum: |u + v + w| over SUM_A + SUM_K x |i| in two records running;
-//       the voltage (only with the lead, only above 30 erps): the applied voltage in the loop's frame against the motor's
-//       own, (R + j w L) i + j w psi + the dead time, low-passed 2 ms (as f2.h's rule_v), over 0.3 w psi + 0.5 V for 10 ms;
+//       the voltage (only where the lead is known, only above 30 erps): the applied voltage in the loop's frame against the
+//       motor's own, (R + j w L) i + j w psi + the dead time, low-passed 2 ms (as f2.h's rule_v), over 0.3 w psi + 0.5 V for
+//       10 ms. The filter and the hold start again at each stretch with a lead; its level ratio counts from the stretch's
+//       40th record (2 ms). A block's stretches are 89 records (4.7 ms): the rule's 10 ms hold cannot complete in one, so on
+//       a block the ratio is what tells (over 1: the voltage does not fit the angle);
 //   - the loop itself (fast_step) at 9.5 kHz, asked for the Id and Iq it measures (2 ms means), its state started as on a
 //     motor already turning at that current: its duty beside the record's (the two voltages: a fit, not a pass line).
 // --fault angle|sign|dead --at K: from record K of every window, the loop's angle 30 deg wrong / v's sign turned /
@@ -62,7 +65,7 @@ int main(int argc, char **argv)
         VDC = rows[a].vbus; frames_init();
         fast_t fs; memset(&fs, 0, sizeof fs);
         double w = 0, iq_lp = 0, id_lp = 0, vf_s = 0, vr_max = 0, sum_max = 0, lvl_at = 0, d_sum = 0, d_sq = 0, idm = 0, iqm = 0, ratio_max = 0;
-        cplx vf = 0; int over = 0, fire_sum = -1, fire_v = -1, loops = 0, vlead = rows[a].lead >= 0;
+        cplx vf = 0; int over = 0, fire_sum = -1, fire_v = -1, loops = 0, vlead = 0, run = 0, nchk = 0;
         for (int k = a; k < b; k++) {
             const row_t *q = &rows[k]; int K = k - a, faulty = fault && K >= at;
             double cu = q->u - q->zu, cv = q->v - q->zv, cw = q->w - q->zw;
@@ -83,14 +86,17 @@ int main(int argc, char **argv)
             if (s / lvl > ratio_max) ratio_max = s / lvl;
             over = (s > lvl) ? over + 1 : 0;
             if (over >= 2 && fire_sum < 0) fire_sum = K;
-            // the voltage, with the lead
-            if (vlead) {
+            // the voltage, where the lead is known
+            run = (q->lead >= 0) ? run + 1 : 0;
+            if (run == 1) { vf = 0; vf_s = 0; }
+            if (run) {
+                vlead = 1;
                 double chi = TWO_PI * ((q->ang + q->lead) / 65536.0 + IDX_TO_V) - (th + w * (1.5 - SAMPLE_FRAC) * PWM_T);
                 cplx v = q->duty * V_PER_DUTY * cexp(I * chi);
                 cplx want = (cfg.R + I * w * cfg.L) * idq + I * w * cfg.psi + (cabs(idq) > 1 ? 4.0 / M_PI * FW_VDT * idq / cabs(idq) : 0);
                 vf += (PWM_T / 2e-3) * (v - want - vf);
                 double vlim = 0.3 * fabs(w) * cfg.psi + 0.5;
-                if (K >= 40 && cabs(vf) / vlim > vr_max) vr_max = cabs(vf) / vlim;
+                if (run >= 40) { nchk++; if (cabs(vf) / vlim > vr_max) vr_max = cabs(vf) / vlim; }
                 vf_s = (fabs(w) > TWO_PI * 30 && cabs(vf) > vlim) ? vf_s + PWM_T : 0;
                 if (vf_s >= RULE_V_S && fire_v < 0) fire_v = K;
             }
@@ -118,7 +124,7 @@ int main(int argc, char **argv)
         if (fire_sum >= 0) printf("at record %d (%.2f ms after %d)", fire_sum + rows[a].rec, (fire_sum - (at < 0 ? 0 : at)) * PWM_T * 1e3, at < 0 ? 0 : at);
         printf("\n  the voltage: ");
         if (!vlead) printf("NOT CHECKABLE: the block holds no lead\n");
-        else if (fire_v < 0) printf("fires never (%.2f of its level at most, from record 40)\n", vr_max);
+        else if (fire_v < 0) printf("fires never (%.2f of its level at most, over %d records)\n", vr_max, nchk);
         else printf("fires at record %d (%.2f ms after %d)\n", fire_v + rows[a].rec, (fire_v - (at < 0 ? 0 : at)) * PWM_T * 1e3, at < 0 ? 0 : at);
         if (loops) printf("  the loop (fast_step, 9.5 kHz, asked for the measured Id and Iq): its duty - the record's %.1f mean, %.1f rms steps\n",
                           d_sum / loops, sqrt(d_sq / loops));
