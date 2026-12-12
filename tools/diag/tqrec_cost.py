@@ -39,6 +39,7 @@ import isr_cycles as ic                 # noqa: E402
 BOUND = 200                             # cycles a ms may add (the hub's M48 brief)
 IRQ0_BOUND = 144                        # cycles recipe 6 may add to an ISR0: the contract's +4.5 us (section 9.2) at 32 MHz
 PWM_HZ = 19047.6
+WS = 3                                  # flash wait states an instruction from flash, at most (an upper bound: no prefetch)
 VADC_G0_RES7 = 0x48030700 + 7 * 4       # adc.h VADC_TORQUE_RESULT_REG 7 (isr_cycles.py: G0 RES0 at 0x48030700)
 PORT0_IN = 0x40040024                   # XMC1300.h PORT0->IN
 CCU8_U_TCST = 0x50000108               # XMC1300.h CCU80_CC80->TCST, bit 0: slice U runs
@@ -107,6 +108,7 @@ class Pair:
         self.diff_w = 0
         self.diff_ram = {}
         self.diff_at = {}                # name -> the byte offsets that differed
+        self.st_ws = [(0, ''), (0, '')]  # A, B: SysTick's dearest pass with WS wait states a flash instruction
         self.worst = (0, '')
         self.met = []                   # (what, whether it was so): the scenarios are what they say
         for I in (self.A, self.B):
@@ -136,8 +138,11 @@ class Pair:
         was = (self.field('tqrec.cnt', 4), self.field('rec_trig.run', 1), self.field('rec_trig.on', 1), self.field('rec_trig.arm_n', 2))
         for k, I in enumerate((self.A, self.B)):
             I.p.log = []
+            f0 = I.emu.flash_instr
             cyc.append(I.emu.call(self.st[k], I.sp - 64, limit=400000))
             logs.append(list(I.p.log))
+            ws = cyc[-1] + WS * (I.emu.flash_instr - f0)     # the pass with every flash instruction's wait states
+            if ws > self.st_ws[k][0]: self.st_ws[k] = (ws, label)
         if logs[0] != logs[1]:
             self.diff_w += 1
         for name in self.common:
@@ -279,6 +284,7 @@ def pwm(a, b, O):
     I, e = P.B, P.B.emu
     st = I.addr('tqrec_ring') + O['pw']
     P.pw_calls = 0
+    P.isr, P.isr1 = {}, (-10 ** 9, 0)      # (ring on, handler, A / B) -> the most cycles; ISR1's B - A, the worst
 
     def pwm_ms():
         n = int(P.ticks + PWM_HZ / 1000.0) - int(P.ticks)
@@ -286,8 +292,11 @@ def pwm(a, b, O):
             on = e.rd(I.addr('pw_on'), 1)
             t_us = (P.ms * 1000.0) + k * 1e6 / PWM_HZ
             c = [J.run(0, t_us)[0] for J in (P.A, P.B)]
-            for J in (P.A, P.B):
-                J.run(1, t_us)
+            c1 = [J.run(1, t_us)[0] for J in (P.A, P.B)]
+            for i in range(2):              # each handler's own cycles, A and B, ring on / off (the budget, item 1)
+                for h, x in ((0, c[i]), (1, c1[i])):
+                    P.isr[(on, h, i)] = max(P.isr.get((on, h, i), 0), x)
+            P.isr1 = max(P.isr1, (c1[1] - c1[0], on))
             if on:
                 P.pw = max(P.pw, (c[1] - c[0], P.ms))
                 P.pw_calls += 1
@@ -394,9 +403,16 @@ def main(argv):
             at.setdefault(n, set()).update(o)
     print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d; bytes %s)' % (x[0], x[1], sorted(at.get(x[0], ()))[:8]) for x in sorted(rbad.items())) or 'none'))
     pw = [P for P in got if hasattr(P, 'pw')][0]
+    sw = [max((P.st_ws[k] for P in got), key=lambda x: x[0]) for k in (0, 1)]
+    print('  SysTick\'s dearest pass with %d wait states a flash instruction (an upper bound): A %d cycles = %.0f us (%s), B %d = %.0f us (%s)'
+          % (WS, sw[0][0], sw[0][0] / 32.0, sw[0][1], sw[1][0], sw[1][0] / 32.0, sw[1][1]))
     if pw.pw[0]:
         print('  recipe 6: ISR0 with the ring running, B - A: at most %d cycles = %.2f us a PWM cycle (ms %d; the writer in RAM, as ISR0)' % (pw.pw[0], pw.pw[0] / 32.0, pw.pw[1]))
         print('            the same with the ring off (PENDING): at most %d cycles' % pw.pw_off[0])
+        print('            ISR1, B - A: at most %d cycles (%s)' % (pw.isr1[0], 'the ring on' if pw.isr1[1] else 'the ring off'))
+        for on in (1, 0):
+            print('            the most cycles, ring %-3s: ISR0 A %d, B %d; ISR1 A %d, B %d (no preemption, no wait state)'
+                  % (('on', 'off')[1 - on], pw.isr.get((on, 0, 0), 0), pw.isr.get((on, 0, 1), 0), pw.isr.get((on, 1, 0), 0), pw.isr.get((on, 1, 1), 0)))
     d = [P for P in got if hasattr(P, 'dear')][0]
     print('  the trigger\'s pass alone: at most %d cycles over %d forms (signal, comparison, arming, hold, arm_n, run, still, level, on after: %s)' % (d.dear[0], d.combos, d.dear[1]))
     no = [w for P in got for w, was in P.met if not was]
