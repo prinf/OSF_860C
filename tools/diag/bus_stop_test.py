@@ -12,6 +12,9 @@ research/overvoltage-design-2026-12-11.md 6e) on the built image, on m0emu, agai
   wired     update_lead_angle (SysTick's, every ms) calls rec_frame and diag_bus_stop_ms; every call of motor_enable_pwm comes right after a call of
             diag_bus_stop_take, whose r0 is loaded from ui16_adc_battery_voltage_filtered (objdump). (The place after the
             reading is the source's; not checked here)
+  ms        whole SysTick_Handler ms (the bus reading put in VADC G1 RES6, the brake on its pin): S judges THIS ms's
+            reading (the variable left at another value), at the duty 0 and at 200, brake by its pin with a target over 0;
+            not in a recorder's frame ms (tick_5ms 1 with a sampled card's ring), in the ms after it; the cycles of S
   control   an image without S (no " bus stop" in its identity) must not pass: run it with --control ELF
 
 usage: bus_stop_test.py ELF [--control ELF]       exit 1 on any failure
@@ -25,6 +28,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isr_cycles                   # noqa: E402
 
 ADD, CAP = 18, 669
+VADC_G1_RES6 = 0x48030B18                       # adc.h VADC_VDC_RESULT_REG 6 of group 1 (isr_cycles.py: G1 RES0 0x48030B00)
+PORT0_IN, BRAKE_BIT = 0x40040024, 1 << 10       # the brake pin, low = braking (as tqrec_cost.py)
 PWM_LO, PWM_HI = 0x50000000, 0x50010000         # CCU8: motor_disable_pwm's StopClearTimer writes
 
 
@@ -47,6 +52,45 @@ class Chip:
         if self.I.emu.call(self.I.elf.sym(name), self.I.sp - 64, regs=regs, limit=20000) is None:
             raise SystemExit('bus_stop_test: FAIL: %s did not return' % name)
         return [a for a, n, v in p.log if PWM_LO <= a < PWM_HI]
+
+
+def whole_ms(C):
+    """S in whole SysTick ms: what it reads, when it runs"""
+    import tqrec_cost
+    bad, I, w, r = [], C.I, C.I.w, C.I.r
+    on_off = tqrec_cost.offsets()['tqrec.on']
+    st = I.elf.sym('SysTick_Handler')
+    I.w('ui16_motor_speed_erps', 0, 2, 0)
+
+    def one(reading, left, target=0, brake=0, duty=0, frames=0, tick=2):
+        """one SysTick ms with S armed and the line 600: whether the drive was stopped (enabled 0 and the count up)"""
+        w('diag_bus_stop_line', 0, 2, 600); w('diag_bus_stop_armed', 0, 1, 1); w('diag_bus_stops', 0, 1, 0)
+        w('ui8_motor_enabled', 0, 1, 1); w('ui8_controller_adc_battery_current_target', 0, 1, target)
+        w('ui16_adc_voltage', 0, 2, left); w('ui16_g_duty_cycle', 0, 2, duty << 8)
+        w('tick_5ms', 0, 2, tick); I.emu.wr(I.addr('tqrec') + on_off, 1, 2 if frames else 0)
+        I.p.mem[VADC_G1_RES6] = 0x80000000 | ((reading << 2) & 0xFFF)
+        I.p.mem[PORT0_IN] = 0 if brake else BRAKE_BIT
+        if I.emu.call(st, I.sp - 64, limit=400000) is None: raise SystemExit('bus_stop_test: FAIL: SysTick did not return')
+        if r('ui16_adc_voltage', 0, 2) != reading: bad.append('SysTick read %d, not the reading %d' % (r('ui16_adc_voltage', 0, 2), reading))
+        return r('ui8_motor_enabled', 0, 1) == 0 and r('diag_bus_stops', 0, 1) == 1
+
+    for duty in (0, 200):
+        if one(599, 700, duty=duty): bad.append('ms: the reading 599 (the variable left at 700), duty %d: a stop - S judged an older reading' % duty)
+        if not one(601, 500, duty=duty): bad.append('ms: the reading 601 (the variable left at 500), duty %d: no stop' % duty)
+    if not one(601, 500, target=9, brake=1): bad.append('ms: the brake pin on, the target 9, 601: no stop')
+    if one(601, 500, target=9): bad.append('ms: no brake, the target 9, 601: a stop')
+    # tick_5ms 0 -> 1: a frame's ms when a sampled card's ring runs; 1 -> 2: the ms after
+    if one(601, 500, frames=1, tick=0): bad.append('ms: S ran in a frame ms')
+    if not one(601, 500, frames=1, tick=1): bad.append('ms: no stop in the ms after a frame')
+    if not one(601, 500, frames=0, tick=0): bad.append('ms: tick_5ms 1 without a sampled ring: no stop')
+    # the cycles of S itself (armed; nothing / a stop)
+    cyc = []
+    for v in (599, 601):
+        w('diag_bus_stop_line', 0, 2, 600); w('diag_bus_stop_armed', 0, 1, 1); w('ui8_motor_enabled', 0, 1, 1)
+        w('ui8_controller_adc_battery_current_target', 0, 1, 0); w('ui16_adc_voltage', 0, 2, v); w('ui8_brake_state', 0, 1, 0)
+        cyc.append(I.emu.call(I.elf.sym('diag_bus_stop_ms'), I.sp - 64, limit=20000))
+    print('bus_stop_test: S costs %d cycles in a ms it does not fire, %d in the ms it stops (the call included) [sim]' % tuple(cyc))
+    return bad
 
 
 def run(path):
@@ -125,6 +169,7 @@ def run(path):
             if k and seq[k - 1] == 'diag_bus_stop_take': takes += 1
             else: bad.append('%s calls motor_enable_pwm without diag_bus_stop_take just before it (before: %s)' % (fn, seq[max(0, k - 3):k]))
     if not takes: bad.append('no call of motor_enable_pwm right after diag_bus_stop_take')
+    bad += whole_ms(C)
     # what it takes: every call's r0 is a halfword load from the filtered reading (ldr rN, =literal; ldrh r0, [rN, #off])
     filt = syms.get('ui16_adc_battery_voltage_filtered')
     if not filt: bad.append('no ui16_adc_battery_voltage_filtered in the image: what the take reads cannot be checked')
