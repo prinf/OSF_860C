@@ -44,6 +44,14 @@ replay_mut: $(OUT)/replay $(OUT)/l1w replay.py replay_test.py
 	python3 -I replay_test.py --mutants
 .PHONY: replay_test replay_mut
 
+# the loop as the only drive with 3-real-foc.md section 3's stops (drive.c includes l1w.c whole); drive_test.py runs its lines
+$(OUT)/drive: drive.c l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
+	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I . -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ drive.c \
+	      $(OUT)/l1w_today.o $(OUT)/l1w_focact.o -lm
+drive_test: $(OUT)/drive drive_test.py
+	python3 -I drive_test.py
+.PHONY: drive_test
+
 # F2: today's drive as 537's (l1w_variant537.h). `./out/f2 f2 FROM TO` (f2.py runs it all)
 F2_FLAGS := $(subst l1w_variant409.h,l1w_variant537.h,$(TODAY_FLAGS))
 $(OUT)/f2_today.o: l1w_today.c l1w_today.h l1w_variant537.h $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/foc_rel.h \
