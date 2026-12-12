@@ -54,6 +54,7 @@ MUTANTS = [
     ("PWM: the time from the window's start", '"%.1f" % ((i - h["pre_n"]) * PW_US)', '"%.1f" % (i * PW_US)'),
     ("PWM: the zero of u for all three", 'r["i2"] - st["bias_v"], r["i3"] - st["bias_w"]', 'r["i2"] - st["bias_u"], r["i3"] - st["bias_u"]'),
     ("PWM: the zero levels of v and w swapped", 'level oldest bias_v duty target cordic window bias_w spare', 'level oldest bias_w duty target cordic window bias_v spare'),
+    ("PWM: dur read as seconds", 'if name(h) == "PWM-RAW" else "%.1f s"', 'if 0 else "%.1f s"'),
     ("PWM: a part window passes", 'else PW_WIN if r and r["name"] == "PWM-RAW" else 0', 'else 0'),
 ]
 fails = []
@@ -178,7 +179,7 @@ def pwm(D, d, img, c0):
         bad += row != want
     check(not bad, "%s: %d of 512 rows wrong (the first: %s)" % (what, bad, next((r for r in rows if r[0] == 0), None)))
     rc, out = run(D, d, img)
-    check(rc == 0 and out.count("  window ") == 2 and "window 1: the fire at" in out and "erps 300" in out
+    check(rc == 0 and out.count("  window ") == 2 and "window 1: the fire at" in out and "erps 300" in out and "4160 B, 2 windows" in out
           and "the zero levels u / v / w 2041 2042 2043, CORDIC offset 128" in out and "ITS OWN NUMBER" not in out,
           "%s: the windows' states: %s" % (what, out[-600:]))
     part = D.form_problems(dict(h, data_len=2088))

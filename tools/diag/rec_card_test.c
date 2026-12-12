@@ -1393,7 +1393,7 @@ static void pw_block_ok(uint32_t p, uint32_t n, uint32_t f0, uint32_t f1, uint32
     const tqrec_hdr_t *h = H(p);
     const uint8_t *d = (const uint8_t *) h + 64;
     CHECK(h->magic == TQREC_BLOCK_MAGIC && h->recipe == 6u && h->source == 3u && h->frame == 8u && !h->period && !h->nsig
-          && h->pre_n == 129u && !h->dur && h->card == 19u, "PWM: the header: recipe %u source %u frame %u period %u nsig %u pre_n %u dur %u",
+          && h->pre_n == 129u && h->dur == n && h->card == 19u, "PWM: the header: recipe %u source %u frame %u period %u nsig %u pre_n %u dur %u",
           h->recipe, h->source, h->frame, h->period, h->nsig, h->pre_n, h->dur);
     if (h->data_len != n * PW_WIN) { CHECK(0, "PWM: %u B, want %u windows", h->data_len, n); return; }
     CHECK(rec_pages(h->data_len) == (n == 2u ? 17u : 9u), "PWM: %u pages", rec_pages(h->data_len));

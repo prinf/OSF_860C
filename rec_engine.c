@@ -157,7 +157,7 @@ TQREC_CODE static void rec_freeze_pwm(uint32_t n)
     tqrec.w = (uint16_t) bytes;
     tqrec.n = (uint16_t) bytes;
     h->data_len = (uint16_t) bytes;
-    h->dur = 0;                         // (the data's length in 0.1 s: 2 x 13.4 ms is 0)
+    h->dur = (uint16_t) n;              // the windows saved (contract 9.5 item 4, agreed 2026-12-12): not 0.1 s, which 13.4 ms is not
     h->pre_n = PW_N - PW_POST;
     h->flags = rec_ring_lost(0) ? TQREC_F_LOST : 0u;
 }

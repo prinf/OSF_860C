@@ -279,8 +279,9 @@ def name(h):
 
 
 def summary(h):
-    s = "block session %d index %d: card %d, %s, page %d, %d B, %.1f s" % (
-        h["session"], h["index"], h["card"], name(h), h["page"], h["data_len"], h["dur"] / 10.0)
+    s = "block session %d index %d: card %d, %s, page %d, %d B, %s" % (
+        h["session"], h["index"], h["card"], name(h), h["page"], h["data_len"],
+        ("%d window%s" % (h["dur"], "" if h["dur"] == 1 else "s")) if name(h) == "PWM-RAW" else "%.1f s" % (h["dur"] / 10.0))
     if h["trig_sig"]:
         s += ", trigger: %s mode %d level %d at %d ms, %d records before it" % (
             SIGNALS.get(h["trig_sig"], {}).get("name", "signal %d" % h["trig_sig"]), h["trig_mode"], h["trig_level"], h["trig_ms"], h["pre_n"])
