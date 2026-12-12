@@ -77,14 +77,16 @@ def runs(g473, gen, part, root):
     check(not bad, "the exact fill and %d rides past it: 473's newest 283 periods %s" % (len(PAST), bad))
     check(bool(long_rides(g473, part, root)), "the mutant (half-written records in the ring) fails there")
     old, out = os.path.join(root, "old.img"), os.path.join(root, "out.img")
-    for spec, long in (("start:100:350:0", True), ("none:500", False)):
+    # the new area page is 473's page OLDP (549: 10; 537 / 545: 5): a 9 s ride's block reaches past it (its pages to 12)
+    oldp, off = (N.AREA_BASE - 0x1000C400) // 256, N.AREA_BASE - N.REGION_BASE
+    for spec, long in (("start:100:350:0:9000", True), ("none:500", False)):
         subprocess.run([g473, old, spec], check=True, capture_output=True)
         o = open(old, "rb").read()
         used = O.walk(o[0x400:], 1)[2]
         r = subprocess.run([gen, "--from", old, out, "start:100:350:0"], capture_output=True, text=True)
         n = open(out, "rb").read() if r.returncode == 0 else o
-        img = n[0x900:][:N.AREA_PAGES * 256]
-        check((used > 5) == long and r.returncode == 0 and n[0x400:0x900] == o[0x400:0x900] and N.area(img)[0] is not None
+        img = n[off:][:N.AREA_PAGES * 256]
+        check((used > oldp) == long and r.returncode == 0 and n[0x400:off] == o[0x400:off] and N.area(img)[0] is not None
               and len(N.walk(img, 1)[0]) == 1 and not N.walk(img, 1)[1], "473's block (its pages to %d): an empty area, one block" % (used - 1))
 
 

@@ -120,7 +120,8 @@ TABLE = {
                                                       ' latch keeps mode 2)' + M43_TEXT + SS_TEXT + TEMP_TEXT + IMAGE1_TEXT),
     # 485 (the hub's ruling of 2026-12-10): 477 plus 473's recorder, the Save's capture phase out; its law NAMED (REFS)
     # image 2 (branch image3): 537 + the bus record and S (bus_rec.h) + catalogue 3 = 545; 537 stays on branch image1
-    'reg-rel-tqrec-m44': (545, 4, 0, 0, 0x32, 71, ' torque_law=AS-529(excess over demand+60, never above 373\'s law;'
+    # image 3 (branch image4): 545 (frozen on image3 at 2d9762c) + recipe 6 (rec_pwm.c) + A3's other half = 549
+    'reg-rel-tqrec-m44': (549, 4, 0, 0, 0x32, 71, ' torque_law=AS-529(excess over demand+60, never above 373\'s law;'
                                                    ' latch to 373\'s law, start value 30; start_safe M44) ped_record=NONE' + TQREC_TEXT + M43_TEXT + TEMP_TEXT + IMAGE1_TEXT + ' bus stop'),
 }
 # M48 (the hub's ruling of 2026-12-09, the main image's room): an image whose identity names its base's torque law as

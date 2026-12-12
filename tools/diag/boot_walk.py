@@ -5,13 +5,14 @@
 
     python3 -I boot_walk.py REPO [ELF]      ELF: default the newest reg-rel-tqrec-m44 elf
 
-The area (0x1000C900 ... 0x100101FF, form 3) is filled in the emulator's flash with blocks made here as rec_decode.py
-reads them (its constants), and rec_boot is called. Cases:
-  - 56 one-page blocks (the most headers and crc starts);
-  - 2 blocks of 32 and 24 pages (the crc over every data byte);
-  - as the first, the LAST block's crc broken: it does not count (55 blocks, the append point at page 56);
-  - as the first, the FIRST block's crc broken: the scan goes on past it (55 blocks, the append point at page 57);
-  - an erased area page with 56 stale headers behind it: an empty area, nothing counted;
+The area (rec_decode.py's: 549 0x1000CE00 ... 0x100101FF, 52 pages, F = 51 free; 0x1000C900 and 57 up to 545; form 3) is
+filled in the emulator's flash with blocks made here as rec_decode.py reads them (its constants), and rec_boot is called.
+Cases:
+  - F one-page blocks (the most headers and crc starts);
+  - 2 blocks of 32 and F - 32 pages (the crc over every data byte);
+  - as the first, the LAST block's crc broken: it does not count (F - 1 blocks, the append point at page F);
+  - as the first, the FIRST block's crc broken: the scan goes on past it (F - 1 blocks, the append point at page F + 1);
+  - an erased area page with F stale headers behind it: an empty area, nothing counted;
   - an area page of another form (473's): empty; with blocks of form 3 behind it not ready, nothing counted;
   - a damaged flash (the review of E2, S4): headers that each claim the whole area: no block; no page is read twice.
 Asserted: the area state, the blocks counted, the append point and the session's highest index per case; the cycles at
@@ -74,18 +75,19 @@ def claims(n):
     return img
 
 
-ONES = (1,) * 56
+F = N.AREA_PAGES - 1                    # the free pages of an empty area (549: 51; 545: 56)
+ONES = (1,) * F
 NONE = bytes(b'\xff' * N.PAGE)
 # (case, the blocks' pages, the broken one, the area page) -> (area state, blocks, append point, index); rec_store.h
-CASES = (('56 one-page blocks', ONES, None, area_page(5), (2, 56, 57, 56)),
-         ('2 blocks, 32 + 24 pages', (32, 24), None, area_page(5), (2, 2, 57, 2)),
-         ('56 one-page, the last crc broken', ONES, 55, area_page(5), (2, 55, 56, 55)),
-         ('56 one-page, the first crc broken', ONES, 0, area_page(5), (2, 55, 57, 56)),
+CASES = (('%d one-page blocks' % F, ONES, None, area_page(5), (2, F, F + 1, F)),
+         ('2 blocks, 32 + %d pages' % (F - 32), (32, F - 32), None, area_page(5), (2, 2, F + 1, 2)),
+         ('%d one-page, the last crc broken' % F, ONES, F - 1, area_page(5), (2, F - 1, F, F - 1)),
+         ('%d one-page, the first crc broken' % F, ONES, 0, area_page(5), (2, F - 1, F + 1, F)),
          ('an erased area page', ONES, None, NONE, (1, 0, 1, 0)),
          ("473's area page, no block", (), None, area_page(5, 1), (1, 0, 1, 0)),
-         ("473's area page over 56 blocks", ONES, None, area_page(5, 1), (0, 0, 1, 0)),
+         ("473's area page over %d blocks" % F, ONES, None, area_page(5, 1), (0, 0, 1, 0)),
          ('a damaged flash: 1 header of it all', 1, None, None, (2, 0, 1, 0)),
-         ('a damaged flash: 56 such headers', 56, None, None, (2, 0, 1, 0)))
+         ('a damaged flash: %d such headers' % F, F, None, None, (2, 0, 1, 0)))
 
 
 def watchdog_after(repo):
