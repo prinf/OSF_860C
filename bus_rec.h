@@ -105,7 +105,9 @@ static inline void bus_rec_step(bus_rec_t *b, const bus_rec_in_t *in)
 
 /*
  * S, the bus stop (the hub's rulings of 2026-12-11 22:26 / 22:50 / 22:52; research/overvoltage-design-2026-12-11.md 6c-6e):
- * with the controller's battery target 0 and the drive on, ONE raw bus reading over the line stops the drive as the phase
+ * with the controller's battery target 0 OR the brake pulled (the review of 767fabb, B1: the duty falls from the brake's own
+ * ms, the target only at the main loop's next pass, up to 25 ms later) and the drive on, ONE raw bus reading over the line
+ * stops the drive as the phase
  * trip's cut does (motor_disable_pwm, ui8_motor_enabled 0); the restart is today's. The line: the filtered bus reading at
  * the FIRST enable of the power-on (the pack at rest) + 18 steps (1.5 V at 85.2 mV), at most BUS_REC_V57; 0 until then.
  */
@@ -115,9 +117,9 @@ static inline uint16_t bus_stop_line(uint32_t filtered)
     uint32_t l = filtered + BUS_STOP_ADD;
     return (uint16_t) ((l > BUS_REC_V57) ? BUS_REC_V57 : l);
 }
-static inline uint32_t bus_stop_fires(uint32_t line, uint32_t enabled, uint32_t target, uint32_t volt)
+static inline uint32_t bus_stop_fires(uint32_t line, uint32_t enabled, uint32_t target, uint32_t brake, uint32_t volt)
 {
-    return (line != 0u) && (enabled != 0u) && (target == 0u) && (volt > line);
+    return (line != 0u) && (enabled != 0u) && ((target == 0u) || (brake != 0u)) && (volt > line);
 }
 
 #endif /* BUS_REC_H_ */

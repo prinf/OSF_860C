@@ -1274,7 +1274,8 @@ void diag_bus_stop_take(uint16_t filtered)
 // motor_enable_pwm reads ui8_motor_enabled again under the mask, so a stop between the enable branch's tests and its start holds
 void diag_bus_stop_ms(void)
 {
-    if (bus_stop_fires(diag_bus_stop_line, ui8_motor_enabled, ui8_controller_adc_battery_current_target, ui16_adc_voltage)) {
+    if (bus_stop_fires(diag_bus_stop_line, ui8_motor_enabled, ui8_controller_adc_battery_current_target, ui8_brake_state,
+                       ui16_adc_voltage)) {
         motor_disable_pwm();
         ui8_motor_enabled = 0;
         if (diag_bus_stops != 255u) diag_bus_stops++;

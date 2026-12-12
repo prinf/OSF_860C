@@ -4,9 +4,9 @@
 research/overvoltage-design-2026-12-11.md 6e) on the built image, on m0emu, against the rule worked out HERE a second time.
 
   take      diag_bus_stop_take(f): the line 0 -> min(f + 18, 669); once taken it never moves (a second enable, any f)
-  stop      diag_bus_stop_ms over line {0, 600, 669} x drive {off, on} x target {0, 1, 255} x reading {line - 1, line,
+  stop      diag_bus_stop_ms over line {0, 600, 669} x drive {off, on} x target {0, 1, 255} x brake {off, on} x reading {line - 1, line,
             line + 1, 1023}: the drive stopped (ui8_motor_enabled 0, the three PWM slices written: motor_disable_pwm) exactly
-            when the line is taken, the drive on, the target 0 and the reading OVER the line; otherwise nothing written at all
+            when the line is taken, the drive on, the target 0 or the brake on, and the reading OVER the line; otherwise nothing written at all
   count     diag_bus_stops counts each stop and stays at 255
   wired     update_lead_angle (SysTick's, every ms) calls rec_frame and diag_bus_stop_ms; every call of motor_enable_pwm comes right after a call of
             diag_bus_stop_take, whose r0 is loaded from ui16_adc_battery_voltage_filtered (objdump). (The place after the
@@ -31,8 +31,8 @@ def line_of(f):
     return min(f + ADD, CAP)
 
 
-def fires(line, en, target, volt):
-    return bool(line) and bool(en) and target == 0 and volt > line
+def fires(line, en, target, brake, volt):
+    return bool(line) and bool(en) and (target == 0 or bool(brake)) and volt > line
 
 
 class Chip:
@@ -67,25 +67,26 @@ def run(path):
     n_fired = 0
     for line in (0, 600, 669):
         for en in (0, 1):
-            for target in (0, 1, 255):
+            for target, brake in ((0, 0), (1, 0), (255, 0), (0, 1), (1, 1), (255, 1)):
                 for volt in sorted({max(line - 1, 0), line, line + 1, 1023}):
                     w('diag_bus_stop_line', 0, 2, line)
+                    w('ui8_brake_state', 0, 1, brake)
                     w('ui8_motor_enabled', 0, 1, en)
                     w('ui8_controller_adc_battery_current_target', 0, 1, target)
                     w('ui16_adc_voltage', 0, 2, volt)
                     w('diag_bus_stops', 0, 1, 7)
                     pwm = C.call('diag_bus_stop_ms')
-                    want = fires(line, en, target, volt)
+                    want = fires(line, en, target, brake, volt)
                     n_fired += want
                     got = (r('ui8_motor_enabled', 0, 1), r('diag_bus_stops', 0, 1), len(set(pwm)) >= 3)
                     exp = (0, 8, True) if want else (en, 7, False)
                     if (got[0], got[1]) != exp[:2] or got[2] != exp[2] or (not want and pwm):
-                        bad.append('line %d, drive %d, target %d, reading %d: enabled %d, count %d, PWM writes %s; want %s'
-                                   % (line, en, target, volt, got[0], got[1], ['0x%08X' % a for a in pwm], 'a stop' if want else 'nothing'))
+                        bad.append('line %d, drive %d, target %d, brake %d, reading %d: enabled %d, count %d, PWM writes %s; want %s'
+                                   % (line, en, target, brake, volt, got[0], got[1], ['0x%08X' % a for a in pwm], 'a stop' if want else 'nothing'))
     if n_fired < 4: bad.append('only %d stops in the matrix: the stop is untested' % n_fired)
     # count
     w('diag_bus_stop_line', 0, 2, 600); w('ui8_controller_adc_battery_current_target', 0, 1, 0); w('ui16_adc_voltage', 0, 2, 700)
-    w('diag_bus_stops', 0, 1, 254)
+    w('ui8_brake_state', 0, 1, 0); w('diag_bus_stops', 0, 1, 254)
     for k in range(3):
         w('ui8_motor_enabled', 0, 1, 1)
         C.call('diag_bus_stop_ms')
