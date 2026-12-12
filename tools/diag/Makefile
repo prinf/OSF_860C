@@ -902,6 +902,16 @@ m48_measure: notinit_test autosave_test autosave_test_slice boot_walk.py isr_cyc
 	python3 -I boot_walk.py $(REPO)
 	@set -e; h=$(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/m48-tqrec-2026-12-09; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44); \
 	  python3 -I flash_session.py $$e $$h/image-473/*.elf $$h/mini-kit/test-area-473-4blocks.bin
+# image 3 (549): its boot reading over 537's recordings (the bike's four dumps of 2026-12-11, in the hub) and 545-shaped
+# areas: EMPTY or NOT READY, never their blocks (the hub's condition 1 of 2026-12-11 22:56). The frozen 545 elf is the
+# control's reader; absent, the check fails by name
+.PHONY: border_proof
+BORDER_545 ?= $(HOME)/.cache/osf-mutate/image2-545/tsdz8-fw-20261212_0305-reg-rel-tqrec-m44.elf
+border_proof: border_proof.py flash_session.py boot_walk.py isr_cycles.py rec_decode.py
+	@set -e; h=$(or $(HUB_DIR),$(REPO)/../ebike-docs)/research/guided-rec-2026-12-10/border-537; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44); \
+	  test -f $(BORDER_545) || { echo "border_proof: FAIL - no 545 elf at $(BORDER_545)"; exit 1; }; \
+	  python3 -I border_proof.py $$e $(BORDER_545) $$h/2026-12-11_200651-flash.bin $$h/2026-12-11_201718-flash.bin \
+	    $$h/2026-12-11_203640-flash.bin $$h/2026-12-11_203648-flash.bin
 # 485 (the hub's ruling of 2026-12-10): the Save's capture phase and the boot slot checks out (DIAG_CAP_PHASE_OUT); the
 # real diag_store.c as 477 and as 485 in the flash model: the boot scan but slot_valid and every ride-record Save equal
 .PHONY: capout capout_mut
@@ -1446,7 +1456,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 hall bus bus_stop tqrec_cost start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal rail_latch rx_path image1 hall bus bus_stop tqrec_cost border_proof start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test
