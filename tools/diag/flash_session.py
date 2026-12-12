@@ -75,15 +75,17 @@ def main(argv):
     case('G1 with two recordings, its area page damaged', g1, g(torn).load(g1), (0, 1, 0))
     case('G1 with no recording, its area page damaged', g1, g(W.image((), None, bytes(torn[:256]))).load(g1), (1, 1, 0))
     sector = bytearray(used); sector[:0x1000D000 - N.AREA_BASE] = b'\xff' * (0x1000D000 - N.AREA_BASE)
-    case('the same, if a probe erased the 4 KB of the code pages whole (the area\'s first 7 pages)', g1, g(sector), (1, 1, 0))
+    case('the same, if a probe erased the 4 KB of the code pages whole (the area\'s first %d pages)' % ((0x1000D000 - N.AREA_BASE) // 256), g1, g(sector), (1, 1, 0))
     back = lambda a: g(a).load(old)
     case('back on 473 after G1 recorded', old, back(used), (0, 1, 0))
     blank = b'\xff' * 256
     case('... after the kit emptied 473\'s area page', old, back(used).put(OLD, blank), (1, 1, 0))
-    # 473 records again (its area page and n pages of block), then G1 a second time
+    # 473 records again (its area page and n pages of block), then G1 a second time. G1's area page is 473's page OLDP
+    # (549: 10; 537 / 545: 5)
+    oldp = (N.AREA_BASE - OLD) // 256
     rec = lambda n: back(used).put(OLD, area[:256]).put(OLD + 256, b'TQRB' + bytes(n * 256 - 4))
-    case('G1 again after 473 recorded 4 pages (none of G1\'s)', g1, rec(4).load(g1), (2, 6, 2))
-    case('G1 again after 473 recorded over G1\'s area page alone', g1, rec(5).load(g1), (0, 1, 0))
+    case('G1 again after 473 recorded %d pages (none of G1\'s)' % (oldp - 1), g1, rec(oldp - 1).load(g1), (2, 6, 2))
+    case('G1 again after 473 recorded over G1\'s area page alone', g1, rec(oldp).load(g1), (0, 1, 0))
     case('G1 again after 473 recorded over all of it', g1, rec(61).load(g1), (1, 1, 0))
     for b in bad: print('FAIL flash_session: ' + b)
     print('flash_session: %s' % ('ALL OK' if not bad else 'FAIL'))
