@@ -10,10 +10,10 @@ windows of 256 records each (before, at and after the step). Lines, written befo
      pass line for the bike: here it catches a wrong scale or frame);
   4. a dead reading or a turned sign from record 50: the sum fires within 1 ms; the voltage is not needed for it;
   5. the angle 30 degrees wrong from record 10: the voltage fires within 13 ms (2 ms filter + 10 ms hold), the sum never.
-  5b. the lead known only where a 553 block holds it (records 37-125 and 132-220): no firing either way (a stretch is
-     4.7 ms, under the hold); with no fault the voltage under half its level, with the angle 30 degrees wrong over it.
+  5b. the lead known only where a 553 block holds it (records 54-128 and 149-223): no firing either way (a stretch is
+     3.9 ms, under the hold); with no fault the voltage under half its level, with the angle 30 degrees wrong over it.
 THE ENGINE'S OWN BLOCK (rec_card_test's rec_pwm.img, PWM-RAW in its real form, made by 553's code):
-  6. replay.py reads 2 windows x 256 records, each row equal to rec_decode's table, its lead column too (178 records a
+  6. replay.py reads 2 windows x 256 records, each row equal to rec_decode's table, its lead column too (150 records a
      window with a lead); replay.c checks the voltage on them; the same bytes as a block of 549: no lead in any row, the
      voltage NOT CHECKABLE. (Its readings are the engine test's patterns, not a motor's: their fit means nothing.)
 --mutants: replay.c's frame, polarity, Clarke, lead and speed broken one at a time: each must fail a line above.
@@ -112,7 +112,7 @@ def tests(exe, quiet=False):
             check(w.get("sum") == "never" and w.get("volt") not in ("never", "na", None) and w["volt"] <= 13.0,
                   "%s window %d: line 5: angle: the sum %s, the voltage %s" % (what, k, w.get("sum"), w.get("volt")))
         # 5b
-        span = [(k, i, *rest[:8], rest[8] if (37 <= i <= 125 or 132 <= i <= 220) else -1, rest[9]) for (k, i, *rest) in rows]
+        span = [(k, i, *rest[:8], rest[8] if (54 <= i <= 128 or 149 <= i <= 223) else -1, rest[9]) for (k, i, *rest) in rows]
         try:
             b_ok, b_ang = windows(replay(exe, span)), windows(replay(exe, span, "--fault", "angle", "--at", "10"))
         except RuntimeError as e:
@@ -137,7 +137,7 @@ def tests(exe, quiet=False):
                                                               t[c["duty"]], -1 if t[c["lead"]] == "" else t[c["lead"]])
             for r, t in zip(rows, table))
         led = sum(1 for r in rows if r[10] >= 0)
-        check(same and led == 2 * 178, "line 6: replay.py's rows are not rec_decode's table (%d / %d rows; %d with a lead, want 356)"
+        check(same and led == 2 * 150, "line 6: replay.py's rows are not rec_decode's table (%d / %d rows; %d with a lead, want 300)"
               % (len(rows), len(table), led))
         r549 = R.rows_of(dict(h, build=549))
         check(len(r549) == 512 and all(r[10] == -1 and r[11] == 49.0 for r in r549), "line 6: read as 549's, a row has a lead or its bus")

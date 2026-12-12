@@ -57,7 +57,8 @@ MUTANTS = [
      'level oldest bias_w duty target cordic window bias_v "\n                "vbus"'),
     ("PWM: dur read as seconds", 'if name(h) == "PWM-RAW" else "%.1f s"', 'if 0 else "%.1f s"'),
     ("PWM: the two leads swapped", '        return st["lead"]\n', '        return st["lead_next"]\n'),
-    ("PWM: no records left out where a pass falls", "PW_LEAD_MARGIN = 3 ", "PW_LEAD_MARGIN = 0 "),
+    ("PWM: a lead's span from its pass's fire, not its write", "PW_LEAD_START = 20", "PW_LEAD_START = 3"),
+    ("PWM: the lead before past the fire's own record", "PW_LEAD_END = 0", "PW_LEAD_END = 2"),
     ("PWM: the fire's ms as its 16 bits", 'h["trig_ms"] + ((st["ms"] - h["trig_ms"]) & 0xFFFF)', 'st["ms"]'),
     ("PWM: the bus unscaled", 'st["vbus"] * D.V_PER_STEP)', 'st["vbus"] * 0.087)'),
     ("PWM: 549's blocks read as 553's", 'if h["build"] == 549:', 'if 0:'),
@@ -168,8 +169,9 @@ def pwm(D, d, img, cyc):
     """the engine's PWM-RAW block (rec_card_test's dump_pwm): every record of both windows, decoded, is its cycle's
     (rec_card_test pw_rec_of: the readings pw_i, the angle, the duty, the hall c % 6 + 1, the enable c & 1); the states.
     THE LEADS: rec_card_test's pass makes a lead of its own every 5 ms (pw_lead); the window's lead is the pass before the
-    fire's, its lead_next the fire's own pass's. With 129 records before the fire and 95.2 a pass, 3 left out at each end:
-    the lead stands at records 37 ... 125, lead_next at 132 ... 220 (the numbers written here, not the decoder's)"""
+    fire's, its lead_next the fire's own pass's. With 129 records before the fire and 95.2 a pass, a span from 20
+    records after its pass (the write's time on the bike, lead_at.py) to the next pass: the lead stands at records
+    54 ... 128, lead_next at 149 ... 223 (the numbers written here, not the decoder's)"""
     what = "the engine's PWM-RAW block"
     if len(cyc) != 8:
         check(False, "%s: rec_pwm.cyc holds %d numbers, not 8 (an old file?)" % (what, len(cyc)))
@@ -189,7 +191,7 @@ def pwm(D, d, img, cyc):
         dt = c * 3 & 0xFF
         want = [k, n, "%.1f" % ((n - 129) * 52.5), i(c, 0), i(c, 1), i(c, 2), i(c, 0) - 2041, i(c, 1) - 2042, i(c, 2) - 2043,
                 (c * 37 + 5) & 0xFFFF, "%.2f" % (((c * 37 + 5) & 0xFFFF) * 360.0 / 65536), dt, c % 6 + 1, c & 1,
-                leads[k][0] if 37 <= n <= 125 else leads[k][1] if 132 <= n <= 220 else ""]
+                leads[k][0] if 54 <= n <= 128 else leads[k][1] if 149 <= n <= 223 else ""]
         bad += row != want
     check(not bad, "%s: %d of 512 rows wrong (the first: %s)" % (what, bad, next((r for r in rows if r[0] == 0), None)))
     rc, out = run(D, d, img)
