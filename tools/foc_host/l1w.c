@@ -79,15 +79,56 @@ typedef struct {
 static double sat(double x, double lo, double hi) { return x < lo ? lo : x > hi ? hi : x; }
 
 // the hall sector of a firmware angle (turns): the sectors' base angles (motor.c's table, as hall_cure_harness.c)
-static int sector_of(double th)
+static int sector_at(double th, const double err[6])
 {
     double q = fmod(th, 1.0);
     if (q < 0) q += 1.0;
     q *= 65536.0;
-    if (q < ui16_base_sector_q8_8[0]) q += 65536.0;
+    if (q < ui16_base_sector_q8_8[0] + err[0]) q += 65536.0;
     for (int i = 0; i < 5; i++)
-        if (q >= ui16_base_sector_q8_8[i] && q < ui16_base_sector_q8_8[i + 1]) return i;
+        if (q >= ui16_base_sector_q8_8[i] + err[i] && q < ui16_base_sector_q8_8[i + 1] + err[i + 1]) return i;
     return 5;
+}
+static double hall_err[6];         // F2_HALL: each front's own error, degrees
+static int sector_of(double th) { return sector_at(th, hall_err); }
+
+// F2b's retry: the bridge open. The diodes carry what current is left, and what the rotor drives above the battery's voltage
+static int g_off;
+static int g_short;                // F2_BRAKE: the bridge held in a high-side short (no switching, so no dead time)
+static cplx open_bridge(const plant_t *p, cplx i, cplx e, double dt)
+{
+    const cplx ax[3] = { 1, A1, conj(A1) };
+    double lim = VDC / 2 + 0.9, ik[3], ek[3], vk[3], vn = 0;
+    int on[3], n = 0;
+    for (int k = 0; k < 3; k++) {
+        ik[k] = creal(i * conj(ax[k])); ek[k] = creal(e * conj(ax[k]));
+        on[k] = fabs(ik[k]) > 1e-6; n += on[k];
+        vk[k] = ik[k] > 0 ? -lim : lim;            // a current into the motor comes up through the lower diode
+    }
+    if (n < 2) {
+        int hi = 0, lo = 0;
+        for (int k = 1; k < 3; k++) { if (ek[k] > ek[hi]) hi = k; if (ek[k] < ek[lo]) lo = k; }
+        if (ek[hi] - ek[lo] <= 2 * lim) return 0;
+        for (int k = 0; k < 3; k++) { ik[k] = 0; on[k] = k == hi || k == lo; vk[k] = k == hi ? lim : -lim; }
+        n = 2;
+    }
+    for (int k = 0; k < 3; k++) if (on[k]) vn += (vk[k] - ek[k]) / n;
+    if (n == 2)
+        for (int k = 0; k < 3; k++) if (!on[k] && fabs(vn + ek[k]) > lim) {
+            vk[k] = vn + ek[k] > 0 ? lim : -lim; on[k] = 1; n = 3; vn = 0;
+            for (int q = 0; q < 3; q++) vn += (vk[q] - ek[q]) / 3;
+            break;
+        }
+    int live[3], nl = 0;
+    for (int k = 0; k < 3; k++) {
+        double x = on[k] ? ik[k] + dt * (vk[k] - ek[k] - vn - p->R * ik[k]) / p->L : 0;
+        if ((vk[k] > 0 && x > 0) || (vk[k] < 0 && x < 0)) x = 0;          // a diode does not turn its current round
+        ik[k] = x; live[k] = fabs(x) > 1e-6; nl += live[k];
+    }
+    if (nl < 2) return 0;
+    double sum = (ik[0] + ik[1] + ik[2]) / nl;
+    for (int k = 0; k < 3; k++) if (live[k]) ik[k] -= sum;
+    return (2.0 / 3.0) * (ik[0] + ik[1] * A1 + ik[2] * conj(A1));
 }
 
 // one PWM period with the compare offsets (counts about the middle, per LEG); returns the current at ISR1's instant
@@ -107,14 +148,14 @@ static cplx plant_period(const plant_t *p, pstate_t *s, const int off_leg[3], co
         cplx i = s->i;
         double ik[3] = { creal(i), creal(i * conj(A1)), creal(i * A1) };
         double vk[3];
-        for (int k = 0; k < 3; k++) vk[k] = vph[k] - p->Vdt * sat(ik[k] / p->I0, -1, 1);
+        for (int k = 0; k < 3; k++) vk[k] = vph[k] - (g_short ? 0 : p->Vdt * sat(ik[k] / p->I0, -1, 1));
         cplx v = (2.0 / 3.0) * (vk[0] + vk[1] * A1 + vk[2] * conj(A1));
         cplx ej = cexp(I * th);
         cplx ej5 = conj(ej * ej * ej * ej * ej);
         cplx ej7 = ej * ej * ej * ej * ej * ej * ej;
         cplx ef = p->psi1 * I * ej + (p->c5 + p->k5 * cabs(i)) * ej5 + p->c7 * ej7;   // e / w_el
         cplx e = w_el * ef;
-        s->i = i + dt * (v - p->R * i - e) / p->L;
+        if (g_off) { s->i = open_bridge(p, i, e, dt); { const cplx ax[3] = { 1, A1, conj(A1) }; double lim = VDC / 2 + 0.9; v = 0; for (int k = 0; k < 3; k++) { double ik = creal(s->i * conj(ax[k])); if (fabs(ik) > 1e-6) v += (2.0 / 3.0) * (ik > 0 ? -lim : lim) * ax[k]; } } } else s->i = i + dt * (v - p->R * i - e) / p->L;
         double te = 1.5 * POLE_PAIRS * creal(ef * conj(i));                          // P_mech / w_mech
         s->te_sum += te; s->te_n++;
         s->pdc_sum += 1.5 * creal(v * conj(i)) + 0;                                // (the inverter's output power)
@@ -233,7 +274,10 @@ typedef struct {
     double iq_damp;           // the damping term's last value, A
     double vd, vq;            // the last output (d integrator's voltage etc. for the check)
     int sat_periods;
+    double id_ref_now, iq_ref_now;       // what it is asked for, after the field weakening's circle
+    cplx rule_err, rule_v; double rule_err_s, rule_sat_s, rule_v_s, rule_sum, rule_sum_s; int rule_why;   // the failure rule (f2.h)
     int pend_valid; double pend_angle, pend_duty; int pend_off[3];   // waiting for ISR0 (write_isr1 = 0)
+    double gov_ref, gov_k; int gov_on;   // F2_GOV: the speed governor's reference (erps) and its factor
 } fast_t;
 
 static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, double w_hat, double iq_ref,
@@ -246,6 +290,16 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
     double id = creal(idq), iq = cimag(idq);
     double vm = V_PER_DUTY * 255.0 * 0.97;
     double id_ref = id_ref_in + f->id_fw;
+    if (getenv("F2_GOV")) {   // the governor (research/foc/governor-check-2026-12-11.md): a reference that rises at most `rate`
+        double dw = 12, rate = 200, back = 0.050;                // erps/s and follows the rotor down at once; the positive demand
+        sscanf(getenv("F2_GOV"), "%lf,%lf,%lf", &dw, &rate, &back);  // scaled by (ref + dw - speed) / (dw / 2) in 0..1; back up over `back` s
+        double e = w_hat / TWO_PI;
+        if (!f->gov_on) { f->gov_on = 1; f->gov_ref = e; f->gov_k = 1; }
+        f->gov_ref = (e < f->gov_ref) ? e : fmin(e, f->gov_ref + rate * Ts);
+        double k = sat((f->gov_ref + dw - e) / (dw / 2), 0, 1);
+        f->gov_k = fmin(k, f->gov_k + Ts / back);
+        if (iq_ref > 0) iq_ref *= f->gov_k;
+    }
     {   // damping on the torque reference
         double wm = w_hat / POLE_PAIRS;
         if (g_damp_lp > 0) { f->wm_f += (wm - f->wm_f) * (Ts / g_damp_lp < 1 ? Ts / g_damp_lp : 1); wm = f->wm_f; }
@@ -269,6 +323,7 @@ static void fast_step(const fast_cfg_t *c, fast_t *f, cplx i_ab, double th_hat, 
         double iq_max = sqrt(FW_I_MAX * FW_I_MAX - id_ref * id_ref);
         iq_ref = sat(iq_ref, -iq_max, iq_max);
     }
+    f->id_ref_now = id_ref; f->iq_ref_now = iq_ref;
     double ed = id_ref - id, eq = iq_ref - iq;
     if (g_ff_tau > 0) f->w_ff += (w_hat - f->w_ff) * (Ts / g_ff_tau < 1 ? Ts / g_ff_tau : 1);
     else f->w_ff = w_hat;
@@ -326,9 +381,11 @@ static const char *d_name[D_COUNT] = {
 #define T_SETTLE 0.80          // the bike side held at the case's speed until here; the controllers settle (the regulator
                                // acts only after 0.5 s of driving: foc_act.h:147)
 #define T_DIST   1.00
-#define T_END    1.20
+static double T_END = 1.20;
+static int f2_on;
+static double f2b_border;      // F2b (f2b-2026-12-11.md): the duty at which the loop hands over to today's drive, 0: no F2b
 
-typedef struct { int dist; double erps0, iq0; } scen_t;
+typedef struct { int dist; double erps0, iq0; double slip_s; int fault; } scen_t;     // fault (f2.h): the loop's angle or a reading, from the event on
 
 typedef struct {
     double iq_pre, excess, t_rec_ms, ipeak, rip6, err_max_f, raw_over, osc;
@@ -338,6 +395,17 @@ typedef struct {
     double id_max;                       // |Id| (true frame) after the disturbance
     double vd_int_max;                   // the fast loop's d-integrator voltage: its largest |value| after
     int ok;
+    double swing;                        // the ripple-mean error's rms about its own mean, the last 50 ms
+    double fire_ms;                      // the failure rule: ms after the event, -1 never, -2 before the event
+    int fire_why;
+    double jump;                         // F2b: the ripple-mean current's largest change in 10 ms
+    int hands, loop_at, loop_100; double off_ms; int off_why;                  // F2b: hand-overs after the event; 1: the loop drives at the event
+    double chain_ms, chain_ns;           // F2_REGEN: the chain's torque after the event: ms until under 0.1 N m, and its impulse (N m s)
+    double ib_min, regen_j, ibms_min, regen_net_j;   // ... and the same over each ms's mean (what the pack sees)
+    double vbus_max;                     // F2_CAP: the bus's highest voltage after the event (V)
+    double ib_min_unused;              // F2_REGEN: the inverter's least current from the bus (A, < 0: back into it), the energy back (J)
+    double tc_max;                       // the drivetrain's largest torque after the event (N m)
+    double trip_ms;                      // F2_TRIP: the phase trip, ms after the event (-1 never); the peak is then the one up to it
 } result_t;
 
 static double g_noise = 0.25;
@@ -355,6 +423,8 @@ static double pll_turns(void) { return pll_get_angle_q8_8() / 65536.0; }
 
 // battery current reading (motor.c:1107-1121): the 15-bit reading's moving average of 64, >> 5 (0.16 A a step)
 static double bat_win[64]; static int bat_i; static double bat_sum;
+
+#include "f2.h"
 
 // ctrl 0 = today (systick.c whole); 1 = the fast loop
 static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg_t *cfg, int cure)
@@ -400,13 +470,22 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         double pw = 1.5 * TWO_PI * sc->erps0 * p->psi1 * sc->iq0;
         app.batt_target = (uint8_t) sat(lround(pw / VDC / 0.16), 1, 143);
     }
+    if (f2_on) {   // the ramps as the cranks' speed gives them (ebike_app.c: set_motor_ramp, the wheel slow)
+        double k = sat((sc->erps0 / 151 * 60 - 20) / 50, 0, 1);
+        app.ramp_up_inv = (uint8_t) lround(194 - k * (194 - 24)); app.ramp_down_inv = (uint8_t) lround(73 - k * (73 - 9));
+    }
+    if (f2_on) app.batt_target = (uint8_t) sat(lround(1.5 * (TWO_PI * sc->erps0 * p->psi1 + p->R * sc->iq0) * sc->iq0 / VDC / 0.16), 1, 143);   // f2: the power asked for
     if (sc->dist == D_HELD_STEP || sc->dist == D_FIXED_VECTOR) app.enabled = 0;
     // the held wheel as stand-build245 ran it (fast_20261206_204724.csv): the lever's path, a battery target of 29
     // steps (4.6 A), no pedals' demand; the record held 890-937 counts (36 A) at duty 38-39 with the rotor still
     if (sc->dist == D_HELD_STEP && getenv("L1W_HELD245")) { app.lever = 1; app.ped_dem = 0; app.batt_target = 29; }
     // the power-on: 1.2 s of SysTick at standstill with the drive off, so that 409's power-on actions have happened
     // (the torque law's mode 3 and the Id regulator armed one second after the start: foc_act.h, tq_lim.h)
-    if (ctrl == 0) {
+    int f2b = ctrl && f2b_border > 0, drv = ctrl != 0, gone = 0;      // drv: the loop drives; gone: the rule has handed back
+    long n_hand = -1000000; double fade = 0; int at_border = 0, inside = 0;
+    cplx idq_lp = 0, i_start = 0;
+    double jw[256] = { 0 };
+    if (ctrl == 0 || f2b) {
         l1w_power_on();
         l1w_app_t off = app; off.enabled = 0; off.ped_dem = 0; off.batt_target = 0;
         for (int k = 0; k < 1200; k++) { if (k % 25 == 0) l1w_ebike_speed_tick(); l1w_today_ms(&off); }
@@ -417,7 +496,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         cplx i0 = I * sc->iq0;
         cplx v = p->R * i0 + I * w_el * p->L * i0 + I * w_el * p->psi1;
         double dv = cabs(v) + (sc->iq0 > 0 ? 2.0 : 0);
-        if (ctrl == 0 && app.enabled) l1w_set_duty((uint16_t) (sat(dv / V_PER_DUTY, 0, 254) * 256));
+        if ((ctrl == 0 || f2b) && app.enabled) l1w_set_duty((uint16_t) (sat(dv / V_PER_DUTY, 0, 254) * 256));
     }
     fast_t f; memset(&f, 0, sizeof(f));
     f.w_fw = f.w_ff = TWO_PI * sc->erps0;
@@ -432,6 +511,19 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     long t_last_out = -1; int satrun = 0, satmax = 0;
     double ref_scale = fabs(sc->iq0) > 1 ? fabs(sc->iq0) : 1;
     double tc_sum = 0; long tc_n = 0;
+    double f2_turn = 0, fr_iq = 0; long fr_n = 0;
+    if (getenv("F2_HALL")) { double *h = hall_err; sscanf(getenv("F2_HALL"), "%lf,%lf,%lf,%lf,%lf,%lf", h, h + 1, h + 2, h + 3, h + 4, h + 5); for (int k = 0; k < 6; k++) h[k] *= 65536.0 / 360; }
+    double sw1 = 0, sw2 = 0;
+    r.fire_ms = -1; r.trip_ms = -1; r.off_ms = -1;
+    static int retry = -1; if (retry < 0) retry = getenv("F2_RETRY") != NULL;
+    g_off = 0;
+    const double vpack = VDC, cap = getenv("F2_CAP") ? atof(getenv("F2_CAP")) * 1e-3 : 0, berr = getenv("F2_BERR") ? atof(getenv("F2_BERR")) : 0;
+    const int block = getenv("F2_BLOCK") != NULL;    // F2_CAP: the bus a capacitor (mF) behind 0.1 ohm to the pack; F2_BLOCK: the pack takes no current
+    r.vbus_max = VDC;
+    double ib_ms = 0; long ib_ms_n = 0; uint16_t z_prev = 0; double v_stop = -1; int lead_stop = -1; g_short = 0;
+    const long n_brk = getenv("F2_BRAKE") ? (long) ((T_DIST + atof(getenv("F2_BRAKE")) * 1e-3) / PWM_T) : -1;   // F2_BRAKE=ms: the brake at the event, the stop (a high-side short) ms later     // F2_ZERO: the bus current's mean over the last ms, with its sign
+    double ew[20] = { 0 }, elp = sc->erps0; int quick_ms = 0, quick_now = 0;       // the speed each ms, and how long it still counts as quick
+    int over = 0, tripped = 0;
     mech_in_t m; memset(&m, 0, sizeof(m));
     m.locked_speed = 1; m.w_set = w0_mech;
     m.held = (sc->dist == D_HELD_STEP);
@@ -441,6 +533,8 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     double slip_until = -1;
     g_rng = 12345;
     double fast_ang = 0, fast_duty = 0;
+    double hum = 0, hum_hz = 9, hum_load = 0;
+    if (getenv("F2_HUM")) sscanf(getenv("F2_HUM"), "%lf,%lf", &hum, &hum_hz);      // a share of the load, Hz
     for (long n = 0; n < n_end; n++) {
         double t = n * PWM_T;
         // ---- the case's events
@@ -449,10 +543,10 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             m.Tload = tc_n ? tc_sum / tc_n : te0;
         }
         if (n == n_d) {
-            if (sc->dist == D_LOAD_UP) m.Tload *= 1.5;
+            if (sc->dist == D_LOAD_UP && sc->slip_s >= 0) m.Tload *= 1.5;       // (f2's undisturbed runs: slip_s -1)
             if (sc->dist == D_LOAD_DOWN) m.Tload *= 0.5;
-            if (sc->dist == D_SLIP) { m.slip = 1; slip_until = t + 0.015; }
-            if (sc->dist == D_RELEASE) { app.batt_target = 0; app.ped_dem = 0; }
+            if (sc->dist == D_SLIP) { m.slip = 1; slip_until = t + (sc->slip_s > 0 ? sc->slip_s : 0.015); }
+            if (sc->dist == D_RELEASE) { app.batt_target = 0; app.ped_dem = 0; if (getenv("F2_DUTY0")) app.duty_target = 0; }   // F2_DUTY0: ebike_app.c:1122-1126, the duty target 0 with the current target
             if (sc->dist == D_HELD_STEP || sc->dist == D_FIXED_VECTOR) {
                 app.enabled = 1;
                 if (ctrl == 0) l1w_set_duty(0);    // motor.c:810-813: ISR0's first pass after motor_enable
@@ -465,10 +559,17 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             s.ww = s.wb;
         }
         double iq_ref = sc->iq0, id_ref = 0;
+        if (sc->fault == F2_RAMP && n >= n_d) {        // the speed forced 80 erps up and down again
+            double u = (t - T_DIST) / 0.5;
+            m.locked_speed = 1;
+            m.w_set = w0_mech + TWO_PI * 80 / POLE_PAIRS * (u < 1 ? u : u < 2 ? 2 - u : 0);
+        }
         if (sc->dist == D_RELEASE && n >= n_d) iq_ref = 0;
         if (sc->dist == D_HELD_STEP) iq_ref = (n >= n_d) ? sc->iq0 : 0;
         if (sc->dist == D_FIXED_VECTOR) { iq_ref = 0; id_ref = (n >= n_d) ? sc->iq0 : 0; }
+        if (sc->fault == F2_PUSH_GONE && t >= T_DIST + 0.040) { app.batt_target = 0; app.ped_dem = 0; iq_ref = 0; }
         int drive_on = !((sc->dist == D_HELD_STEP || sc->dist == D_FIXED_VECTOR) && n < n_d);
+        if (hum > 0 && !m.locked_speed) { if (hum_load == 0) hum_load = m.Tload; m.Tload = hum_load * (1 + hum * sin(TWO_PI * hum_hz * (t - T_SETTLE))); }   // f2: a load that swings
         // ---- ISR0 at the period start: the hall side, the PLL, the compare values for the next period
         g_t = t;
         isr0_hall();
@@ -479,8 +580,10 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             // the firmware's 33 deg), at R I + 1.75 V (the dead time assumed), as the first run
             double mag = drive_on ? (p->R * sc->iq0 + 1.75) : 0;
             compares16(ang / 65536.0 + 33.0 / 360.0 - IDX_TO_V, mag / V_PER_DUTY, off_next);
-        } else if (ctrl == 0) {
-            if (drive_on) isr0_compares((uint16_t) (ang + l1w_lead()), l1w_duty(), off_next);
+        } else if (!drv) {
+            double left = f2b ? fmax(0, 1 - (n - n_hand) * PWM_T / 0.020) : 0;
+            if (g_short) off_next[0] = off_next[1] = off_next[2] = CNT_MAX;
+            else if (drive_on) isr0_compares((uint16_t) (ang + l1w_lead() + (int) lround(fade * left * 65536)), l1w_duty(), off_next);
             else off_next[0] = off_next[1] = off_next[2] = 0;
         } else if (!cfg->write_isr1) {
             if (f.pend_valid) memcpy(off_next, f.pend_off, sizeof(off_next));
@@ -488,10 +591,22 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             if (!drive_on) off_next[0] = off_next[1] = off_next[2] = 0;
         }
         // ---- the period
-        double *pk = (n >= n_d) ? &r.ipeak : &ipk_unused;
+        int off_was[3]; memcpy(off_was, off_now, sizeof off_was);       // what the pins do in this period
+        double *pk = (n >= n_d && !tripped) ? &r.ipeak : &ipk_unused;
         int ne; double et[4]; int es[4];
         cplx im = plant_period(p, &s, off_now, &m, pk, &ne, et, es, t);
         double pdc = s.pdc_sum / SUB;
+        ib_ms += pdc / VDC; ib_ms_n++;
+        if (cap > 0) {                                  // the bus: C dV/dt = pack current - the bridge's
+            double ii = pdc / VDC;
+            for (int k = 0; k < 4; k++) { double ip = (vpack - VDC) / 0.1; if (block && ip < 0) ip = 0; VDC += (ip - ii) * PWM_T / 4 / cap; }
+            if (n >= n_d && VDC > r.vbus_max) r.vbus_max = VDC;
+        }
+        if (n >= n_d) { double tcn = s.d > 0 ? p->kc * s.d : 0; if (tcn > r.tc_max) r.tc_max = tcn; if (tcn > 0.1) r.chain_ms = (n - n_d) * PWM_T * 1000; r.chain_ns += tcn * PWM_T; }
+        if (n >= n_d) { if (pdc / VDC < r.ib_min) r.ib_min = pdc / VDC; if (pdc < 0) r.regen_j -= pdc * PWM_T; }
+        if (n == n_d && getenv("F2_OPEN")) { g_off = 1; app.enabled = 0; }
+        if (n == n_d && n_brk >= 0) app.brake = 1;
+        if (n == n_brk) g_short = 1;      // the bridge opened at the event (a brake, a fault)
         double te = s.te_n ? s.te_sum / s.te_n : 0;
         if (!m.slip && s.d > 0) { if (n >= n_settle - (long) (0.02 / PWM_T) && n < n_settle) { tc_sum += p->kc * s.d; tc_n++; } }
         // hall edges of this period, with their own time stamps (the POSIF capture)
@@ -524,7 +639,17 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             double cm = (n0 + n1 + n2) / 3;
             im += (2.0 / 3.0) * ((n0 - cm) + (n1 - cm) * A1 + (n2 - cm) * conj(A1));
         }
-        if (ctrl == 0) {
+        if (f2_on) {
+            f2_turn = f2_fault(n >= n_d ? sc->fault : 0, &im, off_was);
+            // the phase trip (motor.c): the readings less their mean, over 1,400 counts in two cycles running
+            double fm = f2_sum / 3;
+            int o1 = 0;
+            for (int k = 0; k < 3; k++) o1 |= fabs(f2_read[k] - fm) > TRIP_A;
+            over = o1 ? over + 1 : 0;
+            if (n >= n_d && over >= 2 && r.trip_ms < 0) { r.trip_ms = (n - n_d) * PWM_T * 1000; tripped = getenv("F2_TRIP") != NULL; }
+            if (retry && n >= n_d && over >= 2 && !g_off) { g_off = 1; r.off_ms = (n - n_d) * PWM_T * 1000; r.off_why = 3; drv = 0; }
+        }
+        if (ctrl == 0 || f2b) {
             // motor.c:1208-1219: the raw frame, 15-bit (counts x 8); counts = -25 x amps (the S2 fit's polarity),
             // Park at the ISR0 angle + 180 deg: 200 x i x e^(-j angle)
             if (ui8_id_iq_counter) {
@@ -539,7 +664,9 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             bat_sum += rd - bat_win[bat_i]; bat_win[bat_i] = rd; bat_i = (bat_i + 1) & 63;
             double avg = bat_sum / 64; if (avg > 255 * 32) avg = 255 * 32;
             l1w_set_battery((uint8_t) (avg / 32));
-        } else if ((n % cfg->every) == 0) {
+            if (f2_on) l1w_set_battery_15b((uint32_t) rd);
+        }
+        if (ctrl && (n % cfg->every) == 0) {
             double th_hat, w_hat;
             double t_samp = SAMPLE_FRAC * PWM_T;
             if (cfg->true_angle) {
@@ -554,28 +681,112 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             // today's structure), for `every` periods: to its middle from the sample
             double delay_mid = (1.0 - SAMPLE_FRAC) * PWM_T + (cfg->write_isr1 ? 0 : PWM_T) + 0.5 * cfg->every * PWM_T;
             int o[3];
+            th_hat += f2_turn;
+            if (f2b) idq_lp += (im * cexp(-I * th_hat) - idq_lp) * (cfg->every * PWM_T / 2e-3);
+            if (f2b && !drv && !gone && !g_off) {         // today's drive to the loop: with today's voltage and current
+                // the voltage the loop would need at this speed, for what it is asked: today's duty may fall at a high speed
+                double need = hypot(w_hat * cfg->L * iq_ref, fabs(w_hat) * cfg->psi + cfg->R * iq_ref) + 4.0 / M_PI * FW_VDT;
+                inside = need / V_PER_DUTY <= f2b_border - 20 ? inside + cfg->every : 0;
+                if (inside * PWM_T >= 0.020) {
+                    double left = fmax(0, 1 - (n - n_hand) * PWM_T / 0.020);
+                    double chi = TWO_PI * ((ang + l1w_lead()) / 65536.0 + fade * left + IDX_TO_V) - (th_hat + w_hat * (1.5 - SAMPLE_FRAC) * PWM_T);
+                    cplx v = l1w_duty() / 256.0 * V_PER_DUTY * cexp(I * chi);
+                    memset(&f, 0, sizeof f);
+                    f.w_fw = f.w_ff = w_hat; f.wm_lp = f.wm_f = w_hat / POLE_PAIRS;
+                    f.xd = creal(v) + w_hat * cfg->L * cimag(idq_lp);
+                    f.xq = cimag(v) - w_hat * (cfg->L * creal(idq_lp) + cfg->psi);
+                    i_start = idq_lp;
+                    drv = 1; n_hand = n; at_border = 0; r.hands += n >= n_d;
+                }
+            }
+            if (f2b && drv) {
+                double left = fmax(0, 1 - (n - n_hand) * PWM_T / 0.050);
+                iq_ref += (cimag(i_start) - iq_ref) * left; id_ref += creal(i_start) * left;
+            }
+            if (drv && !g_off) {
             fast_step(cfg, &f, im, th_hat, w_hat, iq_ref, id_ref, delay_mid, o, &fast_ang, &fast_duty);
+            if (n >= n_settle && !r.fire_why && f2_rule(cfg, &f, im * cexp(-I * th_hat))) {
+                r.fire_why = f.rule_why; r.fire_ms = (n >= n_d) ? (n - n_d) * PWM_T * 1000 : -2;
+                if (getenv("F2_TRIP")) tripped = 1;        // (the peak is the one up to the hand-back)
+                gone = f2b;
+            }
+            if (retry && (gone || (at_border * PWM_T >= 0.003 - cfg->every * PWM_T && quick_now && n >= n_d && fast_duty >= 0 && (fast_duty >= f2b_border || f.id_ref_now < fmin(0, id_ref) - 3.0)))) {
+                g_off = 1; r.off_ms = n >= n_d ? (n - n_d) * PWM_T * 1000 : -2; r.off_why = gone ? 1 : 2; gone = 0; drv = 0;
+            }
+            at_border = fast_duty >= f2b_border || f.id_ref_now < fmin(0, id_ref) - 3.0 ? at_border + cfg->every : 0;
+            if (f2b && !g_off && (gone || at_border * PWM_T >= 0.003)) {      // the loop to today's drive: with the loop's duty and voltage angle
+                fade = fmod(fast_ang - 0.5 * w_hat * PWM_T / TWO_PI - (ang + l1w_lead()) / 65536.0 - w_hat * PWM_T / TWO_PI, 1.0);
+                if (fade > 0.5) fade -= 1;
+                if (fade < -0.5) fade += 1;
+                l1w_set_duty((uint16_t) sat(lround(fast_duty * 256), 0, 254 * 256));
+                if (getenv("F2_HANDS")) printf("HAND %.1f ms, why %d, erps %.0f: duty %.0f, the angle's difference %.1f deg; today's lead %.1f = regulator %.1f (state %08x) + law %.1f + weakening %.1f; tq mode %u flags %02x\n", (t - T_DIST) * 1000, r.fire_why, s.wr * POLE_PAIRS / TWO_PI, fast_duty,
+                                                fade * 360, l1w_lead() * 360.0 / 65536, l1w_reg() * 360.0 / 65536, l1w_reg_state(), l1w_r() * 360.0 / 65536, l1w_fw() * 360.0 / 65536, l1w_tq_mode(), l1w_tq_flags());
+                drv = 0; n_hand = n; inside = 0; f.pend_valid = 0; r.hands += n >= n_d;
+            }
             if (!drive_on) { o[0] = o[1] = o[2] = 0; f.xd = f.xq = 0; }
             if (cfg->write_isr1) memcpy(off_now, o, sizeof(off_now));    // before the transfer request
             else { memcpy(f.pend_off, o, sizeof(o)); f.pend_valid = 1; }
+            }
         }
+        if (n == n_d) r.loop_at = drv;
+        if (n == n_d + (long) (0.1 / PWM_T)) r.loop_100 = drv;
         // ---- SysTick at 1 kHz (today); ebike_app.c's 25 ms cycle for the speed
         ms_acc += PWM_T;
         if (ms_acc >= 1e-3) {
             ms_acc -= 1e-3; ms_count++;
-            if (ctrl == 0) {
+            if (g_off) app.enabled = 0;
+            elp += ((double) pll_w_el() / TWO_PI - elp) * 0.2;
+            quick_now = n >= n_settle + 400 && fabs(elp - ew[ms_count % 10]) > 5.0;      // 500 erps/s over 10 ms
+            quick_ms = quick_now ? 50 : quick_ms > 0 ? quick_ms - 1 : 0;                  // the rule stays quiet 50 ms more
+            ew[ms_count % 10] = elp;
+            f2_quiet = retry && quick_ms > 0;
+            if (ctrl == 0 || f2b) {
                 if (ms_count % 25 == 0) l1w_ebike_speed_tick();
                 l1w_today_ms(&app);
+                if (getenv("F2_ZERO") && n >= n_d && sc->dist == D_RELEASE) {     // the prevention, second form: with the target 0 the duty does not
+                    double ib = ib_ms_n ? ib_ms / ib_ms_n : 0, lim = atof(getenv("F2_ZERO"));    // fall while current goes back (the signed
+                    if (ib < -lim && l1w_duty() < z_prev) l1w_set_duty(z_prev);                    // battery reading, under -lim A)
+                }
+                if (getenv("F2_BUSHOLD") && VDC * (1 + berr) > atof(getenv("F2_BUSHOLD")) && l1w_duty() < z_prev) l1w_set_duty(z_prev);   // cure A: no fall over the line
+                if (getenv("F2_LEAD0") && n >= n_d && sc->dist == D_RELEASE) {      // cure B: with the target 0, the speed's own duty and the lead's speed part
+                    double fl = (1 - atof(getenv("F2_LEAD0"))) * TWO_PI * pll_get_erps() * 0.0150 / (V_PER_DUTY * VDC * (1 + berr) / vpack) * 256;
+                    if (l1w_duty() < fl) l1w_set_duty((uint16_t) sat(fl, 0, 254 * 256));
+                    l1w_set_lead(l1w_lead_rpm());
+                }
+                if (getenv("F2_ZL") && n >= n_d && sc->dist == D_RELEASE) {       // cure C: with the target 0 the lead's speed part, and the duty
+                    double ib = ib_ms_n ? ib_ms / ib_ms_n : 0, thr = atof(getenv("F2_ZL"));     // never falls while the battery current is
+                    if (v_stop < 0) v_stop = VDC * (1 + berr) + (getenv("F2_ZLR") ? atof(getenv("F2_ZLR")) * ib : 0);   // the bus reading at the stop (F2_ZLR=ohm: + the current x the pack's resistance, the pack at rest)
+                    int over_line = getenv("F2_ZLB") && VDC * (1 + berr) > v_stop + atof(getenv("F2_ZLB"));
+                    if (ib < thr || over_line) {                                                 // under thr A; under 0 it rises 0.5 step an A a ms;
+                        double up = z_prev + (ib < 0 ? -ib * 0.5 * 256 : 0) + (over_line ? (getenv("F2_ZLBG") ? atof(getenv("F2_ZLBG")) * (VDC * (1 + berr) - v_stop - atof(getenv("F2_ZLB"))) : 0.5) * 256 : 0);   // F2_ZLB: over the line, half a step a ms
+                        if (l1w_duty() < up) l1w_set_duty((uint16_t) sat(up, 0, 254 * 256));
+                    }
+                    if (!getenv("F2_ZLKEEP")) l1w_set_lead(l1w_lead_rpm());     // F2_ZLKEEP: today's lead kept
+                    if (lead_stop < 0) lead_stop = l1w_lead();
+                    if (getenv("F2_ZLW") && l1w_duty() >= atof(getenv("F2_ZLW")) * 256 && l1w_lead() < lead_stop) l1w_set_lead((uint16_t) lead_stop);   // F2_ZLW=duty: the weakening held near the duty's top
+                }
+                z_prev = l1w_duty();
+                if (getenv("F2_FLOOR") && n >= n_d && sc->dist == D_RELEASE) {      // the overvoltage design's prevention: with the target 0 the duty
+                    double fl = (1 - atof(getenv("F2_FLOOR"))) * TWO_PI * pll_get_erps() * 0.0150 / V_PER_DUTY * 256;   // no lower than the speed's
+                    if (l1w_duty() < fl) l1w_set_duty((uint16_t) sat(fl, 0, 254 * 256));                                  // no-current duty, less a margin
+                }
+                if (drv && f2b) l1w_set_duty((uint16_t) sat(lround(fast_duty * 256), 0, 254 * 256));
+            }
+            if (n >= n_d && ib_ms_n) { double m = ib_ms / ib_ms_n; if (m < r.ibms_min) r.ibms_min = m; if (m < 0) r.regen_net_j -= m * VDC * 1e-3; }
+            ib_ms = 0; ib_ms_n = 0;
+            if (getenv("F2_FRAMES") && ctrl == 0 && ms_count % 5 == 0 && n >= n_settle) {
+                printf("FR %u %.6f %.3f %u %.3f %.1f\n", (unsigned) ang, s.phi, fr_n ? fr_iq / fr_n : 0, (unsigned) l1w_duty(), s.wr * POLE_PAIRS / TWO_PI, (double) l1w_lead());
+                fr_iq = 0; fr_n = 0;
             }
             if (getenv("L1W_TRACE") && ms_count % atoi(getenv("L1W_TRACE")) == 0) {
                 double th_s = TWO_PI * s.phi + p->delta_p;
                 cplx q = im_true * cexp(-I * th_s);
                 double pe = (double) (int16_t) (pll_get_angle_q8_8() - (uint16_t) (int64_t) llround(fmod(s.phi, 1.0) * 65536.0)) * 360.0 / 65536.0;
                 if (ctrl == 0)
-                    printf("    t %6.1f ms erps %6.1f pll %4u (err %+6.1f deg) duty %6.2f lead %5.1f (reg %5.1f r %5.1f fw %4.1f) id %6.1f iq %6.1f Te %5.2f d %+.3f batt %u tq %u/%02x reg %08x\n",
+                    printf("    t %6.1f ms erps %6.1f pll %4u (err %+6.1f deg) duty %6.2f lead %5.1f (reg %5.1f r %5.1f fw %4.1f) id %6.1f iq %6.1f Te %5.2f d %+.3f batt %u tq %u/%02x reg %08x bus %.1f\n",
                            (t - T_DIST) * 1000, s.wr * POLE_PAIRS / TWO_PI, pll_get_erps(), pe, l1w_duty() / 256.0, l1w_lead() * 360.0 / 65536,
                            l1w_reg() * 360.0 / 65536, l1w_r() * 360.0 / 65536, l1w_fw() * 360.0 / 65536, creal(q), cimag(q), te, s.d,
-                           bat_sum / 64 / 32 > 255 ? 255 : (unsigned) (bat_sum / 64 / 32), l1w_tq_mode(), l1w_tq_flags(), l1w_reg_state());
+                           bat_sum / 64 / 32 > 255 ? 255 : (unsigned) (bat_sum / 64 / 32), l1w_tq_mode(), l1w_tq_flags(), l1w_reg_state(), VDC);
                 else
                     printf("    t %6.1f ms erps %6.1f pll %4u (err %+6.1f deg) duty %6.2f id %6.1f iq %6.1f Te %5.2f d %+.3f xd %5.2f xq %5.2f idfw %5.1f\n",
                            (t - T_DIST) * 1000, s.wr * POLE_PAIRS / TWO_PI, pll_get_erps(), pe, fast_duty, creal(q), cimag(q), te, s.d,
@@ -586,10 +797,11 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
         double th_s = TWO_PI * s.phi + p->delta_p - s.wr * POLE_PAIRS * PWM_T * (1.0 - SAMPLE_FRAC);
         cplx idq = im_true * cexp(-I * th_s);
         double iq = cimag(idq), id = creal(idq);
+        fr_iq += iq; fr_n++;
         double tgt = (sc->dist == D_FIXED_VECTOR) ? id_ref : iq_ref;
         // today has no current reference of its own (the law sets a level, the duty follows): its error is taken
         // against its own mean over the 20 ms before the disturbance, except where the reference itself steps
-        if (ctrl == 0 && n >= n_d && n_pre && sc->dist != D_RELEASE && sc->dist != D_HELD_STEP && sc->dist != D_FIXED_VECTOR)
+        if ((f2b ? !r.loop_at : ctrl == 0) && n >= n_d && n_pre && sc->dist != D_RELEASE && sc->dist != D_HELD_STEP && sc->dist != D_FIXED_VECTOR)
             tgt = sum_pre / n_pre;
         double val = (sc->dist == D_FIXED_VECTOR) ? id : iq;
         if (n >= n_d - (long) (0.02 / PWM_T) && n < n_d) {
@@ -616,12 +828,15 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
                 double mm = 0;
                 for (int k = 1; k <= W; k++) mm += win[(wi - k) & 127];
                 mm /= W;
-                if (n >= n_end - (long) (0.05 / PWM_T)) { osc_sum += (e - mm) * (e - mm); osc_n++; }
+                if (n >= n_end - (long) (0.05 / PWM_T)) { sw1 += mm; sw2 += mm * mm; osc_sum += (e - mm) * (e - mm); osc_n++; }
                 int dir = (sc->dist == D_HELD_STEP || sc->dist == D_FIXED_VECTOR) ? 1 : (sc->dist == D_RELEASE) ? -1 : 0;
                 if ((dir > 0 && mm > r.excess) || (dir < 0 && mm < r.excess) || (dir == 0 && fabs(mm) > fabs(r.excess)))
                     r.excess = mm;
                 if (fabs(mm) > fmax(0.1 * ref_scale, 1.0)) t_last_out = n;
                 if (fabs(mm) > r.err_max_f) r.err_max_f = fabs(mm);
+                double mi = mm + tgt; int jn = (int) (n_in & 255);       // 10 ms = 190 cycles
+                if (n_in > W + 190 && fabs(mi - jw[(jn - 190) & 255]) > r.jump) r.jump = fabs(mi - jw[(jn - 190) & 255]);
+                jw[jn] = mi;
             }
         }
         (void) true_turns;
@@ -633,6 +848,7 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
     r.rip6 = (n_rip && sc->erps0 > 0) ? 2 * cabs(rip / (double) n_rip) : 0;
     r.sat_ms = (int) (satmax * PWM_T * 1000);
     r.osc = osc_n ? sqrt(osc_sum / osc_n) : 0;
+    r.swing = osc_n ? sqrt(fmax(0, sw2 / osc_n - (sw1 / osc_n) * (sw1 / osc_n))) : 0;
     r.ok = 1;
     return r;
 }
@@ -682,7 +898,7 @@ static void frames_init(void)
 // ---------------------------------------------------------------------------------------------------------------
 // the plant range
 // ---------------------------------------------------------------------------------------------------------------
-#define NPL 256
+#define NPL 1024
 static plant_t plants[NPL];
 static int npl;
 
@@ -742,8 +958,12 @@ static int plant_selected(int ip)
     return strstr(buf, key) != NULL;
 }
 
+#define F2_MAIN
+#include "f2.h"
+
 int main(int argc, char **argv)
 {
+    if (getenv("F2_VDC")) VDC = atof(getenv("F2_VDC"));     // the pack's voltage (49 V unless set)
     frames_init();
     if (getenv("L1W_JR")) g_Jr = atof(getenv("L1W_JR"));
     if (getenv("L1W_JB")) g_Jb = atof(getenv("L1W_JB"));
@@ -763,6 +983,8 @@ int main(int argc, char **argv)
                V_PER_DUTY, VDC, IDX_TO_V * 360);
         return 0;
     }
+    if (!strcmp(mode, "f2")) return f2_main(atoi(argv[2]), atoi(argv[3]));
+    if (!strcmp(mode, "f2b")) return f2b_main(atoi(argv[2]), atoi(argv[3]));
     if (!strcmp(mode, "plants")) {
         for (int ip = 0; ip < npl; ip++) printf("%3d %s\n", ip, plants[ip].name);
         return 0;
