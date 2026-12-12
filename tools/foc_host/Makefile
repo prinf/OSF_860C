@@ -31,6 +31,19 @@ $(OUT)/l1w: l1w.c l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS
 	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ l1w.c $(OUT)/l1w_today.o \
 	      $(OUT)/l1w_focact.o -lm
 
+# the replay of a PWM-RAW block through the loop's own C (replay.c includes l1w.c whole); replay.py feeds it, replay_test.py
+# tests it on the model's own records and the engine's block (`make replay_test`)
+REPLAY_SRC ?= replay.c
+REPLAY_EXE ?= $(OUT)/replay
+$(REPLAY_EXE): $(REPLAY_SRC) l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
+	$(CC) -O2 -Wall -Wno-unused-function -Wno-unused-variable -I . -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ $(REPLAY_SRC) \
+	      $(OUT)/l1w_today.o $(OUT)/l1w_focact.o -lm
+replay_test: $(OUT)/replay $(OUT)/l1w replay.py replay_test.py
+	python3 -I replay_test.py
+replay_mut: $(OUT)/replay $(OUT)/l1w replay.py replay_test.py
+	python3 -I replay_test.py --mutants
+.PHONY: replay_test replay_mut
+
 # F2: today's drive as 537's (l1w_variant537.h). `./out/f2 f2 FROM TO` (f2.py runs it all)
 F2_FLAGS := $(subst l1w_variant409.h,l1w_variant537.h,$(TODAY_FLAGS))
 $(OUT)/f2_today.o: l1w_today.c l1w_today.h l1w_variant537.h $(REPO)/systick.c $(REPO)/tq_lim.h $(REPO)/foc_rel.h \

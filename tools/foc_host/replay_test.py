@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""replay_test.py - replay.c and replay.py tested on records whose answer is known (no bike data needed):
+
+THE MODEL'S OWN RECORDS (l1w with L1W_PWMRAW: today's drive on plant 0, a load step at 100 and at 200 erps), three
+windows of 256 records each (before, at and after the step). Lines, written before the first run:
+  1. the replay's Id / Iq of every record equal the model's own in the loop's frame within 0.10 A (12-bit counts);
+  2. with no fault, neither rule fires, and the voltage stays under half its level from record 40 on;
+  3. the loop's duty, asked for what it measures, within 8 steps of the record's on average, 12 rms (a fit, not a
+     pass line for the bike: here it catches a wrong scale or frame);
+  4. a dead reading or a turned sign from record 50: the sum fires within 1 ms; the voltage is not needed for it;
+  5. the angle 30 degrees wrong from record 10: the voltage fires within 13 ms (2 ms filter + 10 ms hold), the sum never.
+THE ENGINE'S OWN BLOCK (rec_card_test's rec_pwm.img, PWM-RAW in its real form):
+  6. replay.py reads 2 windows x 256 records, each row equal to rec_decode's table; replay.c runs on it and says the
+     voltage is NOT CHECKABLE (the block holds no lead).
+--mutants: replay.c's frame, polarity, Clarke, lead and speed broken one at a time: each must fail a line above.
+A file that is missing is a failure, by name."""
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "out")
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "diag"))
+import replay as R          # noqa: E402
+import rec_decode as D      # noqa: E402
+
+IMG = os.path.join(HERE, "..", "diag", "rec_pwm.img")
+fails = []
+
+
+def check(ok, what):
+    if not ok:
+        fails.append(what)
+    return ok
+
+
+def model(erps):
+    """the model's records at this speed: (the dump's lines by cycle, the rows of three windows)"""
+    path = os.path.join(OUT, "replay_model_%d.txt" % erps)
+    env = dict(os.environ, L1W_DIST="0", L1W_CTL="0", L1W_PLANTS="0", L1W_PWMRAW=path)
+    p = subprocess.run([os.path.join(OUT, "l1w"), "dist", str(erps)], env=env, capture_output=True, text=True)
+    if p.returncode or not os.path.isfile(path):
+        raise SystemExit("replay_test: the model did not run (%d): %s" % (p.returncode, p.stderr[-300:]))
+    n_d = int(1.00 * 19047.6)
+    starts = [n_d - 2000, n_d - 50, n_d + 2000]
+    lines = {int(x.split()[0]): x.split() for x in open(path)}
+    return lines, starts, R.model_rows(path, starts)
+
+
+def replay(exe, rows, *args):
+    p = subprocess.run([exe, *args], input="".join("%d %d %d %d %d %d %d %d %d %d %d %.3f\n" % r for r in rows),
+                       capture_output=True, text=True)
+    if p.returncode:
+        raise RuntimeError("replay exit %d: %s" % (p.returncode, p.stderr[-300:]))
+    return p.stdout
+
+
+def windows(out):
+    """[{'sum': 'never' or ms, 'volt': ..., 'vr': ratio, 'mean': , 'rms': }] a window each"""
+    ws = []
+    for ln in out.splitlines():
+        if ln.startswith("window "):
+            ws.append({})
+        elif "the sum:" in ln:
+            ws[-1]["sum"] = "never" if "fires never" in ln else float(ln.rsplit("(", 1)[1].split(" ms")[0])
+        elif "the voltage:" in ln:
+            ws[-1]["volt"] = ("na" if "NOT CHECKABLE" in ln else "never" if "fires never" in ln
+                              else float(ln.rsplit("(", 1)[1].split(" ms")[0]))
+            ws[-1]["vr"] = float(ln.rsplit("(", 1)[1].split(" of")[0]) if "fires never (" in ln else None
+        elif "the loop" in ln:
+            t = ln.split("record's ")[1]
+            ws[-1]["mean"], ws[-1]["rms"] = float(t.split(" mean")[0]), float(t.split(", ")[1].split(" rms")[0])
+    return ws
+
+
+def tests(exe, quiet=False):
+    global fails
+    fails = []
+    for erps in (100, 200):
+        lines, starts, rows = model(erps)
+        what = "%d erps" % erps
+        try:
+            per = replay(exe, rows, "--rows")
+            ok = replay(exe, rows)
+            faults = {f: replay(exe, rows, "--fault", f, "--at", str(at)) for f, at in (("dead", 50), ("sign", 50), ("angle", 10))}
+        except RuntimeError as e:
+            check(False, "%s: %s" % (what, e)); continue
+        # 1
+        worst = 0.0
+        recs = [ln.split() for ln in per.splitlines() if ln.startswith("  ") and ln.split()[0].isdigit()]
+        check(len(recs) == 3 * 256, "%s: %d records replayed, want 768" % (what, len(recs)))
+        for x in recs:
+            k, i = int(x[0]), int(x[1])
+            m = lines[starts[k] + i]
+            worst = max(worst, abs(float(x[2]) - float(m[9])), abs(float(x[3]) - float(m[10])))
+        check(worst <= 0.10, "%s: line 1: Id / Iq differ from the model's by %.3f A" % (what, worst))
+        # 2, 3
+        for k, w in enumerate(windows(ok)):
+            check(w.get("sum") == "never" and w.get("volt") == "never" and (w.get("vr") or 9) < 0.5,
+                  "%s window %d: line 2: a rule fires with no fault (%s)" % (what, k, w))
+            check(abs(w.get("mean", 99)) <= 8 and w.get("rms", 99) <= 12, "%s window %d: line 3: the loop's duty %s" % (what, k, w))
+        # 4, 5
+        for f in ("dead", "sign"):
+            for k, w in enumerate(windows(faults[f])):
+                check(w.get("sum") != "never" and w["sum"] <= 1.0, "%s window %d: line 4: %s: the sum %s" % (what, k, f, w.get("sum")))
+        for k, w in enumerate(windows(faults["angle"])):
+            check(w.get("sum") == "never" and w.get("volt") not in ("never", "na", None) and w["volt"] <= 13.0,
+                  "%s window %d: line 5: angle: the sum %s, the voltage %s" % (what, k, w.get("sum"), w.get("volt")))
+        if not quiet:
+            print("replay_test: %s: Id / Iq within %.3f A of the model's; %s" % (what, worst, "; ".join(
+                "window %d duty %+.1f / %.1f rms, voltage %.2f of its level" % (k, w["mean"], w["rms"], w["vr"]) for k, w in enumerate(windows(ok)))))
+    # 6
+    if check(os.path.isfile(IMG), "line 6: %s is missing (make -C ../diag tqrec_run makes it)" % IMG):
+        rows = R.block_rows(IMG)
+        img, _ = D.locate(open(IMG, "rb").read())
+        h = [b for b in D.walk(img, D.area(img)[0]["epoch"])[0] if D.name(b) == "PWM-RAW"][0]
+        cols, table = D.table(h)
+        c = {n: cols.index(n) for n in ("I1 (u)", "I2 (v)", "I3 (w)", "angle", "duty")}
+        same = len(rows) == len(table) == 512 and all(
+            (r[0], r[1], r[2], r[3], r[4], r[8], r[9]) == (t[0], t[1], t[c["I1 (u)"]], t[c["I2 (v)"]], t[c["I3 (w)"]], t[c["angle"]], t[c["duty"]])
+            for r, t in zip(rows, table))
+        check(same, "line 6: replay.py's rows are not rec_decode's table (%d / %d rows)" % (len(rows), len(table)))
+        try:
+            ws = windows(replay(exe, rows))
+            check(len(ws) == 2 and all(w.get("volt") == "na" for w in ws), "line 6: the engine's block: %s" % ws)
+        except RuntimeError as e:
+            check(False, "line 6: %s" % e)
+    return list(fails)
+
+
+MUTANTS = [
+    ("the frame at 0 deg", "33.0 * DEG };", "0.0 * DEG };"),
+    ("the polarity turned", "cplx ab = -((2 * cu", "cplx ab = ((2 * cu"),
+    ("Clarke's beta turned", "I * (cv - cw) / sqrt(3.0)", "I * (cw - cv) / sqrt(3.0)"),
+    ("the lead left out", "((q->ang + q->lead) / 65536.0", "((q->ang) / 65536.0"),
+    ("the speed twice", "double we = TWO_PI * (int16_t)", "double we = 2 * TWO_PI * (int16_t)"),
+    ("the sum's level 50 A", "#define SUM_A   5.0", "#define SUM_A   50.0"),
+]
+
+
+def mutants():
+    src = open(os.path.join(HERE, "replay.c")).read()
+    exe = os.path.join(OUT, "replay_mut")
+    alive = []
+    for name, a, b in MUTANTS:
+        if src.count(a) != 1:
+            print("replay_test: mutant %s: its text is found %d times: the list is stale" % (name, src.count(a)))
+            return 2
+        open(os.path.join(OUT, "replay_mut.c"), "w").write(src.replace(a, b))
+        p = subprocess.run(["make", "-s", "-C", HERE, "out/replay_mut", "REPLAY_SRC=out/replay_mut.c", "REPLAY_EXE=out/replay_mut"],
+                           capture_output=True, text=True)
+        if p.returncode:
+            print("replay_test: mutant %s does not build: %s" % (name, p.stderr[-300:])); alive.append(name); continue
+        f = tests(exe, quiet=True)
+        print("replay_test: mutant %-24s %s" % (name, "killed (%s)" % f[0] if f else "ALIVE"))
+        if not f:
+            alive.append(name)
+    print("replay_test: %d mutants, %d killed%s" % (len(MUTANTS), len(MUTANTS) - len(alive), (", ALIVE: " + ", ".join(alive)) if alive else ""))
+    return 1 if alive else 0
+
+
+def main(argv):
+    f = tests(os.path.join(OUT, "replay"))
+    for x in f:
+        print("  FAIL " + x)
+    if f:
+        print("replay_test: %d FAILURES" % len(f))
+        return 1
+    print("replay_test: ALL OK")
+    return mutants() if "--mutants" in argv else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

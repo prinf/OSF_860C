@@ -649,6 +649,22 @@ static result_t run(const plant_t *p, const scen_t *sc, int ctrl, const fast_cfg
             if (n >= n_d && over >= 2 && r.trip_ms < 0) { r.trip_ms = (n - n_d) * PWM_T * 1000; tripped = getenv("F2_TRIP") != NULL; }
             if (retry && n >= n_d && over >= 2 && !g_off) { g_off = 1; r.off_ms = (n - n_d) * PWM_T * 1000; r.off_why = 3; drv = 0; }
         }
+        if (ctrl == 0 && getenv("L1W_PWMRAW")) {
+            // the replay's input from the model (tools/foc_host/replay.c): one line a cycle, as a PWM-RAW record holds it
+            // (rec_pwm.h: ISR1's three readings with the angle ISR1's Park uses and the duty): the firmware's alpha / beta
+            // in 12-bit counts are -25 x im (the S2 fit's polarity, as the Park below), the three by the inverse Clarke,
+            // on a zero of 2048. Then what the record does not hold: ISR0's lead, the speed, the bus, and the model's own
+            // Id / Iq in the loop's frame (the line-678 angle at 33 deg), which the replay must give back
+            static FILE *pw_out;
+            if (!pw_out) { pw_out = fopen(getenv("L1W_PWMRAW"), "w"); if (!pw_out) { perror("L1W_PWMRAW"); exit(2); } }
+            cplx ab = -COUNTS_PER_A * im;
+            double cu = creal(ab), cv = (-creal(ab) + sqrt(3.0) * cimag(ab)) / 2, cw = (-creal(ab) - sqrt(3.0) * cimag(ab)) / 2;
+            double th = TWO_PI * ang / 65536.0 + 33.0 * DEG + pll_w_el() * SAMPLE_FRAC * PWM_T;
+            cplx q = im * cexp(-I * th);
+            fprintf(pw_out, "%ld %ld %ld %ld %u %u %u %.3f %.3f %.4f %.4f\n", n, lround(2048 + cu), lround(2048 + cv), lround(2048 + cw),
+                    ang, l1w_duty() >> 8, l1w_lead(), pll_w_el() / TWO_PI, VDC, creal(q), cimag(q));
+            fflush(pw_out);                     // (the run is forked and ends in _exit: nothing may wait in a buffer)
+        }
         if (ctrl == 0 || f2b) {
             // motor.c:1208-1219: the raw frame, 15-bit (counts x 8); counts = -25 x amps (the S2 fit's polarity),
             // Park at the ISR0 angle + 180 deg: 200 x i x e^(-j angle)
