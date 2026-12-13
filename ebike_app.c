@@ -241,6 +241,10 @@ extern uint16_t tq_ped_dem;
 #define TQ_LIM_DECL_ONLY
 #include "tq_lim.h"
 #include "lead_trim.h"
+#if DIAG_ACT
+#include "loop_act_hook.h"     // L2 (573): act_drive / act_at_rest (the enable), the frame and the throttle for act_ms
+static uint8_t act_thr_next;   // the throttle's value of this pass, published once after the switch (no 0 between)
+#endif
 extern uint8_t tq_lim_stall;
 extern tq_stall_t z_tq_stall;
 extern tq_lim_t tq_lim;
@@ -686,6 +690,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 	// run at all (virtual throttle released, function switched) the latch must
 	// not hold a stale nonzero forever (2026-08-26 throttle-disable fix)
 	ui8_throttle_assist_latched = 0;
+#if DIAG_ACT
+	act_thr_next = 0u;
+#endif
 #if TQ_LIM_ON
 	tq_lim_thr_cmd &= 1u;               // M28: the working copy cleared, bit 0 kept
 #endif
@@ -703,6 +710,9 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			if (ui8_throttle_virtual) {apply_throttle();}
 			break;
     }
+#if DIAG_ACT
+	act_throttle = act_thr_next;        // L2 (573): one store (SysTick reads it: a 0 between would end a run as released)
+#endif
 #if TQ_LIM_ON
 	tq_lim_thr_cmd = (uint8_t) (tq_lim_thr_cmd >> 1);     // M28: the cycle's result into bit 0, in one store
 #if !DIAG_PAIR_ONLY
@@ -857,7 +867,11 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			|| (!fv_drive))) {	// M46 (N2): 457's idle term - the drive stays on exactly while the test asks for it
 #else
 			|| ((ui16_motor_speed_erps == 0u)
+#if DIAG_ACT
+				&& (!act_drive())	// L2 (573), STAND-ONLY: the demand is the run's alone
+#else
 				&& (ui8_adc_battery_current_target == 0u)
+#endif
 				&& (ui16_g_duty_cycle == 0u)))) {
 #endif
         ui8_motor_enabled = 0;
@@ -872,11 +886,16 @@ static void ebike_control_motor(void) // is called every 25ms by ebike_app_contr
 			// the motor without the error bit yet: read the latched trip flags here too
 			&& (!fault_phase_current_peak) && (!fault_idc_fast)
 			&& (!phase_trip_hold) // phase-current trip (phase_trip.h): 0.5 s without re-enabling
+#if DIAG_ACT
+			&& (act_at_rest())	// L2 (573), 13b H-1: only at rest (no hall edge for 50 ms: the PLL's timeout)
+			&& (act_drive())	// STAND-ONLY: a run of the stand's table asks; never the throttle's or the pedals' own demand
+#else
 			&& (ui16_motor_speed_erps < ERPS_SPEED_OF_MOTOR_REENABLING) // enable the motor only if it rotates slowly or is stopped
 #if DIAG_BUILD && DIAG_FV
 			&& (fv_drive)		// M46 (X1): in 457 only the test enables the drive - never the throttle or the pedals
 #else
 			&& (ui8_adc_battery_current_target > 0U)
+#endif
 #endif
 #if DIAG_BUILD
 			&& (!diag_drive_locked()) // no drive while a diagnostics capture is written to flash
@@ -1898,6 +1917,10 @@ static void apply_throttle(void)
 		else {
 			ui8_adc_throttle_assist = 0;
 		}
+#if DIAG_ACT
+		// L2 (573): the stand's throttle, before street mode's zeroing (the hub: bit 6 is ignored)
+		act_thr_next = ui8_adc_throttle_assist;
+#endif
 		
 		// throttle with pedaling
 		if ((ui8_throttle_legal)&&(ui8_pedal_cadence_RPM == 0U)) {
@@ -3068,6 +3091,12 @@ static void communications_process_packages(uint8_t ui8_frame_type)
 #endif
 		
 		ui8_temp = ui8_rx_buffer[5];
+#if DIAG_ACT
+		// L2 (573): the run choice's inputs (rx[4] the level index, rx[5] the bits), then the frame's count, last
+		act_rx4 = ui8_rx_buffer[4];
+		act_rx5 = ui8_temp;
+		act_frames = (uint8_t) (act_frames + 1u);
+#endif
 		// lights state
 		ui8_lights_state = ui8_temp & 1;
 		// walk assist

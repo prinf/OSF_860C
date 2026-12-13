@@ -26,6 +26,9 @@
 #include <stdint.h>
 #include "loop.h"
 
+// the pass runs from FLASH, called by ISR0 (the hub's re-ruling (alpha) of 2026-12-13: RAM is 573's tighter limit; the
+// chip ran 569's flash pass at 1.10 x the emulator's zero-wait count, stand-2026-12-13 README lines 71, 117)
+
 typedef struct {                // the 1 kHz part's numbers for the pass
     int32_t kp_q12;             // mV a mA x 4096
     int32_t ki_q12;             // mV a mA x 4096, a pass
@@ -78,6 +81,18 @@ typedef struct {
 uint32_t loop_act_vec(int32_t x, int32_t y, uint32_t *len, uint32_t *ang_q16);
 
 void loop_act_start(loop_act_state_t *s);       // at each enable: everything 0
+
+// the set's fields that do not move (main, at boot): the gains, the limits, loop_par_t's speed terms, the switch
+void loop_act_set_init(loop_act_set_t *k, const loop_par_t *p);
+// the 1 kHz part (SysTick; the desk the same): the references, the stand's cap fade, the duty factor from the bus, the
+// length's limit (32 duty steps in an at-rest step, else 255), the frame (with a planted step's offset). Three divides
+#define LOOP_ACT_KP_Q12     1638        // 0.40 V/A
+#define LOOP_ACT_KI_Q12     111         // 0.027 V/A a pass
+#define LOOP_ACT_XLIM_MV    30000
+#define LOOP_ACT_KDUTY_C    592967729   // 2^45 / (LOOP_VPD_Q24 x K): k_duty_q12 = C / the bus in mV (rounded)
+#define LOOP_ACT_FADE_Q8    (10 * 256)  // the stand's cap: Iq x 1 at cap - 10 erps, x 0 at the cap
+void loop_act_set_ms(loop_act_set_t *k, uint32_t frame_q16, int32_t id_ma, int32_t iq_ma, uint8_t cap_erps,
+                     uint8_t at_rest_step, int32_t e_q8, int32_t vbus_mv);
 // the pass: the set, the numbers, the state -> the outputs (out's duty / lead are what ISR0 is to turn; on vec_err the
 // caller keeps the last ones)
 void loop_act_pass(loop_act_state_t *s, const loop_act_set_t *k, const loop_act_in_t *in, loop_act_out_t *out);

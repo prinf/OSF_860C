@@ -1320,6 +1320,17 @@ loop_cards: loop_cards.py div_paths.py tqrec_cost.py isr_cycles.py m0emu.py
 	@set -e; s="loop_hook.c loop_hook.h loop_fast.c loop_rules.c rec_sample.c systick.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s); \
 	  python3 -I loop_cards.py $$e
 .PHONY: loop_cards
+# L2 (573, the hub's rulings of 2026-12-13): recipe 8's two cards whole in 573's 7,504 B ring with the frame filled from the
+# acting pass (every frame against its span), the oversized ARMs refused at the ARM, the block decoded with 573's names
+# (rec_decode BUILD_SIGNALS); and act_read on dumps 573 makes itself (act_keep across a reset; a changed byte refused)
+act_cards: act_cards.py loop_cards.py tqrec_cost.py rec_decode.py isr_cycles.py m0emu.py div_paths.py
+	@set -e; s="loop_act_hook.c loop_act_hook.h loop_act.c rec_sample.c rec_engine.c rec_ring.h systick.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-act $$s); \
+	  python3 -I act_cards.py $$e
+.PHONY: act_cards
+act_read: act_read.py act_read_test.py isr_cycles.py m0emu.py div_paths.py
+	@set -e; s="loop_act_hook.c loop_act_hook.h loop_act_isr0.h diag.c"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-act $$s); \
+	  python3 -I act_read_test.py $$e
+.PHONY: act_read
 # L1 (the hub's ruling of 2026-12-12 16:22): the emulator's divider against C (until L1 it divided unsigned always), XMCLib's
 # divides on 553 and 557, and the firmware's signed divides that can go negative on a ride against the host's C; controls
 div_paths: div_paths.py isr_cycles.py m0emu.py
@@ -1585,7 +1596,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep drive_same drive_same_latch drive_same_trip loop_565 trip_latency loop_561 cordic_st loop_race loop_base decode_ids rail_latch rx_path image1 hall bus bus_stop tqrec_cost tqrec_cost_base tqrec_cost_mut loop_cards div_paths lead_at border_proof tqrec_mut_stale mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep drive_same drive_same_latch drive_same_trip loop_565 trip_latency loop_561 cordic_st loop_race loop_base decode_ids rail_latch rx_path image1 hall bus bus_stop tqrec_cost tqrec_cost_base tqrec_cost_mut loop_cards act_cards act_read div_paths lead_at border_proof tqrec_mut_stale mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

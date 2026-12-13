@@ -88,6 +88,9 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 };
 #endif
 
+#if DIAG_ACT
+#include "loop_act_hook.h"      // L2 (573): ACT_LEVELS, ACT_LOWER_BY for the identity
+#endif
 #define DIAG_STR2(x) #x
 #define DIAG_STR(x) DIAG_STR2(x)
 // image 1's parts, said in the identity of every ride image
@@ -117,7 +120,10 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #if DIAG_LOOP                   // L1 (557'): what the loop image no longer holds, named, and the shadow it holds; short (flash, the count's #5)
 #if DIAG_ACT                    // L2 (573): STAND-ONLY; the demand from the stand's run table alone
 #define LOOP_TEXT " peak_hold=OUT(peak_all ISR1's; rail_n ISR1's)" \
-    " loop=ACT-SCAFFOLD(nothing acts yet) STAND-ONLY"
+    " loop=ACT(ISR0 pass 1/4, not in a hall cycle) STAND-ONLY(demand: the run table alone, levels " DIAG_STR(ACT_LEVELS) ";" \
+    " in: rx4 level, rx5 b1 b2 b4 b5, the throttle, the lever; enable at rest)" \
+    " trip=28A(lower_by " DIAG_STR(ACT_LOWER_BY) " .data) PLANTED(frame +40deg step; lower_by 1325 step)" \
+    " stops(sum 2A/20 passes, 60V, overrun, vcheck, speed; (b) for speed and vcheck)"
 #else
 #define LOOP_TEXT " peak_hold=OUT(peak_all ISR1's; rail_n ISR1's)" \
     " loop=SHADOW(acts on nothing; recipe 8 only; ride peak_count 0-2: pass min, max, CORDIC wait)"
@@ -129,7 +135,17 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #endif
 // read back by tools/diag/ident.py from a hex or elf; read once at boot through a
 // volatile pointer so that neither the compiler nor the linker drops it
-const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " variant=" DIAG_VARIANT_NAME
+// L2 (573 alone; the hub's ruling of 2026-12-13): the identity in a section of its own, .act_ident, which linker.ld places
+// last in .text (nothing else has it): 573's code before it is shorter than the others' and took the string below
+// pitstop.sh's ident read. Every other image: the section the compiler gives (no byte changes)
+#if DIAG_ACT
+#define DIAG_IDENT_SECTION      __attribute__((section(".act_ident")))
+#define DIAG_IDENT_SECNAME      ".act_ident"
+#else
+#define DIAG_IDENT_SECTION
+#define DIAG_IDENT_SECNAME      ".rodata.diag_ident"
+#endif
+const char diag_ident[] DIAG_IDENT_SECTION = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " variant=" DIAG_VARIANT_NAME
 #if DIAG_DERIVED_WHEEL_SPEED
     " wheel_speed=derived-from-motor STAND-ONLY"
 #if DIAG_STAND_LEAN
@@ -247,7 +263,7 @@ const char diag_ident[] = "OSF860C-DIAG build=" DIAG_STR(DIAG_BUILD_ID) " varian
 #define DIAG_ASM_COMMENT "@"
 #endif
 extern const char diag_ident_end[0];
-const char diag_ident_end[0] __attribute__((section(".rodata.diag_ident\n\t.subsection 1\n\t" DIAG_ASM_COMMENT))) = {};
+const char diag_ident_end[0] __attribute__((section(DIAG_IDENT_SECNAME "\n\t.subsection 1\n\t" DIAG_ASM_COMMENT))) = {};
 
 // phase-current peak-hold and counters, read by address over the debug link. Observe
 // only. ISR1 (diag_isr.h) tests each sample and rings the ones that matter; PendSV below
@@ -529,7 +545,9 @@ static void diag_isr_rearm(void)
 // =====================================================================================
 diag_ride_t diag_ride;
 diag_wdt_t diag_wdt;                // watchdog margin (diag.h)
+#if !DIAG_ACT                       // L2 (573): out (the hub's cut 2); start_safe_n moves to 573's own record
 diag_ext_t diag_ext;                // extension page: high-speed cells (diag_ride.h); saved after the record
+#endif
 #if DIAG_REG_VARIANT
 #include "foc_act.h"
 #include "foc_page.h"
@@ -704,7 +722,9 @@ void foc_shadow_tick(void)
             diag_ride.shadow_full |= (uint16_t) (1u << (3u * sb + bb));     // the cell is at its end (foc_shadow.h)
         }
 #endif
+#if !DIAG_ACT
         diag_ext_add(&diag_ext, erps, ui8_adc_battery_current_filtered, in.duty, &out, (uint32_t) fw_lead_offset_q8_8);
+#endif
 #if DIAG_FOC_REC
         {   // the regulator's record (foc_rec.h; stand variant only): the same sample into its cell
             foc_rec_in_t ri;
@@ -823,7 +843,9 @@ void diag_boot(void)
     SCU_RESET->RSTCLR = SCU_RESET_RSTCLR_RSCLR_Msk;
     diag_ride.reset_reason = diag_reset_reason;
     diag_save_scan(&diag_sv);           // capture slots and ride summary places (before the watchdog runs)
+#if !DIAG_ACT
     diag_sv.ext = &diag_ext;
+#endif
 #if TQ_WAVE_REC
     rec_boot((uint16_t) diag_sv.cur_session);   // the recording area's scan (before the watchdog runs)
 #endif
@@ -948,7 +970,11 @@ static void diag_ride_seal(void)
     r->peak_rail_count = rail_n;
     // the shadow's three numbers (contract 10.2), cycles since the power-on: the pass's shortest (0xFFFFFFFF: no pass yet)
     // and longest, the CORDIC's longest wait. decode.py names them by the build (557 on), never as counts
+#if DIAG_ACT
+    act_ride_words(r->peak_count);      // L2 (573): an acting power-on's summary (loop_act_hook.c; decode.py by the build)
+#else
     r->peak_count[0] = loop_ride.pass_min; r->peak_count[1] = loop_ride.pass_max; r->peak_count[2] = loop_ride.cordic_max;
+#endif
 #else
     const volatile uint32_t *peak_seq = &diag_peak.seq;
     uint32_t seq0;

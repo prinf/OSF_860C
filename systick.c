@@ -23,6 +23,9 @@ extern diag_peak_t diag_peak;
 #if DIAG_REC_PWM
 #include "rec_pwm.h"                          // image 3: recipe 6, PWM-RAW
 #endif
+#if DIAG_ACT
+#include "loop_act_hook.h"      // L2 (573): act_ms, the acting image's ms
+#endif
 #if DIAG_LOOP
 #include "loop_hook.h"                        // L1 (557): the loop's shadow - its 1 kHz rules and loop_obs's publish
 #endif
@@ -440,7 +443,9 @@ void SysTick_Handler(void) {
     */
     update_lead_angle();
     systick_security_checks(); // this must be before update_duty_cycle() because it can change the way duty cycle is calculated
+    #if !DIAG_ACT
     update_duty_cycle();    // apply ramp up/down on duty cycle   
+    #endif
     #if DIAG_BUILD && DIAG_FV
     fv_tick();              // M46 (X1): the app's duty 0 after it as well (a belt: update_duty_cycle holds it at 0 itself)
     #endif
@@ -1128,7 +1133,10 @@ static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_
 void update_lead_angle(void)
 {
     tick_5ms++;
-#if DIAG_LOOP && LOOP_CALLS
+#if DIAG_ACT
+    // L2 (573): the shadow is out. ISR0's pass reads the latch and uses the CORDIC; a SysTick pass on them would race it
+#define LOOP_MS()   do { } while (0)
+#elif DIAG_LOOP && LOOP_CALLS
     // L1: the loop's rules every ms, a frame's ms included (they act on nothing; loop_hook.c), then the shadow's pass on
     // ISR1's last stored set (the hub's ruling (A), 14:06). After S and after the frame (the review of 557, L4): what
     // protects and what is timed come first in the ms
@@ -1136,7 +1144,17 @@ void update_lead_angle(void)
 #else
 #define LOOP_MS()   do { } while (0)
 #endif
+#if DIAG_ACT
+    // L2 (573), the hub's order (2026-12-13): PROTECT (S first in every ms, a frame's ms included; then act_ms's run engine
+    // and guards), CONTROL (act_ms's set for the pass), then OBSERVE (the recorder's frame; it yields)
+    #if DIAG_BUS_STOP
+    diag_bus_stop_ms();
+    #endif
+    act_ms();
 #if DIAG_BUILD && TQ_WAVE_REC
+    if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) { rec_frame(); return; }
+#endif
+#elif DIAG_BUILD && TQ_WAVE_REC
 #if DIAG_BUS_STOP
     // image 2, S (bus_rec.h): this ms's bus reading over the line stops the drive. Not in a frame's ms: the recorder's
     // dearest ms has no room (tqrec_cost.py, bound 200); a sampled card's recording leaves S one ms in five, the next sees.
@@ -1163,9 +1181,14 @@ void update_lead_angle(void)
     if (tqrec.on == REC_RING_PWM) pw_pass();          // image 3: a PWM-RAW card's fire, after the trigger's pass (rec_pwm.h)
 #endif
 #endif
-#if DIAG_LOOP && LOOP_CALLS
+#if DIAG_LOOP && LOOP_CALLS && !DIAG_ACT
     if (!rec_frame_loop_skip()) loop_publish();       // L1: loop_obs for the next ms's frame (loop_hook.h: when)
+#elif DIAG_ACT
+    if (!rec_frame_loop_skip()) act_publish();        // L2 (573): recipe 8's frame from the acting pass (the same when)
 #endif
+#endif
+#if DIAG_ACT
+    return;     // L2 (573): the lead's calculation is out (12h): ISR0's pass writes ui16_lead_total_q8_8
 #endif
 
     // to debug filling the tab

@@ -12,7 +12,7 @@ until L1 isr_cycles.py's model divided unsigned always: XMCLib's __aeabi_idiv go
    with the signed divides that have a negative operand counted AT EACH CALL SITE (the caller's return address, as
    addr2line names it): a site of NEG_SITES that never divides a negative FAILS (not covered):
      foc_act_step (553: foc_act.c 272 / 278, the lower bound and its taper)          host: foc_act.c, 553's macros
-     lead_trim_corridor (553 and 557: systick.c 991, the corridor's lower side)     host: its text from systick.c
+     lead_trim_corridor (553 and 557: systick.c 996, the corridor's lower side)     host: its text from systick.c
      loop_ms (557: loop_rules.c 127 / 131 / 132, the bus falling, the speed over the  host: loop_rules.c
               reference or the cap) and loop_cap (112: gcc divides by -31416 there, every call)
    The inputs are in the firmware's domain (the corridor: the bounds systick.c passes, one of them 0; the regulator:
@@ -44,7 +44,7 @@ MATH = ic.MATH
 M32 = 0xFFFFFFFF
 FOC_ACT_MACROS = ['-DFOC_ACT_RIDE=1', '-DFOC_ACT_RIDE_EDGE=0']    # 553's, as its compile line evaluates them (diag.h)
 # the call sites that must divide a negative in the cases (file:line as addr2line names the bl into __aeabi_idiv)
-NEG_SITES = {'foc_act_step': ['foc_act.c:272', 'foc_act.c:278'], 'lead_trim_corridor': ['systick.c:991'],
+NEG_SITES = {'foc_act_step': ['foc_act.c:272', 'foc_act.c:278'], 'lead_trim_corridor': ['systick.c:996'],
              'loop_ms': ['loop_rules.c:127', 'loop_rules.c:131', 'loop_rules.c:132'], 'loop_cap': ['loop_rules.c:112']}
 # the corridor's bounds as systick.c passes them (lead_trim.h, foc_act.h; reg images): one side 0
 CORRIDOR_BOUNDS = [(0, 12), (-15, 0), (-9, 0), (0, 9)]

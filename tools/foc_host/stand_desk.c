@@ -24,12 +24,8 @@ uint32_t loop_act_vec(int32_t x, int32_t y, uint32_t *len, uint32_t *ang_q16)   
     return 0u;
 }
 
-#define KP_Q12      1638        // 0.40 V/A (the plan's table: L x 2 pi 300 Hz at 210 uH)
-#define KI_Q12      111         // 0.027 V/A a pass (R x 2 pi 300 Hz x 210 us at 68 mOhm)
-#define XLIM_MV     30000
 #define REST_MS     50          // the PLL's timeout: no edge for this long is "at rest"
 
-static uint32_t len_for_duty(int32_t steps, int32_t k_duty_q12) { return (uint32_t) (((int64_t) steps * 256 * 4096) / k_duty_q12); }
 
 int main(int argc, char **argv)
 {
@@ -64,9 +60,8 @@ int main(int argc, char **argv)
 
     stand_t st; stand_init(&st, tab);
     loop_act_state_t as; loop_act_start(&as);
-    loop_act_set_t k; memset(&k, 0, sizeof k);
-    k.kp_q12 = KP_Q12; k.ki_q12 = KI_Q12; k.xlim_q12 = XLIM_MV << 12;
-    k.k_lag = lp.k_lag; k.k_ts = lp.k_ts; k.k_wl = lp.k_wl; k.k_wpsi = lp.k_wpsi; k.clarke2_on = 180; k.clarke2_off = 176;
+    loop_act_set_t k; loop_act_set_init(&k, &lp);      // the firmware's own (loop_act.c), as act_boot
+    int32_t pub_e = 0; uint8_t pub_valid = 0;           // the speed as SysTick publishes it to the pass (once a ms)
     loop_act_in_t latch; memset(&latch, 0, sizeof latch);
     loop_act_out_t ao; memset(&ao, 0, sizeof ao);
     uint16_t duty = 0, lead = 0, prev_ang = 0, prev_lead = 0; uint8_t prev_duty = 0;
@@ -123,7 +118,7 @@ int main(int argc, char **argv)
         double leg[3] = { creal(im), (-creal(im) + sqrt(3.0) * cimag(im)) / 2, (-creal(im) - sqrt(3.0) * cimag(im)) / 2 };
         latch.iu = (int32_t) lround(-200 * leg[0]); latch.iv = (int32_t) lround(-200 * leg[1]); latch.iw = (int32_t) lround(-200 * leg[2]);
         latch.ang_q16 = prev_ang; latch.lead_q16 = prev_lead; latch.duty = prev_duty;
-        latch.e_q8 = (int32_t) lround(pll_w_el() / TWO_PI * 256); latch.e_valid = (uint8_t) (edges_en >= 10);
+        latch.e_q8 = pub_e; latch.e_valid = pub_valid;  // the firmware's: the ms's published speed (act_set_t)
         prev_ang = ang; prev_lead = lead; prev_duty = (uint8_t) ((duty + 0x80) >> 8);
         double amax = fmax(fabs(leg[0]), fmax(fabs(leg[1]), fabs(leg[2])));
         if (amax > ipk) ipk = amax;
@@ -132,7 +127,6 @@ int main(int argc, char **argv)
         if (fault_on) {                         // the PLANTED faults, from fault_ms of the run on, through stage 1
             if (!strcmp(fault, "stuck")) latch.iu = 0;                                  // U reads its bias
             if (!strcmp(fault, "scale")) latch.iv = latch.iv * 6 / 10;                  // V reads 60 %
-            if (!strcmp(fault, "speed")) latch.e_q8 = latch.e_q8 * 3 / 2;               // the speed reads 150 %
             if (!strcmp(fault, "broken")) { latch.iu = -latch.iu; latch.iv = -latch.iv; latch.iw = -latch.iw; }   // the sign
         }
         // what the FIRMWARE sees: the readings (the latch), planted faults included: stage 2 and the sum check use these
@@ -166,17 +160,14 @@ int main(int argc, char **argv)
             if (!was && st.running) edges_run = 0;
             if (was && !st.running) phase = 2;
             // the 1 kHz numbers for the pass
+            // the set: the firmware's own function (loop_act_set_ms, as act_ms); DESK_NOCAP, a PLANTED fault: the cap
+            // ignored (255 erps: no fade at the desk's speeds), so the speed stop must act
             int32_t vbus = (int32_t) lround(VDC * 1e3);
-            k.k_duty_q12 = (int32_t) lround(4096.0 * 256.0 / ((LOOP_VPD_Q24 / 16777216.0) * vbus * 1.6467602581 / 2));
-            k.vmax_cnt = len_for_duty(st.at_rest_step ? 32 : 255, k.k_duty_q12);
-            k.frame_q16 = (uint32_t) lp.frame_q16 + st.frame_off_q16;
-            k.dth_q16 = k.frame_q16 - LOOP_IDX_TO_V_Q16;
-            int32_t e_q8 = in.e_q8, cap_q8 = st.cap_erps * 256;
-            int32_t kc = cap_q8 - e_q8;                       // the stand's cap: 1 at cap - 10 erps, 0 at the cap (the rules' fade under theirs)
+            uint8_t cap = getenv("DESK_NOCAP") ? 255u : st.cap_erps;
+            loop_act_set_ms(&k, (uint32_t) lp.frame_q16 + st.frame_off_q16, st.id_ma, st.iq_ma, cap, st.at_rest_step, in.e_q8, vbus);
+            pub_e = in.e_q8; pub_valid = (uint8_t) (edges_en >= 10);
+            int32_t kc = (int32_t) cap * 256 - in.e_q8;      // (the tracking statistics below: the fade full)
             kc = kc < 0 ? 0 : kc > 10 * 256 ? 10 * 256 : kc;
-            if (getenv("DESK_NOCAP")) kc = 10 * 256;          // a PLANTED fault: the cap ignored (the speed stop must act)
-            k.iq_ref_ma = (int32_t) ((int64_t) st.iq_ma * kc / (10 * 256));
-            k.id_ref_ma = st.id_ma;
             // the enable: asked, at rest (the PLL's timeout); the disable: not asked
             if (st.drive && !motor_on && in.at_rest && !trips) {
                 motor_on = 1; g_short = 0; duty = 0; lead = 0; loop_act_start(&as); edges_en = 0; vcheck_start(&vc);

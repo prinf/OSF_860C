@@ -167,8 +167,30 @@ def bus_words(sb):
     return out
 
 
+ACT_IDS = (573,)                   # L2: the acting image (STAND-ONLY): peak_count[0..5] are an acting power-on's summary
+# loop_stand.h's ends (1-19) and the causes of ISR0's and the guards' stops (loop_act_hook.h)
+STAND_END = {1: "done", 2: "the link", 3: "level 0", 4: "bit 5", 5: "walk", 6: "startup", 7: "the level changed", 8: "released",
+             9: "the lever", 10: "a guard", 11: "the drive lost", 12: "4 edges", 13: "the speed", 14: "the backstop"}
+ACT_CAUSE = {0: "none", 1: "the sum check", 2: "the 60 V check", 3: "an overrun"}
+ACT_GUARD = {0: "none", 1: "at once", 2: "the voltage check"}
 LOOP_IDS = (557, 561, 565, 569, 573)               # L1: the loop image, the peak-hold out (peak_all from ISR1, peak_rail_count = the rail latch)
 RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537, 545, 549, 553, 557, 561, 565, 569, 573)     # the ride images since next-base: M44's start path, the watchdog's gap
+
+
+def act_summary(count):
+    """573 (loop_act_hook.c act_ride_words): what a power-off leaves of an acting power-on, peak_count[0..5]"""
+    runs, end, lev = count[0] & 0xFFFF, (count[0] >> 16) & 0xFF, count[0] >> 24
+    print("  act_runs = %d; the last run's end: %s, at level %d step %d" % (
+        runs, ("%s (%d)" % (STAND_END.get(end, "cause"), end)) if end else "no run has ended", lev, count[1] & 0xFF))
+    ic, gk, s2 = (count[1] >> 8) & 0xFF, (count[1] >> 16) & 0xFF, count[1] >> 24
+    print("  act_stop: ISR0's %s (%d); the guard %s (%d); stage 2 %s" % (
+        ACT_CAUSE.get(ic, "?"), ic, ACT_GUARD.get(gk, "?"), gk, {0: "not used", 1: "the fallback", 2: "at rest"}.get(s2, "?")))
+    em, xm = count[2] & 0xFFFF, count[2] >> 16
+    print("  act_h3: ISR0's entry at most %d counts; a pass cycle's end at most %s; %d overruns (stops at 255)" % (
+        em, "ENDED COUNTING DOWN (an overrun)" if xm == 0xFFFF else "%d counts (the ADC trigger at 1679)" % xm, count[3] >> 24))
+    print("  act_checks: the sum check fired %d times, the 60 V check %d; the voltage check's largest residual %d mV" % (
+        count[3] & 0xFFFFFF, count[4], count[5] - (1 << 32) if count[5] >> 31 else count[5]))
+    print("    -> peak_count[0..5] in this build (573): the acting power-on's summary (decode.py act_summary), not counts")
 
 
 def crc16(data, crc=0xFFFF):
@@ -1187,12 +1209,15 @@ def decode_summary(sb, title="ride summary"):
             print("    -> the rail latch's count: every sample with a phase channel at a rail, the drive on, since power-on")
             # contract 10.2 (the hub 13:46): in the loop image peak_count[0..2] are the shadow's three numbers, CYCLES
             # (MCLK, 32 MHz), never counts; before 557 they are the peak-hold's band counts (the branch below)
-            print("  loop_pass_min = %s" % ("no pass yet" if count[0] == 0xFFFFFFFF else "%d cycles (%.2f us)" % (count[0], count[0] / 32.0)))
-            print("  loop_pass_max = %d cycles (%.2f us)" % (count[1], count[1] / 32.0))
-            print("  loop_cordic_wait_max = %d cycles (%.2f us)" % (count[2], count[2] / 32.0))
-            print("    -> the loop's shadow pass in SysTick since power-on: its shortest (the flash's wait states) and its longest (with"
-                  " the PWM handlers' preemption too)"
-                  "; the CORDIC's longest wait in it (peak_count[0..2] in this build: cycles, not counts)")
+            if build_id in ACT_IDS:
+                act_summary(count)
+            else:
+                print("  loop_pass_min = %s" % ("no pass yet" if count[0] == 0xFFFFFFFF else "%d cycles (%.2f us)" % (count[0], count[0] / 32.0)))
+                print("  loop_pass_max = %d cycles (%.2f us)" % (count[1], count[1] / 32.0))
+                print("  loop_cordic_wait_max = %d cycles (%.2f us)" % (count[2], count[2] / 32.0))
+                print("    -> the loop's shadow pass in SysTick since power-on: its shortest (the flash's wait states) and its longest (with"
+                      " the PWM handlers' preemption too)"
+                      "; the CORDIC's longest wait in it (peak_count[0..2] in this build: cycles, not counts)")
         else:
             print("  peak_ringed = %d" % ringed)
             print("  peak_updated = %d" % updated)

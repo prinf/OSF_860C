@@ -143,6 +143,12 @@ SECTIONS
          handler moves for it */
       *(.tqrec_tail)
 
+      /* 573 (L2 alone; the hub's ruling of 2026-12-13; nothing matches in any other image): the identity string in its
+         own section, last in .text, inside pitstop.sh's ident read (ASSERTs M48 (b) and 573 (i)) */
+      __act_ident_start = .;
+      KEEP(*(.act_ident))
+      __act_ident_end = .;
+
       . = ALIGN(4);
     } > FLASH
 
@@ -298,6 +304,13 @@ SECTIONS
     {
         KEEP(*(.cst_ram))
     } > SRAM
+    /* 573 (L2 alone; the hub's ruling of 2026-12-13, (ii)(a)): what a watchdog or fault reset leaves of an acting run
+       (act_keep, loop_act_hook.c), after .cst_ram. NOLOAD: neither copied nor cleared at start-up. Empty, and so not
+       output, in every other image */
+    .act_keep (NOLOAD) : ALIGN(4)
+    {
+        KEEP(*(.act_keep))
+    } > SRAM
 
     /* M43 (FAULT_OFF=1 only; empty, and so dropped, in every other image): the fault handler's mark (fault_off.S), 32 B
        at a FIXED address directly under .no_init, the same in every M43 image. NOLOAD: neither copied nor cleared at
@@ -360,6 +373,10 @@ SECTIONS
            "image 3 (f): pw_on (BSS_TAIL 09) is not in the tail of .bss")
     ASSERT(SIZEOF(.cst_ram) == 0 || (ADDR(.cst_ram) >= __l2_ram_end_lc && ADDR(.cst_ram) + SIZEOF(.cst_ram) <= ADDR(.fault_mark)),
            "569: .cst_ram (cordic_st) is not between the ring and .fault_mark")
+    ASSERT(SIZEOF(.act_keep) == 0 || (ADDR(.act_keep) >= ADDR(.cst_ram) + SIZEOF(.cst_ram) && ADDR(.act_keep) + SIZEOF(.act_keep) <= ADDR(.fault_mark)),
+           "573 (ii): .act_keep is not between .cst_ram and .fault_mark")
+    ASSERT(DEFINED(act_isr) ? (diag_ident == __act_ident_start && diag_ident_end > diag_ident && diag_ident_end <= __act_ident_end) : (__act_ident_end == __act_ident_start),
+           "573 (i): the identity is not alone in .act_ident (573), or .act_ident is not empty (every other image)")
 
     /DISCARD/ :
     {

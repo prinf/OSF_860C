@@ -15,7 +15,8 @@ import rail_latch_mut  # noqa: E402
 
 # The line in S's branch (systick.c, DIAG_BUS_STOP: on in every recorder image since 545). The #else line these mutants
 # patched until L1 is not compiled there: from 545 to L1 they changed nothing in the image they tested, and passed
-AT = 'if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) {'
+# (L2, 573: its ACT branch has the same test, so the line is named with the next one, which is S's alone)
+AT = 'if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) {\n        rec_frame();'
 MUTANTS = [
     ('sample-in-the-triggers-ms', 'systick.c', AT, AT.replace('== 1', '== 5')),
     ('sample-every-ms', 'systick.c', AT, AT.replace('(tick_5ms == 1) && ', '')),

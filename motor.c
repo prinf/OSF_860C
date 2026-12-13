@@ -41,6 +41,9 @@ static __RAM_FUNC __attribute__((always_inline)) inline uint32_t l2_sh_velocity(
 #if DIAG_LOOP
 #include "loop_hook.h"              // L1 (557): the loop's shadow - ISR1's sum check and stored readings (observe only)
 #endif
+#if DIAG_ACT
+#include "loop_act_hook.h"          // L2 (573): ACT_LOWER_BY (phase_trip's initial value), act_isr / act_set (ISR0's pass)
+#endif
 
 // two members of motor_isr (motor.h) under their old names, for this file only
 #define cordic_offset   motor_isr.m_cordic_offset
@@ -334,7 +337,11 @@ typedef char motor_isr_size_check[(sizeof(motor_isr_t) == (DIAG_LOOP ? 76 : 64))
 
 // Phase-current trip (phase_trip.h): what the debug link reads; lower_by is THE SETTING.
 extern uint16_t ui16_motor_speed_erps;
+#if DIAG_ACT
+phase_trip_t phase_trip = { .lower_by = ACT_LOWER_BY };    // L2 (573): Stand A's lowered trip, 28 A (the hub's ruling)
+#else
 phase_trip_t phase_trip;
+#endif
 // ISR1's two cycles of a trip ([0] the cycle before the cut, [1] the cut): raw - zero of the
 // three channels, x 8
 volatile int16_t phase_trip_sample[2][3];
@@ -812,6 +819,9 @@ __RAM_FUNC static __attribute__((always_inline)) inline void park_transform_q15(
 
 volatile uint32_t debug_us_2_fronts = 0;
 volatile uint32_t debug_angle_2_fronts = 0;
+#if DIAG_ACT
+#include "loop_act_isr0.h"          // L2 (573): ISR0's part of the acting image (the pass every 4th cycle; its stops)
+#endif
 // ************************************** begin of IRQ *************************
 // *************** irq 0 of ccu8   
 //   it takes between 5 and 18 usec (so less than 26 usec)
@@ -839,6 +849,9 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         
     // get now timestamp
     uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
+    #if DIAG_ACT
+    act_isr0_entry();   // L2 (573), H-3: slice 3's timer at the entry (how far ISR1 ran into this cycle)
+    #endif
     
     #if MOTOR_DEBUG_STORES
     debug_isr0_timer_start = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
@@ -952,6 +965,11 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
     ui16_angle_no_ref_no_lead_q8_8 = pll_get_angle_q8_8();
     ui16_angle_no_lead_q8_8 = ui16_angle_no_ref_no_lead_q8_8 + ((uint16_t)hall_reference_angle<<8);
     ui16_angle_for_id_prev_q8_8 = ui16_angle_no_lead_q8_8;
+    #if DIAG_ACT
+    // L2 (573): the acting pass, in a pass cycle (never one with a hall event): it writes ui16_g_duty_cycle and
+    // ui16_lead_total_q8_8, which this ISR0 turns below (SysTick's writers of them are out under ACT)
+    act_isr0(hall_event_pending_local);
+    #endif
     // add lead angle
 //    uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(ui8_g_foc_angle<<8);
     // here ui16_g_foc_angle_q8_8 is just based on hall velocity and a multiplicator (see systick).
@@ -1061,6 +1079,9 @@ __RAM_FUNC void CCU80_0_IRQHandler(void)
         // (irq0_min is no longer kept, M11: nothing read it)
         if (irq0_max < temp) irq0_max = temp; // store the max enlapsed time in the irq
     }
+    #endif
+    #if DIAG_ACT
+    act_isr0_end();     // L2 (573), H-3: the end of a pass cycle, and the overrun check
     #endif
 
     

@@ -20,6 +20,7 @@
  * of the next sees two neighbours of a slow number (the bus through 5 ms, the reference stepped at most once a ms).
  */
 #include "loop_act.h"
+#include "loop_motor.h"           // LOOP_IDX_TO_V_Q16 (the set's frame - a third of a turn)
 
 static inline int32_t iabs(int32_t v) { return v < 0 ? -v : v; }
 
@@ -40,6 +41,34 @@ static uint8_t clarke_case(uint8_t idx)
     if (idx >= 43 && idx < 128) return 3;
     if (idx >= 128 && idx < 214) return 1;
     return 2;
+}
+
+void loop_act_set_init(loop_act_set_t *k, const loop_par_t *p)
+{
+    *k = (loop_act_set_t) { 0 };
+    k->kp_q12 = LOOP_ACT_KP_Q12; k->ki_q12 = LOOP_ACT_KI_Q12; k->xlim_q12 = LOOP_ACT_XLIM_MV << 12;
+    k->k_lag = p->k_lag; k->k_ts = p->k_ts; k->k_wl = p->k_wl; k->k_wpsi = p->k_wpsi;
+    k->clarke2_on = 180u; k->clarke2_off = 176u;
+    k->frame_q16 = (uint32_t) p->frame_q16; k->dth_q16 = k->frame_q16 - LOOP_IDX_TO_V_Q16;
+}
+
+void loop_act_set_ms(loop_act_set_t *k, uint32_t frame_q16, int32_t id_ma, int32_t iq_ma, uint8_t cap_erps,
+                     uint8_t at_rest_step, int32_t e_q8, int32_t vbus_mv)
+{
+    if (vbus_mv < 1000) vbus_mv = 1000;                 // (no pack reading yet: the duty factor stays finite)
+    int32_t kd = (LOOP_ACT_KDUTY_C + vbus_mv / 2) / vbus_mv;
+    uint32_t steps = at_rest_step ? 32u : 255u;
+    uint32_t vmax = (steps * 256u * 4096u) / (uint32_t) kd;
+    int32_t kc = (int32_t) cap_erps * 256 - e_q8;       // the stand's cap: 1 at cap - 10 erps, 0 at the cap
+    kc = (kc < 0) ? 0 : (kc > LOOP_ACT_FADE_Q8) ? LOOP_ACT_FADE_Q8 : kc;
+    // each field one aligned word, one store (10c M6d); the pass may read a mixed set: each moves slowly
+    k->k_duty_q12 = kd;
+    k->vmax_cnt = vmax;
+    k->frame_q16 = frame_q16;
+    k->dth_q16 = frame_q16 - LOOP_IDX_TO_V_Q16;
+    k->iq_ref_ma = (iq_ma * kc) / LOOP_ACT_FADE_Q8;      // |Iq| <= 10,000 mA (the build check), kc <= 2,560: 32 bits
+    // (three divides with the two above: SysTick's, once a ms)
+    k->id_ref_ma = id_ma;
 }
 
 void loop_act_start(loop_act_state_t *s)

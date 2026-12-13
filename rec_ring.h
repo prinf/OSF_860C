@@ -36,7 +36,12 @@
 #include "rec_store.h"    // tqrec_hdr_t (tqrec_app_values)
 
 #define TQREC_STROKES           1u                      // the recipe id
+#if DIAG_ACT
+#define TQREC_RING_BYTES        7504u                   // L2 (573) ALONE (the hub's re-ruling (alpha), 2026-12-13): 250 frames of
+                                                        // recipe 8 (cards 26, 27 whole); a larger window is refused at the ARM
+#else
 #define TQREC_RING_BYTES        7936u                   // the contract's ring
+#endif
 #define TQREC_PERIOD            28u                     // STROKES: 10 words + the status = 100 ms
 #define TQREC_STROKES_CAP       (283u * TQREC_PERIOD)   // 7,924 B (28.3 s)
 enum { REC_RING_OFF, REC_RING_STROKES, REC_RING_FRAMES, REC_RING_PWM };        // `on`: who writes (PWM: rec_pwm.h)

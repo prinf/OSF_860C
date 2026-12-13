@@ -19,6 +19,11 @@ The hub 2026-12-12 13:46 (contract 10.2): nobody may read a count as a time. For
 to three known values before the seal: they must decode as loop_pass_min / loop_pass_max / loop_cordic_wait_max with
 those cycles, and no peak_count line; the same record with the id 553 (a CONTROL) must decode as peak_count, no loop line.
 
+573 (L2, the hub's ruling of 2026-12-13 (ii)(b)): its record's peak_count[0..5] are the acting power-on's summary
+(act_ride_words). Known values are planted in act_rec / act_isr (their offsets from the firmware's compiler) before the
+seal: they must decode as decode.py's act_ lines, with no loop_ line; the same record with the id 569 (a CONTROL) must
+decode as the shadow's loop_ lines, no act_ line.
+
     decode_ids_test.py REL_DIR        exit 1 on any failure
 """
 import glob
@@ -33,6 +38,7 @@ import struct                       # noqa: E402
 import decode                       # noqa: E402
 import isr_cycles                   # noqa: E402
 import ident                        # noqa: E402
+import tempfile                     # noqa: E402
 
 FROZEN = {545: {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}, 549: {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}}
 # CUT-1 (2026-12-13): the 29 ids of loop-569 this branch no longer builds, their features read from their identities
@@ -79,12 +85,14 @@ def features(text):
         f.add('BUS_IDS')
     if 'start_safe' in text and 'fixed_vector=STAND' not in text:     # act-1: 573's "STAND-ONLY" keeps the ride record
         f.add('RIDE_IDS')
-    if ' loop=SHADOW(' in text or ' loop=ACT' in text:                # 573: the record's three loop numbers are the pass's
+    if ' loop=SHADOW(' in text or ' loop=ACT' in text:                # 573: the loop image's record (the peak-hold out)
         f.add('LOOP_IDS')
+    if ' loop=ACT' in text:                                           # 573: peak_count[0..5] the acting summary
+        f.add('ACT_IDS')
     return f
 
 
-LISTS = ('HALL_IDS', 'BUS_IDS', 'RIDE_IDS', 'LOOP_IDS')
+LISTS = ('HALL_IDS', 'BUS_IDS', 'RIDE_IDS', 'LOOP_IDS', 'ACT_IDS')
 BASE = {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}
 
 
@@ -100,10 +108,33 @@ def check(images, lists):
 NEED = ('  rail_samples = ', '  hall, ', '  bus: at or over 57 V: ', '  bus: S: ', '  wdt_gap_nopage_max = ')
 
 
-def sealed_lines(elf, as_id=None, ride=None):
+# 573's planted values: (symbol, the field's offset expression, bytes, value) and the lines they must decode as
+ACT_PLANT = [('act_rec', 'offsetof(act_rec_t, st.runs)', 2, 7), ('act_rec', 'offsetof(act_rec_t, st.end_cause)', 1, 8),
+             ('act_rec', 'offsetof(act_rec_t, st.end_level)', 1, 3), ('act_rec', 'offsetof(act_rec_t, st.end_step)', 1, 2),
+             ('act_rec', 'offsetof(act_rec_t, isr_cause)', 1, 1), ('act_rec', 'offsetof(act_rec_t, guard_kind)', 1, 1),
+             ('act_rec', 'offsetof(act_rec_t, stage2_by)', 1, 2), ('act_rec', 'offsetof(act_rec_t, vc.res_max_mv)', 4, (-1234) & 0xFFFFFFFF),
+             ('act_isr', 'offsetof(act_isr_t, entry_max)', 2, 900), ('act_isr', 'offsetof(act_isr_t, end_max)', 2, 1500),
+             ('act_isr', 'offsetof(act_isr_t, overruns)', 4, 4), ('act_isr', 'offsetof(act_isr_t, sum_fires)', 4, 5),
+             ('act_isr', 'offsetof(act_isr_t, v60_fires)', 4, 6)]
+ACT_WANT = ("  act_runs = 7; the last run's end: released (8), at level 3 step 2",
+            "  act_stop: ISR0's the sum check (1); the guard at once (1); stage 2 at rest",
+            "  act_h3: ISR0's entry at most 900 counts; a pass cycle's end at most 1500 counts (the ADC trigger at 1679); 4 overruns (stops at 255)",
+            "  act_checks: the sum check fired 5 times, the 60 V check 6; the voltage check's largest residual -1234 mV")
+
+
+def act_offsets():
+    import div_paths
+    base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
+    with tempfile.TemporaryDirectory(dir=base, prefix='decode_ids_act_') as d:
+        return div_paths.arm_sizeof(d, 'loop_act_hook.h', [p[1] for p in ACT_PLANT], ['-DLOOP_HOST'], expr=True)
+
+
+def sealed_lines(elf, as_id=None, ride=None, plant=None):
     I = isr_cycles.Img(elf)
     for k, v in enumerate(ride or ()):
         I.w('loop_ride', 4 * k, 4, v)
+    for (sym, _, n, v), off in (plant or ()):
+        I.w(sym, off, n, v)
     if I.emu.call(I.elf.sym('diag_ride_seal'), I.sp - 64, limit=200000) is None:
         return None
     sb = bytearray(I.emu.ram[I.addr('diag_ride') - 0x20000000:][:I.elf.syms['diag_ride'][1]])
@@ -126,7 +157,7 @@ def main(argv):
     images = dict(FROZEN)
     hexes = sorted(glob.glob(os.path.join(argv[1], 'tsdz8-fw-*.hex')))
     full = []                           # (id, elf) of the images with all three
-    nloop = 0
+    nloop = nact = 0
     for h in hexes:
         m = re.search(rb'OSF860C-DIAG [\x20-\x7e]*', ident.image_bytes(h))
         if not m:
@@ -158,7 +189,18 @@ def main(argv):
               % (bid, ('MISSING %s  <- FAIL' % miss) if miss else 'rail, hall, bus and watchdog-gap lines all there',
                  'no bus lines, as it must' if ctl_ok else 'bus lines still there  <- FAIL: the check cannot see the id'))
         bad += miss + ([] if ctl_ok else ['control %d' % bid])
-        if 'LOOP_IDS' in images[bid]:
+        if 'ACT_IDS' in images[bid]:
+            plant = list(zip(ACT_PLANT, act_offsets()))
+            ll = sealed_lines(elf, plant=plant) or []
+            amiss = [w for w in ACT_WANT if w not in ll] + (['a loop_ line'] if has(ll, '  loop_') else [])
+            cl = sealed_lines(elf, 569, plant=plant) or []
+            actl = has(cl, '  loop_pass_min = ') and not has(cl, '  act_')
+            print('decode_ids_test: %d, the acting summary planted before the seal: %s; CONTROL (the id 569): %s'
+                  % (bid, ('WRONG %s  <- FAIL' % amiss) if amiss else 'decoded as the act_ lines, no loop_ line',
+                     'read as the shadow\'s loop_ lines, as it must' if actl else 'not read as loop_  <- FAIL: the check cannot see the id'))
+            bad += amiss + ([] if actl else ['act control %d' % bid])
+            nact += 1
+        elif 'LOOP_IDS' in images[bid]:
             want = ('  loop_pass_min = 1111 cycles', '  loop_pass_max = 2222 cycles', '  loop_cordic_wait_max = 333 cycles')
             ll = sealed_lines(elf, ride=(1111, 2222, 333)) or []
             lmiss = [w for w in want if not has(ll, w)] + (['a peak_count line'] if has(ll, '  peak_count = ') else [])
@@ -169,6 +211,9 @@ def main(argv):
                      'the same words as peak_count, as they must' if lctl else 'not read as peak_count  <- FAIL: the check cannot see the id'))
             bad += lmiss + ([] if lctl else ['loop control %d' % bid])
             nloop += 1
+    if 573 in BUILT and not nact:
+        bad.append('no acting image (573) in REL: the check of its summary cannot run')
+        print('decode_ids_test: FAIL: %s' % bad[-1])
     if not full:
         bad.append('no image with all three features in REL: the sealed-record check cannot run')
         print('decode_ids_test: FAIL: %s' % bad[-1])

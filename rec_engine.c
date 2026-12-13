@@ -43,7 +43,11 @@ typedef char rec_trig_check[((offsetof(tqrec_hdr_t, trig_mode) == offsetof(tqrec
                              && (offsetof(tqrec_hdr_t, hold) == offsetof(tqrec_hdr_t, trig_sig) + 4u) && (offsetof(tqrec_hdr_t, arm_t) == offsetof(tqrec_hdr_t, trig_sig) + 5u)) ? 1 : -1];
 #define REC_FORMATTER_MS 100u           // a formatter's frame: the catalogue's bytes a second / 10
 #define REC_PASS_MS     5u              // the 200 Hz pass: a sampled recipe's frame is `period` of them
+#if DIAG_ACT                    // L2 (573): the ring is smaller than the catalogue's; the ARM judges the real one
+typedef char rec_ring_check[((REC_RING_BYTES >= TQREC_RING_BYTES) && (REC_HDR_BYTES == TQREC_HDR)) ? 1 : -1];
+#else
 typedef char rec_ring_check[((REC_RING_BYTES == TQREC_RING_BYTES) && (REC_HDR_BYTES == TQREC_HDR)) ? 1 : -1];
+#endif
 
 TQREC_CODE static void rec_enter(uint32_t state, uint32_t now_ms)
 {
@@ -81,7 +85,7 @@ __attribute__((noinline)) TQREC_CODE static uint32_t rec_window(const uint8_t *p
         }
         w->tick = (r->source == REC_SRC_FORMATTER) ? REC_FORMATTER_MS : p[5] * REC_PASS_MS;
         uint32_t len = rec_frames(p[7], w->tick), n = (rec_frames(p[6], w->tick) + len) * r->frame;
-        return (len && (n <= REC_RING_BYTES)) ? n : 0u;     // (a length that makes no frame: not valid)
+        return (len && (n <= TQREC_RING_BYTES)) ? n : 0u;   // (a length that makes no frame: not valid; 573: its ring)
     }
     return 0;
 }

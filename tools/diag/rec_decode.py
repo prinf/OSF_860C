@@ -53,11 +53,44 @@ HDR_FMT = "<I4BHBBHH4B16sHBBHBBIHHHBBHHHH"
 HDR_NAMES = ("magic form hdr_len recipe flags session index card epoch data_len frame source period nsig sig pre_n "
              "trig_sig trig_mode trig_level hold arm_t trig_ms dur minutes vbat level mode off_raw off_clamp build crc").split()
 assert struct.calcsize(HDR_FMT) == HDR
-BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3, 549: 3, 553: 3, 557: 4, 561: 4, 565: 4, 569: 4}      # the catalogue's version each build's blocks are made with (the header names the build alone)
+BUILD_CATALOGUE = {509: 2, 525: 2, 537: 2, 545: 3, 549: 3, 553: 3, 557: 4, 561: 4, 565: 4, 569: 4, 573: 4}      # the catalogue's version each build's blocks are made with (the header names the build alone)
 FRAME_MS = {0: 5, 1: 1}         # a sampled block's source -> the ms a unit of `period` is
 
 CAT = json.load(open(os.path.join(HERE, "rec_catalogue.json")))
 SIGNALS = {s["id"]: s for s in CAT["signals"]}
+
+
+def _as573(i, name, unit, scale, signed, note):
+    return dict(SIGNALS[i], name=name, unit=unit, scale=scale, signed=signed, note=note, writer="SysTick (573: the acting pass)")
+
+
+# 573 (L2, STAND-ONLY) reads recipe 8's frame differently (the hub's ruling of 2026-12-13; the contract's dated section
+# "573 reads recipe 8's frame differently"): the same 30 bytes and ids, filled by loop_act_hook.c's act_publish from the
+# ACTING pass. A build's own meanings, never the catalogue's rows (they are immutable)
+BUILD_SIGNALS = {573: {
+    22: _as573(22, "Id, acting pass", "mA", "1", True, "the mean of the pass's last output, sampled each ms with the drive on"),
+    23: _as573(23, "Iq, acting pass", "mA", "1", True, "the mean, as Id"),
+    24: _as573(24, "voltage check, residual", "mV", "1", True, "the last judged residual's size (loop_guard vcheck)"),
+    25: _as573(25, "voltage check, line", "mV", "1", True, "the line that residual was judged against"),
+    26: _as573(26, "voltage applied d", "mV", "1", True, "the mean of the pass's output"),
+    27: _as573(27, "voltage applied q", "mV", "1", True, "the mean"),
+    28: _as573(28, "speed, PLL", "erps", "1/16", True, "the mean (the speed the pass is given)"),
+    29: _as573(29, "run level | step << 8", "", "1", False, "the stand's run: the level (low byte) and the step (high byte), the last"),
+    30: _as573(30, "Iq reference", "mA", "1", True, "the published set's, the last"),
+    31: _as573(31, "Id reference", "mA", "1", True, "the published set's, the last"),
+    32: _as573(32, "speed cap", "erps", "1/16", False, "the run's cap, the last"),
+    33: _as573(33, "bus", "mV", "1", False, "this ms's reading, the last"),
+    34: _as573(34, "bus, the 60 V check's counts", "raw", "1", False, "the bus result >> 2, the largest; 704 is the stop"),
+    35: _as573(35, "largest |sum of three|", "raw", "1", False, "15-bit counts, 200 an amp; the largest over the passes"),
+    36: _as573(36, "duty at that sum", "raw", "1", False, "duty steps"),
+    37: _as573(37, "stops", "", "1", False, "bits 0-1 ISR0's cause (1 sum, 2 60 V, 3 overrun), 2-3 the guard (1 at once, 2 the"
+           " voltage check), 4 a run, 5 the voltage check fired, 6-7 stage 2 (1 the fallback, 2 at rest)"),
+}}
+
+
+def signal(build, i):
+    """a signal's row as this build's blocks mean it"""
+    return BUILD_SIGNALS.get(build, {}).get(i, SIGNALS[i])
 RECIPES = {r["id"]: r for r in CAT["recipes"]}
 
 
@@ -284,7 +317,7 @@ DERIVED = {20: ("bus voltage [V]", lambda x, z: "%.2f" % (x * D.V_PER_STEP)),
 def sampled(h, zero=None):
     """a sampled recipe: (columns, rows); t_ms from the trigger (from the start without one). zero: the battery
     channel's zero in steps (--batt-zero), or None"""
-    sig = [SIGNALS[i] for i in h["sig"]]
+    sig = [signal(h["build"], i) for i in h["sig"]]
     der = [i for i in h["sig"] if i in DERIVED and (i != 21 or zero is not None)]
     dt = FRAME_MS[h["source"]] * h["period"]
     cols, rows = ["t_ms"], []

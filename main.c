@@ -38,6 +38,9 @@ extern volatile uint8_t start_safe_main;    // M44 (motor.c): here, since motor.
 #include "loop_hook.h"                      // L1 (557): loop_boot
 #include "cordic_st.h"                      // 569: the CORDIC's boot self-test
 #endif
+#if DIAG_ACT
+#include "loop_act_hook.h"                  // L2 (573): act_boot
+#endif
 
 /*******************************************************************************
 * Macros
@@ -167,8 +170,11 @@ int main(void)
     #if DIAG_BUILD
     diag_stack_fill(); // stack watermark for P2.9 (nothing else runs yet)
     #endif
-    #if DIAG_LOOP && LOOP_CALLS
-    loop_boot();       // L1: the loop's parameters, before SysTick's first ms reads them
+    #if DIAG_LOOP && LOOP_CALLS && !DIAG_ACT
+    loop_boot();       // L1: the loop's parameters, before SysTick's first ms reads them (L2, 573: the shadow is out)
+    #endif
+    #if DIAG_ACT
+    act_boot();        // L2 (573): the pass's set (both copies), the run engine, the guards, before any interrupt
     #endif
 
     uint32_t wait_time = 1200000;
