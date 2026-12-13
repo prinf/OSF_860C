@@ -1,0 +1,22 @@
+--- a/motor.c
++++ b/motor.c
+@@ -1102,7 +1102,7 @@
+ // ************* irq handler ******************************
+ #define DEBUG_IRQ1_TIME (1) // 1 = calculate time spent in irq1
+ 
+-__RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 counting DOWN (= about 5 usec after mid point = adc conversion)    
++__attribute__((optimize("O2"))) __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 counting DOWN (= about 5 usec after mid point = adc conversion)    
+ // this function took between 12 and 16 usec when this was written; measured maximum on controller 2 with the
+ // diagnostics hooks: 14 to 18 usec (2026-12-04), so it ends about 2 usec before ISR0 is due (5 + 18 < 26)
+     #if (DEBUG_IRQ1_TIME == (1))
+--- a/rec_ring.h
++++ b/rec_ring.h
+@@ -37,7 +37,7 @@
+ 
+ #define TQREC_STROKES           1u                      // the recipe id
+ #if DIAG_ACT
+-#define TQREC_RING_BYTES        7504u                   // L2 (573) ALONE (the hub's re-ruling (alpha), 2026-12-13): 250 frames of
++#define TQREC_RING_BYTES        6504u   /* hsk3 ONLY: room for the -O2 count */                   // L2 (573) ALONE (the hub's re-ruling (alpha), 2026-12-13): 250 frames of
+                                                         // recipe 8 (cards 26, 27 whole); a larger window is refused at the ARM
+ #else
+ #define TQREC_RING_BYTES        7936u                   // the contract's ring

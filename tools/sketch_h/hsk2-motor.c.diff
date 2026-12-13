@@ -1,0 +1,347 @@
+--- a/motor.c
++++ b/motor.c
+@@ -536,7 +536,6 @@
+         
+     static uint16_t ui16_wheel_blanking = 0;
+ 
+-    ui32_pwm_ticks++;
+     // --- wheel sensor (with debounce blanking) ---
+     // M11: the speed sensor and the two cadence inputs are on one port (P0.4, P0.5, P0.13): it is
+     // read once per cycle instead of three times. The three are then sampled at the same
+@@ -825,7 +824,8 @@
+ // ************************************** begin of IRQ *************************
+ // *************** irq 0 of ccu8   
+ //   it takes between 5 and 18 usec (so less than 26 usec)
+-__RAM_FUNC void CCU80_0_IRQHandler(void)
++__RAM_FUNC void CCU80_0_IRQHandler(void) { }
++static __RAM_FUNC __attribute__((always_inline)) inline void hsk_isr0_body(void)
+ {
+     // to debug
+ 
+@@ -900,63 +900,6 @@
+         hall_count_put(&hall_count, (hall_isr_sample_local.raw & 0x00FFFFFFu) | (uint32_t) ui8_motor_enabled << 31);     // (HALL_COUNT_DRIVE)
+     #endif
+ 
+-    // an event reporting the pattern already processed is a glitch on a hall line (the sector did not change):
+-    // drop it, else it moves the timestamp and the next front computes a full sector over a partial time
+-    if (hall_event_pending_local && (hall_isr_sample_local.pattern == ui8_prev_hall_pattern)) {
+-        if (hall_pattern_error_counter < 0xFFFF) hall_pattern_error_counter++;
+-    } else if (hall_event_pending_local) { //set on true in hall ISR when a new hall pattern occured
+-        // split hall ISR data (pattern & timestamp)
+-        uint16_t ui16_curr_hall_ticks = hall_isr_sample_local.ticks; // Extraction from ISR
+-        ui8_curr_hall_pattern_local = hall_isr_sample_local.pattern;  
+-
+-        ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
+-        ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
+-        // get previous sector
+-        ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;
+-        //ui16_prev_base_angle_q8_8 = ui16_base_sector_q8_8[ui8_prev_sector];  // get base of previous sector
+-        
+-        // Vérification de séquence
+-        bool seq_ok = (ui8_curr_hall_pattern_local == expected_pattern_table[ui8_prev_hall_pattern]);
+-        // count sequence errors (glitch evidence); not the first front after a start, whose previous pattern is unknown
+-        if (!seq_ok && valid_prev_hall_ticks && (hall_pattern_error_counter < 0xFFFF)) hall_pattern_error_counter++;
+-
+-        // Calculate time and angle interval only when previous timestamp is valid and sequence is valid
+-        uint16_t ui16_us_between_2_hall_fronts = 0;
+-        uint16_t ui16_angle_between_2_hall_fronts = 0;
+-        if (valid_prev_hall_ticks && seq_ok) {
+-            ui16_us_between_2_hall_fronts = ui16_curr_hall_ticks - ui16_prev_hall_ticks;
+-            if (ui16_us_between_2_hall_fronts == 0) ui16_us_between_2_hall_fronts = 1; // avoid division by 0
+-            ui16_angle_between_2_hall_fronts = ui16_curr_base_angle_q8_8 - ui16_prev_base_angle_q8_8;
+-        }
+-        // call even when sequence is wrong or when no valid_ui16_prev_hall_ticks
+-        pll_on_hall_event(ui16_us_between_2_hall_fronts, (uint16_t) ui16_curr_base_angle_q8_8, ui16_angle_between_2_hall_fronts, seq_ok);       // gère phase, speed, timeout
+-        ui16_prev_hall_ticks = ui16_curr_hall_ticks;
+-        ui8_prev_hall_pattern = ui8_curr_hall_pattern_local;  // used to check the sequence
+-        ui16_prev_base_angle_q8_8 = ui16_curr_base_angle_q8_8;
+-        valid_prev_hall_ticks = true; // flag that says that we have a valid ticks
+-        
+-        // for debug
+-        #if MOTOR_DEBUG_STORES
+-        debug_us_2_fronts = ui16_us_between_2_hall_fronts;
+-        debug_angle_2_fronts = (((uint32_t)ui16_angle_between_2_hall_fronts) * 360 ) >> 16;
+-        #endif
+-        // check if hall calibration is required
+-        if (!seq_ok) {
+-            if (hall_calib_state == HALL_CALIBRATING) hall_calib_state = HALL_TO_CALIBRATE;
+-        } else if ((hall_calib_state == HALL_TO_CALIBRATE) && (ui16_us_between_2_hall_fronts < DT_US_TO_CALIBRATE)) { // vitesse > 500 rpm
+-            hall_calib_state = HALL_CALIBRATING;
+-            hall_cal_total_count = 6*200;
+-            for(uint8_t i=0;i<6;i++) { hall_cal_sum[i]=0; hall_cal_count[i]=0; }
+-        } else if ((hall_calib_state == HALL_CALIBRATING) && valid_prev_hall_ticks) {
+-            hall_cal_sum[ui8_prev_sector] += ui16_us_between_2_hall_fronts;
+-            hall_cal_count[ui8_prev_sector]++;
+-            hall_cal_total_count--;
+-            if (hall_cal_total_count == 0) hall_calib_state = HALL_MEASURED;
+-        }
+-
+-    } // end of new hall front registerd in hall ISR
+-
+-    ui8_curr_hall_pattern = ui8_curr_hall_pattern_local;
+     
+     // ---- incrémentation phase par step même si erreur séquence ----
+     pll_on_pwm_tick();
+@@ -968,7 +911,6 @@
+     #if DIAG_ACT
+     // L2 (573): the acting pass, in a pass cycle (never one with a hall event): it writes ui16_g_duty_cycle and
+     // ui16_lead_total_q8_8, which this ISR0 turns below (SysTick's writers of them are out under ACT)
+-    act_isr0(hall_event_pending_local);
+     #endif
+     // add lead angle
+ //    uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(ui8_g_foc_angle<<8);
+@@ -1053,7 +995,68 @@
+     
+     uint8_t ui8_lut_index_C = (ui8_lut_index + 85) & 0xFF; // + 120°
+     int16_t svm_C = i16_LUT_SINUS[ui8_lut_index_C];
+-    PHASE_W_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256  
++    PHASE_W_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_C * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256
++    ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 | (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
++                       (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2);
++    __asm volatile (".global hsk_cmp_done\nhsk_cmp_done:\n\tnop");
++    // an event reporting the pattern already processed is a glitch on a hall line (the sector did not change):
++    // drop it, else it moves the timestamp and the next front computes a full sector over a partial time
++    if (hall_event_pending_local && (hall_isr_sample_local.pattern == ui8_prev_hall_pattern)) {
++        if (hall_pattern_error_counter < 0xFFFF) hall_pattern_error_counter++;
++    } else if (hall_event_pending_local) { //set on true in hall ISR when a new hall pattern occured
++        // split hall ISR data (pattern & timestamp)
++        uint16_t ui16_curr_hall_ticks = hall_isr_sample_local.ticks; // Extraction from ISR
++        ui8_curr_hall_pattern_local = hall_isr_sample_local.pattern;  
++
++        ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
++        ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
++        // get previous sector
++        ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;
++        //ui16_prev_base_angle_q8_8 = ui16_base_sector_q8_8[ui8_prev_sector];  // get base of previous sector
++        
++        // Vérification de séquence
++        bool seq_ok = (ui8_curr_hall_pattern_local == expected_pattern_table[ui8_prev_hall_pattern]);
++        // count sequence errors (glitch evidence); not the first front after a start, whose previous pattern is unknown
++        if (!seq_ok && valid_prev_hall_ticks && (hall_pattern_error_counter < 0xFFFF)) hall_pattern_error_counter++;
++
++        // Calculate time and angle interval only when previous timestamp is valid and sequence is valid
++        uint16_t ui16_us_between_2_hall_fronts = 0;
++        uint16_t ui16_angle_between_2_hall_fronts = 0;
++        if (valid_prev_hall_ticks && seq_ok) {
++            ui16_us_between_2_hall_fronts = ui16_curr_hall_ticks - ui16_prev_hall_ticks;
++            if (ui16_us_between_2_hall_fronts == 0) ui16_us_between_2_hall_fronts = 1; // avoid division by 0
++            ui16_angle_between_2_hall_fronts = ui16_curr_base_angle_q8_8 - ui16_prev_base_angle_q8_8;
++        }
++        // call even when sequence is wrong or when no valid_ui16_prev_hall_ticks
++        pll_on_hall_event(ui16_us_between_2_hall_fronts, (uint16_t) ui16_curr_base_angle_q8_8, ui16_angle_between_2_hall_fronts, seq_ok);       // gère phase, speed, timeout
++        ui16_prev_hall_ticks = ui16_curr_hall_ticks;
++        ui8_prev_hall_pattern = ui8_curr_hall_pattern_local;  // used to check the sequence
++        ui16_prev_base_angle_q8_8 = ui16_curr_base_angle_q8_8;
++        valid_prev_hall_ticks = true; // flag that says that we have a valid ticks
++        
++        // for debug
++        #if MOTOR_DEBUG_STORES
++        debug_us_2_fronts = ui16_us_between_2_hall_fronts;
++        debug_angle_2_fronts = (((uint32_t)ui16_angle_between_2_hall_fronts) * 360 ) >> 16;
++        #endif
++        // check if hall calibration is required
++        if (!seq_ok) {
++            if (hall_calib_state == HALL_CALIBRATING) hall_calib_state = HALL_TO_CALIBRATE;
++        } else if ((hall_calib_state == HALL_TO_CALIBRATE) && (ui16_us_between_2_hall_fronts < DT_US_TO_CALIBRATE)) { // vitesse > 500 rpm
++            hall_calib_state = HALL_CALIBRATING;
++            hall_cal_total_count = 6*200;
++            for(uint8_t i=0;i<6;i++) { hall_cal_sum[i]=0; hall_cal_count[i]=0; }
++        } else if ((hall_calib_state == HALL_CALIBRATING) && valid_prev_hall_ticks) {
++            hall_cal_sum[ui8_prev_sector] += ui16_us_between_2_hall_fronts;
++            hall_cal_count[ui8_prev_sector]++;
++            hall_cal_total_count--;
++            if (hall_cal_total_count == 0) hall_calib_state = HALL_MEASURED;
++        }
++
++    } // end of new hall front registerd in hall ISR
++
++    ui8_curr_hall_pattern = ui8_curr_hall_pattern_local;
++    __asm volatile (".global hsk_edge_done\nhsk_edge_done:\n\tnop");
+     #if DIAG_BUILD && DIAG_L2_REC
+     // M42 R (after the three compare writes, so nothing before them waits for it): ISR1's readings of the previous
+     // period with what the previous ISR0 left, into the ring; then what this ISR0 left (the angle just published, the
+@@ -1081,7 +1084,6 @@
+     }
+     #endif
+     #if DIAG_ACT
+-    act_isr0_end();     // L2 (573), H-3: the end of a pass cycle, and the overrun check
+     #endif
+ 
+     
+@@ -1113,16 +1115,13 @@
+ 
+ // collect wheel and cadence ticks to further process in 1 msec irq +++++++++++
+     // this could be in isr0 or ISR1 (probably best in ISR0)
+-    collect_wheel_cadence_data();
+ 
+ // for debugging ; check when ADC conversion is done
+ //    ui32_adc_conversion_gr1 = ((VADC_G1->VFR) & 0xFF) ;
+ //    ui32_adc_conversion_gr0 = ((VADC_G0->VFR) & 0xFF) ;
+ 
+ // Enable shadow transfer for slice 0,1,2 for CCU80 Kernel
+-    ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 |
+-                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
+-                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );   
++
+ // get phases currents (when ADC conversion is done)
+         // it measures actual currents but angle must be one one that was apply for PWM and so it is the angle from isr 0 before update.
+     // read the 3 ADC and substact the ADC bias and avg
+@@ -1130,36 +1129,10 @@
+     // fill cordic to get IQ ID (park transform)
+ 
+     // Read current ADC (ADC synchronous conversion) 
++    ui32_pwm_ticks++;   // hsk2: the phase trip's clock, every period, before the trip
+     uint16_t I1 = VADC_I1_GROUP->RES[VADC_I1_RESULT_REG]&0X0FFF; // first conversion = G1 ch 0
+     uint16_t I2 = VADC_I2_GROUP->RES[VADC_I2_RESULT_REG]&0X0FFF; // second conversion = G0 ch 0
+     uint16_t I3 = VADC_I3_GROUP->RES[VADC_I3_RESULT_REG]&0X0FFF; // third conversion = G1 ch 1
+-    #if DIAG_BUILD
+-    diag_isr_store(I1, I2, I3); // diagnostics capture: store or not, nothing else
+-    #if !DIAG_LOOP
+-    diag_isr_peak(I1, I2, I3);  // phase-current peak-hold and counters: observe only, nothing acts on them
+-    #elif DIAG_RAIL_LATCH
+-    // the loop image (561; the review of 557, M1): the peak-hold is out, its rail latch is not. The same test as in
+-    // diag_isr_peak, which the regulator and the trim read through rail_n. A quiet sample is at no rail
+-    // (rail_quiet_test.c), so testing every sample counts exactly what the peak-hold's test counts
+-    if ((DIAG_AT_RAIL(I1) || DIAG_AT_RAIL(I2) || DIAG_AT_RAIL(I3)) && ui8_motor_enabled) rail_n++;
+-    #endif
+-    diag_isr_latch(I1, I2, I3); // FOC shadow: one sample per millisecond for the 1 kHz consumer, observe only
+-    #if DIAG_L2_REC
+-    l2_isr1_latch(&l2_ram, I1, I2, I3);  // M42 R: the three readings for ISR0's record (three stores)
+-    #endif
+-    #if DIAG_REC_PWM
+-    pw_isr1(I1, I2, I3);        // image 3, recipe 6: the three readings for ISR0's record, while a PWM-RAW card runs
+-    #endif
+-    #endif
+-    
+-    // take care that result registers from ADC could contains different phase currents depending on rotor position (alias being used)
+-    // furthermore in some cases, only 2 currents from the 3 should be used (not in this version)
+-    // in this version, we just use a fix setting for alias
+-    // this is the alias being used and this code is normally not required because it is already in ADC init and here we use only 1 sequence for this debug
+-    
+-    //VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
+-    //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
+-    
+     int32_t i32_raw_Iu; int32_t i32_raw_Iv; int32_t i32_raw_Iw;
+     // Here we use permutation 0 (see below) so Iu = I1, Iv=I2 , Iw = I3(with cordic offset = 128)
+     i32_raw_Iu = (int32_t)I1; i32_raw_Iv = (int32_t)I2; i32_raw_Iw = (int32_t)I3; // here ADC in 12 bits
+@@ -1253,19 +1226,6 @@
+     ui32_adc_battery_current_15b = (ui32_temp_adc_battery_current_15b > ui32_battery_zero_15b)
+                                    ? (ui32_temp_adc_battery_current_15b - ui32_battery_zero_15b) : 0;
+ 
+-    uint32_t ui32_adc_battery_current_15b_moving_average = update_moving_average(ui32_temp_adc_battery_current_15b);
+-    if (ui32_adc_battery_current_15b_moving_average > (255 << 5)) { // clamp for safety ; << 5 because in TSDZ2 current is in ADC10 bits and max is 255
+-        ui32_adc_battery_current_15b_moving_average = 255 << 5;
+-    }  
+-    ui8_adc_battery_current_raw = ui32_adc_battery_current_15b_moving_average >> 5;
+-    ui8_adc_battery_current_filtered = (ui32_adc_battery_current_15b_moving_average > ui32_battery_zero_15b)
+-                                       ? ((ui32_adc_battery_current_15b_moving_average - ui32_battery_zero_15b) >> 5) : 0;
+-
+-// perform security checks
+-    //security checks: could be moved after calculating Id, IQ if cordic is used
+-    // RMS IIR phase (32 bits suffisent)
+-
+-    // carrés des phases
+     uint32_t i32_Iu2 = (i32_Iu >> 3) * (i32_Iu >> 3); // reduce to 12 * 12 bits to avoid overflow in i32 in systicks
+     uint32_t i32_Iv2 = (i32_Iv >> 3) * (i32_Iv >> 3);
+     uint32_t i32_Iw2 = (i32_Iw >> 3) * (i32_Iw >> 3);
+@@ -1287,6 +1247,58 @@
+     // M11: each filter is read once into a local, stepped and stored once (the variables are
+     // volatile, so the old form loaded each one three times). Same arithmetic, same values:
+     // new = old + ((square - old) >> ALPHA); the sum is of the three new values, as before.
++    #ifndef DISABLE_IDC_FAST_PROTECTION
++    // Idc fast protection
++    if(ui32_adc_battery_current_15b > IDC_FAST_TRIP) {
++        fault_idc_fast = true;
++        motor_disable_pwm();
++        ui8_motor_enabled = 0;
++    }
++    #endif
++    __asm volatile (".global hsk_trip_done\nhsk_trip_done:\n\tnop");
++    hsk_isr0_body();
++    #if DIAG_BUILD
++    diag_isr_store(I1, I2, I3); // diagnostics capture: store or not, nothing else
++    #if !DIAG_LOOP
++    diag_isr_peak(I1, I2, I3);  // phase-current peak-hold and counters: observe only, nothing acts on them
++    #elif DIAG_RAIL_LATCH
++    // the loop image (561; the review of 557, M1): the peak-hold is out, its rail latch is not. The same test as in
++    // diag_isr_peak, which the regulator and the trim read through rail_n. A quiet sample is at no rail
++    // (rail_quiet_test.c), so testing every sample counts exactly what the peak-hold's test counts
++    if ((DIAG_AT_RAIL(I1) || DIAG_AT_RAIL(I2) || DIAG_AT_RAIL(I3)) && ui8_motor_enabled) rail_n++;
++    #endif
++    diag_isr_latch(I1, I2, I3); // FOC shadow: one sample per millisecond for the 1 kHz consumer, observe only
++    #if DIAG_L2_REC
++    l2_isr1_latch(&l2_ram, I1, I2, I3);  // M42 R: the three readings for ISR0's record (three stores)
++    #endif
++    #if DIAG_REC_PWM
++    pw_isr1(I1, I2, I3);        // image 3, recipe 6: the three readings for ISR0's record, while a PWM-RAW card runs
++    #endif
++    #endif
++    
++    // take care that result registers from ADC could contains different phase currents depending on rotor position (alias being used)
++    // furthermore in some cases, only 2 currents from the 3 should be used (not in this version)
++    // in this version, we just use a fix setting for alias
++    // this is the alias being used and this code is normally not required because it is already in ADC init and here we use only 1 sequence for this debug
++    
++    //VADC_G1->ALIAS = (((uint32_t)VADC_IU_G1_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IW_G1_CHANNEL);
++    //VADC_G0->ALIAS = (((uint32_t)VADC_IDC_CHANNEL << VADC_G_ALIAS_ALIAS1_Pos) | VADC_IV_G0_CHANNEL);
++    
++    __asm volatile (".global hsk_t_batt\nhsk_t_batt:\n\tnop");
++    uint32_t ui32_adc_battery_current_15b_moving_average = update_moving_average(ui32_temp_adc_battery_current_15b);
++    if (ui32_adc_battery_current_15b_moving_average > (255 << 5)) { // clamp for safety ; << 5 because in TSDZ2 current is in ADC10 bits and max is 255
++        ui32_adc_battery_current_15b_moving_average = 255 << 5;
++    }  
++    ui8_adc_battery_current_raw = ui32_adc_battery_current_15b_moving_average >> 5;
++    ui8_adc_battery_current_filtered = (ui32_adc_battery_current_15b_moving_average > ui32_battery_zero_15b)
++                                       ? ((ui32_adc_battery_current_15b_moving_average - ui32_battery_zero_15b) >> 5) : 0;
++
++// perform security checks
++    //security checks: could be moved after calculating Id, IQ if cordic is used
++    // RMS IIR phase (32 bits suffisent)
++
++    // carrés des phases
++    __asm volatile (".global hsk_t_rms\nhsk_t_rms:\n\tnop");
+     uint32_t ui32_rms_u = ui32_Iu_rms_2_filt, ui32_rms_v = ui32_Iv_rms_2_filt, ui32_rms_w = ui32_Iw_rms_2_filt;
+     ui32_rms_u += ((int32_t)i32_Iu2 - (int32_t)ui32_rms_u) >> PHASE_RMS_ALPHA;
+     ui32_rms_v += ((int32_t)i32_Iv2 - (int32_t)ui32_rms_v) >> PHASE_RMS_ALPHA;
+@@ -1298,14 +1310,8 @@
+     // RMS moteur (somme carrés)
+     ui32_Imotor_rms_2_filt = ui32_rms_u + ui32_rms_v + ui32_rms_w; 
+ 
+-    #ifndef DISABLE_IDC_FAST_PROTECTION
+-    // Idc fast protection
+-    if(ui32_adc_battery_current_15b > IDC_FAST_TRIP) {
+-        fault_idc_fast = true;
+-        motor_disable_pwm();
+-        ui8_motor_enabled = 0;
+-    }
+-    #endif
++    __asm volatile (".global hsk_t_wheel\nhsk_t_wheel:\n\tnop");
++    collect_wheel_cadence_data();
+     #if DIAG_LOOP
+     // L1 (the hub's ruling of 2026-12-12 11:08): the peak-hold is out; the ride record keeps the three channels' largest
+     // since the first second (peak_all), as the trip's own squares (the save takes the root): a compare and a store a channel
+@@ -1321,6 +1327,7 @@
+     // +29 cycles a cycle (the readings kept across the trip's call), against +10 here
+     #endif
+ 
++    __asm volatile (".global hsk_t_clarke\nhsk_t_clarke:\n\tnop");
+ // calculate clack transform 
+     int32_t I_Alpha_1Q31;
+     int32_t I_Beta_1Q31;
+@@ -1440,6 +1447,16 @@
+     #if MOTOR_DEBUG_STORES
+     debug_isr1_timer_end = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+     #endif
++    __asm volatile (".global hsk_t_passblk\nhsk_t_passblk:\n\tnop");
++    {
++        static uint8_t hsk_div;
++        if (ui8_motor_enabled && (++hsk_div >= 4u)) {
++            hsk_div = 0u;
++            uint8_t c = act_isr0_pass();
++            if (c) act_isr0_stop(c);
++        }
++    }
++    __asm volatile (".global hsk_pass_done\nhsk_pass_done:\n\tnop");
+ }  // end of CCU8_1_IRQ
+ 
+ 

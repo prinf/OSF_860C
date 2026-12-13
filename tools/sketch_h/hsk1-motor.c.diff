@@ -1,0 +1,75 @@
+--- a/motor.c
++++ b/motor.c
+@@ -825,7 +825,8 @@
+ // ************************************** begin of IRQ *************************
+ // *************** irq 0 of ccu8   
+ //   it takes between 5 and 18 usec (so less than 26 usec)
+-__RAM_FUNC void CCU80_0_IRQHandler(void)
++__RAM_FUNC void CCU80_0_IRQHandler(void) { }
++static __RAM_FUNC __attribute__((always_inline)) inline void hsk_isr0_body(void)
+ {
+     // to debug
+ 
+@@ -968,7 +969,6 @@
+     #if DIAG_ACT
+     // L2 (573): the acting pass, in a pass cycle (never one with a hall event): it writes ui16_g_duty_cycle and
+     // ui16_lead_total_q8_8, which this ISR0 turns below (SysTick's writers of them are out under ACT)
+-    act_isr0(hall_event_pending_local);
+     #endif
+     // add lead angle
+ //    uint16_t ui16_SVM_table_index_q8_8 = ui16_angle_no_lead_q8_8 + (uint16_t)(ui8_g_foc_angle<<8);
+@@ -1081,7 +1081,6 @@
+     }
+     #endif
+     #if DIAG_ACT
+-    act_isr0_end();     // L2 (573), H-3: the end of a pass cycle, and the overrun check
+     #endif
+ 
+     
+@@ -1113,16 +1112,13 @@
+ 
+ // collect wheel and cadence ticks to further process in 1 msec irq +++++++++++
+     // this could be in isr0 or ISR1 (probably best in ISR0)
+-    collect_wheel_cadence_data();
+ 
+ // for debugging ; check when ADC conversion is done
+ //    ui32_adc_conversion_gr1 = ((VADC_G1->VFR) & 0xFF) ;
+ //    ui32_adc_conversion_gr0 = ((VADC_G0->VFR) & 0xFF) ;
+ 
+ // Enable shadow transfer for slice 0,1,2 for CCU80 Kernel
+-    ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 |
+-                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
+-                                                (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2 );   
++
+ // get phases currents (when ADC conversion is done)
+         // it measures actual currents but angle must be one one that was apply for PWM and so it is the angle from isr 0 before update.
+     // read the 3 ADC and substact the ADC bias and avg
+@@ -1306,6 +1302,12 @@
+         ui8_motor_enabled = 0;
+     }
+     #endif
++    __asm volatile (".global hsk_trip_done\nhsk_trip_done:\n\tnop");
++    hsk_isr0_body();
++    ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 | (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
++                       (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2);
++    __asm volatile (".global hsk_cmp_done\nhsk_cmp_done:\n\tnop");
++    collect_wheel_cadence_data();
+     #if DIAG_LOOP
+     // L1 (the hub's ruling of 2026-12-12 11:08): the peak-hold is out; the ride record keeps the three channels' largest
+     // since the first second (peak_all), as the trip's own squares (the save takes the root): a compare and a store a channel
+@@ -1440,6 +1442,15 @@
+     #if MOTOR_DEBUG_STORES
+     debug_isr1_timer_end = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+     #endif
++    {
++        static uint8_t hsk_div;
++        if (ui8_motor_enabled && (++hsk_div >= 4u)) {
++            hsk_div = 0u;
++            uint8_t c = act_isr0_pass();
++            if (c) act_isr0_stop(c);
++        }
++    }
++    __asm volatile (".global hsk_pass_done\nhsk_pass_done:\n\tnop");
+ }  // end of CCU8_1_IRQ
+ 
+ 
