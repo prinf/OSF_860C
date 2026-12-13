@@ -72,6 +72,22 @@ $(OUT)/loop_stand_test: loop_stand_test.c $(REPO)/loop_stand.c $(REPO)/loop_stan
 loop_stand_test: $(OUT)/loop_stand_test
 	./$(OUT)/loop_stand_test
 .PHONY: loop_stand_test
+# L2 (573): the voltage check and the two stages (loop_guard.c, the firmware's file; plan section 14)
+$(OUT)/loop_guard_test: loop_guard_test.c $(REPO)/loop_guard.c $(REPO)/loop_guard.h $(REPO)/loop_act.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h
+	$(CC) -O2 -Wall -Wextra -DLOOP_HOST -I $(REPO) -o $@ loop_guard_test.c $(REPO)/loop_guard.c $(REPO)/loop_rules.c -lm
+loop_guard_test: $(OUT)/loop_guard_test
+	./$(OUT)/loop_guard_test
+.PHONY: loop_guard_test
+# L2 (573): the stand desk - Stand A's run table on l1w's plant with the firmware's loop_act.c, loop_stand.c, loop_guard.c
+# (stand_desk.c includes l1w.c whole); stand_desk_rows.py runs section 14d's rows and their controls
+$(OUT)/stand_desk: stand_desk.c $(REPO)/loop_act.c $(REPO)/loop_act.h $(REPO)/loop_stand.c $(REPO)/loop_stand.h $(REPO)/loop_guard.c $(REPO)/loop_guard.h \
+                   $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h $(OUT)/motor_tables.inc l1w.c f2.h l1w_today.h l1w_lut.inc \
+                   $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
+	$(CC) -O2 -w -DLOOP_HOST -I . -I l1w_stubs -I $(FEEL) -I $(REPO) -o $@ stand_desk.c $(REPO)/loop_rules.c $(REPO)/loop_act.c \
+	      $(REPO)/loop_stand.c $(REPO)/loop_guard.c $(OUT)/l1w_today.o $(OUT)/l1w_focact.o -lm
+stand_desk_rows: $(OUT)/stand_desk stand_desk_rows.py
+	python3 -I stand_desk_rows.py ./$(OUT)/stand_desk
+.PHONY: stand_desk_rows
 
 # the loop as the only drive with 3-real-foc.md section 3's stops (drive.c includes l1w.c whole); drive_test.py runs its lines
 $(OUT)/drive: drive.c loop_ref.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o

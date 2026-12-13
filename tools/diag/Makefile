@@ -1150,7 +1150,11 @@ tools_smoke: feel_smoke
 	grep -q '^loop_act_test: ALL OK' $(LEAD_OUT)/loop_act_test.txt || (echo "ERROR: loop_act_test did not pass"; exit 1)
 	$(MAKE) -s -C ../foc_host loop_stand_test > $(abspath $(LEAD_OUT))/loop_stand_test.txt 2>&1 || (tail -10 $(abspath $(LEAD_OUT))/loop_stand_test.txt; echo "ERROR: loop_stand_test failed"; exit 1)
 	grep -q '^loop_stand_test: ALL OK' $(LEAD_OUT)/loop_stand_test.txt || (echo "ERROR: loop_stand_test did not pass"; exit 1)
-	@echo "tools_smoke: ALL OK (hall_cure_sim PASS, trim_proof ALL OK, lead_sim ran to its end; mode_trace and l1w built; loop_rules_test, loop_fast_test, loop_act_test and loop_stand_test ALL OK)"
+	$(MAKE) -s -C ../foc_host loop_guard_test > $(abspath $(LEAD_OUT))/loop_guard_test.txt 2>&1 || (tail -10 $(abspath $(LEAD_OUT))/loop_guard_test.txt; echo "ERROR: loop_guard_test failed"; exit 1)
+	grep -q '^loop_guard_test: ALL OK' $(LEAD_OUT)/loop_guard_test.txt || (echo "ERROR: loop_guard_test did not pass"; exit 1)
+	$(MAKE) -s -C ../foc_host stand_desk_rows > $(abspath $(LEAD_OUT))/stand_desk_rows.txt 2>&1 || (tail -10 $(abspath $(LEAD_OUT))/stand_desk_rows.txt; echo "ERROR: stand_desk_rows failed"; exit 1)
+	grep -q '^stand_desk_rows: ALL OK' $(LEAD_OUT)/stand_desk_rows.txt || (echo "ERROR: stand_desk_rows did not pass"; exit 1)
+	@echo "tools_smoke: ALL OK (hall_cure_sim PASS, trim_proof ALL OK, lead_sim ran to its end; mode_trace and l1w built; loop_rules_test, loop_fast_test, loop_act_test, loop_stand_test, loop_guard_test and stand_desk_rows ALL OK)"
 .PHONY: tools_smoke
 
 # M42 (hub, 2026-12-09), the standing check: each recording image (417 / 421 / 425 / 429) drives as its base in the
