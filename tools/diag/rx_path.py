@@ -150,7 +150,7 @@ def bounds(R, fast=False):
 
 
 # the display's frames, the one file this is said of: its tools/frames-2026-12-10 at this commit
-FRAMES_OF = ('c27dfaa4', 'a3b7152ff9b8800621994b125d4f89f8b69e9e61a726d4320339d3e1acf70bd3')     # the display frozen for image 2 (rec-redraw; firmware b1127104); its frames.sha256 since 70f96589
+FRAMES_OF = ('13701c23', '475278bec29cea9412ca74ffaac91952f0ca0ae29b81fa12507dfe728233eb05')     # the display's D-21 image, reviewed GO (loop-v4); before it c27dfaa4's a3b7152f (image 2)
 
 
 POT = 0x48030B1C        # the throttle pin's result register (VADC group 1, register 7)

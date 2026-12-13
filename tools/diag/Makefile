@@ -1179,7 +1179,7 @@ rail_quiet: rail_quiet_test.c $(REPO)/diag_peak.c $(REPO)/diag_peak.h
 # own receive path; 469, which has the path, the control. Its mutants: rx_path_mut.py
 # DISPLAY_FRAMES: the frames file the display generates for its settings (its tools/frames-2026-12-10/run.sh at the commit
 # rx_path.py's FRAMES_OF names; any other file, or none, fails)
-DISPLAY_FRAMES ?= $(HOME)/.cache/osf-mutate/disp-c27dfaa4/out/frames.txt
+DISPLAY_FRAMES ?= $(HOME)/.cache/osf-mutate/disp-13701c23/out/frames.txt
 rx_path: rx_path.py isr_cycles.py m0emu.py emtb_test
 	@set -e; s="ebike_app.c diag.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); l=""; \
 	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
