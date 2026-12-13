@@ -35,6 +35,8 @@ typedef struct {
   // the image
   int16_t level;            // the recorder level (v0); 0: a motor without cards (page 6 ten zeros, 7-9 answered 4)
   int16_t free;             // the free area pages (v7); -1 the area not ready
+  uint8_t only;             // 0: every recipe of its level; else the one recipe it carries, every other ARM answered 7
+                            // (contract 10.6: the shadow image 561, level 3, recipe 8 alone; no wire bit for it)
   // the wire
   bool ref;                 // the first frame after the reset is only the reference (its seq stored, never run)
   uint8_t seen;             // the last command seq taken

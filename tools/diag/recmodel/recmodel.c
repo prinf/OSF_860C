@@ -4,8 +4,9 @@
 #include <string.h>
 #include "recmodel.h"
 
-// the catalogue's recipes, version 3 (tools/cards/recording-catalogue.json; run.sh compares): 3 is reserved (G2);
-// 5, 6 and 7 are known to a level-2 motor only (contract 9.3: a level-1 motor, 537, answers them 7)
+// the catalogue's recipes, version 4 (tools/cards/recording-catalogue.json; run.sh compares): 3 is reserved (G2);
+// 5, 6 and 7 are known to a level-2 motor only (contract 9.3: a level-1 motor, 537, answers them 7); 8 to a level-3
+// motor only (contract section 10)
 const rm_recipe_t rm_recipes[] = {
   { 1, 2, 280, 0, 0, 1, 0, 0 },   // STROKES, a formatter: 280 B/s, period 0
   { 2, 0, 13, 1, 255, 1, 0, 0 },  // DRIVE, the 200 Hz pass: 13 B a frame
@@ -13,13 +14,14 @@ const rm_recipe_t rm_recipes[] = {
   { 5, 0, 15, 1, 255, 2, 0, 0 },  // DRIVE-ID: 15 B a frame
   { 6, 3, 8, 0, 0, 2, 2080, 2 },  // PWM-RAW, the PWM ring: two windows of 2080 B
   { 7, 0, 14, 1, 255, 2, 0, 0 },  // STOP: 14 B a frame
+  { 8, 0, 30, 1, 255, 3, 0, 0 },  // LOOP: 30 B a frame (the loop images)
 };
 const uint8_t rm_nrecipes = sizeof(rm_recipes) / sizeof(rm_recipes[0]);
 
 #define RM_RING      7936
 #define RM_HEADER    64
 #define RM_PAGE      256
-#define RM_SIGNALS   21    // the catalogue's ids 1 .. 21, none retired
+#define RM_SIGNALS   37    // the catalogue's ids 1 .. 37, none retired
 #define RM_PAGE_MS   60    // a page written and read back, in whole passes (contract section 4: about 62 ms; the whole at most 2.0 s)
 #define RM_PENDING_MS 500  // 4 -> 5: the standstill without a break, no Save running
 #define RM_SAVED_MS  5000  // 6 -> 0 (10 s if no stop was needed)
@@ -109,6 +111,8 @@ static bool rmParamsOk(const rm_t *m, const uint8_t *p, uint16_t *pages) {
   const rm_recipe_t *r = rmRecipe(p[4]);
   uint8_t period = p[5], pre = p[6], len = p[7], sig = p[8], cmp = p[9] & 7, arming = (p[9] >> 3) & 3, end = p[9] >> 5;
   if (r && (r->level > m->level)) // a recipe of a newer catalogue: this motor does not know it
+    r = NULL;
+  if (r && m->only && (r->id != m->only)) // an image that carries one recipe of its level alone (contract 10.6: 561)
     r = NULL;
   if (!r || (period < r->pmin) || (period > r->pmax) || (len < 1) || (end != 0) || (arming > 2) || (cmp > 4) || (p[15] != 0))
     return false;
@@ -331,7 +335,8 @@ void rm_pass(rm_t *m, const rm_in_t *in) {
       }
       if (++m->page_i >= m->pages + 1) { // the block's pages and the area page
         if (m->g2) {
-          rm_block(m, m->card, (uint8_t) m->pages, (uint16_t) (m->pre + m->length), m->minutes);
+          rm_block(m, m->card, (uint8_t) m->pages, rmRecipe(m->recipe)->windows_max ? m->windows // (contract 9.5 as built, 553)
+                                                                    : (uint16_t) (m->pre + m->length), m->minutes);
           m->result = m->block;
         } else {
           m->free = (int16_t) (m->free - m->pages);

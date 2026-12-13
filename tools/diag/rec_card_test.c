@@ -883,9 +883,13 @@ static void t_trigger(void)
         REC_RECIPES(X)
 #undef X
     };
-    CHECK(rm_nrecipes == sizeof cat / sizeof cat[0], "the model has %u recipes, the catalogue %u", rm_nrecipes, (unsigned) (sizeof cat / sizeof cat[0]));
-    for (uint32_t i = 0; (i < rm_nrecipes) && (i < sizeof cat / sizeof cat[0]); i++)
-        CHECK(rm_recipes[i].id == cat[i].id && rm_recipes[i].source == cat[i].source && rm_recipes[i].frame_or_bps == (cat[i].frame ? cat[i].frame : cat[i].bps)
+    // (the model knows every level's recipes, version 4 on: recipe 8 is level 3's; the engine here is REC_LEVEL's. So the
+    // model's recipes of this level or below, in order, are the catalogue's)
+    uint32_t n_lv = 0;
+    for (uint32_t i = 0; i < rm_nrecipes; i++) n_lv += rm_recipes[i].level <= REC_LEVEL;
+    CHECK(n_lv == sizeof cat / sizeof cat[0], "the model has %u recipes of level %u or below, the catalogue %u", n_lv, (unsigned) REC_LEVEL, (unsigned) (sizeof cat / sizeof cat[0]));
+    for (uint32_t i = 0; (i < n_lv) && (i < sizeof cat / sizeof cat[0]); i++)
+        CHECK(rm_recipes[i].level <= REC_LEVEL && rm_recipes[i].id == cat[i].id && rm_recipes[i].source == cat[i].source && rm_recipes[i].frame_or_bps == (cat[i].frame ? cat[i].frame : cat[i].bps)
               && rm_recipes[i].pmin == cat[i].pmin && rm_recipes[i].pmax == cat[i].pmax, "the model's recipe %u is not the catalogue's", i);
     for (uint32_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
         for (uint32_t less = 0; less < 2u; less++) {
