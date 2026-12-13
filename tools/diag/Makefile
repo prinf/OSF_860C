@@ -1182,7 +1182,7 @@ rail_quiet: rail_quiet_test.c $(REPO)/diag_peak.c $(REPO)/diag_peak.h
 DISPLAY_FRAMES ?= $(HOME)/.cache/osf-mutate/disp-13701c23/out/frames.txt
 rx_path: rx_path.py isr_cycles.py m0emu.py emtb_test
 	@set -e; s="ebike_app.c diag.h"; o=$$($(NEWEST_ELF) reg-rel-limit-excess373-m43); l=""; \
-	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
+	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-tqrec-m44-loop reg-rel-fv-m44; do e=$$($(NEWEST_ELF) $$v $$s); l="$$l $$e"; done; \
 	  python3 -I rx_path.py $$l --old $$o; python3 -I rx_path.py $$l --frames $(DISPLAY_FRAMES)
 	./emtb_test
 	@if ./emtb_ctl > emtb_ctl.txt 2>&1; then echo 'ERROR: the control of emtb_test is not stopped'; exit 1; fi; \
@@ -1484,7 +1484,7 @@ start_race: $(STARTRACE_DEPS)
 start_race_mut: $(STARTRACE_DEPS)
 	STARTRACE_OUT=$(CURDIR)/startrace_build/mut python3 -I start_race.py mut
 start_mask: start_mask_cycles.py m0emu.py
-	@set -e; for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44; do \
+	@set -e; for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-tqrec-m44-loop reg-rel-fv-m44; do \
 	  e=$$($(NEWEST_ELF) $$v motor.c motor.h main.c ebike_app.c); \
 	  o=$$(python3 -I start_mask_cycles.py $$e) || { echo "$$o"; exit 1; }; echo "$$o" | tail -3; done
 .PHONY: start_race start_race_mut start_mask
@@ -1516,7 +1516,7 @@ fv_hold_inject: fv_hold_inject.py fv_belt_inject.py m0emu.py
 # (guided-rec: not 473 - it is the hub's archived image, linked before the tail existed, not built by this linker.ld)
 bss_tail: bss_tail.py bss_pattern_test.py osftools.py
 	@set -e; l=""; \
-	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-fv-m44 reg-rel-limit-excess373-m43; do \
+	  for v in reg-rel-limit-excess373-m44 reg-rel-limit-on-m44 reg-rel-tqrec-m44 reg-rel-tqrec-m44-loop reg-rel-fv-m44 reg-rel-limit-excess373-m43; do \
 	    e=$$($(NEWEST_ELF) $$v motor.c Makefile bsps/TARGET_tsdz8_for_GPIO_TEST/TOOLCHAIN_GCC_ARM/linker.ld); l="$$l $$e"; done; \
 	  python3 -I bss_tail.py $$l
 	python3 -I bss_pattern_test.py

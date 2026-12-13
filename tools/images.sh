@@ -9,6 +9,7 @@
 #   m37: 477 / 481); with v = reg-rel-tqrec also CAP_PHASE_OUT=1 (OPEN 537; m37 485: the recorder, the capture phase out);
 #   v = reg-rel-fv: OPEN 513 (m37 497: 457 + M44 + M49 + the hold count, never silent). An OPEN id's line in images.ref
 #   carries a third word "open": its bytes may change from commit to commit until the generation's freeze
+#   (CUT-1, 2026-12-13: on cut-1 only 553 and 569 are built and open; the ids above are archived: osftools.ARCHIVED)
 # loop = 1 (L1, 2026-12-12; with m44 and v = reg-rel-tqrec alone): LOOP=1, the loop image (OPEN 557), named <v>-m44-loop
 # guided-rec (G1-0, the hub's ruling (a) of 2026-12-10): 473 (reg-rel-tqrec-m43) is NOT built here - its recorder is
 #   retired in this tree; it is built from m37 (007f3de) only, and the tools read the hub's archived image (osftools)
