@@ -60,6 +60,12 @@ $(OUT)/loop_fast_test: loop_fast_test.c $(OUT)/motor_tables.inc $(REPO)/loop_fas
 loop_fast_test: $(OUT)/loop_fast_test
 	./$(OUT)/loop_fast_test
 .PHONY: loop_fast_test
+# L2 (573): the acting pass (loop_act.c, the firmware's file) against the shadow and its law in doubles, with controls
+$(OUT)/loop_act_test: loop_act_test.c $(OUT)/motor_tables.inc $(REPO)/loop_act.c $(REPO)/loop_act.h $(REPO)/loop_fast.c $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h
+	$(CC) -O2 -Wall -Wextra -DLOOP_HOST -I . -I $(REPO) -o $@ loop_act_test.c $(REPO)/loop_act.c $(REPO)/loop_fast.c $(REPO)/loop_rules.c -lm
+loop_act_test: $(OUT)/loop_act_test
+	./$(OUT)/loop_act_test
+.PHONY: loop_act_test
 
 # the loop as the only drive with 3-real-foc.md section 3's stops (drive.c includes l1w.c whole); drive_test.py runs its lines
 $(OUT)/drive: drive.c loop_ref.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o

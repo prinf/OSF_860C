@@ -346,7 +346,12 @@ endif
 # object would change every other link
 ifneq ($(DIAG_VARIANT_LOOP),1)
 CY_IGNORE += loop_rules.c loop_fast.c loop_hook.c z_cordic_st.c
-else
+endif
+# L2 (573): the acting pass (loop_act.c) in the acting image alone
+ifneq ($(DIAG_VARIANT_ACT),1)
+CY_IGNORE += loop_act.c
+endif
+ifeq ($(DIAG_VARIANT_LOOP),1)
 CY_IGNORE += diag_peak.c
 endif
 # M42: the L2 images' names carry their base (reg-rel-l2-409 / -373, reg-rel-l2h-409 / -373); every other image: the variant

@@ -1146,7 +1146,9 @@ tools_smoke: feel_smoke
 	grep -q '^loop_rules_test: ALL OK' $(LEAD_OUT)/loop_rules_test.txt || (echo "ERROR: loop_rules_test did not pass"; exit 1)
 	$(MAKE) -s -C ../foc_host loop_fast_test > $(abspath $(LEAD_OUT))/loop_fast_test.txt 2>&1 || (tail -10 $(abspath $(LEAD_OUT))/loop_fast_test.txt; echo "ERROR: loop_fast_test failed"; exit 1)
 	grep -q '^loop_fast_test: ALL OK' $(LEAD_OUT)/loop_fast_test.txt || (echo "ERROR: loop_fast_test did not pass"; exit 1)
-	@echo "tools_smoke: ALL OK (hall_cure_sim PASS, trim_proof ALL OK, lead_sim ran to its end; mode_trace and l1w built; loop_rules_test and loop_fast_test ALL OK)"
+	$(MAKE) -s -C ../foc_host loop_act_test > $(abspath $(LEAD_OUT))/loop_act_test.txt 2>&1 || (tail -10 $(abspath $(LEAD_OUT))/loop_act_test.txt; echo "ERROR: loop_act_test failed"; exit 1)
+	grep -q '^loop_act_test: ALL OK' $(LEAD_OUT)/loop_act_test.txt || (echo "ERROR: loop_act_test did not pass"; exit 1)
+	@echo "tools_smoke: ALL OK (hall_cure_sim PASS, trim_proof ALL OK, lead_sim ran to its end; mode_trace and l1w built; loop_rules_test, loop_fast_test and loop_act_test ALL OK)"
 .PHONY: tools_smoke
 
 # M42 (hub, 2026-12-09), the standing check: each recording image (417 / 421 / 425 / 429) drives as its base in the
