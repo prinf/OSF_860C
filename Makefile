@@ -330,10 +330,10 @@ else ifneq ($(LOOP),0)
 $(error LOOP must be 0 or 1)
 endif
 # the loop's rules and its fast part (loop_rules.c, loop_fast.c; the desk builds the same files) and the firmware's side
-# (loop_hook.c) are linked into the loop image alone; the peak-hold (diag_peak.c) into every image but it. An empty
+# (loop_hook.c) and the CORDIC's boot self-test (z_cordic_st.c, 569: named to link last, so that no other input section's number moves and ld names and orders the RAM veneers as for 565) are linked into the loop image alone; the peak-hold (diag_peak.c) into every image but it. An empty
 # object would change every other link
 ifneq ($(DIAG_VARIANT_LOOP),1)
-CY_IGNORE += loop_rules.c loop_fast.c loop_hook.c
+CY_IGNORE += loop_rules.c loop_fast.c loop_hook.c z_cordic_st.c
 else
 CY_IGNORE += diag_peak.c
 endif

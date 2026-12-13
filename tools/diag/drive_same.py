@@ -21,7 +21,7 @@ with 553's regulator written off: the review of 557, H1, showed that is not the 
      561's R frame written 17 (frame_x16; the review's m1) at its arming: the drive or the replies differ (the coast)
      F with 561's mode 0: the reply's REG differs
 
-Not compared: the objects of one image only (553: the peak-hold's; 561: the loop's shadow, loop_*), motor_isr's tail in
+Not compared: the objects of one image only (553: the peak-hold's; 561: the loop's shadow, loop_*; 569: cordic_st, the boot self-test's), motor_isr's tail in
 561, the handlers' own durations (irq0_max, irq1_max), the MATH unit's writes (the shadow's CORDIC and divides).
 
     drive_same.py 553.elf 561.elf [--frames FILE] [--ride-s S] [--skip-frames] [--latch-every] [--ride trip]     exit 1 on any failure
@@ -50,7 +50,8 @@ VADC_G1_RES6, PACK = 0x48030B18, 559            # the pack's reading (bus_stop_t
 STEPS_A = 1 / 0.16                              # battery target steps an ampere
 ONLY_A = ('diag_peak', 'diag_peak_ring', 'diag_peak_last_tick')
 ONLY_B = ('loop_isr', 'loop_acc', 'loop_obs', 'loop_ride', 'loop_vlen', 'loop_par', 'loop_s', 'loop_turn', 'loop_vbus_mv',
-          'loop_vbus0_mv', 'loop_iq_now', 'loop_iq_last', 'lr')
+          'loop_vbus0_mv', 'loop_iq_now', 'loop_iq_last', 'lr',
+          'cordic_st')     # 569: the CORDIC boot self-test's results, written once in main before any handler, read by none
 LATCH_EVERY = False             # --latch-every: B's diag_latch WANTED before every ISR1 (565: it fills every cycle)
 OWN = ('irq0_max', 'diag_latch')    # diag_latch: 565's loop set (M4), re-armed by SysTick every ms; 553 fills it once
 APP_OUT = ('ui8_controller_adc_battery_current_target', 'ui8_controller_duty_cycle_target', 'ui8_m_system_state', 'ui8_motor_enabled')

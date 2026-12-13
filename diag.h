@@ -470,7 +470,7 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_LOOP
-#define DIAG_BUILD_ID           565     // OPEN (L1, branch loop-565; the hub's ruling of 2026-12-13 on 561's review, M4): 561 (frozen on loop-reg at 60d289c2) with the loop's set taken from diag_latch: ISR1 stores nothing of its own
+#define DIAG_BUILD_ID           569     // OPEN (branch loop-569; the hub's ruling of 2026-12-13 on L2's plan, H3): 565 (loop-565, 14be74b4: 561 with the loop's set taken from diag_latch) + the CORDIC's boot self-test (cordic_st.h)
 #elif DIAG_START_SAFE && TQ_WAVE_REC
 #define DIAG_BUILD_ID           553     // OPEN (image 3 after its review, branch image4-post): 549 (frozen on image4 at 93d9a1df) + the review's cures + the window state's leads and bus (rec_pwm.h)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)

@@ -36,6 +36,7 @@ extern volatile uint8_t start_safe_main;    // M44 (motor.c): here, since motor.
 #endif
 #if DIAG_LOOP
 #include "loop_hook.h"                      // L1 (557): loop_boot
+#include "cordic_st.h"                      // 569: the CORDIC's boot self-test
 #endif
 
 /*******************************************************************************
@@ -196,7 +197,13 @@ int main(void)
     /* Setting to rotation Mode */
     #define CORDIC_ROTATION_MODE_IN_MAIN                       (0x6A)                  /*  CORDIC: Circular Rotation Mode. MPS: Divide by 2 (default).*/
 
+    #if DIAG_LOOP
+    cordic_selftest();  // 569 (cordic_st.h): before any interrupt is enabled and before the main loop can enable the drive.
+                        // It leaves CON at CORDIC_ROTATION_MODE_IN_MAIN, in the place of the line below (so that no address
+                        // of 565 moves: main keeps its size)
+    #else
     MATH->CON = CORDIC_ROTATION_MODE_IN_MAIN;
+    #endif
 
     /* Data control: No Keep*/
     MATH->STATC = 0x00U; /* Data control: No Keep.*/

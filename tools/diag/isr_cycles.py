@@ -37,6 +37,21 @@ VADC_RES = {0x48030B00: 0, 0x48030700: 1, 0x48030B04: 2, 0x48030704: 3}
 SEQ = None                              # the forward hall sequence, from expected_pattern_table
 
 
+def cordic_vec(con, x, y, z):
+    """569: the MATH unit's circular vectoring as the manual states it (rm.txt 7.3.2, Table 7-4; 7.3.3: the full range of
+    X and Y): X' = K / MPS sqrt(x^2 + y^2), Y' = 0, Z' = z + atan2(y, x). Registers as written: the data in bits 31:8;
+    Z with pi = 2^31 in the register (2^23 in the data, S23, wrapped). Each result is the exact value rounded to the
+    nearest count of the data: a MODEL from the manual, NOT the chip's bits (the manual gives no bit model: 27 iterations
+    on a 35-bit kernel; the chip is within ND 3 of the exact value for (K / MPS) |v| >= 600, Table 7-6). Unproved on the
+    chip until 569's read-out (cordic_st). MPS by CON bits 7:6 (1, 2, 4); X_USIGN (bit 5): the length as unsigned, else
+    signed and saturated. Returns the CORRX, CORRY, CORRZ register words"""
+    mps = (1, 2, 4, 4)[(con >> 6) & 3]
+    n = round(1.6467602581 / mps * math.hypot(x / 256.0, y / 256.0))
+    n = min(n, 0xFFFFFF) if con & 0x20 else min(n, 0x7FFFFF)
+    zd = round(z / 256.0) + round(math.atan2(y, x) / math.pi * 2 ** 23)
+    return (n << 8) & 0xFFFFFFFF, 0, (zd << 8) & 0xFFFFFFFF   # (the mask wraps Z in S23: +pi reads -pi)
+
+
 def sdiv(a, b):
     """32-bit signed division as the MATH divider and C do it: (quotient toward 0, remainder with a's sign), exact"""
     a = a - (1 << 32) if a & 0x80000000 else a
@@ -93,15 +108,19 @@ class Periph:
             else:
                 q, r = sdiv(dvd, dvs)
                 self.mem[MATH + 0x28], self.mem[MATH + 0x2C] = q & 0xFFFFFFFF, r & 0xFFFFFFFF
-        if a == MATH + 0x48:            # CORDX: rotation (CON 0x6A, MPS / 2), gain 1.646760
+        if a == MATH + 0x48:            # CORDX: the start
             def s32(x): return x - (1 << 32) if x & 0x80000000 else x
             x, y = s32(v), s32(self.mem.get(MATH + 0x4C, 0))
-            z = s32(self.mem.get(MATH + 0x50, 0)) / 2147483648.0 * math.pi
-            k = 1.6467602581 / 2
-            xr = k * (x * math.cos(z) - y * math.sin(z))
-            yr = k * (y * math.cos(z) + x * math.sin(z))
-            self.mem[MATH + 0x54] = int(max(-2**31, min(2**31 - 1, xr))) & 0xFFFFFF00
-            self.mem[MATH + 0x58] = int(max(-2**31, min(2**31 - 1, yr))) & 0xFFFFFF00
+            con = self.mem.get(MATH + 0x44, 0)
+            if con & 8:                 # ROTVEC 1: rotation (CON 0x6A, MPS / 2), gain 1.646760: as before 569, unchanged
+                z = s32(self.mem.get(MATH + 0x50, 0)) / 2147483648.0 * math.pi
+                k = 1.6467602581 / 2
+                xr = k * (x * math.cos(z) - y * math.sin(z))
+                yr = k * (y * math.cos(z) + x * math.sin(z))
+                self.mem[MATH + 0x54] = int(max(-2**31, min(2**31 - 1, xr))) & 0xFFFFFF00
+                self.mem[MATH + 0x58] = int(max(-2**31, min(2**31 - 1, yr))) & 0xFFFFFF00
+            else:                       # 569: ROTVEC 0, circular vectoring (cordic_vec; until 569 every start was a rotation)
+                self.mem[MATH + 0x54], self.mem[MATH + 0x58], self.mem[MATH + 0x5C] = cordic_vec(con, x, y, s32(self.mem.get(MATH + 0x50, 0)))
             self.cord_busy_until = emu.cycles + 31
 
 

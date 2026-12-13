@@ -176,6 +176,8 @@ SECTIONS
     .tqrec_code :
     {
       *(.tqrec_code)
+      *(.tqrec_code_cst)    /* 569: cordic_st.c's code AFTER the recorder's, so that none of the recorder's addresses moves */
+      *(.tqrec_rodata)      /* 569: cordic_st.c's vector table (a data section of its own: GCC refuses code and data in one) */
     } > TQCODE
     __tqrec_code_lc = MAX(ORIGIN(TQCODE), .);   /* M48: the code pages' end (or their start, empty), for ASSERT (c) */
 
@@ -290,6 +292,12 @@ SECTIONS
         KEEP(*(.l2_ram))
     } > SRAM
     __l2_ram_end_lc = .;      /* M48: the location counter here (the ring's end; .bss's end if it is empty), for ASSERT (e) */
+    /* 569: the CORDIC self-test's results (cordic_st.c), after the ring so that no address before it moves. NOLOAD:
+       the test writes every field at boot. Empty, and so not output, in every other image */
+    .cst_ram (NOLOAD) : ALIGN(4)
+    {
+        KEEP(*(.cst_ram))
+    } > SRAM
 
     /* M43 (FAULT_OFF=1 only; empty, and so dropped, in every other image): the fault handler's mark (fault_off.S), 32 B
        at a FIXED address directly under .no_init, the same in every M43 image. NOLOAD: neither copied nor cleared at
@@ -350,6 +358,8 @@ SECTIONS
            "image 2 (f): diag_bus_stop_armed (BSS_TAIL 08) is not in the tail of .bss")
     ASSERT(DEFINED(pw_on) ? (pw_on >= __bss_tail_start && pw_on < __bss_tail_end) : 1,
            "image 3 (f): pw_on (BSS_TAIL 09) is not in the tail of .bss")
+    ASSERT(SIZEOF(.cst_ram) == 0 || (ADDR(.cst_ram) >= __l2_ram_end_lc && ADDR(.cst_ram) + SIZEOF(.cst_ram) <= ADDR(.fault_mark)),
+           "569: .cst_ram (cordic_st) is not between the ring and .fault_mark")
 
     /DISCARD/ :
     {

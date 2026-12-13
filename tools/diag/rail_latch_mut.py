@@ -61,8 +61,10 @@ def mutate(src, name, old, new):
     return src.replace(old, new) if src.count(old) == 1 else None
 
 
-def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES):
-    """check: the tool in the copy, then its arguments after the mutant's elfs (names: the images built)"""
+def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES, loop=False):
+    """check: the tool in the copy, then its arguments after the mutant's elfs (names: the images built; loop: their loop
+    images, <name>-m44-loop, 569's cordic_st_mut)"""
+    spec, tail = ('%s::1:1:1', '-m44-loop.elf') if loop else ('%s::1:1', '-m44.elf')
     if not os.environ.get('MTB_SHARED'):
         print('%s: MTB_SHARED is not set' % title)
         return 1
@@ -78,9 +80,9 @@ def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES):
         """'pass', 'fail' (the check's own verdict), 'no verdict' (it stopped), 'no image', 'refused' (kind
         'refused:SYMBOL' and the build stopped on SYMBOL), or 'dead' (the mutant's hex files equal the control's: the mutated
         text is not compiled into any image the check runs on; not asked for a 'tool' mutant)"""
-        r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', ' '.join('%s::1:1' % x for x in names)],
+        r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', ' '.join(spec % x for x in names)],
                            cwd=d, capture_output=True, text=True)
-        e = [x for n in names for x in glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s-m44.elf' % (label, n)))]
+        e = [x for n in names for x in glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s%s' % (label, n, tail)))]
         if kind.startswith('refused:'):
             logs = ''.join(open(x, errors='replace').read() for x in glob.glob(os.path.join(d, 'build/images/%s.keep/*.log' % label)))
             if len(e) == len(names):
