@@ -1,0 +1,137 @@
+--- a/motor.c
++++ b/motor.c
+@@ -841,17 +841,6 @@
+     uint8_t ui8_curr_hall_pattern_local = ui8_curr_hall_pattern;   // local copy just for faster processing
+     
+     // read irq data before reading current time stamp (to be sure that time now follow the ISR timestamp)
+-    hall_sample_t hall_isr_sample_local;
+-    bool hall_event_pending_local = hall_event_pending;
+-    // clear before copying the sample: an edge arriving later is processed next tick (a re-read duplicate is dropped below)
+-    if (hall_event_pending_local) hall_event_pending = false;
+-    hall_isr_sample_local.raw = hall_irq_sample.raw;// Lecture atomique (32 bits)
+-        
+-    // get now timestamp
+-    uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
+-    #if DIAG_ACT
+-    act_isr0_entry();   // L2 (573), H-3: slice 3's timer at the entry (how far ISR1 ran into this cycle)
+-    #endif
+     
+     #if MOTOR_DEBUG_STORES
+     debug_isr0_timer_start = XMC_CCU8_SLICE_GetTimerValue(PWM_IRQ_TIMER_HW);
+@@ -862,45 +851,6 @@
+     //hall_sample_t hs_local = hall_irq_sample;     // lecture atomique
+     //bool hall_pending = hall_event_pending;
+ 
+-    if (motor_just_starting) {  // is true at first run and at each motor_enable
+-        motor_just_starting = false;
+-        valid_prev_hall_ticks = false;
+-        ui16_g_duty_cycle = 0;
+-        ui8_fw_hall_counter_offset = 0; // field weakening        
+-        ui8_curr_hall_pattern_local = read_hall_pattern();
+-        ui8_prev_hall_pattern = ui8_curr_hall_pattern_local; // the PLL is anchored on this pattern: else a stale one can drop the first real front as a duplicate
+-        ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
+-        ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
+-        ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
+-        pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
+-        #if DIAG_BUILD && DIAG_L2H
+-        hall_shadow_resync(&l2h_ram.sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks);   // M42 H: the shadow's re-sync at a start
+-        #endif
+-        #if DIAG_BUILD && DIAG_HALL_COUNT
+-        hall_count_put(&hall_count, HALL_COUNT_START | (uint32_t) ui8_prev_hall_pattern << 16);
+-        #endif
+-    }
+-
+-    #if DIAG_BUILD && DIAG_L2H
+-    {   // M42 H (hall_shadow.h): the hall cure's would-fire counters on a shadow of the block's state, before the block
+-        // runs; the block below is unchanged and reads nothing of it
+-        // the PLL is read only when it is needed: at an event, and while an event is held (rule 4); a cycle with
+-        // neither tests one byte (hall_shadow_tick's own first test, made here)
+-        if (hall_event_pending_local)
+-            hall_shadow_event(&l2h_ram.sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, l2_sh_tracking(),
+-                              ui8_prev_hall_pattern, ui16_prev_hall_ticks, valid_prev_hall_ticks, l2_sh_velocity(),
+-                              expected_pattern_table);
+-        else if (l2h_ram.sh.hold)
+-            hall_shadow_tick(&l2h_ram.sh, l2_sh_tracking(), ui16_curr_ISR0_ticks, l2_sh_velocity());
+-    }
+-    #endif
+-
+-    #if DIAG_BUILD && DIAG_HALL_COUNT
+-    if (hall_event_pending_local)       // (the sample's flags byte is not written: masked)
+-        hall_count_put(&hall_count, (hall_isr_sample_local.raw & 0x00FFFFFFu) | (uint32_t) ui8_motor_enabled << 31);     // (HALL_COUNT_DRIVE)
+-    #endif
+-
+-    
+     // ---- incrémentation phase par step même si erreur séquence ----
+     pll_on_pwm_tick();
+ 
+@@ -982,9 +932,6 @@
+         temp_duty_cycle = (uint16_t) fv_d;
+     }
+     #endif
+-    #if DIAG_BUILD
+-    diag_isr0_duty = (uint8_t) temp_duty_cycle; // diagnostics capture v2: a store, read only by the capture hook
+-    #endif
+     uint8_t ui8_lut_index_A = (ui8_lut_index + 171) & 0xFF; // -120° = 256*2/3 ≈ 171
+     int16_t svm_A = i16_LUT_SINUS[ui8_lut_index_A];
+     PHASE_U_TIMER_HW->CR1S = (uint32_t) (MIDDLE_SVM_TABLE + (( svm_A * temp_duty_cycle)>>8)); // >>8 because duty_cycle 100% is 256;
+@@ -999,6 +946,60 @@
+     ccu8_0_HW->GCSS = ((uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_0 | (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_1 |
+                        (uint32_t)XMC_CCU8_SHADOW_TRANSFER_SLICE_2);
+     __asm volatile (".global hsk_cmp_done\nhsk_cmp_done:\n\tnop");
++    #if DIAG_BUILD
++    diag_isr0_duty = (uint8_t) temp_duty_cycle; // hsk4 T4: behind the transfer
++    #endif
++    // hsk4 T1/T2: t_cut is here, behind the transfer
++    hall_sample_t hall_isr_sample_local;
++    bool hall_event_pending_local = hall_event_pending;
++    // clear before copying the sample: an edge arriving later is processed next tick (a re-read duplicate is dropped below)
++    if (hall_event_pending_local) hall_event_pending = false;
++    hall_isr_sample_local.raw = hall_irq_sample.raw;// Lecture atomique (32 bits)
++        
++    // get now timestamp
++    uint16_t ui16_curr_ISR0_ticks = (uint16_t) (XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW) );
++    #if DIAG_ACT
++    act_isr0_entry();   // L2 (573), H-3: slice 3's timer at the entry (how far ISR1 ran into this cycle)
++    #endif
++    if (motor_just_starting) {  // is true at first run and at each motor_enable
++        motor_just_starting = false;
++        valid_prev_hall_ticks = false;
++        ui16_g_duty_cycle = 0;
++        ui8_fw_hall_counter_offset = 0; // field weakening        
++        ui8_curr_hall_pattern_local = read_hall_pattern();
++        ui8_prev_hall_pattern = ui8_curr_hall_pattern_local; // the PLL is anchored on this pattern: else a stale one can drop the first real front as a duplicate
++        ui8_curr_sector = hall_to_sector[ui8_curr_hall_pattern_local];               // get current sector
++        ui16_curr_base_angle_q8_8 =  ui16_base_sector_q8_8[ui8_curr_sector] ;  // get current base angle
++        ui8_prev_sector = (ui8_curr_sector>0) ? ui8_curr_sector-1 : 5;        // get previous sector
++        pll_init(); // on initialise all PLL structure sur base de ui16_curr_base_angle_q8_8
++        #if DIAG_BUILD && DIAG_L2H
++        hall_shadow_resync(&l2h_ram.sh, ui8_prev_hall_pattern, ui16_prev_hall_ticks);   // M42 H: the shadow's re-sync at a start
++        #endif
++        #if DIAG_BUILD && DIAG_HALL_COUNT
++        hall_count_put(&hall_count, HALL_COUNT_START | (uint32_t) ui8_prev_hall_pattern << 16);
++        #endif
++    }
++
++    #if DIAG_BUILD && DIAG_L2H
++    {   // M42 H (hall_shadow.h): the hall cure's would-fire counters on a shadow of the block's state, before the block
++        // runs; the block below is unchanged and reads nothing of it
++        // the PLL is read only when it is needed: at an event, and while an event is held (rule 4); a cycle with
++        // neither tests one byte (hall_shadow_tick's own first test, made here)
++        if (hall_event_pending_local)
++            hall_shadow_event(&l2h_ram.sh, hall_isr_sample_local.pattern, hall_isr_sample_local.ticks, l2_sh_tracking(),
++                              ui8_prev_hall_pattern, ui16_prev_hall_ticks, valid_prev_hall_ticks, l2_sh_velocity(),
++                              expected_pattern_table);
++        else if (l2h_ram.sh.hold)
++            hall_shadow_tick(&l2h_ram.sh, l2_sh_tracking(), ui16_curr_ISR0_ticks, l2_sh_velocity());
++    }
++    #endif
++
++    #if DIAG_BUILD && DIAG_HALL_COUNT
++    if (hall_event_pending_local)       // (the sample's flags byte is not written: masked)
++        hall_count_put(&hall_count, (hall_isr_sample_local.raw & 0x00FFFFFFu) | (uint32_t) ui8_motor_enabled << 31);     // (HALL_COUNT_DRIVE)
++    #endif
++
++    
+     // an event reporting the pattern already processed is a glitch on a hall line (the sector did not change):
+     // drop it, else it moves the timestamp and the next front computes a full sector over a partial time
+     if (hall_event_pending_local && (hall_isr_sample_local.pattern == ui8_prev_hall_pattern)) {
