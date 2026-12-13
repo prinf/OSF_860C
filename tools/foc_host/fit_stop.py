@@ -18,6 +18,9 @@ PER WINDOW [calc, on the firmware's frame as replay.c reads it]:
   - the currents: i = -(reading - zero) / (25 x gain) A, Clarke as motor.c (replay.c), the sum of the three;
   - the speed: a parabola through the recorded angle (unwrapped) over the 256 records: its mean and its slope;
     SLOPE when the speed changes by more than 5 % across the window: such a window is LEFT OUT of every fit;
+  - the duty: a window whose lead's records average over 218 is LEFT OUT (DUTY ... OVER 218); one with only some
+    records over it is kept and said: there one phase's low-side window around the sample is under 5 us and its reading
+    not sound (research/foc/clarke-high-duty-today-2026-12-12.md; 218 is a calculation, the real window not measured);
   - the turns the window holds: under one (HALF) it is left out of the fits unless --gains is given (a channel's gain
     does not average out over part of a turn);
   - the dq current in the recorded frame (the angle + the speed x 26 us): its mean and its slope over ALL 256 records;
@@ -93,6 +96,8 @@ PAIR_SPEED = 0.05
 PAIR_DI = 2.0
 FLUX_SPEED = 1.30
 L_ERPS = 80.0                               # L from the pairs at this speed or more (the dead time biases it below)
+DUTY_SOUND = 218                            # above it one phase's reading is not sound (research/f2b-2026-12-11.md:104, a calculation)
+TWO_SPEED_RATIO, TWO_SPEED_DI = 1.9, 1.0    # the two-speed L: the speeds' ratio at least (100 / 200 with 2 % slack), the currents' match (A)
 FLASH0 = 0x10001000
 
 
@@ -165,6 +170,7 @@ def window(name, rows, gains):
         W["V"] = None
         return W
     duty = np.array([r[9] for r in rows], dtype=float)[k]
+    W["duty_lead"], W["duty_over"] = float(np.mean(duty)), float(np.mean(duty > DUTY_SOUND))
     vpd = V_PER_DUTY_PER_V * np.array([r[11] for r in rows])[k]
     chi = 2 * math.pi * ((ang[k] + lead[k]) / 65536.0 + IDX_TO_V) - (th[k] + w_t[k] * (1.5 - SAMPLE_FRAC) * PWM_T)
     v = duty * vpd * np.exp(1j * chi)
@@ -212,6 +218,30 @@ def pairs_RL(ws, L, psi_c):
             out.append({"a": a["name"], "b": b["name"], "Z": Z, "R": Z.real, "L": Z.imag / wm, "dV": abs(vb - va), "dI": abs(b["I"] - a["I"]),
                         "erps": abs(wm) / (2 * math.pi)})
     return out
+
+
+def two_speed_L(pr, named):
+    """the FOC expert's L, robust to a steady Id (their note of 2026-12-13): two pairs at speeds TWO_SPEED_RATIO or more
+    apart whose two currents match (each within TWO_SPEED_DI, in either order): L = (Im Z_hi - Im Z_lo) / (w_hi - w_lo).
+    A steady Id adds the same to both pairs' Im Z, so the difference takes it out. Returns (best or None, why not)"""
+    best, why = None, "no two pairs %.1f times apart in speed" % TWO_SPEED_RATIO
+    for i in range(len(pr)):
+        for j in range(len(pr)):
+            p, q = pr[i], pr[j]
+            if q["erps"] < TWO_SPEED_RATIO * p["erps"] or q["erps"] <= p["erps"]:
+                continue
+            ia, ib = named[p["a"]]["I"], named[p["b"]]["I"]
+            ja, jb = named[q["a"]]["I"], named[q["b"]]["I"]
+            off = min(max(abs(ia - ja), abs(ib - jb)), max(abs(ia - jb), abs(ib - ja)))
+            if off > TWO_SPEED_DI:
+                if best is None:
+                    why = "the pairs %s / %s (%.0f erps) and %s / %s (%.0f erps): their currents %.2f A apart (bound %.2f A)" % (
+                        p["a"], p["b"], p["erps"], q["a"], q["b"], q["erps"], off, TWO_SPEED_DI)
+                continue
+            L2 = (q["Z"].imag - p["Z"].imag) / (2 * math.pi * (q["erps"] - p["erps"]))
+            if best is None or q["erps"] - p["erps"] > best["hi"]["erps"] - best["lo"]["erps"]:      # the widest spread
+                best = {"L": L2, "lo": p, "hi": q, "off": off}
+    return best, why
 
 
 def pairs_flux(free, R, L):
@@ -302,6 +332,12 @@ def main(argv):
             why.append("VOLTAGE MOVED")
         if W["turns"] < 1 and not given:
             why.append("HALF (no --gains)")
+        if W["V"] is not None and W["duty_lead"] > DUTY_SOUND:
+            why.append("DUTY %.0f OVER %d (the lead's records' mean: one phase's low-side window too short, its reading not sound)"
+                       % (W["duty_lead"], DUTY_SOUND))
+        elif W["V"] is not None and W["duty_over"] > 0:
+            print("  %s: %.0f %% of the lead's records over duty %d (the mean %.0f): kept; one phase's reading may be unsound there"
+                  % (W["name"], 100 * W["duty_over"], DUTY_SOUND, W["duty_lead"]))
         W["use"] = not why
         W["why"] = why
         if W["use"]:
@@ -366,6 +402,10 @@ def main(argv):
                   " the currents at %.1f / %.1f deg (33-degree frame, %.1f apart)"
                   % (p["a"], p["b"], p["dV"], p["dV"] / (V_PER_DUTY_PER_V * 49), p["dI"], p["R"] * 1e3, p["L"] * 1e6, p["Z"].imag,
                      fa, fb, abs(fa - fb)))
+            db = named[p["b"]]["vbus"] - named[p["a"]]["vbus"]
+            if abs(db) > 0.3:
+                print("    the bus moved %+.1f V between the pair's windows (%.1f / %.1f V): each window's voltage is taken at its own"
+                      " bus; check moments.csv's volts for both" % (db, named[p["a"]]["vbus"], named[p["b"]]["vbus"]))
         if fl:
             v, fig = band("flux", float(np.median([f["psi"] for f in fl])))
             row(v, "the flux (section 7: two free windows)", fig)
@@ -375,6 +415,14 @@ def main(argv):
             print("  the pairs' median (a cross-check): R %.1f mOhm (all %d), L %.1f uH (%s)" % (
                 R * 1e3, len(pr), L * 1e6, "the %d at %.0f erps or more" % (len(pl), L_ERPS) if pl is not pr or pr[0]["erps"] >= L_ERPS
                 else "ALL %d UNDER %.0f erps: high by the dead time" % (len(pr), L_ERPS)))
+            ts, why = two_speed_L(pr, named)
+            if ts:
+                print("  L at two speeds (a steady Id taken out; REPORTED, not judged: the dead time's term cancels only as far as the"
+                      " two pairs' currents match in ANGLE, about -20 %% for 0.2 A of Id between them at 5 A on the model): %.1f uH, from"
+                      " %s / %s (%.0f erps) and %s / %s (%.0f erps), their currents within %.2f A" % (ts["L"] * 1e6, ts["lo"]["a"], ts["lo"]["b"], ts["lo"]["erps"],
+                                                                        ts["hi"]["a"], ts["hi"]["b"], ts["hi"]["erps"], ts["off"]))
+            else:
+                print("  L at two speeds: NOT TAKEN: %s" % why)
             if abs(L - J["L"]) > 0.12 * abs(J["L"]):
                 print("  NOTE: L IS NOT FIRM: the pairs' %.1f uH (judged) and the check's %.1f differ by %.0f %%. A steady Id moves a pair's L"
                       " (on the model about -50 uH a -1 A); the check carries a bias that depends on the cards (-13 to +10 %% on the"

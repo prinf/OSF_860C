@@ -98,8 +98,8 @@ uint16_t ui16_lead_total_q8_8;
 // the lead the 200 Hz pass at ms t makes, after pw_pass (systick.c update_lead_angle): a value of its own every pass
 // FEED mode (--feed, tools/foc_host/fit_gen.py): the cycles and the lead are a model's, card by card
 #define FEED_MAX 60000u             // cycles a card at most (3.1 s)
-typedef struct { uint16_t lead, erps, zero[3], vbus; uint32_t n; uint16_t (*rec)[6]; } feed_seg_t;   // rec: u v w angle duty lead
-static uint16_t feed_buf[FEED_MAX][6];
+typedef struct { uint16_t lead, erps, zero[3], vbus; uint32_t n; uint16_t (*rec)[7]; } feed_seg_t;   // rec: u v w angle duty lead bus
+static uint16_t feed_buf[FEED_MAX][7];
 static uint32_t pw_cyc;             // (a tentative definition: pw_lead reads it; defined with the PWM world below)
 static feed_seg_t *feed;            // the card being recorded (NULL: the test patterns)
 static uint32_t feed_c0, feed_over; // its first cycle; cycles asked past its end
@@ -156,6 +156,7 @@ static void systick(void)
     if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
     if (!(now % 5u) && (tqrec.on == REC_RING_PWM)) { pw_pass(); if (PW->post == PW_POST) { pw_fire_ms[pw_nf & 3u] = now; pw_fires[pw_nf++ & 3u] = pw_cyc; } }
     if (!(now % 5u) || feed) ui16_lead_total_q8_8 = pw_lead(now);    // (feed: every ms, so a moment's lead is in force within a ms of the model's)
+    if (feed) ui16_adc_voltage = feed_val(pw_cyc, 6);               // (feed: the bus of the cycle, every ms: a moment's bus may differ)
     now++;
 }
 static void ms(uint32_t n)
@@ -1675,9 +1676,9 @@ static int run_feed(const char *fn, const char *out, uint16_t session)
         sg.rec = feed_buf;
         if (!n || (n > FEED_MAX)) { printf("run_feed: card %u: %u cycles (1 ... %u)\n", cards, n, FEED_MAX); return 2; }
         for (uint32_t i = 0; i < n; i++) {
-            unsigned a[6];
-            if (fscanf(f, "%u %u %u %u %u %u", a, a + 1, a + 2, a + 3, a + 4, a + 5) != 6) { printf("run_feed: card %u: record %u unreadable\n", cards, i); return 2; }
-            for (int k = 0; k < 6; k++) sg.rec[i][k] = (uint16_t) a[k];
+            unsigned a[7];
+            if (fscanf(f, "%u %u %u %u %u %u %u", a, a + 1, a + 2, a + 3, a + 4, a + 5, a + 6) != 7) { printf("run_feed: card %u: record %u unreadable\n", cards, i); return 2; }
+            for (int k = 0; k < 7; k++) sg.rec[i][k] = (uint16_t) a[k];
         }
         feed = &sg; feed_c0 = pw_cyc; feed_over = 0; pw_nf = 0;
         motor_isr[3] = sg.zero[0]; motor_isr[4] = sg.zero[1]; motor_isr[5] = sg.zero[2]; ((uint8_t *) motor_isr)[0] = 128u;

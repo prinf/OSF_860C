@@ -43,6 +43,24 @@ Added 2026-12-13 after the FOC expert's review (section 8), before their first r
   within 8 mOhm; the judged L (the pair's, 159 uH on the model) is reported, not bounded: a steady Id moves it and the
   NOTE says so. Every card's two fires are asserted at cycles 280-310 and 660-690, so m2's switch at 480 stays between
   the windows.)
+Added 2026-12-13 with the FOC expert's two-speed L (their note after 30b79e31), before its first run:
+  10. THE TWO-SPEED L: run 1, 200 erps free, and two loaded cards with the same two moments (5 A then 12 A), at 100 and
+     at 200 erps, Id a steady -1 A in every loaded moment: "L at two speeds" within 15 uH of 210, while the single
+     pairs' L is reported (the expert's model: about 158); the same cards with Id 0: within 15 uH too. CONTROL: the
+     200-erps card's second moment 10 A, not 12 (the currents unlike): NOT TAKEN, saying the currents are apart.
+     (Changed after its first run: the bound on the currents' match was 0.5 A; the model's regulator lands the same
+     asked currents 0.3 / 0.5 A apart at 100 and 200 erps (4.21 / 11.28 against 4.48 / 11.74 A), so line 10 was
+     NOT TAKEN at 0.60 A; the figure from those pairs would be 198 uH. The bound is 1.0 A; the control is 1.66 A.)
+  11. THE REHEARSAL SET (the expert's, for the 553 stand session): line 10's cards with Id -1 A whose second moments
+     run on a bus 1 V lower (the records say it), and a card at 250 erps, 5 A (duty over 218). Its words printed;
+     judged: the 250-erps windows DUTY ... OVER 218 and left out; both loaded pairs say the bus moved -1.0 V; L at two
+     speeds within 15 uH and R within 8 mOhm (each window's own bus taken); the NOTE that L is not firm. (The feed's
+     records carry the bus since this line: fit_gen writes it per cycle, rec_card_test sets it every ms.)
+     (Changed after its first run and an independent critic: the NOTE was first widened to the two speeds' L; the critic
+     showed the two-speed L moves about 20 % for 0.2 A of Id between its two speeds, so a NOTE from it false-alarms
+     with Id near 0. The two-speed L is REPORTED only, as the expert asked, and this line checks that both Ls are
+     printed side by side. The speed ratio is 1.9, not 1.5 (at 100 / 150 erps the matched currents left -13 %); the
+     duty rule takes the lead's records' mean, a window with only some records over 218 kept and said.)
 Products go to out/fit/ (overwritten, never removed). Exit 1 on any failed line."""
 import json
 import os
@@ -219,6 +237,36 @@ def main():
         hit = "CHECK THE BUS" in t
         print("  %s V called: %s" % (called, [ln.strip() for ln in t.split("\n") if "moments:" in ln]))
         check(hit == want, "%s V called: CHECK THE BUS %s" % (called, "printed" if want else "not printed"))
+    print("fit_stop_test: 10. the two-speed L (Id -1 A; Id 0; the control: currents unlike)")
+    lo, hi = dict(LOAD5, m2={"id": 0.0, "iq": 12.0}), dict(LOAD5, erps=200, m2={"id": 0.0, "iq": 12.0})
+    pat = r"L at two speeds \([^)]*\): ([\d.]+) uH"
+    for label, idv in (("Id -1 A", -1.0), ("Id 0", 0.0)):
+        cs = [run1, FREE200] + [dict(c, id=idv, m2=dict(c["m2"], id=idv)) for c in (lo, hi)]
+        rc, t = fit(areas("two_%d" % int(-idv), MOTOR, cs), "--gains", gt)
+        L2 = num(t, pat)
+        pl = re.findall(r"the pair \S+ / \S+: .*?L (-?[\d.]+) uH", t)
+        print("  %s: L at two speeds %s uH; the single pairs' L %s" % (label, L2, pl))
+        check(L2 is not None and abs(L2 - 210) <= 15, "%s: L at two speeds within 15 uH of 210 (%s)" % (label, L2))
+    cs = [run1, FREE200, dict(lo, id=-1.0, m2={"id": -1.0, "iq": 12.0}), dict(hi, id=-1.0, m2={"id": -1.0, "iq": 10.0})]
+    rc, t = fit(areas("two_ctl", MOTOR, cs), "--gains", gt)
+    why = [ln.strip() for ln in t.split("\n") if "L at two speeds" in ln]
+    print("  the control: %s" % why)
+    check(bool(why) and "NOT TAKEN" in why[0] and "currents" in why[0] and "A apart" in why[0], "the currents unlike: NOT TAKEN, the currents A apart")
+    print("fit_stop_test: 11. the rehearsal set (the FOC expert's three cases, the tool's words seen)")
+    reh = [run1, FREE200, dict(lo, id=-1.0, m2={"id": -1.0, "iq": 12.0, "dvbus": -1.0}),
+           dict(hi, id=-1.0, m2={"id": -1.0, "iq": 12.0, "dvbus": -1.0}), dict(LOAD5, erps=250)]
+    rc, t = fit(areas("rehearsal", MOTOR, reh), "--gains", gt)
+    for ln in t.split("\n"):
+        if re.search(r"DUTY \d+ OVER|the bus moved|L at two speeds|L IS NOT FIRM|^  the pair ", ln):
+            print("  | " + ln.strip()[:200])
+    f = figures(t)
+    print("  exit %d; R %s mOhm, L %s uH" % (rc, f["R"], f["L"]))
+    check(len(re.findall(r"DUTY \d+ OVER 218", t)) == 2, "the 250-erps card's two windows: DUTY ... OVER 218, left out")
+    check(len(re.findall(r"the bus moved -1\.0 V", t)) == 2, "both loaded pairs: the bus moved -1.0 V")
+    L2 = num(t, pat)
+    check(L2 is not None and abs(L2 - 210) <= 15 and f["R"] is not None and abs(f["R"] - 68) <= 8,
+          "the bus 1 V lower in m2: L at two speeds within 15 uH (%s), R within 8 mOhm (%s)" % (L2, f["R"]))
+    check(re.search(r"the pair \S+ / \S+: .*?L 1[5-6]\d\.\d uH", t) and L2 is not None, "Id -1 A: the pair's L (about 159) and the two speeds' printed side by side")
     print("fit_stop_test: %s" % ("ALL OK" if not fails else "%d FAILED: %s" % (len(fails), "; ".join(fails))))
     return 1 if fails else 0
 
