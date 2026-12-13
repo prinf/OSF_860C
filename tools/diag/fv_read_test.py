@@ -42,6 +42,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fv_read  # noqa: E402
+import osftools  # noqa: E402
 
 TOOLDIRS = ('', '/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/')
 RAM_BASE, RAM_SIZE = 0x20000000, 0x4000
@@ -1081,8 +1082,7 @@ def main():
     a = ap.parse_args()
     elf = a.elf
     if not elf:
-        f = sorted(glob.glob(os.path.join(os.environ.get('OSF_REL') or os.path.join(a.repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'),
-                                          'tsdz8-fw-*_*-reg-rel-fv-m43.elf')))
+        f = [e for e in [osftools.newest_elf('reg-rel-fv-m43', os.environ.get('OSF_REL') or os.path.join(a.repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))] if e]
         if not f:
             print('fv_read_test: FAIL: no reg-rel-fv-m43 elf (build 457 first, or --elf)')
             return 1

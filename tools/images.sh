@@ -44,11 +44,8 @@ GCC=/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/arm-none-eabi-gcc
 export CY_TOOLS_PATHS=/opt/Tools/ModusToolbox/tools_3.5
 L=${1:?usage: tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "..."]}; shift
 AGAINST=""; CACHE=1; J=""
-SPECS="ride stand trim reg-hold reg-edge reg-rel-limit-off reg-rel-limit-rec reg-rel-limit-on reg-rel-limit-650
-reg-rel-limit-ped reg-rel-limit-ped0 reg-rel-limit-k reg-rel-math reg-rel-l2:409 reg-rel-l2:373 reg-rel-l2h:409
-reg-rel-l2h:373 reg-rel-limit-ped::1 reg-rel-limit-on::1 reg-rel-l2:409:1 reg-rel-l2:373:1 reg-rel-l2h:409:1
-reg-rel-l2h:373:1 reg-rel-fv::1 reg-rel-limit-excess::1 reg-rel-limit-excess373::1
-reg-rel-limit-excess373::1:1 reg-rel-limit-on::1:1 reg-rel-tqrec::1:1 reg-rel-fv::1:1 reg-rel-tqrec::1:1:1"
+SPECS="reg-rel-tqrec::1:1 reg-rel-tqrec::1:1:1"   # CUT-1 (2026-12-13): 553 and 569 only; the 29 closed ids are
+# archived (~/backups/osf-860c-images/, tags img-*) and built from their own commits, never from this tree
 while [ $# -gt 0 ]; do
   case $1 in
     --against) AGAINST=$2; shift 2;; --cache) CACHE=$2; shift 2;; --jobs) J=$2; shift 2;; --specs) SPECS=$2; SUBSET=1; shift 2;;

@@ -1,35 +1,7 @@
-# images.ref on guided-rec (G1-0, the hub's ruling (a) of 2026-12-10): the 30 ids this tree builds (L1: and 565, the loop image with the regulator; 569 since loop-569: 565 + the CORDIC boot self-test, 565 frozen at 14be74b4, OPEN: 561 (frozen on loop-reg 60d289c2) with M4 of its review; 557 frozen on loop-image 8d9a8347) - the 26 closed ids
-# bit-identical to next-base (ref_check proves it per commit) and the 4 OPEN ids. 473 (reg-rel-tqrec-m43,
-# 39e314861170d67aefd9092b1b5de71d, the bike) is built from m37 only (007f3de); its hex, elf and map: the hub's
-# research/m48-tqrec-2026-12-09/image-473/ (osftools.ARCHIVED, md5 checked before use)
-ride 3ec66a86554fc139f05146851c9f9a89
-stand c3aa07185869816224f2ca2abd8c76fb
-trim 255284200a8e6ec04f62358e122fc533
-reg-hold fa8684d5f17bca3fb41b68dca7c05f39
-reg-edge 5f5aa8578f2f54c59ef5b55d1cb4e466
-reg-rel-limit-off 56dcafd4327551ac3a90bbea4f1f5393
-reg-rel-limit-rec 86c35d1e88167c985936671e1b0fa173
-reg-rel-limit-on 2cc51f4348f3a5b2c3beaa2a81ef9922
-reg-rel-limit-650 dcedd82aad5ee26725afda5ba20ffe6a
-reg-rel-limit-ped 66e2e444e0e7b0917e97763038015e5e
-reg-rel-limit-ped0 d11e94ddb322f58d38c0afe073f6402e
-reg-rel-limit-k bcf69db6fb4f544169a0c81c2a2bde08
-reg-rel-math d888bc4e99a6290d8b26d0f227a36063
-reg-rel-l2-409 bed0cb3f0328a7349a674a11d2eb3c56
-reg-rel-l2-373 95bd685a5e8158239b7a78f0f6ed27d2
-reg-rel-l2h-409 14d32dbd5fbfba5294fbf1bc583b7ebf
-reg-rel-l2h-373 d2f11b2d6ae3d323e586953ea1b2fa30
-reg-rel-limit-ped-m43 d817fb947bf8b6d847e6a491af924997
-reg-rel-limit-on-m43 63d3fda16e0142e579cbdd532ff3b3d4
-reg-rel-l2-409-m43 c424b46d8744109fdac936ee4ebd4fe7
-reg-rel-l2-373-m43 730cee5aad25816a95499b48a09e0ee0
-reg-rel-l2h-409-m43 0b2a89b301a98d8c174bcfe8864c9eb5
-reg-rel-l2h-373-m43 557d8ff4d9cfcb294cdaa763c8b04b9c
-reg-rel-fv-m43 825d501e0883951ce79e551d7dc2cd6b
-reg-rel-limit-excess-m43 6bc3b93728b87e0c9f8473c68e860b5a
-reg-rel-limit-excess373-m43 021f127b815046fe62225579bbef514f
-reg-rel-limit-excess373-m44 d2e303cd0aa3743cc549a04a9a207f82 open
-reg-rel-limit-on-m44 b3425999c1356c9a01ee76d1249fbc7f open
+# images.ref on cut-1 (CUT-1, 2026-12-13, the audit approved by Ivan): the two ids this tree builds, each its own
+# open line: 553 (reg-rel-tqrec-m44, the bike) and 569 (reg-rel-tqrec-m44-loop, the base of the acting image). The 29
+# other ids of loop-569 are closed: their hex, elf, map and symbol list are archived in ~/backups/osf-860c-images/
+# (with the images ever flashed: 433, 473, 509 g1 / g2, 537, 553, 565, 569) and tagged img-<id> at the commit the
+# record names. A change on this branch is accepted only with both md5s below unchanged, or a new id.
 reg-rel-tqrec-m44 8cfc583006fa7300c578e3a486bd623d open
 reg-rel-tqrec-m44-loop 52f2aad41926e6442a76094bff0cbfba open
-reg-rel-fv-m44 418dd68320d7e3bf2428946ebb01e975 open

@@ -35,6 +35,40 @@ import isr_cycles                   # noqa: E402
 import ident                        # noqa: E402
 
 FROZEN = {545: {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}, 549: {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}}
+# CUT-1 (2026-12-13): the 29 ids of loop-569 this branch no longer builds, their features read from their identities
+# (loop-569's own images, archived in ~/backups/osf-860c-images/closed-569/). BUILT: the two this tree builds.
+FROZEN.update({
+    282: set(),
+    283: set(),
+    284: set(),
+    289: set(),
+    293: set(),
+    369: set(),
+    373: set(),
+    381: set(),
+    385: set(),
+    401: set(),
+    405: set(),
+    409: set(),
+    413: set(),
+    417: set(),
+    421: set(),
+    425: set(),
+    429: set(),
+    433: set(),
+    437: set(),
+    441: set(),
+    445: set(),
+    449: set(),
+    453: set(),
+    457: set(),
+    461: set(),
+    469: set(),
+    513: set(),
+    529: {'HALL_IDS', 'RIDE_IDS'},
+    533: {'HALL_IDS', 'RIDE_IDS'},
+})
+BUILT = (553, 569)
 
 
 def features(text):
@@ -103,8 +137,9 @@ def main(argv):
         images[bid] = features(text)
         if BASE <= images[bid]:
             full.append((bid, h[:-4] + '.elf'))
-    if len(hexes) < 20 or 553 not in images:
-        print('decode_ids_test: FAIL: %d images in %s, 553 %s: the check cannot run' % (len(hexes), argv[1], 'in' if 553 in images else 'NOT in'))
+    built = [i for i in BUILT if i in images and i not in FROZEN]
+    if len(built) != len(BUILT):
+        print('decode_ids_test: FAIL: %d images in %s, built here %s of %s: the check cannot run' % (len(hexes), argv[1], built, BUILT))
         return 1
     lists = {n: getattr(decode, n) for n in LISTS}
     bad = check(images, lists)

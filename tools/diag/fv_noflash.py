@@ -22,6 +22,8 @@ usage: fv_noflash.py IMAGE.elf --control BASE.elf          exit 1 on any finding
                                     them; a missing elf, or one older than the sources, fails
 """
 import glob, os, re, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import osftools                         # noqa: E402
 
 OBJDUMP = 'arm-none-eabi-objdump'
 NM = 'arm-none-eabi-nm'
@@ -151,10 +153,10 @@ def from_repo(repo, variant='reg-rel-fv-m43'):
     src_t = max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES)
     out = []
     for name in (variant, 'reg-rel-l2-409-m43'):
-        f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % name)))
+        f = [e for e in [osftools.newest_elf(name, rel)] if e]     # CUT-1: a closed id is ARCHIVED (md5 checked)
         if not f:
             raise SystemExit('fv_noflash: FAIL: no %s elf (build it first)' % name)
-        if os.path.getmtime(f[-1]) < src_t:
+        if not osftools.is_archived(f[-1]) and os.path.getmtime(f[-1]) < src_t:
             raise SystemExit('fv_noflash: FAIL: %s is older than the sources (build it again)' % os.path.basename(f[-1]))
         out.append(f[-1])
     return out

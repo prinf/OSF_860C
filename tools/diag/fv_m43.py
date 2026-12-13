@@ -20,13 +20,13 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import m43_diff                          # noqa: E402
+import osftools                          # noqa: E402
 
 SOURCES = ['main.c', 'fault_off.S', 'motor.c', 'foc_fv.c', 'diag.c', 'Makefile']
 
 
 def newest(rel, name):
-    f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % name)))
-    return f[-1] if f else None
+    return osftools.newest_elf(name, rel)      # CUT-1: a closed id is ARCHIVED (md5 checked)
 
 
 def aliases(img):
@@ -81,7 +81,7 @@ def main(argv):
     for n, e in (('441', e441), ('457', e457), ('433', e433)):
         if not e:
             print('fv_m43: FAIL: no %s elf (build it first)' % n); return 1
-        if os.path.getmtime(e) < src_t:
+        if not osftools.is_archived(e) and os.path.getmtime(e) < src_t:
             print('fv_m43: FAIL: %s is older than the sources' % os.path.basename(e)); return 1
     a, b, c = m43_diff.Image(e441), m43_diff.Image(e457), m43_diff.Image(e433)
     # the control first: 441 against 433 passes; a changed handler fails
@@ -102,7 +102,7 @@ def main(argv):
     # 493 (457 + M44 + M49 + the hold count): main differs from 441's by M44's own step (the main-loop marker), so the handler on the
     # emulator in the built image is the check, as 477 / 481 had it
     e489 = newest(rel, 'reg-rel-fv-m44')
-    if not e489 or os.path.getmtime(e489) < src_t:
+    if not e489 or (not osftools.is_archived(e489) and os.path.getmtime(e489) < src_t):
         print('fv_m43: FAIL: no 497 elf newer than the sources (build it first)'); return 1
     r = subprocess.run([sys.executable, '-I', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fault_off_test.py'),
                         repo, '--elf', e489], capture_output=True, text=True)

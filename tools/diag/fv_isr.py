@@ -44,6 +44,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isr_cycles as ic                 # noqa: E402
 from m0emu import Halt                  # noqa: E402
+import osftools                         # noqa: E402
 
 CAP = 37                                # FV_CAP_COMPILED (foc_fv.h)
 MIDDLE = 840                            # MIDDLE_SVM_TABLE: PWM_COUNTER_MAX / 2
@@ -276,10 +277,10 @@ def run(argv, mutant, quiet=False):
         repo = os.path.abspath(argv[argv.index('--repo') + 1])
         rel = os.path.join(os.environ.get('OSF_REL') or os.path.join(repo, 'build', 'tsdz8_for_GPIO_TEST', 'Release'))
         v = argv[argv.index('--variant') + 1] if '--variant' in argv else 'reg-rel-fv-m43'     # 457; 497: reg-rel-fv-m44
-        f = sorted(glob.glob(os.path.join(rel, 'tsdz8-fw-*_*-%s.elf' % v)))
+        f = [e for e in [osftools.newest_elf(v, rel)] if e]     # CUT-1: a closed id is ARCHIVED (md5 checked)
         if not f:
             print('fv_isr: FAIL: no %s elf (build it first)' % v); return 1
-        if os.path.getmtime(f[-1]) < max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES):
+        if not osftools.is_archived(f[-1]) and os.path.getmtime(f[-1]) < max(os.path.getmtime(os.path.join(repo, s)) for s in SOURCES):
             print('fv_isr: FAIL: %s is older than the sources (build it again)' % os.path.basename(f[-1])); return 1
         elf = f[-1]
     else:
