@@ -44,6 +44,13 @@ replay_mut: $(OUT)/replay $(OUT)/l1w replay.py replay_test.py
 	python3 -I replay_test.py --mutants
 .PHONY: replay_test replay_mut
 
+# the fit at the stop (fit_stop.py) on Currents cards of a known motor (fit_gen.py), recorded by 553's own recipe-6 code
+# (../diag/rec_card_test --feed): bounds, the gains, SLOPE, half-turn windows, three controls, the pair's accuracy
+fit_stop_test: fit_gen.py fit_stop.py fit_stop_test.py replay.py
+	$(MAKE) -s -C ../diag rec_card_test
+	python3 -I fit_stop_test.py
+.PHONY: fit_stop_test
+
 # L1: the loop's 1 kHz rules in integers (loop_rules.c, the firmware's file) against loop_ref.h's doubles, on the same
 # inputs, with a control that must fail; part of ../diag's tools_smoke
 $(OUT)/loop_rules_test: loop_rules_test.c loop_ref.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""fit_stop_test.py - fit_stop.py on Currents cards whose motor is KNOWN (fit_gen.py's model, recorded by 553's own
+recipe-6 code: rec_card_test --feed). Lines, written before the first run (2026-12-13):
+
+THE MOTOR: R 68 mOhm, L 210 uH, flux 15.0 mWb, dead time 1.38 V a phase (1.76 V fundamental), the frame 37 deg (4 deg
+off the nominal 33), the channels' gains 1.00 / 0.97 / 1.03, zeros 2041 / 2050 / 2047, 2 counts of noise, 49 V.
+THE CARDS (the stand plan's): 100 erps free (1 A), 200 erps free, 100 erps at 5 A, 100 erps at 12 A. An area holds
+three Currents blocks (17 pages each of its 51): two areas.
+  1. with the gains given: exit 0; the flux within 0.3 mWb of 15.0, R within 8 mOhm of 68, L within 20 uH of 210, the
+     frame's error within 2 deg of 4;
+  2. --gains-out from the same cards: each gain within 0.01 of the motor's;
+  3. a free card at 100 erps accelerating 600 erps/s (8 % over a window): its windows SLOPE, left out; line 1's bounds
+     still hold with it among the sources;
+  4. two cards at 40 erps (5 and 12 A: half a turn a window) with the gains 1.00 / 0.92 / 1.08: without --gains they are
+     HALF and left out; with the gains --gains-out finds on the whole-turn cards, all the cards fitted together, the
+     40-erps pairs' R within 10 mOhm; their L is printed (reported: the dead time biases L at a low speed, see fit_stop.py);
+     with gains of 1 given instead, their figures are printed (why the gains are an input).
+     (Changed between runs, each change written before the next run: (a) the 40-erps pair was first fitted ALONE, its L
+     261 uH with the right gains and 256 with none: the current was averaged over the lead's stretches only, which do not
+     average the dead time's 6th harmonic at 40 erps; it is now averaged over the whole window. (b) The dead time taken
+     out of each pair over-corrected (L 169 uH at 100 erps): undone. (c) L at 40 erps stays about +40 uH, by the dead
+     time's d-axis part; this line checks R there, and L only at 100 erps (line 1)). (d) Added after the rehearsal of
+     2026-12-13 (its L median took the 40-erps pairs in: 243 uH for 230): L comes from the pairs at 80 erps or more, so
+     with the 40-erps cards among the sources L stays within line 1's 20 uH;
+  5. CONTROLS, each on line 1's cards, the motor driven rightly and only the record wrong: the v and w readings swapped;
+     the angle written negated; the bus scaled by 1.1. Each must end with exit 1 and at least one of the flux, R, L or
+     sign rows OUTSIDE;
+  6. the pair's accuracy (reported, not a pass line): 10 seeds of the 5 / 12 A pair at 100 erps (about 10 duty steps),
+     and of a 5 / 20 A pair: the mean and the spread of R and L.
+Products go to out/fit/ (overwritten, never removed). Exit 1 on any failed line."""
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "out", "fit")
+RCT = os.path.join(HERE, "..", "diag", "rec_card_test")
+MOTOR = {"R": 0.068, "L": 210e-6, "psi": 0.0150, "vdt": 1.38, "delta_deg": 37.0, "gains": [1.0, 0.97, 1.03],
+         "zeros": [2041, 2050, 2047], "noise": 2.0, "vbus": 49.0, "seed": 7}
+FREE100, FREE200 = {"erps": 100, "id": 0.0, "iq": 1.0}, {"erps": 200, "id": 0.0, "iq": 1.0}
+LOAD5, LOAD12 = {"erps": 100, "id": 0.0, "iq": 5.0}, {"erps": 100, "id": 0.0, "iq": 12.0}
+fails = []
+
+
+def check(ok, what):
+    print("  %s  %s" % ("ok  " if ok else "FAIL", what))
+    if not ok:
+        fails.append(what)
+
+
+def areas(tag, motor, cards):
+    """the cards recorded by 553's code, three to an area: the area files"""
+    out = []
+    for k in range(0, len(cards), 3):
+        spec, feed, img = (os.path.join(OUT, "%s_%d.%s" % (tag, k // 3, x)) for x in ("json", "feed", "img"))
+        json.dump({"motor": dict(motor, seed=motor["seed"] + k), "cards": cards[k:k + 3]}, open(spec, "w"))
+        subprocess.run([sys.executable, "-I", os.path.join(HERE, "fit_gen.py"), spec, feed], check=True)
+        r = subprocess.run([RCT, "--feed", feed, img], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit("fit_stop_test: rec_card_test --feed %s: %s" % (feed, r.stdout[-400:] + r.stderr[-400:]))
+        out.append(img)
+    return out
+
+
+def fit(srcs, *opts):
+    r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "fit_stop.py")] + srcs + list(opts), capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def num(text, pat):
+    m = re.search(pat, text)
+    return float(m.group(1)) if m else None
+
+
+def figures(text):
+    return {"psi": num(text, r"the flux \(section 7: [^)]*\): ([\d.]+) mWb"), "R": num(text, r"R \(section 7: [^)]*\): ([\d.]+) mOhm"),
+            "L": num(text, r"L \(section 7: [^)]*\): ([\d.]+) uH"), "frame": num(text, r"the frame's error: (-?[\d.]+) deg")}
+
+
+def gfile(name, g):
+    p = os.path.join(OUT, name)
+    json.dump({"gains": g}, open(p, "w"))
+    return p
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    if not os.path.exists(RCT):
+        print("fit_stop_test: %s is missing (make rec_card_test in tools/diag)" % RCT)
+        return 1
+    base = areas("base", MOTOR, [FREE100, FREE200, LOAD5, LOAD12])
+    gt = gfile("g_true.json", MOTOR["gains"])
+    print("fit_stop_test: 1. the stand's cards, the gains given")
+    rc, t = fit(base, "--gains", gt)
+    f = figures(t)
+    print("  flux %s mWb, R %s mOhm, L %s uH, the frame's error %s deg" % (f["psi"], f["R"], f["L"], f["frame"]))
+    check(rc == 0, "exit 0 (%d)" % rc)
+    check(f["psi"] is not None and abs(f["psi"] - 15.0) <= 0.3, "the flux within 0.3 mWb of 15.0")
+    check(f["R"] is not None and abs(f["R"] - 68.0) <= 8, "R within 8 mOhm of 68")
+    check(f["L"] is not None and abs(f["L"] - 210.0) <= 20, "L within 20 uH of 210")
+    check(f["frame"] is not None and abs(f["frame"] - 4.0) <= 2, "the frame's error within 2 deg of 4")
+
+    print("fit_stop_test: 2. the gains found")
+    go = os.path.join(OUT, "g_found.json")
+    fit(base, "--gains-out", go)
+    g = json.load(open(go))["gains"] if os.path.exists(go) else None
+    print("  found %s, the motor's %s" % (g, MOTOR["gains"]))
+    check(g is not None and all(abs(a - b) <= 0.01 for a, b in zip(g, MOTOR["gains"])), "each gain within 0.01")
+
+    print("fit_stop_test: 3. an accelerating free card")
+    slope = areas("slope", MOTOR, [dict(FREE100, erps_per_s=600.0)])
+    rc, t = fit(base + slope, "--gains", gt)
+    f = figures(t)
+    n_slope = len(re.findall(r"^  \S+ .*SLOPE", t, re.M))
+    check(n_slope == 2, "its two windows SLOPE (%d)" % n_slope)
+    check(rc == 0 and abs(f["psi"] - 15.0) <= 0.3 and abs(f["R"] - 68) <= 8 and abs(f["L"] - 210) <= 20,
+          "line 1's bounds hold with it (exit %d, %s)" % (rc, f))
+
+    print("fit_stop_test: 4. half a turn a window (40 erps), the gains 1.00 / 0.92 / 1.08")
+    m2 = dict(MOTOR, gains=[1.0, 0.92, 1.08], seed=21)
+    c40 = [{"erps": 40, "id": 0.0, "iq": 5.0}, {"erps": 40, "id": 0.0, "iq": 12.0}]
+    whole = areas("m2", m2, [FREE100, FREE200, LOAD5, LOAD12])
+    half = areas("m2h", m2, c40)
+    rc, t = fit(whole + half)
+    n_half = len(re.findall(r"HALF \(no --gains\)", t))
+    check(n_half == 4, "without --gains the four 40-erps windows HALF, left out (%d)" % n_half)
+    go2 = os.path.join(OUT, "g_m2.json")
+    fit(whole, "--gains-out", go2)
+    g2 = json.load(open(go2))["gains"]
+    print("  the gains from the whole-turn cards: %s" % ["%.4f" % x for x in g2])
+    pat = r"the pair 3:\S+ / 3:\S+: .*?R (-?[\d.]+) mOhm, L (-?[\d.]+) uH"
+    rc, t = fit(whole + half, "--gains", go2)
+    p40 = [(float(a), float(b)) for a, b in re.findall(pat, t)]
+    print("  the 40-erps pairs, those gains: %s" % ", ".join("R %.1f mOhm L %.1f uH" % x for x in p40))
+    f = figures(t)
+    check(f["L"] is not None and abs(f["L"] - 210) <= 20, "with the 40-erps cards among them, L within 20 uH of 210 (%s)" % f["L"])
+    check(len(p40) == 4 and all(abs(r - 68) <= 10 for r, l in p40), "the four 40-erps pairs' R within 10 mOhm")
+    rc, t = fit(whole + half, "--gains", gfile("g_one.json", [1.0, 1.0, 1.0]))
+    p1 = [(float(a), float(b)) for a, b in re.findall(pat, t)]
+    print("  the same pairs with gains of 1 given (reported): %s" % ", ".join("R %.1f mOhm L %.1f uH" % x for x in p1))
+
+    print("fit_stop_test: 5. the controls (the motor driven rightly, the record wrong)")
+    for name, k in (("the v and w readings swapped", {"swap_vw": True}), ("the angle written negated", {"angle_sign": -1}),
+                    ("the bus scaled by 1.1", {"bus_scale": 1.1})):
+        srcs = areas("ctl_" + list(k)[0], MOTOR, [dict(c, **k) for c in (FREE100, FREE200, LOAD5, LOAD12)])
+        rc, t = fit(srcs, "--gains", gt)
+        out = [ln.strip() for ln in t.split("\n") if ln.strip().startswith("OUTSIDE") and re.search(r"the flux|R \(|L \(|the signs", ln)]
+        print("  %s: exit %d; %s" % (name, rc, "; ".join(out[:3]) or "no band row OUTSIDE"))
+        check(rc == 1 and out, "%s: OUTSIDE" % name)
+
+    print("fit_stop_test: 6. the pair's accuracy (reported), 10 seeds")
+    for label, hi in (("5 / 12 A", 12.0), ("5 / 20 A", 20.0)):
+        Rs, Ls, steps = [], [], []
+        for seed in range(10):
+            m = dict(MOTOR, seed=100 + seed)
+            src = areas("acc_%d_%d" % (int(hi), seed), m, [LOAD5, dict(LOAD12, iq=hi)])
+            rc, t = fit(src, "--gains", gt)
+            f = figures(t)
+            if f["R"] is not None:
+                Rs.append(f["R"]); Ls.append(f["L"])
+            s = num(t, r"\(([\d.]+) duty steps\)")
+            if s is not None:
+                steps.append(s)
+        print("  %s (%.1f duty steps): R %.1f mOhm mean, %.1f sd (true 68); L %.1f uH mean, %.1f sd (true 210)" % (
+            label, statistics.mean(steps), statistics.mean(Rs), statistics.pstdev(Rs), statistics.mean(Ls), statistics.pstdev(Ls)))
+    print("fit_stop_test: %s" % ("ALL OK" if not fails else "%d FAILED: %s" % (len(fails), "; ".join(fails))))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

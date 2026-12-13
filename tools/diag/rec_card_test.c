@@ -96,7 +96,19 @@ int32_t fw_lead_offset_q8_8;
 uint32_t ui32_ms_counter;
 uint16_t ui16_lead_total_q8_8;
 // the lead the 200 Hz pass at ms t makes, after pw_pass (systick.c update_lead_angle): a value of its own every pass
-static uint16_t pw_lead(uint32_t t) { return (uint16_t) (0x1234u + 13u * t); }
+// FEED mode (--feed, tools/foc_host/fit_gen.py): the cycles and the lead are a model's, card by card
+#define FEED_MAX 60000u             // cycles a card at most (3.1 s)
+typedef struct { uint16_t lead, erps, zero[3], vbus; uint32_t n; uint16_t (*rec)[5]; } feed_seg_t;
+static uint16_t feed_buf[FEED_MAX][5];
+static feed_seg_t *feed;            // the card being recorded (NULL: the test patterns)
+static uint32_t feed_c0, feed_over; // its first cycle; cycles asked past its end
+static uint16_t feed_val(uint32_t c, uint32_t k)
+{
+    uint32_t i = c - feed_c0;
+    if (i >= feed->n) { feed_over++; i = feed->n - 1u; }
+    return feed->rec[i][k];
+}
+static uint16_t pw_lead(uint32_t t) { return feed ? feed->lead : (uint16_t) (0x1234u + 13u * t); }
 uint8_t diag_standstill(void) { return M.still; }
 
 // ---- the bike: a ms of it. t8 of the ms: what the recording must hold
@@ -109,12 +121,12 @@ static void signals(void);
 // the PWM cycles (recipe 6): about 19.05 a ms before each SysTick ms, ISR0 then ISR1 (motor.c). Cycle c's readings and
 // what its ISR0 leaves are functions of c alone, so that a record says which cycle it is (pw_cyc_ok)
 static uint32_t pw_cyc, pw_acc, pw_fires[4], pw_fire_ms[4], pw_nf;  // pw_fires: the cycles done at each pass that set a freeze
-static uint32_t pw_i(uint32_t c, uint32_t k) { return ((c * (k ? 7u * k : 1u)) + k * 1000u) & 0xFFFu; }
-static uint32_t pw_angle(uint32_t c) { return (c * 37u + 5u) & 0xFFFFu; }
-static uint32_t pw_duty(uint32_t c) { return (c * 3u) & 0xFFu; }
+static uint32_t pw_i(uint32_t c, uint32_t k) { return feed ? feed_val(c, k) : ((c * (k ? 7u * k : 1u)) + k * 1000u) & 0xFFFu; }
+static uint32_t pw_angle(uint32_t c) { return feed ? feed_val(c, 3) : (c * 37u + 5u) & 0xFFFFu; }
+static uint32_t pw_duty(uint32_t c) { return feed ? feed_val(c, 4) : (c * 3u) & 0xFFu; }
 static void pw_cycle(void)
 {
-    if (pw_on) pw_isr0(pw_angle(pw_cyc), pw_duty(pw_cyc), pw_cyc % 6u + 1u, pw_cyc & 1u);
+    if (pw_on) pw_isr0(pw_angle(pw_cyc), pw_duty(pw_cyc), pw_cyc % 6u + 1u, feed ? 1u : pw_cyc & 1u);
     pw_isr1(pw_i(pw_cyc, 0), pw_i(pw_cyc, 1), pw_i(pw_cyc, 2));
     pw_cyc++;
 }
@@ -1646,10 +1658,64 @@ static int dump_pwm(const char *fn, const char *cyc)
     return 0;
 }
 
+// FEED mode: the cards of a model's file, each to SAVED, one after the other; the area written to OUT
+static int run_feed(const char *fn, const char *out, uint16_t session)
+{
+    FILE *f = fopen(fn, "r");
+    if (!f) { printf("run_feed: cannot read %s\n", fn); return 2; }
+    fresh();
+    if (session != 0x1234u) { M.session = session; rec_boot(session); }      // a dump of its own (default: the tests' 0x1234)
+    uint32_t cards = 0;
+    feed_seg_t sg;
+    unsigned lead, erps, z0, z1, z2, vb, n;
+    while (fscanf(f, " S %u %u %u %u %u %u %u", &lead, &erps, &z0, &z1, &z2, &vb, &n) == 7) {
+        sg.lead = (uint16_t) lead; sg.erps = (uint16_t) erps; sg.zero[0] = (uint16_t) z0; sg.zero[1] = (uint16_t) z1;
+        sg.zero[2] = (uint16_t) z2; sg.vbus = (uint16_t) vb; sg.n = n;
+        sg.rec = feed_buf;
+        if (!n || (n > FEED_MAX)) { printf("run_feed: card %u: %u cycles (1 ... %u)\n", cards, n, FEED_MAX); return 2; }
+        for (uint32_t i = 0; i < n; i++) {
+            unsigned a[5];
+            if (fscanf(f, "%u %u %u %u %u", a, a + 1, a + 2, a + 3, a + 4) != 5) { printf("run_feed: card %u: record %u unreadable\n", cards, i); return 2; }
+            for (int k = 0; k < 5; k++) sg.rec[i][k] = (uint16_t) a[k];
+        }
+        feed = &sg; feed_c0 = pw_cyc; feed_over = 0; pw_nf = 0;
+        motor_isr[3] = sg.zero[0]; motor_isr[4] = sg.zero[1]; motor_isr[5] = sg.zero[2]; ((uint8_t *) motor_isr)[0] = 128u;
+        ui16_adc_voltage = sg.vbus; ui16_motor_speed_erps = sg.erps; ui16_lead_total_q8_8 = sg.lead;
+        uint32_t blocks = rec_blocks();
+        rep_t an = pwarm(0, 0, 10, 1, 1, (uint16_t) (sg.erps / 2u));
+        if (an.an != REC_ANS_OK) { printf("run_feed: card %u: the ARM is refused (answer %u; the area holds %u blocks)\n", cards, an.an, rec_blocks()); return 2; }
+        (void) leave(REC_WAITING, 2000u); (void) leave(REC_RECORDING, 4000u);
+        uint32_t used = pw_cyc - feed_c0;
+        feed = NULL;                    // (the Save's ms: no card cycles needed; the ring is off)
+        (void) leave(REC_PENDING, 5000u); (void) leave(REC_SAVING, 60000u);
+        if ((rec_card.state != REC_SAVED) || (pw_nf != 2u) || (rec_blocks() != blocks + 1u) || feed_over) {
+            printf("run_feed: card %u: state %u, %u fires, %u blocks (before %u), %u cycles asked past its %u\n", cards, rec_card.state,
+                   pw_nf, rec_blocks(), blocks, feed_over, n);
+            return 2;
+        }
+        printf("run_feed: card %u: SAVED, %u of its %u cycles used\n", cards, used, n);
+        cards++;
+        ms(100);
+    }
+    if (!feof(f) || !cards) { printf("run_feed: %s: %u cards, then not a card's line\n", fn, cards); return 2; }
+    fclose(f);
+    f = fopen(out, "wb");
+    if (!f || (fwrite(diag_host_flash, 1, sizeof diag_host_flash, f) != sizeof diag_host_flash)) { printf("cannot write %s\n", out); return 2; }
+    fclose(f);
+    printf("run_feed: %u cards, the area in %s\n", cards, out);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);       // (a failed check is out before the sanitizer ends the run)
     now = 1000;
+    if (((argc == 4) || (argc == 5)) && !strcmp(argv[1], "--feed")) {
+        char *e = NULL;
+        unsigned long s = (argc == 5) ? strtoul(argv[4], &e, 0) : 0x1234ul;
+        if ((argc == 5) && ((e == argv[4]) || *e || !s || (s > 0xFFFFul))) { printf("--feed: the session %s is not 1 ... 65535\n", argv[4]); return 2; }
+        return run_feed(argv[2], argv[3], (uint16_t) s);
+    }
     if ((argc > 4) && (dump(2, argv[1]) || dump(4, argv[2]) || dump(5, argv[3]) || dump(7, argv[4]))) return 2;
     if ((argc > 6) && dump_pwm(argv[5], argv[6])) return 2;
     t_wire();
