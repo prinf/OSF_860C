@@ -119,7 +119,7 @@ PAGE_NAMES = [
 ]
 
 
-HALL_IDS = (529, 533, 537, 545, 549, 553, 557, 561)      # the images with the hall counters (hall_count.h), in the ride record where the shadow's cells were
+HALL_IDS = (529, 533, 537, 545, 549, 553, 557, 561, 565)      # the images with the hall counters (hall_count.h), in the ride record where the shadow's cells were
 
 
 def hall_words(sb, raw):
@@ -142,7 +142,7 @@ def hall_words(sb, raw):
     return out
 
 
-BUS_IDS = (545, 549, 553, 557, 561)              # the images with the bus record (bus_rec.h), behind the hall counters; with S's count and line
+BUS_IDS = (545, 549, 553, 557, 561, 565)              # the images with the bus record (bus_rec.h), behind the hall counters; with S's count and line
 BUS_FMT = "<7I2HhH4BBBH"        # bus_rec_t, 44 bytes at 464
 
 
@@ -167,8 +167,8 @@ def bus_words(sb):
     return out
 
 
-LOOP_IDS = (557, 561)               # L1: the loop image, the peak-hold out (peak_all from ISR1, peak_rail_count = the rail latch)
-RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537, 545, 549, 553, 557, 561)     # the ride images since next-base: M44's start path, the watchdog's gap
+LOOP_IDS = (557, 561, 565)               # L1: the loop image, the peak-hold out (peak_all from ISR1, peak_rail_count = the rail latch)
+RIDE_IDS = (501, 505, 509, 517, 521, 525, 529, 533, 537, 545, 549, 553, 557, 561, 565)     # the ride images since next-base: M44's start path, the watchdog's gap
 
 
 def crc16(data, crc=0xFFFF):

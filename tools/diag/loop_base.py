@@ -4,8 +4,9 @@
 elfs (tqrec_cost.py).
 
 The base, "557-noloop", is a TEST-ONLY build, never an image id: the tree copied (git ls-files, as rail_latch_mut.py),
-loop_hook.h's LOOP_CALLS default turned to 0 (the loop's five calls compiled out: main's loop_boot, ISR1's store,
-SysTick's loop_tick_ms / loop_pass / loop_publish), built by tools/images.sh in the copy. The copy must hold the text once.
+loop_hook.h's LOOP_CALLS default turned to 0 (the loop's calls compiled out: main's loop_boot, SysTick's loop_tick_ms /
+loop_pass / loop_publish; 561 also ISR1's store. In 565 ISR1's diag_latch fill stays: never released, it fills once, as
+in 553), built by tools/images.sh in the copy. The copy must hold the text once.
 
   (b) 557-noloop against 557: B's own are the MATH-block writes of loop_* (the pass, the rules' and the publish's
       divides) and the loop's RAM (LOOP_OWN); every other peripheral write, MATH's too, and every RAM variable the same
@@ -29,7 +30,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..'))
 SWITCH = ('loop_hook.h', '#define LOOP_CALLS 1\n', '#define LOOP_CALLS 0\n')
-LOOP_OWN = ('loop_isr', 'loop_acc', 'loop_obs', 'loop_ride', 'loop_vlen', 'loop_par', 'loop_s', 'loop_turn', 'loop_vbus_mv',
+LOOP_OWN = ('loop_isr', 'diag_latch', 'loop_acc', 'loop_obs', 'loop_ride', 'loop_vlen', 'loop_par', 'loop_s', 'loop_turn', 'loop_vbus_mv',
             'loop_vbus0_mv', 'loop_iq_now', 'loop_iq_last', 'lr')
 
 

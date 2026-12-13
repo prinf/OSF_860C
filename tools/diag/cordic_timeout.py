@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isr_cycles as ic             # noqa: E402
 from loop_base import LOOP_OWN      # noqa: E402  (the loop's own RAM objects)
+import loop_set as LS               # noqa: E402  (the set where the image takes it: 561 loop_isr, 565 diag_latch)
 
 MATH_BASE, STATC, CORRX = 0x40030000, 0x40030040, 0x40030054
 
@@ -27,9 +28,8 @@ MATH_BASE, STATC, CORRX = 0x40030000, 0x40030040, 0x40030054
 def one(elf, forced):
     I = ic.Img(elf)
     I.emu.call(I.elf.sym('loop_boot'), I.sp - 64, limit=200000)
-    # a set as ISR1 stores it: currents off the middle, an angle, a duty
-    for off, n, v in ((0, 2, 2148), (2, 2, 1998), (4, 2, 1948), (6, 2, 0x4000), (8, 2, 0x0800), (10, 1, 200)):
-        I.w('loop_isr', off, n, v)
+    # a set as ISR1 stores it: currents off the middle (multiples of 8, as ISR1's are), an angle, a duty
+    LS.put_set(I, 2144, 2000, 1944, 0x4000, 0x0800, 200)
     I.w('loop_vlen', 0, 4, 0x5A5A5A5A)
     I.w('loop_ride', 8, 4, 0)
     reads, busy = [], []

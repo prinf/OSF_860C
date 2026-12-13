@@ -24,7 +24,9 @@ with 553's regulator written off: the review of 557, H1, showed that is not the 
 Not compared: the objects of one image only (553: the peak-hold's; 561: the loop's shadow, loop_*), motor_isr's tail in
 561, the handlers' own durations (irq0_max, irq1_max), the MATH unit's writes (the shadow's CORDIC and divides).
 
-    drive_same.py 553.elf 561.elf [--frames FILE] [--ride-s S] [--skip-frames]     exit 1 on any failure
+    drive_same.py 553.elf 561.elf [--frames FILE] [--ride-s S] [--skip-frames] [--latch-every]     exit 1 on any failure
+      --latch-every   B's diag_latch set WANTED before every ISR1, so that ISR1 fills it every cycle (565's dearest
+                      case; the hub's condition (d) of 2026-12-13): the drive must still be 553's
 """
 import argparse
 import math
@@ -44,7 +46,8 @@ STEPS_A = 1 / 0.16                              # battery target steps an ampere
 ONLY_A = ('diag_peak', 'diag_peak_ring', 'diag_peak_last_tick')
 ONLY_B = ('loop_isr', 'loop_acc', 'loop_obs', 'loop_ride', 'loop_vlen', 'loop_par', 'loop_s', 'loop_turn', 'loop_vbus_mv',
           'loop_vbus0_mv', 'loop_iq_now', 'loop_iq_last', 'lr')
-OWN = ('irq0_max',)
+LATCH_EVERY = False             # --latch-every: B's diag_latch WANTED before every ISR1 (565: it fills every cycle)
+OWN = ('irq0_max', 'diag_latch')    # diag_latch: 565's loop set (M4), re-armed by SysTick every ms; 553 fills it once
 APP_OUT = ('ui8_controller_adc_battery_current_target', 'ui8_controller_duty_cycle_target', 'ui8_m_system_state', 'ui8_motor_enabled')
 ACT = 2                                         # foc_act.h FOC_ACT_MODE_ACT / the armed mode
 
@@ -238,6 +241,8 @@ def ride_part(a, b, secs, bad, ctl=None, quiet=False):
                     R.I.w('hall_event_pending', 0, 1, 1)
                 R.I.p.adc = cur
                 R.I.p.idc = int(rd_now * 24.6)
+                if LATCH_EVERY and R is B:
+                    R.I.w('diag_latch', 11, 1, 0)           # WANTED: ISR1 fills it in this cycle (565's dearest case)
                 logs.append(R.I.run(0, t0)[2] + R.I.run(1, t0 + ic.ISR1_AT)[2])
             if logs[0] != logs[1] and drive is None:
                 drive = 'ms %d, the PWM handlers\' peripheral writes (the drive)' % ms
@@ -293,7 +298,12 @@ def main(argv):
     ap.add_argument('--frames', default=os.environ.get('DISPLAY_FRAMES', ''))
     ap.add_argument('--ride-s', type=float, default=15.0)
     ap.add_argument('--skip-frames', action='store_true')
+    ap.add_argument('--latch-every', action='store_true')
     o = ap.parse_args(argv[1:])
+    global LATCH_EVERY
+    LATCH_EVERY = o.latch_every
+    if LATCH_EVERY:
+        print('drive_same: B\'s diag_latch WANTED before every ISR1: ISR1 fills it every cycle (565, M4 (d))')
     bad = []
     for ctl, what in (('off', '561\'s regulator written off at its arming'), ('frame', '561\'s R frame written 17 at its arming (the review\'s m1)')):
         met, first = ride_part(o.a, o.b, o.ride_s, bad, ctl=ctl, quiet=True)

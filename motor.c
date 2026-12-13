@@ -1291,23 +1291,13 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     if (i32_Iu2 > motor_isr.m_peak2[0]) motor_isr.m_peak2[0] = i32_Iu2;
     if (i32_Iv2 > motor_isr.m_peak2[1]) motor_isr.m_peak2[1] = i32_Iv2;
     if (i32_Iw2 > motor_isr.m_peak2[2]) motor_isr.m_peak2[2] = i32_Iw2;
-    // L1, the loop's shadow (loop_hook.h), after the trip and the overcurrent stop (the review of 557, L5: protections
-    // first): every 16th cycle, once SysTick has taken the last set (due 0),
-    // the readings with the mean NOT off (rebuilt exactly: post + i_avg) and what ISR0 left for them (the angle, the lead,
-    // the duty step), for SysTick's pass. The sum check runs there, on this set (the hub's ruling of 14:27: ISR1 keeps
-    // its margin in the shadow; in an acting image it belongs here, beside the trip)
-    #if LOOP_CALLS
-    {
-        loop_isr_t *LI = &loop_isr;
-        uint8_t lc = (uint8_t) (LI->cnt + 1u);
-        LI->cnt = lc;
-        if (((lc & 15u) == 0u) && !LI->due) {
-            LI->iu = (int16_t) (i32_Iu + i_avg); LI->iv = (int16_t) (i32_Iv + i_avg); LI->iw = (int16_t) (i32_Iw + i_avg);
-            LI->ang = ui16_angle_for_id_prev_q8_8; LI->lead = ui16_lead_total_q8_8; LI->duty = diag_isr0_duty;
-            LI->due = 1u;
-        }
-    }
-    #endif
+    // L1, the loop's shadow (loop_hook.h). 565 (M4 of 561's review; the hub's ruling of 2026-12-13 02:52): ISR1 has no
+    // counter and no store of the loop's own (561's: up to 63 cycles over 553); the set is diag_latch's, filled above by
+    // diag_isr_latch (this cycle's raw readings, the angle, the lead, the duty step; the state last) while SysTick's
+    // pass has released it, and rebuilt there as (raw - bias) << 3. The fill stands BEFORE the trip and the Idc stop
+    // (in 553's place): not "protections first" in the code's order, but on a fill cycle both still cut the PWM earlier
+    // than 553's do (the peak-hold's compares are out); trip_latency.py holds that in make test. After them it cost
+    // +29 cycles a cycle (the readings kept across the trip's call), against +10 here
     #endif
 
 // calculate clack transform 

@@ -31,6 +31,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isr_cycles as ic                         # noqa: E402
+import loop_set as LS                           # noqa: E402  (561: loop_isr; 565: diag_latch, M4)
 from m0emu import Emu, Halt                     # noqa: E402
 
 MATH = 0x40030000
@@ -236,9 +237,11 @@ def main(argv):
     if divs < 20:
         bad.append('ISR0 divided %d times: the fronts did not reach the PLL, the race below would not see the divider' % divs)
     # 2. the race. A set as ISR1 stores it, the bus, and the next ISR0 with a hall front (it divides)
-    I.w('loop_isr', 0, 2, 3000); I.w('loop_isr', 2, 2, (-1000) & 0xFFFF); I.w('loop_isr', 4, 2, (-1900) & 0xFFFF)
-    I.w('loop_isr', 6, 2, 12345); I.w('loop_isr', 8, 2, 1000); I.w('loop_isr', 10, 1, 230); I.w('loop_isr', 11, 1, 1)
-    I.w('loop_isr', 12, 1, 0x20)            # ISR1's count: no store of its own in the injected cycle
+    box = LS.mailbox(I)
+    print('loop_race: the set is taken from %s' % box)
+    LS.put_set(I, 3000, -1000, -1904, 12345, 1000, 230)
+    if box == 'loop_isr':
+        I.w('loop_isr', 12, 1, 0x20)        # ISR1's count: no store of its own in the injected cycle (565: the latch is FULL)
     I.w('loop_vbus_mv', 0, 4, 48000)
     R.adc(R.k * ic.T_PWM + ic.ISR1_AT)
     R.start_pass()
@@ -299,13 +302,15 @@ def main(argv):
             bad.append('ISR0 did not divide in the race: the race cannot reach the divider')
     if not res[0][1]:
         bad.append('no masked boundary: the pass made no divide, the control below cannot run')
-    # 4. the handshake: ISR1 due to store (count 0x1F) at each unmasked boundary. due 1 at the pass's start: ISR1 stores
-    # only after the clear, so every result is right and ISR1 stores at some boundaries. CONTROL: due 0 at the start (as
-    # a pass that cleared due before its copy): some boundary tears the set
+    # 4. the handshake: ISR1 due to store at each unmasked boundary (561: count 0x1F; 565: every cycle while the latch is
+    # WANTED). Ready at the pass's start (561 due 1, 565 FULL): ISR1 stores only after the release, so every result is
+    # right and ISR1 stores at some boundaries. CONTROL: not ready at the start (as a pass that released before its
+    # copy): some boundary tears the set
     def walk(due0):
         restore(e, s0)
-        I.w('loop_isr', 12, 1, 0x1F)
-        I.w('loop_isr', 11, 1, due0)
+        if box == 'loop_isr':
+            I.w('loop_isr', 12, 1, 0x1F)
+        (LS.ready if due0 else LS.take)(I)
         sa = snap(e)
         R.run_to_end()
         al = R.outputs()
@@ -319,21 +324,21 @@ def main(argv):
             if not e.primask:
                 s = snap(e)
                 n += 1
-                was = bytes(e.ram[I.addr('loop_isr') - 0x20000000:][:11])
+                was = bytes(e.ram[I.addr(box) - 0x20000000:][:11])
                 R.handler(1)
-                stored += bytes(e.ram[I.addr('loop_isr') - 0x20000000:][:11]) != was
+                stored += bytes(e.ram[I.addr(box) - 0x20000000:][:11]) != was
                 R.run_to_end()
                 wrong += R.outputs() not in (al, fi)
                 restore(e, s)
             e.step()
         return n, stored, wrong
     n4, st4, w4 = walk(1)
-    print('loop_race: 4. ISR1 due to store at each of %d unmasked boundaries, due 1 at the start: it stored at %d, %s'
+    print('loop_race: 4. ISR1 due to store at each of %d unmasked boundaries, ready at the start: it stored at %d, %s'
           % (n4, st4, 'every result right' if not w4 else '%d WRONG  <- FAIL' % w4))
     if w4 or not st4 or n4 < 100:
         bad.append('the handshake (%d boundaries, %d stores, %d wrong)' % (n4, st4, w4))
     n4c, st4c, w4c = walk(0)
-    print('loop_race: 4. CONTROL: due 0 at the start (the clear before the copy): %d of %d boundaries WRONG%s'
+    print('loop_race: 4. CONTROL: not ready at the start (the release before the copy): %d of %d boundaries WRONG%s'
           % (w4c, n4c, ', as they must be' if w4c else '  <- FAIL: the test cannot see a torn set'))
     if not w4c:
         bad.append('check 4\'s control')

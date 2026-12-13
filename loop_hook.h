@@ -6,10 +6,12 @@
  * pass), and specs/recording-cards-contract.md section 10 (loop_obs, recipe 8, the publish a ms before the frame).
  *
  * WHO WRITES WHAT (nothing here reaches the drive: the shadow acts on nothing):
- *   ISR1, every 16th cycle loop_isr's readings (the mean NOT taken off), ISR0's angle, lead and duty; due = 1. Only
- *                          while due is 0: SysTick has taken the last set, so a set is never torn by ISR1
+ *   ISR1, diag_isr_latch   diag_latch (diag.h): the three raw readings, ISR0's angle, lead and duty; state FULL, last.
+ *                          Only while the state is WANTED: SysTick has taken the last set, so a set is never torn by ISR1
+ *                          (565, M4 of 561's review: before, ISR1 stored loop_isr's own set every 16th cycle; the latch
+ *                          was there already, filled once at boot and never read: no FOC shadow in these images)
  *   SysTick, every ms      loop_tick_ms: the bus, the speed, the hall readings, the 1 kHz rules (loop_ms), their records;
- *                          then, when due, loop_pass: the sum check on the set (loop_isr.sum_max / sum_duty: the largest
+ *                          then, when the latch is FULL, loop_pass: the set rebuilt ((raw - bias) << 3), the sum check on the set (loop_isr.sum_max / sum_duty: the largest
  *                          |sum of three readings| and the duty at it; one set a ms, so a single cycle's spike between
  *                          sets is not seen: the Currents card's 256 cycles in a row show those), loop_fast_shadow, the CORDIC's vectoring (no other user of the
  *                          CORDIC in this image: loop_race.py), loop_acc (drive enabled), loop_ride (the pass's shortest / longest, the
@@ -27,14 +29,15 @@
 #include "loop.h"
 
 // 1 in every image. 0 only in loop_base.py's test-only build (never an image): the loop's five calls compiled out (main's
-// loop_boot, ISR1's store, SysTick's loop_tick_ms / loop_pass / loop_publish), the rest of 557 as it is: the base on which
+// loop_boot, SysTick's loop_tick_ms / loop_pass / loop_publish; 561 also ISR1's store), the rest of 557 as it is: the base on which
 // tqrec_cost measures the loop's own cost and the recorder's
 #ifndef LOOP_CALLS
 #define LOOP_CALLS 1
 #endif
 
-typedef struct {
-    int16_t  iu, iv, iw;        // 0: the readings, 15-bit counts, the offsets off, the mean NOT off (ISR1, every 16th)
+typedef struct {                // 565 (M4): bytes 0-12 are no longer written (the set is diag_latch's); kept, so that
+                                // sum_duty and sum_max keep their offsets (recipe 8, the tools, the live reads)
+    int16_t  iu, iv, iw;        // 0: (561: the readings, 15-bit counts, the offsets off, the mean NOT off, ISR1 every 16th)
     uint16_t ang;               // 6: ISR0's angle of the sampled cycle (ui16_angle_for_id_prev_q8_8)
     uint16_t lead;              // 8: ISR0's lead in force (ui16_lead_total_q8_8)
     uint8_t  duty;              // 10: ISR0's duty step of the cycle (diag_isr0_duty)
@@ -76,7 +79,7 @@ extern loop_ride_t loop_ride;
 extern int32_t loop_vlen;          // the vectoring's result, the voltage's length (mV x K): kept, so that it is computed (loop_race.py reads it)
 
 void loop_boot(void);           // main, before the interrupts: the parameters (loop_par_nominal)
-void loop_pass(void);          // SysTick, when loop_isr.due
+void loop_pass(void);          // SysTick, when diag_latch is FULL (565; 561: loop_isr.due)
 void loop_tick_ms(void);        // SysTick, every ms
 void loop_publish(void);        // SysTick, the 200 Hz pass, unless rec_frame_loop_skip()
 uint32_t rec_frame_loop_skip(void);     // rec_sample.c: a recipe-8 card takes frames and the next ms puts none

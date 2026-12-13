@@ -44,17 +44,21 @@ void loop_boot(void)
     lr.gfac_min = 4096u;
 }
 
-// SysTick, when ISR1 has stored a set (loop_isr.due): the shadow's pass. Flash code: the shortest pass shows the wait
+// SysTick, when ISR1 has filled diag_latch (state FULL; 565, M4: before, loop_isr's own set, due): the shadow's pass. Flash code: the shortest pass shows the wait
 // states' cost, the longest a preemption by the PWM handlers too
 void loop_pass(void)
 {
     uint32_t t0 = SysTick->VAL;
     loop_isr_t *L = &loop_isr;
     loop_fast_in_t in;
-    in.iu = L->iu; in.iv = L->iv; in.iw = L->iw;
-    in.ang_q16 = L->ang; in.lead_q16 = L->lead; in.duty = L->duty;
-    __asm volatile ("" ::: "memory");  // the copy stays above: the compiler may not move a plain load past the clear
-    L->due = 0u;                // (after the copy: ISR1 writes a set only while due is 0)
+    in.iu = (int16_t) (((int32_t) diag_latch.raw[0] - (int32_t) ADC_Bias_Iu) << 3);
+    in.iv = (int16_t) (((int32_t) diag_latch.raw[1] - (int32_t) ADC_Bias_Iv) << 3);
+    in.iw = (int16_t) (((int32_t) diag_latch.raw[2] - (int32_t) ADC_Bias_Iw) << 3);
+    in.ang_q16 = diag_latch.angle; in.lead_q16 = diag_latch.lead; in.duty = diag_latch.duty;
+    // (raw - bias) << 3 is exactly ISR1's i32_Iu + i_avg of that cycle: the bias moves only with the drive off (motor.c,
+    // the bias filter under ui8_motor_enabled == 0), and the sums below are taken with the drive on
+    __asm volatile ("" ::: "memory");  // the copy stays above (the latch is volatile; the barrier keeps the rest too)
+    diag_latch.state = DIAG_LATCH_WANTED;   // the release, after the copy: ISR1 fills the latch only while it is WANTED
     // the sum check on the set (the hub's ruling of 14:27): the readings' sum, the mean not off
     int32_t ls = (int32_t) in.iu + in.iv + in.iw;
     uint32_t la = (uint32_t) ((ls < 0) ? -ls : ls);

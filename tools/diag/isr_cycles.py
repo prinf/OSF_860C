@@ -372,6 +372,10 @@ def main(argv):
     print('  in A only: %s' % (', '.join(sorted(set(oa) - set(ob))) or 'none'))
     if a.check:
         own = {'irq0_max', 'irq1_max'}       # (irq1_max as a variable of its own in older trees; here a field, above)
+        if loop and B.has('loop_pass'):
+            import loop_set
+            if loop_set.mailbox(B) == 'diag_latch':
+                own.add('diag_latch')       # 565: the loop's set, refilled whenever released (553: filled once)
         bad = sorted(n for n in differs if n.split('#')[0] not in own)     # (name#k: the k-th object of that name)
         if out_diff or bad or keep_bad or not (rec or shb or m43 or loop):
             print('isr_cycles --check: FAIL (%d handler runs with other peripheral writes; RAM differs: %s%s)'

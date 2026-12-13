@@ -45,8 +45,9 @@ state a pass can find it in; the dearest of them in the whole SysTick.
                         557; the Id regulator's, foc_act_step and its corridor, lead_trim_corridor, in excess373)
       [--lower ELF]     an image holding its level alone (561): the lower level's image, on which every ARM refused
                         must be accepted (the control)
-      [--loop-due]      an image with the loop's store (loop_isr): its due flag set before every ms, as ISR1 sets it on the
-                        bike (every 16th PWM cycle, about 1.2 a ms), so that every ms runs the loop's pass (the review of
+      [--loop-due]      an image with the loop's store (loop_set.py: 561 loop_isr, 565 diag_latch): a zero set ready before every ms, as ISR1 sets one on
+                        the bike (561: every 16th PWM cycle, about 1.2 a ms; 565: the first cycle after the pass), so that
+                        every ms runs the loop's pass (the review of
                         557, L1: the per-ms figures without the pass)
 """
 import json
@@ -58,6 +59,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isr_cycles as ic                 # noqa: E402
+import loop_set as LS                   # noqa: E402
 
 BOUND = 200                             # cycles a ms may add (the hub's M48 brief)
 IRQ0_BOUND = 144                        # cycles recipe 6 may add to an ISR0: the contract's +4.5 us (section 9.2) at 32 MHz
@@ -211,7 +213,7 @@ class Pair:
         for k, I in enumerate((self.A, self.B)):
             on0 = I.emu.rd(I.addr('tqrec') + self.O['tqrec.on'], 1) if self.rf[k] is not None else 0
             if self.O.get('loop_due') and I.has('loop_isr'):
-                I.w('loop_isr', 11, 1, 1)                    # loop_isr.due (loop_hook.h: offset 11), as ISR1's store
+                LS.put_set(I, 0, 0, 0, 0, 0, 0)              # as ISR1's store: a zero set, ready (561 loop_isr due 1, 565 diag_latch FULL)
             I.emu.trace = []
             I.p.log = []
             f0 = I.emu.flash_instr

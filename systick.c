@@ -1132,7 +1132,7 @@ void update_lead_angle(void)
     // L1: the loop's rules every ms, a frame's ms included (they act on nothing; loop_hook.c), then the shadow's pass on
     // ISR1's last stored set (the hub's ruling (A), 14:06). After S and after the frame (the review of 557, L4): what
     // protects and what is timed come first in the ms
-#define LOOP_MS()   do { loop_tick_ms(); if (loop_isr.due) loop_pass(); } while (0)
+#define LOOP_MS()   do { loop_tick_ms(); if (diag_latch.state == DIAG_LATCH_FULL) loop_pass(); } while (0)     // 565 (M4): the latch's set
 #else
 #define LOOP_MS()   do { } while (0)
 #endif

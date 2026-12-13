@@ -6,7 +6,8 @@
   "Loop, ride"    recipe 8, period 20 (100 ms), length 250 (25 s), no trigger           250 frames, 7,500 B, 30 pages
   "Loop, steady"  recipe 8, period 8 (40 ms), length 100 (10 s), erps (1) > 150, hold 20, arming 1 after 0.5 s:  the same
 
-Each ms both sides get the same inputs: a set in loop_isr as ISR1 stores it (due 1), except in the 200 Hz pass's ms (so
+Each ms both sides get the same inputs: a set where the image takes it (loop_set.py: 561 loop_isr due 1, 565 diag_latch
+FULL; the currents multiples of 8, as ISR1's are), except in the 200 Hz pass's ms (so
 the publish's ms adds no pass); the drive on, help asked, the speed, the bus (no hall readings: six is
 compared as a copy).
 
@@ -26,7 +27,7 @@ in the ms before it; the ms cost B - A of each card's states (the recorder's bou
 CONTROL: every frame against its span with the span's last pass left out: frames must differ (the test can see a span
 one pass short).
 
-usage: python3 -I loop_cards.py LOOP.elf
+usage: python3 -I loop_cards.py LOOP.elf     (LOOP_CARDS_DUMP=DIR: each card's frames, 30 B each as taken, to DIR/<card>.bin)
 """
 import ctypes
 import math
@@ -40,6 +41,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import tqrec_cost as tq  # noqa: E402
+import loop_set as LS    # noqa: E402  (the set where the image takes it: 561 loop_isr, 565 diag_latch)
 
 REPO = tq.REPO
 VADC_G1_RES6 = 0x48030B18       # adc.h VADC_VDC_RESULT_REG 6 of group 1 (G0's RES0 at 0x48030700, G1 0x400 above): the bus
@@ -119,7 +121,7 @@ def run(elf, card, L, O):
 
     span = []                       # this span's passes: (o[6], e >> 4, |sum|, duty) in order
     ext = [None, None]              # the span's smallest k_q12, largest floor_ma
-    frames, ms_frames, ms_pub = [], [], []
+    frames, ms_frames, ms_pub, raws = [], [], [], []
     iq_bad = passes = 0
     ctl_diff = 0
     tq_on = O['tqrec.on']
@@ -143,9 +145,7 @@ def run(elf, card, L, O):
             I.p.mem[VADC_G1_RES6] = 0x80000000 | ((x['vbus'] << 2) & 0xFFF)
             put(I, 'pll', PLL_STEP, 4, x['erps'] * 225600)  # 200 erps: e_q8 about 51,200
             if not pass_ms:
-                for off, n, v in ((0, 2, x['iu']), (2, 2, x['iv']), (4, 2, x['iw']), (6, 2, x['ang']), (8, 2, x['lead']),
-                                  (10, 1, x['duty']), (11, 1, 1)):
-                    put(I, 'loop_isr', off, n, v)
+                LS.put_set(I, x['iu'], x['iv'], x['iw'], x['ang'], x['lead'], x['duty'])
         cnt0 = B.emu.rd(B.addr('tqrec') + O['tqrec.cnt'], 4)
         w0 = B.emu.rd(B.addr('tqrec') + O['tqrec.w'], 2)
         acc_n0 = B.emu.rd(B.addr('loop_acc') + 28, 4)
@@ -187,8 +187,12 @@ def run(elf, card, L, O):
             raw = bytes(B.emu.ram[ring - 0x20000000 + w0:][:30])
             v = list(struct.unpack('<7h7H2B', raw))
             frames.append((t, v, pend if ms_pub and ms_pub[-1] == t - 1 else None))
+            raws.append(raw)
         if B.emu.rd(B.addr('rec_card') + O['rec_card.state'], 1) == 4:
             break
+    if os.environ.get('LOOP_CARDS_DUMP'):       # the frames as taken, for loop_frames_same (565 against 561, M4 (c))
+        with open(os.path.join(os.environ['LOOP_CARDS_DUMP'], card.name.replace(', ', '_').replace(' ', '_') + '.bin'), 'wb') as f:
+            f.write(b''.join(raws))
     # the frames against their spans
     wrong, first = 0, ''
     for t_f, v, pend in frames:
@@ -245,8 +249,8 @@ def inputs_for(trigger):
         th = 2 * math.pi * t / 37.0                     # the set's angle: a turn every 37 ms (not a multiple of a span)
         amp = 3000 + 1500 * math.sin(2 * math.pi * t / 4100.0)
         off = int(60 * math.sin(2 * math.pi * t / 913.0)) + (400 if t % 977 == 0 else 0)
-        iu, iv = int(amp * math.cos(th)), int(amp * math.cos(th - 2 * math.pi / 3))
-        iw = -iu - iv + off
+        iu, iv = 8 * int(amp * math.cos(th) / 8), 8 * int(amp * math.cos(th - 2 * math.pi / 3) / 8)    # ISR1's are x 8
+        iw = -iu - iv + 8 * (off // 8)
         if trigger:
             erps = 0 if t < 700 else min(220, (t - 700) // 3)     # 0.7 s at 0 (the arming's 0.5 s), then over 150
         else:
