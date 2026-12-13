@@ -1228,11 +1228,12 @@ loop_565: loop_565.py loop_set_same.py loop_set.py loop_cards.py isr_cycles.py m
 	@set -e; s="loop_hook.c loop_hook.h loop_fast.c motor.c systick.c diag.h diag_isr.h"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s); \
 	  python3 -I loop_565.py $$e
 .PHONY: loop_565
-# 565 (the hub's ruling of 2026-12-13 02:52): diag_latch's fill stands before the trip and the Idc stop; on a fill cycle
-# both must cut the PWM no later than 553's (the next change that adds work before them shows itself)
+# 565 (the hub's ruling of 2026-12-13 02:52, corrected at 03:53 on the TRUE 553, which never fills its latch): on a fill
+# cycle the trip at most 1 cycle and the Idc stop at most 13 later than 553's, on every other cycle no later; the
+# control --mutant: 8 NOPs before the trip's test (the review's L15) must fail
 trip_latency: trip_latency.py isr_cycles.py m0emu.py
 	@set -e; s="motor.c motor.h diag_isr.h diag.h phase_trip.h"; e=$$($(NEWEST_ELF) reg-rel-tqrec-m44-loop $$s); o=$$($(NEWEST_ELF) reg-rel-tqrec-m44 $$s); \
-	  python3 -I trip_latency.py $$o $$e
+	  python3 -I trip_latency.py $$o $$e --mutant
 .PHONY: trip_latency
 # the review of 561, L11: the trip ride (two spikes over the trip's level, the second at the rail; 476 erps; 40 with help)
 drive_same_trip: drive_same.py isr_cycles.py m0emu.py rx_path.py

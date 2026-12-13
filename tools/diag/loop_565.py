@@ -14,6 +14,8 @@
           reference in both, and 561's loop_pass holds none). Literal words only: a reference through another object's
           address plus an offset would not be seen (none in these elves: the C names diag_latch directly)
 
+In an export without git (make test's clean run): SKIPPED, said so, exit 0, unless FROZEN_561_ELF names 561's elf.
+
 usage: python3 -I loop_565.py 565.elf        exit 1 on any failure
 """
 import glob
@@ -32,23 +34,33 @@ import isr_cycles as ic             # noqa: E402
 import loop_set_same                # noqa: E402
 
 FROZEN, SPEC, NAME = '60d289c2', 'reg-rel-tqrec::1:1:1', 'reg-rel-tqrec-m44-loop'
+FROZEN_MD5 = '0e59e78cf25edaf0eb5d1042026925f6'     # 561's hex (60d289c2's images.ref; the hub's archive)
 REFS_565 = {'CCU80_1_IRQHandler', 'update_lead_angle', 'loop_pass'}
 REFS_561 = {'CCU80_1_IRQHandler'}
 
 
 def ref_md5():
+    if not os.path.isdir(os.path.join(REPO, '.git')) and not os.path.isfile(os.path.join(REPO, '.git')):
+        return None                                 # an export: no history to build 561 from
     r = subprocess.run(['git', '-C', REPO, 'show', FROZEN + ':tools/images.ref'], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit('loop_565: FAIL (CANNOT RUN): no commit %s here: %s' % (FROZEN, r.stderr.strip()))
     m = [ln.split()[1] for ln in r.stdout.splitlines() if ln.split()[:1] == [NAME]]
     if len(m) != 1:
         raise SystemExit('loop_565: FAIL: %s\'s images.ref names %s %d times' % (FROZEN, NAME, len(m)))
+    if m[0] != FROZEN_MD5:
+        raise SystemExit('loop_565: FAIL: %s\'s images.ref names %s, not %s' % (FROZEN, m[0], FROZEN_MD5))
     return m[0]
 
 
 def frozen_elf():
     want = ref_md5()
     e = os.environ.get('FROZEN_561_ELF')
+    if want is None and not e:
+        print('loop_565: SKIPPED: no git here (an export of the tree): 561 cannot be built from %s. To run it here, give '
+              'FROZEN_561_ELF=PATH (561\'s elf, its hex beside it, md5 %s)' % (FROZEN, FROZEN_MD5))
+        raise SystemExit(0)
+    want = want or FROZEN_MD5
     if not e:
         base = os.path.join(os.path.expanduser('~'), '.cache', 'osf-mutate')
         d = tempfile.mkdtemp(dir=base, prefix='loop_565_')
