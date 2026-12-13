@@ -98,8 +98,9 @@ uint16_t ui16_lead_total_q8_8;
 // the lead the 200 Hz pass at ms t makes, after pw_pass (systick.c update_lead_angle): a value of its own every pass
 // FEED mode (--feed, tools/foc_host/fit_gen.py): the cycles and the lead are a model's, card by card
 #define FEED_MAX 60000u             // cycles a card at most (3.1 s)
-typedef struct { uint16_t lead, erps, zero[3], vbus; uint32_t n; uint16_t (*rec)[5]; } feed_seg_t;
-static uint16_t feed_buf[FEED_MAX][5];
+typedef struct { uint16_t lead, erps, zero[3], vbus; uint32_t n; uint16_t (*rec)[6]; } feed_seg_t;   // rec: u v w angle duty lead
+static uint16_t feed_buf[FEED_MAX][6];
+static uint32_t pw_cyc;             // (a tentative definition: pw_lead reads it; defined with the PWM world below)
 static feed_seg_t *feed;            // the card being recorded (NULL: the test patterns)
 static uint32_t feed_c0, feed_over; // its first cycle; cycles asked past its end
 static uint16_t feed_val(uint32_t c, uint32_t k)
@@ -108,7 +109,7 @@ static uint16_t feed_val(uint32_t c, uint32_t k)
     if (i >= feed->n) { feed_over++; i = feed->n - 1u; }
     return feed->rec[i][k];
 }
-static uint16_t pw_lead(uint32_t t) { return feed ? feed->lead : (uint16_t) (0x1234u + 13u * t); }
+static uint16_t pw_lead(uint32_t t) { return feed ? feed_val(pw_cyc, 5) : (uint16_t) (0x1234u + 13u * t); }   // feed: the lead in force at the cycle
 uint8_t diag_standstill(void) { return M.still; }
 
 // ---- the bike: a ms of it. t8 of the ms: what the recording must hold
@@ -154,7 +155,7 @@ static void systick(void)
     ui32_ms_counter = now;
     if (!(now % 5u) && (rec_trig.on == REC_TRIG_WAITS)) rec_pass();
     if (!(now % 5u) && (tqrec.on == REC_RING_PWM)) { pw_pass(); if (PW->post == PW_POST) { pw_fire_ms[pw_nf & 3u] = now; pw_fires[pw_nf++ & 3u] = pw_cyc; } }
-    if (!(now % 5u)) ui16_lead_total_q8_8 = pw_lead(now);
+    if (!(now % 5u) || feed) ui16_lead_total_q8_8 = pw_lead(now);    // (feed: every ms, so a moment's lead is in force within a ms of the model's)
     now++;
 }
 static void ms(uint32_t n)
@@ -1674,9 +1675,9 @@ static int run_feed(const char *fn, const char *out, uint16_t session)
         sg.rec = feed_buf;
         if (!n || (n > FEED_MAX)) { printf("run_feed: card %u: %u cycles (1 ... %u)\n", cards, n, FEED_MAX); return 2; }
         for (uint32_t i = 0; i < n; i++) {
-            unsigned a[5];
-            if (fscanf(f, "%u %u %u %u %u", a, a + 1, a + 2, a + 3, a + 4) != 5) { printf("run_feed: card %u: record %u unreadable\n", cards, i); return 2; }
-            for (int k = 0; k < 5; k++) sg.rec[i][k] = (uint16_t) a[k];
+            unsigned a[6];
+            if (fscanf(f, "%u %u %u %u %u %u", a, a + 1, a + 2, a + 3, a + 4, a + 5) != 6) { printf("run_feed: card %u: record %u unreadable\n", cards, i); return 2; }
+            for (int k = 0; k < 6; k++) sg.rec[i][k] = (uint16_t) a[k];
         }
         feed = &sg; feed_c0 = pw_cyc; feed_over = 0; pw_nf = 0;
         motor_isr[3] = sg.zero[0]; motor_isr[4] = sg.zero[1]; motor_isr[5] = sg.zero[2]; ((uint8_t *) motor_isr)[0] = 128u;
@@ -1693,7 +1694,8 @@ static int run_feed(const char *fn, const char *out, uint16_t session)
                    pw_nf, rec_blocks(), blocks, feed_over, n);
             return 2;
         }
-        printf("run_feed: card %u: SAVED, %u of its %u cycles used\n", cards, used, n);
+        printf("run_feed: card %u: SAVED, %u of its %u cycles used; the fires at cycles %u and %u\n", cards, used, n,
+               pw_fires[0] - feed_c0, pw_fires[1] - feed_c0);
         cards++;
         ms(100);
     }

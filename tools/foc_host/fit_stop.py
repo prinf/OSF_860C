@@ -4,7 +4,7 @@
 session's answers of 2026-12-12 22:50): the motor's R, L and flux from Currents cards (recipe 6, PWM-RAW), with PASS /
 OUTSIDE against the stand plan's bands.
 
-    python3 -I fit_stop.py SOURCE... [--gains G.json] [--gains-out G.json] [--moments M.csv] [--free-a A]
+    python3 -I fit_stop.py SOURCE... [--gains G.json] [--gains-out G.json] [--moments M.csv] [--free-a A] [--alike CARDS]
 
 SOURCE, any of:
   - a dump folder (dump_ride.sh's: flash.bin, ram.bin): every Currents block in its area, oldest first;
@@ -39,16 +39,30 @@ THE MOTOR (V = (R + j w L) I + L dI/dt + j w psi e^(j delta) + D I/|I|; D the de
     at 100. R is not touched. Take L from pairs at 100 erps or more; a pair at 40 erps gives R. (Taking D I/|I| out of
     each pair, D the check's, over-corrects: the dead time follows the phase currents' ripple too: L 169 uH at 100 erps);
   - THE CHECK: every usable window in one linear least squares for R, L, psi e^(j delta) and D.
-ROWS: the angle rises in each window (erps over 0); its currents turn with the angle (fitted as the sequence with the
+  JUDGED (the second version, 2026-12-13, after the FOC expert's review, section 8, and an independent critic):
+    R BY THE CHECK; L BY THE PAIRS at 80 erps or more (the check when there is no such pair). On the model: a steady
+    Id in both windows of a pair moves the pair's L 247 / 204 / 159 / 121 uH (Id +1 / 0 / -1 / -2 A, 100 erps, true
+    210) and its R up to 87 mOhm; the check's L moves little with Id (183-193) but carries its own bias, which depends
+    on the cards (183 on runs 1-3, 212 on the four stand cards, 230 with 40-erps cards: -13 to +10 %), its R within 8
+    mOhm. Neither L is better than about 15 % at the stop: when the pairs' L and the check's differ by more than 12 %
+    a NOTE says L is not firm and prints both. The pairs' currents' angles (33-degree frame) are printed; on the model
+    they do not predict a pair's error (Id 0: 5.6 degrees apart, L 204; Id -1 A: 1.1 degrees, L 159).
+ROWS (the bands are SANITY bands: a row OUTSIDE says the recording chain or the data is wrong, not that the motor is):
+the angle rises in each window (erps over 0); its currents turn with the angle (fitted as the sequence with the
 angle and the one against it: more against is a phase order or a channel wrong); the voltage steady; the readings' sum (mean under 0.5 A, largest under 3 A, each window); the two windows of a card (duty within 1
 step, |I| within 0.3 A); the flux 14.0-16.0 mWb; R 40-95 mOhm; L 140-290 uH; the signs (Im Z over 0; a loaded window's
 Iq over 0 and |Id| under half of it, in the nominal 33-degree frame); the check's R, L, flux in the same bands. Reported:
-the dead time plus R i at each free window (|V| - w psi), the frame's error (delta - 33 deg), D.
+the dead time plus R i at each free window (|V| - w psi), the frame's error (delta - 33 deg), D; per window its residual
+against the check's model (|V - model|). THE TWO MOMENTS: judged only for the cards named with --alike (repeats by
+plan, e.g. --alike s31_i1,s31_i4; a name as the table prints it, 2:s5_i1 included); for the others their difference is printed, not judged (the session's runs 2-8 change
+the brake between the moments on purpose).
 --gains G.json: {"gains": [u, v, w]} the channels' gains, from earlier cards (--gains-out writes them: each loaded
 whole-turn window's three readings fitted as a sinusoid in the recorded angle; their amplitudes, the mean made 1).
 --moments M.csv: the moments as called (columns recording, moment, imot_A, ibat_A, volts; recording as above, e.g.
-s12_i3): a CROSS-CHECK only, never an input: the called volts against the window's bus (more than 3 % apart flags the bus
-scale), the called battery current against 1.5 Re(V conj I) / bus.
+s12_i3): a CROSS-CHECK only, never an input: the called volts (a METER at the controller's input: the display's figure
+comes from this controller, and the battery's terminals sit a wire's drop away) against the window's bus (more than 0.3 V
+apart: CHECK THE BUS; on the model a bus 0.5 V low moves R from 68 to 86 mOhm silently), the called battery current against
+1.5 Re(V conj I) / bus.
 Exit 0: every row PASS; 1: a row OUTSIDE or a row that cannot run (it says why); 2: no source read.
 Every figure is [calc] on the recorded data and the firmware's frame; the bands are the stand plan's."""
 import csv
@@ -238,7 +252,7 @@ def band(key, x):
 
 
 def main(argv):
-    args, gains, gains_out, moments, free_a = [], [1.0, 1.0, 1.0], None, None, 3.0
+    args, gains, gains_out, moments, free_a, alike = [], [1.0, 1.0, 1.0], None, None, 3.0, set()
     given = False
     it = iter(argv[1:])
     for a in it:
@@ -250,6 +264,8 @@ def main(argv):
             moments = next(it)
         elif a == "--free-a":
             free_a = float(next(it))
+        elif a == "--alike":
+            alike |= {x.strip() for x in next(it).split(",") if x.strip()}
         elif a.startswith("-"):
             print(__doc__); return 2
         else:
@@ -275,8 +291,6 @@ def main(argv):
     def row(v, what, fig):
         rows.append((v, what, fig))
 
-    print("fit_stop: %d windows%s" % (len(ws), "; the channels' gains %s (given)" % gains if given else ""))
-    print("  %-12s %7s %6s %5s %6s %7s %7s %7s %7s  %s" % ("window", "erps", "slope", "turns", "duty", "|I| A", "Iq33 A", "Id33 A", "|V| V", "use"))
     usable = []
     for W in ws:
         why = []
@@ -289,12 +303,9 @@ def main(argv):
         if W["turns"] < 1 and not given:
             why.append("HALF (no --gains)")
         W["use"] = not why
+        W["why"] = why
         if W["use"]:
             usable.append(W)
-        I33 = (W["I"] if W["V"] is not None else W["I_all"]) * cmath.exp(-1j * NOMINAL_FRAME)
-        print("  %-12s %7.1f %5.1f%% %5.2f %6.1f %7.2f %7.2f %7.2f %7s  %s" % (
-            W["name"], W["erps"], 100 * W["slope"], W["turns"], W["duty"], abs(I33), I33.imag, I33.real,
-            "%.2f" % abs(W["V"]) if W["V"] is not None else "-", "yes" if W["use"] else ", ".join(why)))
         if W["V"] is not None and W["slope"] <= SLOPE_MAX:
             row("PASS" if W["V_spread"] <= 0.1 else "OUTSIDE", "the voltage steady in %s" % W["name"],
                 "its two stretches %.3f V apart (within 0.1)" % W["V_spread"])
@@ -309,10 +320,21 @@ def main(argv):
     by = {}
     for W in ws:
         by.setdefault(W["name"].rsplit(".", 1)[0], []).append(W)
+    notes = []
     for n, pair in by.items():
         if len(pair) == 2 and all(W["slope"] <= SLOPE_MAX for W in pair):
             dd, di = abs(pair[0]["duty"] - pair[1]["duty"]), abs(abs(pair[0]["I_all"]) - abs(pair[1]["I_all"]))
-            row("PASS" if dd <= 1 and di <= 0.3 else "OUTSIDE", "the two moments of %s" % n, "duty %.2f steps, |I| %.2f A apart (within 1 / 0.3)" % (dd, di))
+            if n in alike:
+                row("PASS" if dd <= 1 and di <= 0.3 else "OUTSIDE", "the two moments of %s (a repeat: --alike)" % n,
+                    "duty %.2f steps, |I| %.2f A apart (within 1 / 0.3)" % (dd, di))
+            else:
+                notes.append("  the two moments of %s: duty %.2f steps, |I| %.2f A apart (not named --alike: reported, not judged)" % (n, dd, di))
+        elif n in alike:
+            row("CANNOT RUN", "the two moments of %s (a repeat: --alike)" % n, "%d window(s), %s" % (
+                len(pair), "one over the slope limit" if len(pair) == 2 else "not two"))
+    unknown = sorted(a for a in alike if a not in by)
+    for a in unknown:
+        row("CANNOT RUN", "the two moments of %s (--alike)" % a, "no such card among the sources")
     if gains_out:
         g, used = gains_from(ws)
         if g is None:
@@ -337,31 +359,49 @@ def main(argv):
                 psi_c = float(np.median([f["psi"] for f in fl])) * psi_c / abs(psi_c)
         for f in fl:
             print("  the flux from %s and %s: %.2f mWb (the bare |V| difference: %.2f)" % (f["a"], f["b"], f["psi"] * 1e3, f["bare"] * 1e3))
+        named = {W["name"]: W for W in usable}
         for p in pr:
-            print("  the pair %s / %s: |dV| %.2f V (%.1f duty steps), |dI| %.2f A: R %.1f mOhm, L %.1f uH, Im Z %.4f"
-                  % (p["a"], p["b"], p["dV"], p["dV"] / (V_PER_DUTY_PER_V * 49), p["dI"], p["R"] * 1e3, p["L"] * 1e6, p["Z"].imag))
+            fa, fb = (math.degrees(cmath.phase(named[x]["I"] * cmath.exp(-1j * NOMINAL_FRAME))) for x in (p["a"], p["b"]))
+            print("  the pair %s / %s: |dV| %.2f V (%.1f duty steps), |dI| %.2f A: R %.1f mOhm, L %.1f uH, Im Z %.4f;"
+                  " the currents at %.1f / %.1f deg (33-degree frame, %.1f apart)"
+                  % (p["a"], p["b"], p["dV"], p["dV"] / (V_PER_DUTY_PER_V * 49), p["dI"], p["R"] * 1e3, p["L"] * 1e6, p["Z"].imag,
+                     fa, fb, abs(fa - fb)))
         if fl:
             v, fig = band("flux", float(np.median([f["psi"] for f in fl])))
             row(v, "the flux (section 7: two free windows)", fig)
         else:
             row("CANNOT RUN", "the flux", "no two free windows (|I| under %.1f A) with speeds 30 %% apart" % free_a)
         if pr:
-            v, fig = band("R", R)
-            row(v, "R (section 7: the pairs, median of %d)" % len(pr), fig)
-            v, fig = band("L", L)
-            row(v, "L (section 7: the pairs at %.0f erps or more, median of %d)" % (L_ERPS, len(pl)) if pl is not pr or pr[0]["erps"] >= L_ERPS
-                else "L (section 7: the pairs, median of %d, ALL UNDER %.0f erps: high by the dead time)" % (len(pr), L_ERPS), fig)
+            print("  the pairs' median (a cross-check): R %.1f mOhm (all %d), L %.1f uH (%s)" % (
+                R * 1e3, len(pr), L * 1e6, "the %d at %.0f erps or more" % (len(pl), L_ERPS) if pl is not pr or pr[0]["erps"] >= L_ERPS
+                else "ALL %d UNDER %.0f erps: high by the dead time" % (len(pr), L_ERPS)))
+            if abs(L - J["L"]) > 0.12 * abs(J["L"]):
+                print("  NOTE: L IS NOT FIRM: the pairs' %.1f uH (judged) and the check's %.1f differ by %.0f %%. A steady Id moves a pair's L"
+                      " (on the model about -50 uH a -1 A); the check carries a bias that depends on the cards (-13 to +10 %% on the"
+                      " model). Take L after run 4." % (L * 1e6, J["L"] * 1e6, 100 * abs(L - J["L"]) / abs(J["L"])))
             row("PASS" if all(p["Z"].imag > 0 for p in pr) else "OUTSIDE", "the signs: Im Z over 0", ", ".join("%.4f" % p["Z"].imag for p in pr))
         else:
-            row("CANNOT RUN", "R and L", "no two loaded windows within 5 % of one speed with currents 2 A apart")
+            print("  no pair (two loaded windows within 5 % of one speed, currents 2 A apart): the check alone")
         for W in usable:
             if abs(W["I"]) >= free_a:
                 I33 = W["I"] * cmath.exp(-1j * NOMINAL_FRAME)
                 row("PASS" if I33.imag > 0 and abs(I33.real) < I33.imag / 2 else "OUTSIDE", "the signs: %s's current, the 33-degree frame" % W["name"],
                     "Iq %.2f A, Id %.2f A" % (I33.imag, I33.real))
-        for key, x in (("flux", abs(J["psi_c"])), ("R", J["R"]), ("L", J["L"])):
-            v, fig = band(key, x)
-            row(v, "the check: %s, every usable window" % key, fig)
+        v, fig = band("flux", abs(J["psi_c"]))
+        row(v, "the check: flux, every usable window", fig)
+        v, fig = band("R", J["R"])
+        row(v, "R (the check: every usable window)", fig)
+        if pr:
+            v, fig = band("L", L)
+            row(v, "L (the pairs at %.0f erps or more, median of %d)" % (L_ERPS, len(pl)) if pl is not pr or pr[0]["erps"] >= L_ERPS
+                else "L (the pairs, median of %d, ALL UNDER %.0f erps: high by the dead time)" % (len(pr), L_ERPS), fig)
+        else:
+            v, fig = band("L", J["L"])
+            row(v, "L (the check: no pair)", fig)
+        for W in ws:
+            if W["V"] is not None:
+                W["resid"] = abs(W["V"] - ((J["R"] + 1j * W["wv"] * J["L"]) * W["I"] + J["L"] * W["dI"] + 1j * W["wv"] * J["psi_c"]
+                                           + (J["D"] * W["I"] / abs(W["I"]) if abs(W["I"]) > 1e-6 else 0)))
         for W in free:
             print("  the dead time + R i at %s: %.2f V (|V| - w psi; reported, 1.5-3.5 V expected)" % (W["name"], abs(W["V"]) - abs(W["wv"]) * abs(psi_c)))
         print("  the frame's error: %.1f deg (delta %.1f less the nominal 33); the dead time's fundamental D %.2f V"
@@ -374,19 +414,34 @@ def main(argv):
                 print("  moments: %s moment %s: no such window" % (m["recording"], m["moment"])); continue
             parts = []
             if m.get("volts", "").strip():
-                r = float(m["volts"]) / W["vbus"]
-                parts.append("volts %.1f against the window's bus %.1f (%s)" % (float(m["volts"]), W["vbus"], "the BUS SCALE?" if abs(r - 1) > 0.03 else "agree"))
+                dv = float(m["volts"]) - W["vbus"]
+                parts.append("volts %.1f against the window's bus %.1f (%s)" % (float(m["volts"]), W["vbus"],
+                             "CHECK THE BUS: %.1f V apart, R moves about 35 mOhm a volt" % dv if abs(dv) > 0.3 else "agree within 0.3 V"))
             if m.get("ibat_A", "").strip() and W["V"] is not None:
                 ib = 1.5 * (W["V"] * W["I"].conjugate()).real / W["vbus"]
                 parts.append("ibat %.1f A called, %.1f A from 1.5 Re(V I*) / bus" % (float(m["ibat_A"]), ib))
             if m.get("imot_A", "").strip():
                 parts.append("imot %.1f A called, |I| %.1f A" % (float(m["imot_A"]), abs(W["I_all"])))
             print("  moments: %s: %s" % (W["name"], "; ".join(parts) or "nothing called"))
+    print("fit_stop: %d windows%s" % (len(ws), "; the channels' gains %s (given)" % gains if given else ""))
+    print("  %-12s %7s %6s %5s %6s %6s %7s %7s %7s %7s %7s  %s" % ("window", "erps", "slope", "turns", "duty", "bus V", "|I| A", "Iq33 A",
+                                                               "Id33 A", "|V| V", "resid V", "use"))
+    for W in ws:
+        I33 = (W["I"] if W["V"] is not None else W["I_all"]) * cmath.exp(-1j * NOMINAL_FRAME)
+        print("  %-12s %7.1f %5.1f%% %5.2f %6.1f %6.2f %7.2f %7.2f %7.2f %7s %7s  %s" % (
+            W["name"], W["erps"], 100 * W["slope"], W["turns"], W["duty"], W["vbus"], abs(I33), I33.imag, I33.real,
+            "%.2f" % abs(W["V"]) if W["V"] is not None else "-", "%.3f" % W["resid"] if "resid" in W else "-",
+            "yes" if W["use"] else ", ".join(W["why"])))
+    for n in notes:
+        print(n)
     print("fit_stop: the rows")
     for v, what, fig in rows:
         print("  %-10s %s: %s" % (v, what, fig))
     bad = [r for r in rows if r[0] != "PASS"]
     print("fit_stop: %s" % ("ALL PASS" if not bad else "%d of %d rows not PASS" % (len(bad), len(rows))))
+    print("fit_stop: the bands are SANITY bands. ALL PASS says the recording chain is sound; the numbers are firm after run 4\n"
+          "  (L) and run 8 (R). R and L carry the current scale's error (25 counts an amp, the gains' mean 1): currents 8 % low\n"
+          "  move R and L by about 9 %; the bus's error moves R (--moments' volts cross-check it).")
     return 1 if bad else 0
 
 

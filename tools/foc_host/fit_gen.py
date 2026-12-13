@@ -19,7 +19,12 @@ the motor settles near the target and the records hold the duty that acted. 30 m
 
     fit_gen.py SPEC.json FEED       the feed for rec_card_test --feed (one card a SPEC entry)
 SPEC: {"motor": {"R":, "L":, "psi":, "vdt":, "delta_deg":, "gains": [3], "zeros": [3], "noise": counts, "vbus":, "seed":},
-       "cards": [{"erps":, "id":, "iq":, "erps_per_s": 0, "label":, "swap_vw": false, "angle_sign": 1, "bus_scale": 1}]}
+       "cards": [{"erps":, "id":, "iq":, "erps_per_s": 0, "label":, "swap_vw": false, "angle_sign": 1, "bus_scale": 1,
+                  "m2": {"id":, "iq":}, "switch_at": 480}]}
+  m2: the card's second moment at another load (the session's runs 2-8: light then medium brake): from cycle switch_at
+  on, the target and the lead are m2's (the current set to it at once: the stand's change takes seconds, the host's
+  card 20 ms). rec_card_test --feed's windows hold the feed's cycles 156-175 to 431 and 537-556 on (found by matching
+  the records to the feed, 2026-12-13): 480 lies between them.
   swap_vw: the v and w readings written swapped (a control); angle_sign -1: the angle written negated (a control);
   bus_scale: the bus the window's state takes, times this (a control: a wrong bus scale). The motor is driven as it
   should be in every case: only the record is wrong.
@@ -87,16 +92,20 @@ def card(mot, m, c, rnd, n_cycles):
     delta = math.radians(m["delta_deg"])
     w0 = 2 * math.pi * c["erps"]
     acc = 2 * math.pi * c.get("erps_per_s", 0.0)
-    target = complex(c["id"], c["iq"])
+    targets = [complex(c["id"], c["iq"])]
+    if c.get("m2"):
+        targets.append(complex(c["m2"]["id"], c["m2"]["iq"]))
+    switch_at = c.get("switch_at", 480)
     D = 4.0 / math.pi * m["vdt"]
 
-    def v_need(w):
+    def v_need(w, target):
         u = target / abs(target) if abs(target) > 1e-9 else 1j
         return (m["R"] + 1j * w * m["L"]) * target + 1j * w * m["psi"] + D * u
-    # the lead, fixed for the card: the voltage's angle at the card's mean speed (the records' middle)
+    # the lead, fixed for a moment: the voltage's angle at the card's mean speed (the records' middle)
     w_mid = w0 + acc * (0.03 + 0.5 * n_cycles * PWM_T)
-    lead_turns = (delta + w_mid * 1.5 * PWM_T + cmath.phase(v_need(w_mid))) / (2 * math.pi) - IDX_TO_V
-    lead = round(lead_turns * 65536) % 65536
+    leads = [round(((delta + w_mid * 1.5 * PWM_T + cmath.phase(v_need(w_mid, tg))) / (2 * math.pi) - IDX_TO_V) * 65536) % 65536
+             for tg in targets]
+    target, lead = targets[0], leads[0]
     settle = int(0.03 / PWM_T)
     mot.i = target
     th = rnd.uniform(0, 2 * math.pi)        # the rotor's d axis at the first cycle's start
@@ -104,6 +113,9 @@ def card(mot, m, c, rnd, n_cycles):
     pending = 0j                            # the voltage the cycle before decided (acts in this one)
     recs = []
     for n in range(-settle, n_cycles):
+        if n == switch_at and len(targets) > 1:
+            target, lead = targets[1], leads[1]
+            mot.i = target
         t_rel = (n + settle) * PWM_T
         w = w0 + acc * t_rel
         ang_true = th - delta               # the angle the firmware holds for this cycle
@@ -117,7 +129,7 @@ def card(mot, m, c, rnd, n_cycles):
               for k in range(3)]
         mot.step(pending, th_s, w_s, acc, (1 - SAMPLE_FRAC) * PWM_T)
         # this cycle's duty: the need at the speed it will act at (1.5 cycles on), dithered to whole steps
-        want = abs(v_need(w + acc * 1.5 * PWM_T)) / vpd
+        want = abs(v_need(w + acc * 1.5 * PWM_T, target)) / vpd
         duty = max(0, min(255, int(math.floor(want + sd + 0.5))))
         sd += want - duty
         chi = 2 * math.pi * ((ang + lead) / 65536.0 + IDX_TO_V)
@@ -127,9 +139,9 @@ def card(mot, m, c, rnd, n_cycles):
             if c.get("swap_vw"):
                 rd[1], rd[2] = rd[2], rd[1]
             a_rec = ang if c.get("angle_sign", 1) == 1 else (-ang) % 65536
-            recs.append((rd[0], rd[1], rd[2], a_rec, duty))
+            recs.append((rd[0], rd[1], rd[2], a_rec, duty, lead))
     st = round(vbus_steps * c.get("bus_scale", 1.0))
-    head = "S %d %d %d %d %d %d %d" % (lead, round(c["erps"]), m["zeros"][0], m["zeros"][1], m["zeros"][2], st, len(recs))
+    head = "S %d %d %d %d %d %d %d" % (leads[0], round(c["erps"]), m["zeros"][0], m["zeros"][1], m["zeros"][2], st, len(recs))
     return head, recs
 
 
@@ -145,7 +157,7 @@ def main(argv):
             mot = Motor(m)
             head, recs = card(mot, m, c, rnd, c.get("cycles", CYCLES))
             f.write(head + "\n")
-            f.write("".join("%d %d %d %d %d\n" % r for r in recs))
+            f.write("".join("%d %d %d %d %d %d\n" % r for r in recs))
     return 0
 
 

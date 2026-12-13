@@ -28,6 +28,21 @@ three Currents blocks (17 pages each of its 51): two areas.
      sign rows OUTSIDE;
   6. the pair's accuracy (reported, not a pass line): 10 seeds of the 5 / 12 A pair at 100 erps (about 10 duty steps),
      and of a 5 / 20 A pair: the mean and the spread of R and L.
+Added 2026-12-13 after the FOC expert's review (section 8), before their first run:
+  7. THE SESSION'S CARDS, the moments unlike as the runs make them: run 1 (100 erps free, both moments), run 2 (100 erps,
+     5 A then 12 A in one card), run 3 (200 erps free then 10 A in one card); --alike names run 1's card only: exit 0, the
+     flux within 0.3 mWb, R within 8 mOhm, L within 25 uH; the unlike cards' moments reported, not judged;
+     without --alike nothing is judged as a repeat (exit 0 too); --alike on run 2's card: OUTSIDE (the row's control);
+  8. THE EXPERT'S FAULT: line 7's cards with Id a steady -1 A in both loaded moments (see below);
+  9. A BUS 0.5 V UNDER ITS RECORD's truth (line 7's cards, the bus written x 0.99) with a moments.csv calling 49.0 V:
+     CHECK THE BUS printed for it; with 48.5 called: agree.
+  (Changed after the first run of 7-9: R and L were then the check's, whose L came out 183 uH on runs 1-3 (7) and 230
+  with the 40-erps cards among the sources (4). An independent critic found that the check's L is the worse figure in
+  the normal case (the pair's 204), so L is the pairs' again (R stays the check's), and the lines read: 4 and 7: L
+  within 20 / 25 uH as first written; 7 also: NO "L IS NOT FIRM" NOTE (the control for 8); 8: the NOTE printed and R
+  within 8 mOhm; the judged L (the pair's, 159 uH on the model) is reported, not bounded: a steady Id moves it and the
+  NOTE says so. Every card's two fires are asserted at cycles 280-310 and 660-690, so m2's switch at 480 stays between
+  the windows.)
 Products go to out/fit/ (overwritten, never removed). Exit 1 on any failed line."""
 import json
 import os
@@ -62,6 +77,9 @@ def areas(tag, motor, cards):
         r = subprocess.run([RCT, "--feed", feed, img], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit("fit_stop_test: rec_card_test --feed %s: %s" % (feed, r.stdout[-400:] + r.stderr[-400:]))
+        fires = [(int(a), int(b)) for a, b in re.findall(r"the fires at cycles (\d+) and (\d+)", r.stdout)]
+        if len(fires) != len(cards[k:k + 3]) or not all(280 <= a <= 310 and 660 <= b <= 690 for a, b in fires):
+            raise SystemExit("fit_stop_test: %s: the fires at %s, not 280-310 / 660-690: m2's switch (480) may fall in a window" % (feed, fires))
         out.append(img)
     return out
 
@@ -77,8 +95,8 @@ def num(text, pat):
 
 
 def figures(text):
-    return {"psi": num(text, r"the flux \(section 7: [^)]*\): ([\d.]+) mWb"), "R": num(text, r"R \(section 7: [^)]*\): ([\d.]+) mOhm"),
-            "L": num(text, r"L \(section 7: [^)]*\): ([\d.]+) uH"), "frame": num(text, r"the frame's error: (-?[\d.]+) deg")}
+    return {"psi": num(text, r"the flux \(section 7: [^)]*\): ([\d.]+) mWb"), "R": num(text, r"R \(the check: every usable window\): ([\d.]+) mOhm"),
+            "L": num(text, r"L \((?:the pairs|the check)[^)]*\): ([\d.]+) uH"), "frame": num(text, r"the frame's error: (-?[\d.]+) deg")}
 
 
 def gfile(name, g):
@@ -159,14 +177,48 @@ def main():
             m = dict(MOTOR, seed=100 + seed)
             src = areas("acc_%d_%d" % (int(hi), seed), m, [LOAD5, dict(LOAD12, iq=hi)])
             rc, t = fit(src, "--gains", gt)
-            f = figures(t)
-            if f["R"] is not None:
-                Rs.append(f["R"]); Ls.append(f["L"])
+            m = re.search(r"the pairs' median \(a cross-check\): R ([\d.]+) mOhm \(all \d+\), L ([\d.]+) uH", t)    # the PAIR's accuracy
+            if m:
+                Rs.append(float(m.group(1))); Ls.append(float(m.group(2)))
             s = num(t, r"\(([\d.]+) duty steps\)")
             if s is not None:
                 steps.append(s)
-        print("  %s (%.1f duty steps): R %.1f mOhm mean, %.1f sd (true 68); L %.1f uH mean, %.1f sd (true 210)" % (
+        print("  %s (%.1f duty steps), the pair: R %.1f mOhm mean, %.1f sd (true 68); L %.1f uH mean, %.1f sd (true 210)" % (
             label, statistics.mean(steps), statistics.mean(Rs), statistics.pstdev(Rs), statistics.mean(Ls), statistics.pstdev(Ls)))
+    print("fit_stop_test: 7. the session's cards, the moments unlike")
+    run1, run2, run3 = dict(FREE100), dict(LOAD5, m2={"id": 0.0, "iq": 12.0}), dict(FREE200, m2={"id": 0.0, "iq": 10.0})
+    sess = areas("sess", MOTOR, [run1, run2, run3])
+    rc, t = fit(sess, "--gains", gt, "--alike", "s4660_i1")
+    f = figures(t)
+    print("  flux %s mWb, R %s mOhm, L %s uH" % (f["psi"], f["R"], f["L"]))
+    check(rc == 0 and f["psi"] is not None and abs(f["psi"] - 15) <= 0.3 and abs(f["R"] - 68) <= 8 and abs(f["L"] - 210) <= 25,
+          "exit 0 (%d), the flux, R and L within 0.3 / 8 / 25" % rc)
+    check("L IS NOT FIRM" not in t, "no NOTE that L is not firm (the control for line 8)")
+    check(len(re.findall(r"not named --alike: reported, not judged", t)) == 2, "the two unlike cards reported, not judged")
+    rc0, _ = fit(sess, "--gains", gt)
+    check(rc0 == 0, "without --alike: exit 0 (%d)" % rc0)
+    rc2, t2 = fit(sess, "--gains", gt, "--alike", "s4660_i2")
+    check(rc2 == 1 and re.search(r"OUTSIDE +the two moments of s4660_i2", t2), "--alike on run 2's card: OUTSIDE (the control)")
+
+    print("fit_stop_test: 8. the expert's fault: Id a steady -1 A in both loaded moments")
+    sid = areas("sess_id", MOTOR, [run1, dict(run2, id=-1.0, m2={"id": -1.0, "iq": 12.0}), dict(run3, m2={"id": -1.0, "iq": 10.0})])
+    rc, t = fit(sid, "--gains", gt, "--alike", "s4660_i1")
+    f = figures(t)
+    pl = re.findall(r"the pair \S+ / \S+: .*?L (-?[\d.]+) uH", t)
+    print("  the judged R %s mOhm, L %s uH; the pairs' L %s" % (f["R"], f["L"], pl))
+    check(rc == 0 and abs(f["R"] - 68) <= 8, "R within 8 mOhm (exit %d); the judged L %s uH reported, not bounded" % (rc, f["L"]))
+    check("L IS NOT FIRM" in t, "the NOTE that L is not firm")
+
+    print("fit_stop_test: 9. the bus 0.5 V under the truth, moments.csv's volts")
+    sb = areas("sess_bus", MOTOR, [dict(c, bus_scale=0.99) for c in (run1, run2, run3)])
+    for called, want in (("49.0", True), ("48.5", False)):
+        mp = os.path.join(OUT, "moments_%s.csv" % called)
+        with open(mp, "w") as fh:
+            fh.write("recording,moment,imot_A,ibat_A,volts\ns4660_i2,1,,,%s\n" % called)
+        rc, t = fit(sb, "--gains", gt, "--moments", mp)
+        hit = "CHECK THE BUS" in t
+        print("  %s V called: %s" % (called, [ln.strip() for ln in t.split("\n") if "moments:" in ln]))
+        check(hit == want, "%s V called: CHECK THE BUS %s" % (called, "printed" if want else "not printed"))
     print("fit_stop_test: %s" % ("ALL OK" if not fails else "%d FAILED: %s" % (len(fails), "; ".join(fails))))
     return 1 if fails else 0
 
