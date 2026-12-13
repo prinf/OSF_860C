@@ -254,7 +254,7 @@ def wired(path):
         for line in ("  hall_errors = %d" % errors, "  hall, the drive off:                           1 repeats, 3 backward%s, 1 other, %d too fast" % (word, too_fast)):
             if line not in words: bad.append('decode.py: no "%s" in %s' % (line, words))
         if any('told apart' in x for x in words) != bool(too_fast): bad.append('decode.py: %s' % words)
-    if set(decode.HALL_IDS) != {529, 533, 537, 545, 549, 553, 557, 561, 565, 569}: bad.append("decode.py's HALL_IDS: %s" % (decode.HALL_IDS,))    # (every id of the tree: decode_ids_test.py)
+    if set(decode.HALL_IDS) != {529, 533, 537, 545, 549, 553, 557, 561, 565, 569, 573}: bad.append("decode.py's HALL_IDS: %s" % (decode.HALL_IDS,))    # (every id of the tree: decode_ids_test.py)
     return bad
 
 

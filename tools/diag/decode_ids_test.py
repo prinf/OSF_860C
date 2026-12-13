@@ -6,8 +6,8 @@ string (ident.py), and each feature it names must put its id in decode.py's list
 
   " halls"                     HALL_IDS  (hall_count.h: the hall counters in the ride record)
   " bus" / " bus stop"         BUS_IDS   (bus_rec.h: the bus record, S's count and line)
-  "start_safe", not "STAND"    RIDE_IDS  (M44's start path, diag_standstill C1, C5's watchdog gap; the rail latch)
-  " loop=SHADOW("               LOOP_IDS  (L1: the ride record's peak_count[0..2] are the shadow's three numbers, cycles)
+  "start_safe", not "fixed_vector=STAND"    RIDE_IDS  (M44's start path, diag_standstill C1, C5's watchdog gap; the rail latch)
+  " loop=SHADOW(" or " loop=ACT"  LOOP_IDS  (L1: the ride record's peak_count[0..2] are the shadow's three numbers, cycles)
 
 and no id may stand in a list whose feature its identity lacks. Then, for each image in REL with all three (553, 557): a
 record sealed by the image itself (diag_ride_seal on m0emu) decodes with its rail, hall, bus (the 57 / 60 V counts, S's
@@ -36,7 +36,7 @@ import ident                        # noqa: E402
 
 FROZEN = {545: {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}, 549: {'HALL_IDS', 'BUS_IDS', 'RIDE_IDS'}}
 # CUT-1 (2026-12-13): the 29 ids of loop-569 this branch no longer builds, their features read from their identities
-# (loop-569's own images, archived in ~/backups/osf-860c-images/closed-569/). BUILT: the two this tree builds.
+# (loop-569's own images, archived in ~/backups/osf-860c-images/closed-569/). BUILT: the ids this tree builds (act-1: 573 too).
 FROZEN.update({
     282: set(),
     283: set(),
@@ -68,7 +68,7 @@ FROZEN.update({
     529: {'HALL_IDS', 'RIDE_IDS'},
     533: {'HALL_IDS', 'RIDE_IDS'},
 })
-BUILT = (553, 569)
+BUILT = (553, 569, 573)
 
 
 def features(text):
@@ -77,9 +77,9 @@ def features(text):
         f.add('HALL_IDS')
     if re.search(r' bus( stop)?( |$)', text):
         f.add('BUS_IDS')
-    if 'start_safe' in text and 'STAND' not in text:
+    if 'start_safe' in text and 'fixed_vector=STAND' not in text:     # act-1: 573's "STAND-ONLY" keeps the ride record
         f.add('RIDE_IDS')
-    if ' loop=SHADOW(' in text:
+    if ' loop=SHADOW(' in text or ' loop=ACT' in text:                # 573: the record's three loop numbers are the pass's
         f.add('LOOP_IDS')
     return f
 

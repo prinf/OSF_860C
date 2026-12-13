@@ -469,6 +469,8 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #define DIAG_BUILD_ID           513     // OPEN (next base): 497 + B1 + B2, STAND ONLY
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
+#elif DIAG_LOOP && DIAG_ACT
+#define DIAG_BUILD_ID           573     // OPEN (branch act-1, L2-BUILD): 569 + the acting loop, STAND-ONLY (research/foc/l2-acting-plan-2026-12-13.md, 10-13)
 #elif DIAG_LOOP
 #define DIAG_BUILD_ID           569     // OPEN (branch loop-569; the hub's ruling of 2026-12-13 on L2's plan, H3): 565 (loop-565, 14be74b4: 561 with the loop's set taken from diag_latch) + the CORDIC's boot self-test (cordic_st.h)
 #elif DIAG_START_SAFE && TQ_WAVE_REC

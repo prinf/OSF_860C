@@ -329,6 +329,18 @@ DIAG_VARIANT_LOOP := 1
 else ifneq ($(LOOP),0)
 $(error LOOP must be 0 or 1)
 endif
+# L2 (2026-12-13, the hub's NOW block item 3): ACT=1 is the acting image, OPEN id 573, STAND-ONLY: 569's build (LOOP=1)
+# with the loop acting (research/foc/l2-acting-plan-2026-12-13.md, sections 10-13). Its name ends -act. Any other set: an error
+ACT ?= 0
+DIAG_VARIANT_ACT := 0
+ifeq ($(ACT),1)
+ifneq ($(DIAG_VARIANT_LOOP),1)
+$(error ACT=1 is 569's build plus the acting loop: LOOP=1 VARIANT=reg-rel-tqrec FAULT_OFF=1 START_SAFE=1 LATCH373=1 CAP_PHASE_OUT=1)
+endif
+DIAG_VARIANT_ACT := 1
+else ifneq ($(ACT),0)
+$(error ACT must be 0 or 1)
+endif
 # the loop's rules and its fast part (loop_rules.c, loop_fast.c; the desk builds the same files) and the firmware's side
 # (loop_hook.c) and the CORDIC's boot self-test (z_cordic_st.c, 569: named to link last, so that no other input section's number moves and ld names and orders the RAM veneers as for 565) are linked into the loop image alone; the peak-hold (diag_peak.c) into every image but it. An empty
 # object would change every other link
@@ -351,6 +363,8 @@ else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),10)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
 else ifeq ($(DIAG_VARIANT_L2)$(DIAG_VARIANT_L2H),01)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-$(L2_BASE)
+else ifeq ($(START_SAFE)$(DIAG_VARIANT_LOOP)$(DIAG_VARIANT_ACT),111)
+DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m44-act
 else ifeq ($(START_SAFE)$(DIAG_VARIANT_LOOP),11)
 DIAG_VARIANT_NAME_TEXT := $(VARIANT)-m44-loop
 else ifeq ($(START_SAFE),1)
@@ -389,6 +403,7 @@ DIAG_VARIANT_STAMP := $(shell printf '%b\n' \
     '\043define DIAG_LATCH373 $(LATCH373)' \
     '\043define DIAG_CAP_PHASE_OUT $(CAP_PHASE_OUT)' \
     '\043define DIAG_LOOP $(DIAG_VARIANT_LOOP)' \
+    '\043define DIAG_ACT $(DIAG_VARIANT_ACT)' \
     '\043define DIAG_VARIANT_NAME "$(DIAG_VARIANT_NAME_TEXT)"' \
     '\043endif' > diag_variant.h.new; \
     if cmp -s diag_variant.h.new diag_variant.h; then rm -f diag_variant.h.new; echo unchanged; \
@@ -407,6 +422,8 @@ APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)-m43
 else
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-$(L2_BASE)
 endif
+else ifeq ($(START_SAFE)$(DIAG_VARIANT_LOOP)$(DIAG_VARIANT_ACT),111)
+APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m44-act
 else ifeq ($(START_SAFE)$(DIAG_VARIANT_LOOP),11)
 APPNAME=tsdz8-fw-$(TIMESTAMP)-$(VARIANT)-m44-loop
 else ifeq ($(START_SAFE),1)

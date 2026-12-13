@@ -115,8 +115,13 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #endif
 #define REG_TEXT " id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)"
 #if DIAG_LOOP                   // L1 (557'): what the loop image no longer holds, named, and the shadow it holds; short (flash, the count's #5)
+#if DIAG_ACT                    // L2 (573): STAND-ONLY; the demand from the stand's run table alone
+#define LOOP_TEXT " peak_hold=OUT(peak_all ISR1's; rail_n ISR1's)" \
+    " loop=ACT-SCAFFOLD(nothing acts yet) STAND-ONLY"
+#else
 #define LOOP_TEXT " peak_hold=OUT(peak_all ISR1's; rail_n ISR1's)" \
     " loop=SHADOW(acts on nothing; recipe 8 only; ride peak_count 0-2: pass min, max, CORDIC wait)"
+#endif
 #define CAT_TEXT "catalogue 4, level 3"
 #else
 #define LOOP_TEXT ""

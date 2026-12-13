@@ -11,6 +11,7 @@
 #   carries a third word "open": its bytes may change from commit to commit until the generation's freeze
 #   (CUT-1, 2026-12-13: on cut-1 only 553 and 569 are built and open; the ids above are archived: osftools.ARCHIVED)
 # loop = 1 (L1, 2026-12-12; with m44 and v = reg-rel-tqrec alone): LOOP=1, the loop image (OPEN 557), named <v>-m44-loop
+# act = 1 (L2, 2026-12-13; with loop = 1): LOOP=1 ACT=1, the acting image (OPEN 573, STAND-ONLY), named <v>-m44-act
 # guided-rec (G1-0, the hub's ruling (a) of 2026-12-10): 473 (reg-rel-tqrec-m43) is NOT built here - its recorder is
 #   retired in this tree; it is built from m37 (007f3de) only, and the tools read the hub's archived image (osftools)
 #
@@ -45,7 +46,7 @@ GCC=/opt/Tools/mtb-gcc-arm-eabi/11.3.1/gcc/bin/arm-none-eabi-gcc
 export CY_TOOLS_PATHS=/opt/Tools/ModusToolbox/tools_3.5
 L=${1:?usage: tools/images.sh LABEL [--against FILE] [--cache 0|1] [--jobs N] [--specs "..."]}; shift
 AGAINST=""; CACHE=1; J=""
-SPECS="reg-rel-tqrec::1:1 reg-rel-tqrec::1:1:1"   # CUT-1 (2026-12-13): 553 and 569 only; the 29 closed ids are
+SPECS="reg-rel-tqrec::1:1 reg-rel-tqrec::1:1:1 reg-rel-tqrec::1:1:1:1"   # CUT-1 (2026-12-13): 553 and 569 only (act-1: and 573); the 29 closed ids are
 # archived (~/backups/osf-860c-images/, tags img-*) and built from their own commits, never from this tree
 while [ $# -gt 0 ]; do
   case $1 in
@@ -82,13 +83,14 @@ fi
 tar -tf "$ROOT/src.tar" | grep -qx '\(\./\)\?libs/mtb\.mk' || { echo "images.sh: STOP: the source has no libs/mtb.mk (libs/ is tracked: commit or stage it)"; exit 1; }
 
 one() {   # one spec -> one line in $ROOT/res/<i>
-  local spec=$1 i=$2 v b f m lp name extra t cc
-  IFS=: read -r v b f m lp <<< "$spec"
+  local spec=$1 i=$2 v b f m lp ac name extra t cc
+  IFS=: read -r v b f m lp ac <<< "$spec"
   name=$v; extra=""
   [ -n "$b" ] && { name="$name-$b"; extra="L2_BASE=$b"; }
   if [ "$m" = "1" ]; then name="$name-m44"; extra="$extra FAULT_OFF=1 START_SAFE=1 LATCH373=1"
     [ "$v" = "reg-rel-tqrec" ] && extra="$extra CAP_PHASE_OUT=1"
-    [ "$lp" = "1" ] && { name="$name-loop"; extra="$extra LOOP=1"; }
+    if [ "$lp" = "1" ] && [ "$ac" = "1" ]; then name="$name-act"; extra="$extra LOOP=1 ACT=1"
+    elif [ "$lp" = "1" ]; then name="$name-loop"; extra="$extra LOOP=1"; fi
   elif [ "$f" = "1" ]; then name="$name-m43"; extra="$extra FAULT_OFF=1"; fi
   t=$ROOT/t$i
   mkdir -p "$t" && tar -xf "$ROOT/src.tar" -C "$t" || { echo "$i $name SETUP_FAILED" > "$ROOT/res/$i"; return; }
