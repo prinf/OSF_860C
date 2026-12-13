@@ -347,9 +347,9 @@ endif
 ifneq ($(DIAG_VARIANT_LOOP),1)
 CY_IGNORE += loop_rules.c loop_fast.c loop_hook.c z_cordic_st.c
 endif
-# L2 (573): the acting pass (loop_act.c) in the acting image alone
+# L2 (573): the acting pass (loop_act.c) and Stand A's run engine (loop_stand.c) in the acting image alone
 ifneq ($(DIAG_VARIANT_ACT),1)
-CY_IGNORE += loop_act.c
+CY_IGNORE += loop_act.c loop_stand.c
 endif
 ifeq ($(DIAG_VARIANT_LOOP),1)
 CY_IGNORE += diag_peak.c

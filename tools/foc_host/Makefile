@@ -66,6 +66,12 @@ $(OUT)/loop_act_test: loop_act_test.c $(OUT)/motor_tables.inc $(REPO)/loop_act.c
 loop_act_test: $(OUT)/loop_act_test
 	./$(OUT)/loop_act_test
 .PHONY: loop_act_test
+# L2 (573): Stand A's run engine (loop_stand.c, the firmware's file), both tables (5 levels; the 3-level fallback)
+$(OUT)/loop_stand_test: loop_stand_test.c $(REPO)/loop_stand.c $(REPO)/loop_stand.h
+	$(CC) -O2 -Wall -Wextra -Wconversion -Wno-sign-conversion -I $(REPO) -o $@ loop_stand_test.c $(REPO)/loop_stand.c
+loop_stand_test: $(OUT)/loop_stand_test
+	./$(OUT)/loop_stand_test
+.PHONY: loop_stand_test
 
 # the loop as the only drive with 3-real-foc.md section 3's stops (drive.c includes l1w.c whole); drive_test.py runs its lines
 $(OUT)/drive: drive.c loop_ref.h $(REPO)/loop_rules.c $(REPO)/loop.h $(REPO)/loop_motor.h l1w.c f2.h l1w_today.h l1w_lut.inc $(FEEL)/hall_isr0_world.inc $(EXTRACTS) $(OUT)/l1w_today.o $(OUT)/l1w_focact.o
