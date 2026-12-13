@@ -10,9 +10,14 @@
  *
  * What: 16 fixed (x, y) vectors (cordic_st.c; tools/diag/cordic_st_gen.py makes the table and its exact expected
  * results), each through circular vectoring with CON 0x62 (the acting pass's: X_USIGN, MPS 2), Z = 0. A vector whose
- * expected length is 600 counts or more is JUDGED: the length and the angle each within ND 3 counts of the exact value
- * (rm.txt Table 7-6, for (K / 2) |v| >= 600). Under that, and the zero vector, it is recorded only. The raw CORRX and
- * CORRZ of every vector stay in RAM for the hub's read tool, so that a model can be fitted to the real chip.
+ * expected length is 600 counts or more is JUDGED: the length, and the angle unless X = 0, each within CST_TOL = 4
+ * counts of the exact value. ND 3 is "no more than 2^-19 + 2^-18 + 2^-19" of S4.19 data, 4 counts with the manual's
+ * truncation LSB (rm.txt 7.3.5, Table 7-6, for (K / 2) |v| >= 600). The angle at X = 0 is outside the manual's useful
+ * domain ("Full range of X and Y, except X = 0", Table 7-4; "may yield incoherent CORDIC result data"): recorded only,
+ * and X = 1, which the acting pass writes in its place, is judged. Under the bound, and the zero vector, recorded only.
+ * The raw CORRX and CORRZ of every vector stay in RAM for the hub's read tool, so that a model can be fitted to the
+ * real chip. The configuration tested is the ACTING pass's (CON 0x62); 569's own shadow pass (loop_hook.c) runs 0x02
+ * (MPS 1, X signed), which this read-out does not cover.
  *
  * When: main, right after the MATH unit's set-up and before the first interrupt is enabled. So no handler runs during
  * it (SysTick's loop_pass is the only other CORDIC user) and nothing can enable the drive (ebike_app.c's enable branch,
@@ -27,9 +32,10 @@
 
 #include <stdint.h>
 
-#define CST_N           16u
+#define CST_N           16u             // (at most 16: the status's bits 0-15)
 #define CST_JUDGED      600u            // expected length at least this: judged
-#define CST_ND          3               // the manual's normalized deviation bound, counts of the data bits
+#define CST_ND          3               // the manual's normalized deviation bound (Table 7-6)
+#define CST_TOL         (CST_ND + 1)    // in counts of the data: ND 3 = 2^-19 + 2^-18 + 2^-19 = 4 LSB (rm.txt 7.3.5)
 #define CST_TURNS       64u             // the bounded wait a vector (loop_hook.c's LOOP_CORDIC_TURNS: 31 MCLK need under 10)
 #define CST_CON         0x62u           // circular, vectoring, X_USIGN, MPS 2 (the acting pass's)
 #define CST_RAN         0x80000000u     // status: the test ran to its end
@@ -38,6 +44,7 @@
 typedef struct {
     int16_t x, y;           // the inputs, in the data bits (<< 8)
     uint16_t len;           // the exact (K / 2) sqrt(x^2 + y^2), rounded
+    uint16_t angle;         // 1: the angle is judged too; 0: X = 0, outside the angle's useful domain (in the padding)
     int32_t z;              // the exact atan2(y, x), pi = 2^23, rounded (S23)
 } cst_vec_t;
 

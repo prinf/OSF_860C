@@ -15,22 +15,22 @@ volatile cordic_st_t cordic_st __attribute__((section(".cst_ram")));
 
 // tools/diag/cordic_st_gen.py's table, as printed (cordic_st_test.py holds the two equal)
 static const cst_vec_t cst_vec[CST_N] __attribute__((section(".tqrec_rodata"))) = {    // in the code pages too (linker.ld)
-    {  20000,      0, 16468,         0 },     // Y = 0, angle 0
-    {      0,  20000, 16468,   4194304 },     // X = 0 (the manual: atan(Y / X) not meaningful in the plain mode; the circular pre-processing takes it)
-    { -20000,      0, 16468,  -8388608 },     // angle pi: the result may read -pi (the same angle in S23)
-    {      0, -20000, 16468,  -4194304 },     // X = 0, Y < 0
-    {  14142,  14142, 16467,   2097152 },     // quadrant 1
-    { -14142,  14142, 16467,   6291456 },     // quadrant 2
-    { -14142, -14142, 16467,  -6291456 },     // quadrant 3
-    {  14142, -14142, 16467,  -2097152 },     // quadrant 4
-    {  32767,  32767, 38155,   2097152 },     // the largest both
-    { -32768,      1, 26981,   8388527 },     // just under pi
-    { -32768,     -1, 26981,  -8388527 },     // just over -pi
-    {   2000, -30000, 24756,  -4016555 },     // steep, quadrant 4
-    {    700,    300,   627,   1081133 },     // near the bound: (K / 2) |v| = 627
-    {    500,    200,   443,   1016019 },     // under the bound: 443, recorded (a current near zero) [not judged]
-    {     40,    -25,    39,  -1491559 },     // far under: 39, recorded [not judged]
-    {      0,      0,     0,         0 },     // the zero vector: no angle, recorded (the lost-angle class) [not judged]
+    {  20000,      0, 16468, 1,         0 },     // Y = 0, angle 0
+    {      0,  20000, 16468, 0,   4194304 },     // X = 0: the length judged; the angle recorded (Table 7-4: except X = 0)
+    { -20000,      0, 16468, 1,  -8388608 },     // angle pi: the result may read -pi (the same angle in S23)
+    {      0, -20000, 16468, 0,  -4194304 },     // X = 0, Y < 0: the length judged; the angle recorded
+    {  14142,  14142, 16467, 1,   2097152 },     // quadrant 1
+    { -14142,  14142, 16467, 1,   6291456 },     // quadrant 2
+    { -14142, -14142, 16467, 1,  -6291456 },     // quadrant 3
+    {  14142, -14142, 16467, 1,  -2097152 },     // quadrant 4
+    {  32767,  32767, 38155, 1,   2097152 },     // the largest both
+    { -32768,      1, 26981, 1,   8388527 },     // just under pi
+    { -32768,     -1, 26981, 1,  -8388527 },     // just over -pi
+    {      1, -20000, 16468, 1,  -4194170 },     // X = 1, what the acting pass writes for X = 0 (the plan, 9b): judged
+    {    700,    300,   627, 1,   1081133 },     // near the bound: (K / 2) |v| = 627
+    {    500,    200,   443, 1,   1016019 },     // under the bound: 443, recorded (a current near zero) [not judged]
+    {     40,    -25,    39, 1,  -1491559 },     // far under: 39, recorded [not judged]
+    {      0,      0,     0, 0,         0 },     // the zero vector: no angle, recorded (the lost-angle class) [not judged]
 };
 
 CST_CODE void cordic_selftest(void)
@@ -59,8 +59,8 @@ CST_CODE void cordic_selftest(void)
         cordic_st.r[i][1] = rz;
         if (v->len >= CST_JUDGED) {
             int32_t dl = (int32_t) (rx >> 8) - (int32_t) v->len;            // X_USIGN: the length unsigned
-            int32_t dz = (int32_t) (rz - ((uint32_t) v->z << 8)) >> 8;      // the angle's difference, wrapped in S23
-            if ((dl < -CST_ND) || (dl > CST_ND) || (dz < -CST_ND) || (dz > CST_ND)) bad |= 1u << i;
+            int32_t dz = v->angle ? (int32_t) (rz - ((uint32_t) v->z << 8)) >> 8 : 0;   // the angle's difference, wrapped in S23
+            if ((dl < -CST_TOL) || (dl > CST_TOL) || (dz < -CST_TOL) || (dz > CST_TOL)) bad |= 1u << i;
         }
     }
     MATH->CON = 0x6Au;                  // main's setting (CORDIC_ROTATION_MODE_IN_MAIN: circular rotation, MPS 2): loop_pass sets its own

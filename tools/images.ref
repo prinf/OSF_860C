@@ -31,5 +31,5 @@ reg-rel-limit-excess373-m43 021f127b815046fe62225579bbef514f
 reg-rel-limit-excess373-m44 d2e303cd0aa3743cc549a04a9a207f82 open
 reg-rel-limit-on-m44 b3425999c1356c9a01ee76d1249fbc7f open
 reg-rel-tqrec-m44 8cfc583006fa7300c578e3a486bd623d open
-reg-rel-tqrec-m44-loop ee09a93efc39ffae0cdc86cb6803f5d6 open
+reg-rel-tqrec-m44-loop 52f2aad41926e6442a76094bff0cbfba open
 reg-rel-fv-m44 418dd68320d7e3bf2428946ebb01e975 open

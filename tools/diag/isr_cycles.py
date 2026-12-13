@@ -45,6 +45,8 @@ def cordic_vec(con, x, y, z):
     on a 35-bit kernel; the chip is within ND 3 of the exact value for (K / MPS) |v| >= 600, Table 7-6). Unproved on the
     chip until 569's read-out (cordic_st). MPS by CON bits 7:6 (1, 2, 4); X_USIGN (bit 5): the length as unsigned, else
     signed and saturated. Returns the CORRX, CORRY, CORRZ register words"""
+    if (con >> 1) & 3 != 1:
+        raise NotImplementedError('cordic_vec: CON 0x%02X is not circular (MODE bits 2:1): no model' % con)
     mps = (1, 2, 4, 4)[(con >> 6) & 3]
     n = round(1.6467602581 / mps * math.hypot(x / 256.0, y / 256.0))
     n = min(n, 0xFFFFFF) if con & 0x20 else min(n, 0x7FFFFF)

@@ -13,14 +13,18 @@ model (isr_cycles.cordic_vec). The hub's conditions of 2026-12-13 (H3 of L2's pl
   (r) THE RUN on the image (m0emu): cordic_selftest called as main calls it: the status CST_RAN (passed), each raw
       result the model's, the turns recorded (the busy bit seen), CON left at main's 0x6A, nothing written but the MATH
       unit and cordic_st. Its cycles, printed.
-  CONTROLS, each must FAIL where it should: (c1) the model's angle 4 counts off for one judged vector: that vector's bit,
-      no other; (c1') the length 4 off at the bound (vector 12, 627): its bit; (c2) the length 4 off for another, and the
-      angle 4 off at pi (the wrap): those bits; (c3) a vector under the bound 100 counts off, the angle 3 off (inside
-      ND 3), and -1 at pi across the wrap: no bit; (c4) the busy bit forced, every field garbage before: CST_TIMEOUT and
+  CONTROLS, each must FAIL where it should (the tolerance 4: ND 3 with the manual's truncation LSB, rm.txt 7.3.5):
+      (c1) the model's angle 5 counts off for one judged vector: that vector's bit, no other; (c1') the length 5 off at
+      the bound (vector 12, 627), (c1'') -5 at X = 1: its bit; (c2) the length 5 off for another, and the angle 5 off
+      at pi (the wrap): those bits; (c3) a vector under the bound 100 counts off, the angle +4 with the length -4
+      (inside), and -1 at pi across the wrap: no bit; (c6) at X = 0 the angle 1000 off: no bit (not judged, Table 7-4),
+      (c6') its length 5 off: its bit; (c4) the busy bit forced, every field garbage before: CST_TIMEOUT and
       every vector's bit, the results 0, the test returns (bounded); (c5) every field garbage before a run: the run's own
       values after; (c5') a run stopped after 60 instructions: the status reads 0 ("not run": it is written first).
   (e) THE ELF: main calls cordic_selftest once, before its first NVIC enable and before SysTick_Config; nothing else calls
       it; motor_enable_pwm is called from ebike_app_controller alone (so nothing can enable the drive during the test).
+      Every function main reaches before the test (through bl and b) loads neither address, calls through no register
+      (it could not be followed), and is not the controller.
 
 usage: python3 -I cordic_st_test.py LOOP.elf          exit 1 on any failure
 """
@@ -89,8 +93,9 @@ def rot_old(con, x, y, z):
 
 def table_same():
     src = open(os.path.join(HERE, '..', '..', 'z_cordic_st.c')).read()
-    rows = re.findall(r'^    \{ *(-?\d+), *(-?\d+), *(\d+), *(-?\d+) \},', src, re.M)
-    want = [tuple(int(v) for v in re.match(r' *\{ *(-?\d+), *(-?\d+), *(\d+), *(-?\d+) \}', l).groups()) for l in gen.table().splitlines()]
+    row = r' *\{ *(-?\d+), *(-?\d+), *(\d+), *([01]), *(-?\d+) \},'
+    rows = re.findall('^' + row, src, re.M)
+    want = [tuple(int(v) for v in re.match(row, l).groups()) for l in gen.table().splitlines()]
     return [tuple(int(v) for v in r) for r in rows] == want, len(rows)
 
 
@@ -137,26 +142,46 @@ NVIC_ISER, SYST_CSR = 0xE000E100, 0xE000E010
 
 
 def elf_order(elf):
-    """(e) from the disassembly: the callers of each function, main's first call of each, and main's first load of the
-    NVIC's set-enable register and of SysTick's (both inlined: their addresses come from main's literal pool)"""
+    """(e) from the disassembly: the callers of each function (through bl, b and b.n to a function's start), main's first
+    call of each, main's first load of the NVIC's set-enable register and of SysTick's (both inlined: their addresses
+    come from main's literal pool), and, for every function, the literals it loads and whether it calls through a
+    register (blx / bx to a register other than lr: not followed)"""
     d = subprocess.run(['arm-none-eabi-objdump', '-d', '--no-show-raw-insn', elf], capture_output=True, text=True).stdout
-    fn, calls, first, words, loads = None, {}, {}, {}, []
+    fn, calls, first, words, loads, out, lits, reg = None, {}, {}, {}, {}, {}, {}, set()
     for line in d.splitlines():
         m = re.match(r'^([0-9a-f]+) <(\w+)>:$', line)
         if m: fn = m.group(2); continue
-        m = re.match(r'^ *([0-9a-f]+):\s+bl\s+[0-9a-f]+ <(\w+)>', line)
-        if m and fn:
-            calls.setdefault(m.group(2), []).append(fn)
-            if fn == 'main': first.setdefault(m.group(2), int(m.group(1), 16))
-        if fn == 'main':
-            m = re.match(r'^ *([0-9a-f]+):\s+\.word\s+0x([0-9a-f]+)', line)
-            if m: words[int(m.group(1), 16)] = int(m.group(2), 16)
-            m = re.match(r'^ *([0-9a-f]+):\s+ldr\s+r\d+, \[pc, #\d+\]\s+@ \(([0-9a-f]+)', line)
-            if m: loads.append((int(m.group(1), 16), int(m.group(2), 16)))
+        if not fn: continue
+        m = re.match(r'^ *([0-9a-f]+):\s+(bl|b|b\.n|b\.w)\s+[0-9a-f]+ <(\w+)>$', line)     # (to a start: no +offset)
+        if m and m.group(3) != fn:
+            calls.setdefault(m.group(3), []).append(fn)
+            out.setdefault(fn, []).append((int(m.group(1), 16), m.group(3)))
+            if fn == 'main': first.setdefault(m.group(3), int(m.group(1), 16))
+        if re.match(r'^ *[0-9a-f]+:\s+(blx|bx)\s+r\d+', line): reg.add(fn)
+        m = re.match(r'^ *([0-9a-f]+):\s+\.word\s+0x([0-9a-f]+)', line)
+        if m: words[int(m.group(1), 16)] = int(m.group(2), 16)
+        m = re.match(r'^ *([0-9a-f]+):\s+ldr\s+r\d+, \[pc, #\d+\]\s+@ \(([0-9a-f]+)', line)
+        if m: loads.setdefault(fn, []).append((int(m.group(1), 16), int(m.group(2), 16)))
+    for f, ls in loads.items():
+        lits[f] = {words.get(lit) for _, lit in ls}
     for what, value in (('nvic', NVIC_ISER), ('systick', SYST_CSR)):
-        at = [i for i, lit in loads if words.get(lit) == value]
+        at = [i for i, lit in loads.get('main', []) if words.get(lit) == value]
         if at: first[what] = min(at)
-    return calls, first
+    return calls, first, out, lits, reg
+
+
+def before_test(out, lits, reg, st):
+    """the functions main reaches before its call of the test (followed through bl / b), and among them those that load
+    the NVIC's set-enable or SysTick's address, those that call through a register (not followed), and whether the
+    application's controller (motor_enable_pwm's caller) is among them"""
+    seen, todo = set(), [f for a, f in out.get('main', []) if a < st]
+    while todo:
+        f = todo.pop()
+        if f in seen or f == 'main': continue
+        seen.add(f)
+        todo += [g for _, g in out.get(f, [])]
+    hw = sorted(f for f in seen if lits.get(f, set()) & {NVIC_ISER, SYST_CSR})
+    return seen, hw, sorted(seen & reg)
 
 
 def main(argv):
@@ -175,6 +200,7 @@ def main(argv):
     if not same or rows != N: bad.append('the table')
     a = run(argv[1])
     want = [ic.cordic_vec(0x62, x << 8, y << 8, 0) for x, y, _ in gen.VECTORS]
+    assert gen.TOL == 4             # (the controls below are written for 4)
     ok = (a['status'] == RAN and all(a['r'][i] == (want[i][0], want[i][2]) for i in range(N)) and (a['turns'] >> 16) >= 1
           and (a['turns'] & 0xFFFF) >= N and a['con'] == 0x6A and not a['ram'] and not a['per'])
     print('cordic_st_test: (r) the run: status 0x%08X, turns %d (the largest %d), %d cycles, CON 0x%02X after, other RAM %s, '
@@ -183,13 +209,16 @@ def main(argv):
              all(a['r'][i] == (want[i][0], want[i][2]) for i in range(N)), '' if ok else '  <- FAIL'))
     if not ok: bad.append('the run')
     V = [(x, y) for x, y, _ in gen.VECTORS]
-    for tag, pert, want_bits in (('c1 the angle +4 on vector 4', {V[4]: (0, 4)}, 1 << 4),
-                                 ('c2 the length +4 on vector 9', {V[9]: (4, 0)}, 1 << 9),
-                                 ('c2\' the angle -4 at pi (vector 2, the wrap)', {V[2]: (0, -4)}, 1 << 2),
-                                 ('c1\' vector 12 at the bound (627) +4 on the length', {V[12]: (4, 0)}, 1 << 12),
+    for tag, pert, want_bits in (('c1 the angle +5 on vector 4', {V[4]: (0, 5)}, 1 << 4),
+                                 ('c2 the length +5 on vector 9', {V[9]: (5, 0)}, 1 << 9),
+                                 ('c2\' the angle -5 at pi (vector 2, the wrap)', {V[2]: (0, -5)}, 1 << 2),
+                                 ('c1\' vector 12 at the bound (627) +5 on the length', {V[12]: (5, 0)}, 1 << 12),
+                                 ('c1\'\' the length -5 on vector 11 (X = 1)', {V[11]: (-5, 0)}, 1 << 11),
                                  ('c3 vector 13 (under the bound) +100', {V[13]: (100, 100)}, 0),
-                                 ('c3\' the angle +3 on vector 4 (inside ND 3)', {V[4]: (0, 3)}, 0),
-                                 ('c3\'\' the angle -1 at pi (vector 2): across the wrap, inside ND 3', {V[2]: (0, -1)}, 0)):
+                                 ('c3\' the angle +4 and the length -4 on vector 4 (inside ND 3: 4 counts)', {V[4]: (-4, 4)}, 0),
+                                 ('c3\'\' the angle -1 at pi (vector 2): across the wrap, inside', {V[2]: (0, -1)}, 0),
+                                 ('c6 X = 0 (vector 1): the angle +1000, not judged', {V[1]: (0, 1000)}, 0),
+                                 ('c6\' X = 0 (vector 3): the length +5, judged', {V[3]: (5, 0)}, 1 << 3)):
         c = run(argv[1], perturb=pert)
         got = c['status'] & 0xFFFF
         good = (c['status'] & 0xFFFF0000) == RAN and got == want_bits
@@ -208,13 +237,21 @@ def main(argv):
     print('cordic_st_test: c5\' the run stopped after 60 instructions (a reset in the middle): halted %s, status 0x%08X: '
           '"not run"%s' % (c['halted'], c['status'], '' if good else '  <- FAIL'))
     if not good: bad.append('c5\'')
-    calls, first = elf_order(argv[1])
+    calls, first, out, lits, reg = elf_order(argv[1])
     who = calls.get('cordic_selftest', [])
     en = sorted(set(calls.get('motor_enable_pwm', [])))
     st = first.get('cordic_selftest', 1 << 40)
+    seen, hw, blind = before_test(out, lits, reg, st)
+    every, _, _ = before_test(out, lits, reg, 1 << 40)       # the control: all of main's calls reach the controller
+    if 'ebike_app_controller' not in every:
+        print('cordic_st_test: (e) CONTROL: main\'s calls followed to the end do not reach ebike_app_controller  <- FAIL')
+        bad.append('(e) control')
+    print('cordic_st_test: (e) before the test main reaches %d functions: %d load the NVIC set-enable or SysTick address '
+          '%s, %d call through a register %s, the controller among them: %s' % (len(seen), len(hw), hw, len(blind), blind,
+                                                                            'ebike_app_controller' in seen))
     # (a marker not found fails: a check that cannot run fails)
     order_ok = who == ['main'] and 'nvic' in first and 'systick' in first and st < first['nvic'] and st < first['systick'] \
-        and en == ['ebike_app_controller']
+        and en == ['ebike_app_controller'] and not hw and not blind and 'ebike_app_controller' not in seen
     print('cordic_st_test: (e) cordic_selftest called by %s, at 0x%X; main\'s first load of the NVIC set-enable / SysTick '
           'address at %s / %s; motor_enable_pwm called by %s%s' % (who, st, hex(first.get('nvic', 0)), hex(first.get('systick', 0)),
                                                                   en, '' if order_ok else '  <- FAIL'))
