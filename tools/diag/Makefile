@@ -875,6 +875,11 @@ tqbench_feed: tqrec_reply_gen473 tqbench_gen tqbench_replay tqbench.py tqbench_f
 tqrec_mut_stale: tqrec_mut.py
 	python3 -I tqrec_mut.py --stale
 .PHONY: tqrec_mut_stale
+# the image-mutation tools' mutants (rail_latch_mut's runner, seven tools) against the tree, no build: each text found
+# once, each class fits its file (the mutation audit of 2026-12-13: bus_stop_mut's in-the-frame-ms lost its text at 561)
+mut_stale: mut_stale.py rail_latch_mut.py
+	python3 -I mut_stale.py
+.PHONY: mut_stale
 tqrec_mut: tqrec_mut.py tqrec_run
 	python3 -I tqrec_mut.py
 	python3 -I tqrec_decode_test.py tqrec473.img:3 --mutants
@@ -1568,7 +1573,7 @@ standstill_c1: standstill_c1.py m0emu.py
 images_tree: images_tree_test.py safe_rm.py ../images.sh
 	@python3 -I images_tree_test.py
 .PHONY: images_tree
-test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep drive_same drive_same_latch drive_same_trip loop_565 trip_latency loop_561 loop_race loop_base decode_ids rail_latch rx_path image1 hall bus bus_stop tqrec_cost tqrec_cost_base tqrec_cost_mut loop_cards div_paths lead_at border_proof tqrec_mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
+test: $(REPO)/diag_variant.h images_tree ref_check tqrec473_check isr_equal peak_keep drive_same drive_same_latch drive_same_trip loop_565 trip_latency loop_561 loop_race loop_base decode_ids rail_latch rx_path image1 hall bus bus_stop tqrec_cost tqrec_cost_base tqrec_cost_mut loop_cards div_paths lead_at border_proof tqrec_mut_stale mut_stale start_mask fv_belt_inject fv_hold_inject bss_tail ram_equal standstill_c1 fv_noflash fv_isr fv_ring fv_m43 fv_cost fv_stack fv_read m43_check fault_mark_test l2_wiring l2_glue fv_race fv_race_fw start_race math_test ped_test capret_test store_m33_diff capret_wiring lube_rx8 rom_guard.ok boost_test harness outstage peak_test cruise_ki_check lead_tables_check ride_test store_test store_test_reg zero_test shadow_test scale_test trip_test act_test rec_test glue_test rel_test tq_test store_test_rel glue_rel_off glue_rel_305 glue_rel_test glue_rel_boot2 glue_rel_boot1 glue_rel_boot0 glue_rel_boot3 glue_rel_boot4 glue_rel_boot5 glue_rel_m47_433 glue_rel_m47 glue_rel_m47_373 glue_rel_m49 glue_rel_m49_469 glue_rel_l1x glue_rel_test_ex glue_rel_test_ex373 tq_thr_fixed_test bsp_guard_test store_test_ped_run ped_wiring ksum_test l2_test store_test_ksum_run ksum_wiring variant_chain ident_test flash_bounds_test ride_check_test feel_smoke tools_smoke tqrec_run m48_measure tqrec_reply tqbench tqbench_feed store_test_slice_run store_test_noregp_run capout c5 rec_catalogue tqrec_continue
 	./capret_test
 	./math_test
 	./ped_test

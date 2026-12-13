@@ -48,7 +48,8 @@ MUTANTS = [
     ('arms-with-the-drive-off', D, '    if (en && target) diag_bus_stop_armed = 1;', '    if (target) diag_bus_stop_armed = 1;'),
     ('arms-at-any-target', D, '    if (en && target) diag_bus_stop_armed = 1;', '    if (en) diag_bus_stop_armed = 1;'),
     # B4 and the review's two that lived: where S runs in the ms
-    ('in-the-frame-ms', 'systick.c', '        rec_frame();\n        return;\n    }\n    diag_bus_stop_ms();', '        rec_frame();\n    }\n    diag_bus_stop_ms();'),
+    ('in-the-frame-ms', 'systick.c', '        rec_frame();\n        LOOP_MS();\n        return;\n    }\n    diag_bus_stop_ms();',
+     '        rec_frame();\n        LOOP_MS();\n    }\n    diag_bus_stop_ms();'),     # (LOOP_MS since 561, 60d289c: the text not found until 565's audit)
     ('before-the-reading', 'systick.c', R, '    diag_bus_stop_ms();\n' + R),
     ('only-with-duty', D, 'if (diag_bus_stop_armed && bus_stop_fires(', 'if (diag_bus_stop_armed && (ui16_g_duty_cycle >> 8) && bus_stop_fires('),
 ]
