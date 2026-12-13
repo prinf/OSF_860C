@@ -24,7 +24,12 @@ with 553's regulator written off: the review of 557, H1, showed that is not the 
 Not compared: the objects of one image only (553: the peak-hold's; 561: the loop's shadow, loop_*), motor_isr's tail in
 561, the handlers' own durations (irq0_max, irq1_max), the MATH unit's writes (the shadow's CORDIC and divides).
 
-    drive_same.py 553.elf 561.elf [--frames FILE] [--ride-s S] [--skip-frames] [--latch-every]     exit 1 on any failure
+    drive_same.py 553.elf 561.elf [--frames FILE] [--ride-s S] [--skip-frames] [--latch-every] [--ride trip]     exit 1 on any failure
+      --ride trip     the review of 561's L11 ride (10 s): two current spikes over the trip's level, 3 PWM cycles each,
+                      at 2.75 s (218 erps, the regulator acting) and 4.59 s (297 erps, phase U at the ADC's rail); the drive
+                      held off 0.6 s after each cut; the speed to 476 erps, down to 40 with help asked, a brake pull. Must
+                      hold: two cuts, both counted, the regulator ACT at the first, a rail sample, 450+ erps, 100+ ms under
+                      50 erps with help. CONTROL: B's regulator latched at the first trip (the review's mutant n8)
       --latch-every   B's diag_latch set WANTED before every ISR1, so that ISR1 fills it every cycle (565's dearest
                       case; the hub's condition (d) of 2026-12-13): the drive must still be 553's
 """
@@ -172,6 +177,28 @@ T_PWM_US = ic.T_PWM
 COAST = (7.3, 2.5)          # the coast's start and length, s
 
 
+# the trip ride (the review of 561, L11): two phase-current spikes over the trip's level with the regulator acting, the
+# second at the ADC's rail; the speed to 476 erps, down to 40 with help asked, a brake pull
+TRIP_SPIKES = {2750: (1600, -800, -800), 4590: (2047, -1023, -1024)}     # ms -> the three phases' offsets, 3 PWM cycles
+TRIP_OFF_MS = 600                                   # the drive held off after a cut (the trip service blocks 0.5 s)
+LATCH = layout('foc_act.h', 'latch')
+TRIP_COUNT = layout('phase_trip.h', 'count')
+ABORT_TRIP2 = define('foc_act.h', 'FOC_ACT_ABORT_TRIP2')
+
+
+def profile_trip(t):
+    """profile()'s form, for the trip ride"""
+    if t < 1.2: return 0.0, 0.0, 0.0, False, False, None
+    if t < 1.5: return 0.0, 0.0, 0.0, False, True, None
+    if t < 3.0: return 111 + (240 - 111) * (t - 1.5) / 1.5, 21.5, 10.5, False, True, None     # 218 erps at 2.75 s
+    if t < 4.6: return 240 + (297 - 240) * (t - 3.0) / 1.6, 21.5, 10.5, False, True, None     # 297 erps at 4.6 s
+    if t < 5.6: return 297 + (476 - 297) * (t - 4.6), 21.5, 10.5, False, True, None
+    if t < 6.0: return 476.0, 9.0, 8.0, False, True, None
+    if t < 8.5: return 476 - (476 - 40) * (t - 6.0) / 2.5, 8.0, 7.0, False, True, None        # down to 40, help asked
+    if t < 9.2: return 40.0, 8.0, 7.0, 8.7 < t < 8.9, True, None                               # a brake pull
+    return 0.0, 0.0, 0.0, False, True, None
+
+
 def profile(t):
     """(erps, battery target A, battery reading A, brake, drive on, (id, iq) counts or None: the lever's Iq)"""
     if t < 1.2: return 0.0, 0.0, 0.0, False, False, None                     # standing: the arming
@@ -193,8 +220,9 @@ def profile(t):
     return 150.0, 8.0, 7.0, False, True, None
 
 
-def ride_part(a, b, secs, bad, ctl=None, quiet=False):
-    """R; ctl: None (the comparison), 'off' (561's mode 0 at its arming) or 'frame' (561's frame_x16 17 at its arming).
+def ride_part(a, b, secs, bad, ctl=None, quiet=False, ride='R'):
+    """R; ctl: None (the comparison), 'off' (561's mode 0 at its arming) or 'frame' (561's frame_x16 17 at its arming);
+    ride 'trip': the trip ride, ctl 'n8' (B's regulator latched at the FIRST trip: the review's mutant n8).
     Returns (met, the first difference; for a control the first difference of the PWM handlers' writes)"""
     S = Side(a, b)
     A, B = S.A, S.B
@@ -208,12 +236,19 @@ def ride_part(a, b, secs, bad, ctl=None, quiet=False):
         R.I.p.mem[PORT0_IN] = BRAKE_BIT
         R.I.p.mem[VADC_G1_RES6] = 0x80000000 | (PACK << 2)
         R.frame(rx.C0); R.frame(rx.P0)
-    met = dict(act=0, fw=0, r_neg=0, coast=0, a_armed=False, b_armed=False, ms=0, ctl_at=None)
+    met = dict(act=0, fw=0, r_neg=0, coast=0, a_armed=False, b_armed=False, ms=0, ctl_at=None,
+               trips=0, act_at_trip=[], erps_max=0.0, help_low=0)
+    off_until = -1
     first, drive, wrote, ang, front_t, j, ticks = None, None, False, 0.0, None, 1, 0.0
     t_wall = time.time()
     for ms in range(int(secs * 1000)):
         t = ms / 1000.0
-        erps, tgt, rd, brake, on, dq = profile(t)
+        erps, tgt, rd, brake, on, dq = (profile_trip if ride == 'trip' else profile)(t)
+        if ms < off_until:
+            on = False                                  # after a cut: as the trip service's block holds it
+        met['erps_max'] = max(met['erps_max'], erps)
+        met['help_low'] += on and tgt > 0 and 0 < erps < 50
+        spike = TRIP_SPIKES.get(ms) if ride == 'trip' else None
         n = int(ticks + 19.0476) - int(ticks)             # PWM cycles in this ms (19,047.6 Hz)
         ticks += 19.0476
         idq = dq if (dq and on) else (0.0, min(1800, 25 * 1.25 * tgt) if on else 0.0)
@@ -233,6 +268,8 @@ def ride_part(a, b, secs, bad, ctl=None, quiet=False):
             cur = tuple(int(round(2048 + idq[1] * math.cos(th + math.pi / 2 - c * 2 * math.pi / 3)
                                   + idq[0] * math.cos(th - c * 2 * math.pi / 3))) for c in range(3))
             ang += 2 * math.pi * erps * T_PWM_US / 1e6
+            if spike and k < 3 and on:
+                cur = tuple(min(4095, max(0, 2048 + d)) for d in spike)
             logs = []
             for R in S.both():
                 R.I.w('ui8_motor_enabled', 0, 1, 1 if on else 0)
@@ -247,6 +284,13 @@ def ride_part(a, b, secs, bad, ctl=None, quiet=False):
             if logs[0] != logs[1] and drive is None:
                 drive = 'ms %d, the PWM handlers\' peripheral writes (the drive)' % ms
                 first = first or drive
+            if on and A.I.r('ui8_motor_enabled', 0, 1) == 0:       # ISR1 cut the PWM (the trip or the Idc stop)
+                met['trips'] += 1
+                met['act_at_trip'].append(A.I.r('foc_act', STATE, 1))
+                on, off_until = False, ms + TRIP_OFF_MS
+                if ctl == 'n8' and not wrote:
+                    B.I.w('foc_act', LATCH, 1, ABORT_TRIP2)        # the review's n8: latched at the first trip
+                    wrote, met['ctl_at'] = True, ms
         logs, own = [], []
         for R in S.both():
             R.I.p.mem[PORT0_IN] = 0 if brake else BRAKE_BIT
@@ -263,7 +307,7 @@ def ride_part(a, b, secs, bad, ctl=None, quiet=False):
             logs.append([x for x in R.I.p.log if x[0] >> 12 != ic.MATH >> 12])
             R.I.p.log = []
         # a control: 561 changed in the ms its start rule arms it
-        if ctl and not wrote and B.I.r('foc_act', START, 1) == 1:
+        if ctl in ('off', 'frame') and not wrote and B.I.r('foc_act', START, 1) == 1:
             if ctl == 'off': B.I.w('foc_act', MODE, 1, 0)
             else: B.I.w('foc_act', FRAME, 1, 17)
             wrote, met['ctl_at'] = True, ms
@@ -287,9 +331,38 @@ def ride_part(a, b, secs, bad, ctl=None, quiet=False):
         met['ms'] = ms + 1
         if not quiet and ms % 1000 == 999:
             print('drive_same: R: %d ms (%.0f s wall)%s' % (ms + 1, time.time() - t_wall, '; first difference: ' + first if first else ''), flush=True)
+    met['trip_count'] = (A.I.r('phase_trip', TRIP_COUNT, 1), B.I.r('phase_trip', TRIP_COUNT, 1))
+    met['rail'] = (A.I.r('rail_n', 0, 4), B.I.r('rail_n', 0, 4))
+    met['latch'] = (A.I.r('foc_act', LATCH, 1), B.I.r('foc_act', LATCH, 1))
     met['a_armed'] = A.I.r('foc_act', START, 1) == 1
     met['b_armed'] = B.I.r('foc_act', START, 1) == 1
     return met, (drive if ctl else first)
+
+
+def trip_main(o):
+    """the trip ride (the review of 561, L11): CONTROL n8 first, then the comparison and what the ride must hold"""
+    bad = []
+    secs = min(o.ride_s, 10.0)
+    met, first = ride_part(o.a, o.b, secs, bad, ctl='n8', quiet=True, ride='trip')
+    print('drive_same: TRIP CONTROL (B\'s regulator latched at the first trip, at ms %s: the review\'s n8): %s'
+          % (met['ctl_at'], 'the drive differs at ' + first if first else 'THE DRIVE NO DIFFERENT  <- FAIL'))
+    if not first: bad.append('the trip control')
+    met, first = ride_part(o.a, o.b, secs, bad, ride='trip')
+    print('drive_same: TRIP: %d ms, %s; cuts %d (the regulator\'s state at each: %s), trips counted %s, rail samples %s, '
+          'the regulator\'s latch %s; the speed to %.0f erps; %d ms under 50 erps with help asked'
+          % (met['ms'], 'every peripheral write, reply and shared variable equal' if not first else 'FIRST DIFFERENCE ' + first,
+             met['trips'], met['act_at_trip'], met['trip_count'], met['rail'], met['latch'], met['erps_max'], met['help_low']))
+    if first: bad.append('TRIP: ' + first)
+    want = [('two cuts', met['trips'] == 2), ('both counted as trips', met['trip_count'] == (2, 2)),
+            ('the regulator acting at the first', met['act_at_trip'][:1] == [2]),
+            ('a rail sample counted', met['rail'][0] > 0), ('476 erps', met['erps_max'] >= 450),
+            ('under 50 erps with help', met['help_low'] >= 100)]
+    for what, ok in want:
+        if not ok: bad.append('TRIP: the ride is not what it says: %s' % what)
+    for x in bad[:30]:
+        print('drive_same: FAIL: %s' % x)
+    print('drive_same: %s' % ('FAIL' if bad else 'ALL OK - the trip ride: the loop image drives as 553 through two trips'))
+    return 1 if bad else 0
 
 
 def main(argv):
@@ -299,12 +372,15 @@ def main(argv):
     ap.add_argument('--ride-s', type=float, default=15.0)
     ap.add_argument('--skip-frames', action='store_true')
     ap.add_argument('--latch-every', action='store_true')
+    ap.add_argument('--ride', choices=('R', 'trip'), default='R')
     o = ap.parse_args(argv[1:])
     global LATCH_EVERY
     LATCH_EVERY = o.latch_every
     if LATCH_EVERY:
         print('drive_same: B\'s diag_latch WANTED before every ISR1: ISR1 fills it every cycle (565, M4 (d))')
     bad = []
+    if o.ride == 'trip':
+        return trip_main(o)
     for ctl, what in (('off', '561\'s regulator written off at its arming'), ('frame', '561\'s R frame written 17 at its arming (the review\'s m1)')):
         met, first = ride_part(o.a, o.b, o.ride_s, bad, ctl=ctl, quiet=True)
         print('drive_same: CONTROL (%s): %s' % (what, 'the drive differs at ' + first if first else 'THE DRIVE NO DIFFERENT  <- FAIL: the comparison cannot see it'))
