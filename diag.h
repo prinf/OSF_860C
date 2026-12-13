@@ -429,6 +429,11 @@ void diag_bus_main(void);       // diag.c: the main loop's part, called by diag_
 #ifndef DIAG_REC_PWM
 #define DIAG_REC_PWM            DIAG_BUS_REC
 #endif
+// 557' (the hub's ruling of 2026-12-12 20:33, the count's #2): the loop image records recipe 8 alone. The lower levels'
+// recipe rows and frame copies are out (rec_catalogue.h), and recipe 6's SysTick and main-loop side (pw_pass, pw_start,
+// pw_take, pw_rearm, pw_turn). ISR0's and ISR1's part stays (DIAG_REC_PWM): ISR0 is 553's instruction for instruction;
+// its pw_on is never set. An ARM of any other recipe is answered 7
+#define REC_ONLY_L3             DIAG_LOOP
 #if DIAG_REC_PWM && !TQ_WAVE_REC
 #error "recipe 6 is the recorder's: DIAG_REC_PWM needs TQ_WAVE_REC"
 #endif
@@ -465,7 +470,7 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #elif DIAG_FV
 #define DIAG_BUILD_ID           457
 #elif DIAG_LOOP
-#define DIAG_BUILD_ID           557     // OPEN (L1, branch loop-image; the id the hub's to confirm): 553 + the retired observe-only code out + the loop's shadow
+#define DIAG_BUILD_ID           561     // OPEN (L1, branch loop-reg; the hub's ruling of 2026-12-12 20:40): 557 (frozen on loop-image at 8d9a8347, not for the road) with 553's Id regulator back, recipe 8 alone, the review's cures
 #elif DIAG_START_SAFE && TQ_WAVE_REC
 #define DIAG_BUILD_ID           553     // OPEN (image 3 after its review, branch image4-post): 549 (frozen on image4 at 93d9a1df) + the review's cures + the window state's leads and bus (rec_pwm.h)
 #elif DIAG_START_SAFE && (DIAG_EXCESS >= 2)
@@ -540,10 +545,6 @@ void diag_bus_stop_take(uint16_t filtered);     // diag.c: the main loop's enabl
 #define DIAG_FOC_ACT            (DIAG_BUILD && (DIAG_DERIVED_WHEEL_SPEED || DIAG_REG_VARIANT))
 #define DIAG_FOC_REC            (DIAG_BUILD && DIAG_DERIVED_WHEEL_SPEED)    // the 788-byte record of its runs: stand only
 #define FOC_ACT_RIDE            DIAG_REG_VARIANT                            // (foc_act.h)
-// L1 item 3 (the hub's ruling of 2026-12-12 11:08): the loop image (557) has the regulator's start rule but not the
-// regulator (foc_act_step, its state, its angle). DIAG_FOC_ACT stays the switch of foc_act.c and of the duty's "why
-// down" flags (the trip log's); DIAG_FOC_ACTOR is the actor's
-#define DIAG_FOC_ACTOR          (DIAG_FOC_ACT && !DIAG_LOOP)
 #define FOC_ACT_RIDE_EDGE       DIAG_REG_EDGE                               // the reg-edge image
 #if DIAG_REG_EDGE && !DIAG_REG_VARIANT
 #error "DIAG_REG_EDGE is an option of the reg variant"

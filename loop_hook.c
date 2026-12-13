@@ -33,6 +33,8 @@ static struct { uint16_t six, gref, gfac_min, cap, bus, floor_max; uint8_t stop,
 // the PLL's speed as erps x 256: 67 velocity units an erps (lead_trim.h LEAD_TRIM_VEL_PER_ERPS); 256 / 67 = 3913 / 1024
 static inline int32_t loop_e_q8(void) { return (int32_t) ((pll_get_velocity() * 3913u) >> 10); }
 
+#define LOOP_CORDIC_TURNS 64u   // the bound on the CORDIC's busy wait, turns of the wait loop (loop_pass)
+
 // SysTick->VAL counts MCLK down from LOAD (1 ms); a pass is far shorter than a ms
 static inline uint32_t loop_cycles(uint32_t t0, uint32_t t1) { return (t0 >= t1) ? (t0 - t1) : (t0 + SysTick->LOAD + 1u - t1); }
 
@@ -73,8 +75,12 @@ void loop_pass(void)
     MATH->CORDY = (uint32_t) o.vq_mv << 8;
     uint32_t w0 = SysTick->VAL;
     MATH->CORDX = (uint32_t) (o.vd_mv < 0 ? -o.vd_mv : o.vd_mv) << 8;
-    while (MATH->STATC & MATH_STATC_BSY_Msk) { }
+    // a bounded wait (the review of 557, L4): the manual's 31 MCLK are under 10 of these turns; 64 is the bound. Still
+    // busy then: no result is read (a read while busy waits on the unit), the length stays, and the ride record shows it
+    // (cordic_max all ones)
+    for (uint32_t n = LOOP_CORDIC_TURNS; (MATH->STATC & MATH_STATC_BSY_Msk) && n; n--) { }
     uint32_t w1 = SysTick->VAL;
+    if (MATH->STATC & MATH_STATC_BSY_Msk) { loop_ride.cordic_max = 0xFFFFFFFFu; return; }
     loop_vlen = (int32_t) MATH->CORRX >> 8;
     loop_iq_last = o.iq_ma;
     if (ui8_motor_enabled) {
@@ -121,7 +127,8 @@ void loop_tick_ms(void)
     for (lr.fast_frac += 9524u; lr.fast_frac >= 1000u; lr.fast_frac -= 1000u) loop_iq_step(&loop_s, &loop_iq_now);
     // the rules' records for loop_obs (the last, the smallest, the largest)
     lr.six = (uint16_t) (turn >> 4); lr.gref = (uint16_t) (loop_s.ref_q8 >> 4); lr.cap = (uint16_t) (loop_s.cap_q8 >> 4);
-    lr.bus = (uint16_t) (loop_s.vbf_mv8 >> 3); lr.stop = loop_s.state;
+    int32_t bus = loop_s.vbf_mv8 >> 3;      // signal 33, mV: saturated, not wrapped, over 65.5 V (the review of 557, L8)
+    lr.bus = (uint16_t) ((bus > 65535) ? 65535 : (bus < 0) ? 0 : bus); lr.stop = loop_s.state;
     if ((uint32_t) loop_s.k_q12 < lr.gfac_min) lr.gfac_min = (uint16_t) loop_s.k_q12;
     if ((uint32_t) loop_s.floor_ma > lr.floor_max) lr.floor_max = (uint16_t) loop_s.floor_ma;
 }

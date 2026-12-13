@@ -15,7 +15,10 @@ import rail_latch_mut  # noqa: E402
 B = 'bus_rec.h'
 D = 'diag.c'
 MUTANTS = [
-    ('not-in-the-image', 'diag.h', '#define DIAG_BUS_REC            (DIAG_START_SAFE && TQ_WAVE_REC && !DIAG_FV)', '#define DIAG_BUS_REC            0'),
+    # (re-pointed 2026-12-12, the dead-mutant audit: since 07f648f, 549's A3, an image without the bus record stopped at
+    # diag.c's #error, the regulator page's pass and save disagreeing; the mutant now keeps them agreeing, as 549's rule)
+    ('not-in-the-image', 'diag.h', '#define DIAG_BUS_REC            (DIAG_START_SAFE && TQ_WAVE_REC && !DIAG_FV)',
+     '#define DIAG_BUS_REC            0\n#define DIAG_REGP_PASS          0'),
     ('not-called', D, '#if DIAG_BUS_REC\n    diag_bus_main();\n#endif\n', '#if DIAG_BUS_REC\n    diag_bus_last_ms++;\n#endif\n'),   # (with no use at all the tail member is dropped and linker.ld's ASSERT (f) stops the link)
     # 57-at-670 and 60-at-703 (here until 2026-12-12): bus_rec.h's bus_rec_scale_check now refuses them at compile time
     # ("size of array 'bus_rec_scale_check' is negative", run 2026-12-12 against the B7 commit)
@@ -42,10 +45,10 @@ MUTANTS = [
     ('the-target-not-told', D, '(ui8_controller_adc_battery_current_target ? BUS_REC_S_TARGET : 0u)', '0u'),
     ('the-standstill-not-told', D, '(diag_standstill() ? BUS_REC_S_STILL : 0u)', '0u'),
     ('the-filtered-reading', D, '    bi.batt_raw = ui8_adc_battery_current_raw;\n', '    bi.batt_raw = ui8_adc_battery_current_filtered;\n'),
-    ('decode-545-left-out', 'tools/diag/decode.py', 'BUS_IDS = (545, 549, 553, 557)', 'BUS_IDS = (549, 553, 557)'),
-    ('decode-the-wrong-place', 'tools/diag/decode.py', 'struct.unpack_from(BUS_FMT, sb, 464)', 'struct.unpack_from(BUS_FMT, sb, 460)'),
-    ('decode-scale-087', 'tools/diag/decode.py', 'V_PER_STEP = 0.0852\n', 'V_PER_STEP = 0.087\n'),    # the review of 767fabb, A2
-    ('decode-line-unscaled', 'tools/diag/decode.py', 'line, line * V_PER_STEP,', 'line, line * 0.087,'),
+    ('decode-545-left-out', 'tools/diag/decode.py', 'BUS_IDS = (545, 549, 553, 557, 561)', 'BUS_IDS = (549, 553, 557, 561)', 'tool'),
+    ('decode-the-wrong-place', 'tools/diag/decode.py', 'struct.unpack_from(BUS_FMT, sb, 464)', 'struct.unpack_from(BUS_FMT, sb, 460)', 'tool'),
+    ('decode-scale-087', 'tools/diag/decode.py', 'V_PER_STEP = 0.0852\n', 'V_PER_STEP = 0.087\n', 'tool'),    # the review of 767fabb, A2
+    ('decode-line-unscaled', 'tools/diag/decode.py', 'line, line * V_PER_STEP,', 'line, line * 0.087,', 'tool'),
 ]
 
 if __name__ == '__main__':

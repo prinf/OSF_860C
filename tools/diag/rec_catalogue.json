@@ -479,7 +479,7 @@
       "writer": "SysTick",
       "since": 4,
       "retired": false,
-      "note": "15-bit counts, 200 an amp; the largest, ISR1 each cycle"
+      "note": "15-bit counts, 200 an amp; the largest over the sets the pass saw: one set a ms, not every PWM cycle"
     },
     {
       "id": 36,

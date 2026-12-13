@@ -113,14 +113,13 @@ volatile diag_trig_cfg_t diag_trig_cfg = {
 #else
 #define IMAGE1_TEXT EFFORT_TEXT HALL_TEXT BUS_TEXT
 #endif
-#if DIAG_LOOP                   // L1 (557): what the loop image no longer holds, named, and the shadow it holds
-#define LOOP_TEXT " peak_hold=OUT(peak_all from ISR1, peak_rail_count the rail latch's)" \
-    " loop=SHADOW(acts on nothing; ISR1 stores every 16th cycle, the pass and the rules in SysTick at 1 kHz; recipe 8; ride: peak_count 0-2 = the pass's shortest, longest, the CORDIC's longest wait, cycles)"
-#define REG_TEXT " id_regulator=OUT(L1 item 3: the loop image)"
+#define REG_TEXT " id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)"
+#if DIAG_LOOP                   // L1 (557'): what the loop image no longer holds, named, and the shadow it holds; short (flash, the count's #5)
+#define LOOP_TEXT " peak_hold=OUT(peak_all ISR1's; rail_n ISR1's)" \
+    " loop=SHADOW(acts on nothing; recipe 8 only; ride peak_count 0-2: pass min, max, CORDIC wait)"
 #define CAT_TEXT "catalogue 4, level 3"
 #else
 #define LOOP_TEXT ""
-#define REG_TEXT " id_regulator=RIDE-VARIANT(ARMED AT EVERY POWER-ON RESET; +-9deg; HOLD above 200erps and SPEED-EDGE 4.7erps/V; T1; latch->trim mode 1)"
 #define CAT_TEXT "catalogue 2"
 #endif
 // read back by tools/diag/ident.py from a hex or elf; read once at boot through a
@@ -607,11 +606,7 @@ uint32_t pll_hall_cure_velocity(void);              // motor.c
 void __attribute__((optimize("Os"))) hall_count_tick(void)
 {
     if (diag_save_holds_ride(&diag_sv)) return;
-#if DIAG_FOC_ACTOR
     uint32_t on = !ui8_controller_adc_battery_current_target ? HALL_NO_ASSIST : ((foc_act.state == FOC_ACT_STATE_ACT) ? HALL_REGULATOR : HALL_ASSIST);
-#else
-    uint32_t on = !ui8_controller_adc_battery_current_target ? HALL_NO_ASSIST : HALL_ASSIST;    // (L1: no regulator)
-#endif
     hall_count_ms(&hall_count, &diag_ride.hall, on, XMC_CCU4_SLICE_GetTimerValue(HALL_SPEED_TIMER_HW), pll_hall_cure_velocity());
 }
 #endif

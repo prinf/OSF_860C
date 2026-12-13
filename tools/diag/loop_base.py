@@ -16,7 +16,7 @@ SysTick's loop_tick_ms / loop_pass / loop_publish), built by tools/images.sh in 
       row's kind must be equal at every ms, or FAIL. (The recorder's bound is make tqrec_cost's self-pair; the hub's
       ruling of 2026-12-12 14:59. An earlier (b) alone, reported as the loop's own cost, held the card's work too.)
 
-usage: MTB_SHARED=... loop_base.py LOOP.elf      (the build about 2 minutes, each pair about 10)
+usage: MTB_SHARED=... loop_base.py LOOP.elf [--lower ELF]      (the build about 2 minutes, each pair about 10)
 """
 import glob
 import json
@@ -63,10 +63,11 @@ def pair(title, a, b, args):
 
 
 def main(argv):
-    if len(argv) != 2 or not os.environ.get('MTB_SHARED'):
+    if len(argv) not in (2, 4) or (len(argv) == 4 and argv[2] != '--lower') or not os.environ.get('MTB_SHARED'):
         print(__doc__)
         return 2
     loop = argv[1]
+    lower = argv[2:]                    # --lower ELF: tqrec_cost's control for an image holding its level alone (561)
     base = build()
     if open(base, 'rb').read() == open(loop, 'rb').read():
         print('loop_base: FAIL: the base is the loop image itself: the switch did nothing')
@@ -74,8 +75,8 @@ def main(argv):
     d = os.path.dirname(base)
     db, d0 = os.path.join(d, 'b.json'), os.path.join(d, 'b0.json')
     rb = pair('(b) 557-noloop against 557: writes and RAM; the loop and the card', base, loop,
-              ['--bound', 'none', '--math-by', 'loop_*', '--own', ','.join(LOOP_OWN), '--dump', db])
-    r0 = pair('(b0) 557-noloop against itself: the card alone', base, base, ['--bound', 'none', '--dump', d0])
+              ['--bound', 'none', '--math-by', 'loop_*', '--own', ','.join(LOOP_OWN), '--dump', db] + lower)
+    r0 = pair('(b0) 557-noloop against itself: the card alone', base, base, ['--bound', 'none', '--dump', d0] + lower)
     bad = [x for x, r in (('(b)', rb), ('(b0)', r0)) if r]
     if not bad:
         bad += own_cost(json.load(open(db)), json.load(open(d0)))

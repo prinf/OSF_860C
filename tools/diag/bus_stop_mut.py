@@ -23,8 +23,9 @@ MUTANTS = [
     ('no-take', 'ebike_app.c', '\t\tdiag_bus_stop_take(ui16_adc_battery_voltage_filtered);', '\t\t(void) 0;'),
     ('take-a-zero', 'ebike_app.c', '\t\tdiag_bus_stop_take(ui16_adc_battery_voltage_filtered);', '\t\tdiag_bus_stop_take(0);'),
     ('take-at-every-enable', D, '    if (!diag_bus_stop_line) diag_bus_stop_line = bus_stop_line(filtered);', '    diag_bus_stop_line = bus_stop_line(filtered);'),
-    ('add-17', B, '#define BUS_STOP_ADD        18u', '#define BUS_STOP_ADD        17u'),
-    ('add-19', B, '#define BUS_STOP_ADD        18u', '#define BUS_STOP_ADD        19u'),
+    # (since b3119d7, 2026-12-12 02:07: the scale's static check refuses them; at 3dcde1a they ran and were killed)
+    ('add-17', B, '#define BUS_STOP_ADD        18u', '#define BUS_STOP_ADD        17u', 'refused:bus_rec_scale_check'),
+    ('add-19', B, '#define BUS_STOP_ADD        18u', '#define BUS_STOP_ADD        19u', 'refused:bus_rec_scale_check'),
     ('no-cap', B, '    return (uint16_t) ((l > BUS_REC_V57) ? BUS_REC_V57 : l);', '    return (uint16_t) l;'),
     ('cap-at-60', B, '    return (uint16_t) ((l > BUS_REC_V57) ? BUS_REC_V57 : l);', '    return (uint16_t) ((l > BUS_REC_V60) ? BUS_REC_V60 : l);'),
     ('at-the-line', B, '(volt > line)', '(volt >= line)'),

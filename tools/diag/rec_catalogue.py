@@ -34,6 +34,9 @@ LEVEL_OF = {1: 1, 3: 2, 4: 3}
 # images alone). Its rows (recipes, and the signals only such recipes name) compile into those images alone, so that every
 # other image's code is the one the lower level gives
 GATE = {3: 'DIAG_LOOP'}
+# an image of the gated level that records that level's recipes alone (557': the loop image, recipe 8; the hub's ruling of
+# 2026-12-12 20:33): the lower levels' recipe rows and frame copies are left out under this condition (diag.h)
+ONLY = {3: 'REC_ONLY_L3'}
 SOURCES = ('pass200', 'queue1ms', 'formatter', 'pwmring')
 
 
@@ -143,6 +146,11 @@ def header(data):
         o += ['#if !defined(%s) && !defined(DIAG_HOST)' % GATE[gl[0]],
               '#error "rec_catalogue.h: %s is not defined (diag.h first; the host tests: DIAG_HOST, the lower level)"' % GATE[gl[0]],
               '#endif',
+              '#if !defined(%s) && !defined(DIAG_HOST)' % ONLY[gl[0]],
+              '#error "rec_catalogue.h: %s is not defined (diag.h)"' % ONLY[gl[0]],
+              '#elif !defined(%s)     // the host tests: every recipe (the C that reads it needs a value)' % ONLY[gl[0]],
+              '#define %s 0' % ONLY[gl[0]],
+              '#endif',
               '#if %s     // the images of recorder level %d' % (GATE[gl[0]], gl[0]),
               '#define REC_LEVEL             %du     // page 6 v0' % c['recorder_level'], '#else',
               '#define REC_LEVEL             %du     // page 6 v0' % base_level, '#endif']
@@ -152,12 +160,22 @@ def header(data):
          '#define REC_PAGE_BYTES        %du' % c['page_bytes']]
     o += ['', '// the sources, as the block header numbers them']
     o += ['#define REC_SRC_%s %du' % (n.upper(), s['header_source']) for n, s in c['sources'].items()]
-    def xmacro(name, rows, row, cond):
-        """#define name(X) over the ungated rows, then name_L<level>(X): the gated ones, under the level's condition"""
+    def xmacro(name, rows, row, cond, only=False):
+        """#define name(X) over the ungated rows, then name_L<level>(X): the gated ones, under the level's condition.
+        only: the ungated rows in name_BASE(X), empty under the level's ONLY condition"""
         base, top = [x for x in rows if not cond(x)], [x for x in rows if cond(x)]
         t = ['#define %s(X) \\' % name] + ['    %s \\' % row(x) for x in base]
         if not gl:
             return t[:-1] + [t[-1][:-2]] if base else [t[0][:-2]]
+        if only and base:
+            t = ['#define %s(X) \\' % name, '    %s_BASE(X) \\' % name, '    %s_L%d(X)' % (name, gl[0]),
+                 '#if %s' % ONLY[gl[0]], '#define %s_BASE(X)' % name, '#else', '#define %s_BASE(X) \\' % name]
+            t += ['    %s \\' % row(x) for x in base]
+            t[-1] = t[-1][:-2]
+            t += ['#endif']
+            t += ['#if %s' % GATE[gl[0]], '#define %s_L%d(X) \\' % (name, gl[0])] + ['    %s \\' % row(x) for x in top]
+            t[-1] = t[-1][:-2]
+            return t + ['#else', '#define %s_L%d(X)' % (name, gl[0]), '#endif']
         t.append('    %s_L%d(X)' % (name, gl[0]))
         t += ['#if %s' % GATE[gl[0]], '#define %s_L%d(X) \\' % (name, gl[0])] + ['    %s \\' % row(x) for x in top]
         t[-1] = t[-1][:-2]
@@ -171,7 +189,7 @@ def header(data):
     o += ['', '// X(id, name, source, frame bytes (0: a formatter), bytes a second (a formatter), period min, max, nsig)']
     o += xmacro('REC_RECIPES', rl, lambda r: 'X(%d, %s, REC_SRC_%s, %d, %d, %d, %d, %d)' % (
         r['id'], r['name'].replace('-', '_'), r['source'].upper(), r.get('frame_bytes', 0), r.get('bytes_per_s', 0),
-        r['period_min'], r['period_max'], len(r['signals'])), gated)
+        r['period_min'], r['period_max'], len(r['signals'])), gated, only=True)
     smg = [r for r in rl if r['source'] not in ('formatter', 'pwmring') and gated(r)]
     sm = [r for r in rl if r['source'] not in ('formatter', 'pwmring') and not gated(r)]
     # the signals every (ungated) sampled recipe begins with
@@ -219,12 +237,14 @@ def header(data):
             o += ['        ' + t for t in copies(r['signals'], 0)]
         o += ['        return;', '    }']
     if smg: o.append('#endif')
+    # the lower levels' copies: none in an image of the gated level's recipes alone
+    if smg: o += ['#if %s' % ONLY[gl[0]], '    (void) x;', '#else']
     o += ['    ' + t for t in copies(sm[0]['signals'][:same] if sm else [], 0)]
     o.append('    switch (recipe) {')
     for r in sm:
         o += ['    %s    // %s' % ('default:' if r is sm[-1] else 'case %d:' % r['id'], r['name'])]
         o += ['        ' + t for t in copies(r['signals'][same:], sum(sig[i]['width'] for i in r['signals'][:same]))] + ['        break;']
-    o += ['    }', '}']
+    o += ['    }'] + (['#endif'] if smg else []) + ['}']
     return '\n'.join(o + ['', '#endif', '', '#endif', ''])
 
 

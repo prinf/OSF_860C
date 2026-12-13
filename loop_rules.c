@@ -29,35 +29,60 @@ static inline int32_t max32(int32_t a, int32_t b) { return a > b ? a : b; }
 
 static int32_t loop_cap(const loop_par_t *p, int32_t vbus_mv);
 
+// the derived fields, each ONE expression for loop_par_init (a motor of the desk's, at run time) and for
+// loop_par_nominal_k (this motor, folded by the compiler: the image carries no 64-bit arithmetic; 557', the count of
+// 2026-12-12 #1). loop_rules_test holds loop_par_nominal_k equal to loop_par_init on its own base fields
+// the fall a fast cycle, mA = 0.8 x 2 pi x erps x psi / L (mA a ms) x fast_q16 / 65536 = (erps_q8 >> 2) x k_fstep >> 14
+//   (k_fstep = 0.8 x 2 pi x psi / L x fast_q16 / 256: 9,650 at the nominal motor, 14,460 at L 168 / psi 18)
+#define LP_K_FSTEP(fall_x10, psi_uwb, fast_q16, l_uh) \
+    ((int32_t) (((int64_t) (fall_x10) * 2 * 31416 * (psi_uwb) * (fast_q16) / 256 / 10 / 10000 + (l_uh) / 2) / (l_uh)))
+#define LP_K_VM(vpd_q24)                ((int32_t) (((int64_t) (vpd_q24) * 255 * 97 / 100) >> 8))
+#define LP_CAP_DEN(psi_uwb, l_uh, budget_ma)    ((psi_uwb) - (int32_t) ((int64_t) (l_uh) * (budget_ma) / 1000))
+// the open bridge's line voltage is sqrt(3) x 2 pi x erps x flux: erps = line / (10.883 x flux)
+#define LP_CAP_BUS(bus_line_mv, psi_uwb)    ((int32_t) ((int64_t) (bus_line_mv) * 256 * 1000000 / ((int64_t) 10883 * (psi_uwb))))
+// the fast part's: an erps adds 65536 x t of a turn; e_q8 x k >> 16 = e x 256 x t x 65536 / 65536 ... (t in ns)
+#define LP_K_TS                         ((int32_t) (((int64_t) LOOP_SAMPLE_NS * 65536 / 256 * 65536 + 500000000) / 1000000000))
+#define LP_K_LAG                        ((int32_t) (((int64_t) 78750 * 65536 / 256 * 65536 + 500000000) / 1000000000))   // 1.5 x 52.5 us
+// w L, mV a mA = 2 pi x erps x L_uH x 1e-6; x 65536, from e_q8 >> 1: x 2 pi x 65536 x 2 / 256 / 1e6 x 32768
+#define LP_K_WL(l_uh)                   ((int32_t) (((int64_t) (l_uh) * 2 * 314159 * 65536 * 2 / 256 * 32768 / 100000 + 500000) / 1000000))
+// w psi, mV = 2 pi x erps x psi_uWb / 1000; from e_q8 >> 2: x 2 pi x 4 / 256 / 1000 x 16384
+#define LP_K_WPSI(psi_uwb)              ((int32_t) (((int64_t) (psi_uwb) * 2 * 314159 * 4 * 16384 / 256 / 1000 + 50000) / 100000))
+#define LP_VDT1(vdt_mv)                 ((vdt_mv) * 40000 / 31416)
+#define LP_K_R(r_mohm)                  (((r_mohm) * 65536 + 500) / 1000)
+
 void loop_par_init(loop_par_t *p)
 {
-    // the fall a fast cycle, mA = 0.8 x 2 pi x erps x psi / L (mA a ms) x fast_q16 / 65536 = (erps_q8 >> 2) x k_fstep >> 14
-    //   (k_fstep = 0.8 x 2 pi x psi / L x fast_q16 / 256: 9,650 at the nominal motor, 14,460 at L 168 / psi 18)
-    p->k_fstep = (int32_t) (((int64_t) p->fall_x10 * 2 * 31416 * p->psi_uwb * p->fast_q16 / 256 / 10 / 10000 + p->l_uh / 2) / p->l_uh);
-    p->k_vm = (int32_t) (((int64_t) p->vpd_q24 * 255 * 97 / 100) >> 8);
-    p->cap_den_uwb = p->psi_uwb - (int32_t) ((int64_t) p->l_uh * p->budget_ma / 1000);
-    // the open bridge's line voltage is sqrt(3) x 2 pi x erps x flux: erps = line / (10.883 x flux)
-    p->cap_bus_q8 = (int32_t) ((int64_t) p->bus_line_mv * 256 * 1000000 / ((int64_t) 10883 * p->psi_uwb));
-    // the fast part's: an erps adds 65536 x t of a turn; e_q8 x k >> 16 = e x 256 x t x 65536 / 65536 ... (t in ns)
-    p->k_ts = (int32_t) (((int64_t) LOOP_SAMPLE_NS * 65536 / 256 * 65536 + 500000000) / 1000000000);
-    p->k_lag = (int32_t) (((int64_t) 78750 * 65536 / 256 * 65536 + 500000000) / 1000000000);   // 1.5 x 52.5 us
-    // w L, mV a mA = 2 pi x erps x L_uH x 1e-6; x 65536, from e_q8 >> 1: x 2 pi x 65536 x 2 / 256 / 1e6 x 32768
-    p->k_wl = (int32_t) (((int64_t) p->l_uh * 2 * 314159 * 65536 * 2 / 256 * 32768 / 100000 + 500000) / 1000000);
-    // w psi, mV = 2 pi x erps x psi_uWb / 1000; from e_q8 >> 2: x 2 pi x 4 / 256 / 1000 x 16384
-    p->k_wpsi = (int32_t) (((int64_t) p->psi_uwb * 2 * 314159 * 4 * 16384 / 256 / 1000 + 50000) / 100000);
-    p->vdt1_mv = p->vdt_mv * 40000 / 31416;
-    p->k_r = (p->r_mohm * 65536 + 500) / 1000;
+    p->k_fstep = LP_K_FSTEP(p->fall_x10, p->psi_uwb, p->fast_q16, p->l_uh);
+    p->k_vm = LP_K_VM(p->vpd_q24);
+    p->cap_den_uwb = LP_CAP_DEN(p->psi_uwb, p->l_uh, p->budget_ma);
+    p->cap_bus_q8 = LP_CAP_BUS(p->bus_line_mv, p->psi_uwb);
+    p->k_ts = LP_K_TS;
+    p->k_lag = LP_K_LAG;
+    p->k_wl = LP_K_WL(p->l_uh);
+    p->k_wpsi = LP_K_WPSI(p->psi_uwb);
+    p->vdt1_mv = LP_VDT1(p->vdt_mv);
+    p->k_r = LP_K_R(p->r_mohm);
 }
+
+// loop_motor.h's motor and the rules' numbers, the derived fields with them
+#define LN_FALL_X10     8
+#define LN_FAST_Q16     6881
+#define LN_BUS_LINE_MV  57000
+const loop_par_t loop_par_nominal_k = {
+    .r_mohm = LOOP_R_MOHM, .l_uh = LOOP_L_UH, .psi_uwb = LOOP_PSI_UWB, .vdt_mv = LOOP_VDT_MV,
+    .budget_ma = LOOP_ID_BUDGET_MA, .vpd_q24 = LOOP_VPD_Q24,
+    .gov_over_q8 = Q8(20), .gov_width_q8 = Q8(10), .up_q8 = 51, .crank_up_q8 = 51, .back_q12 = 82,
+    .stop_q8 = Q8(30), .hold_ms = 50, .line_mv = 1500, .floor_max_ma = 2000, .fall_x10 = LN_FALL_X10,
+    .bus_line_mv = LN_BUS_LINE_MV, .fast_q16 = LN_FAST_Q16,
+    .k_fstep = LP_K_FSTEP(LN_FALL_X10, LOOP_PSI_UWB, LN_FAST_Q16, LOOP_L_UH), .k_vm = LP_K_VM(LOOP_VPD_Q24),
+    .cap_den_uwb = LP_CAP_DEN(LOOP_PSI_UWB, LOOP_L_UH, LOOP_ID_BUDGET_MA), .cap_bus_q8 = LP_CAP_BUS(LN_BUS_LINE_MV, LOOP_PSI_UWB),
+    .frame_q16 = LOOP_FRAME_Q16, .k_ts = LP_K_TS, .k_lag = LP_K_LAG, .k_wl = LP_K_WL(LOOP_L_UH), .k_wpsi = LP_K_WPSI(LOOP_PSI_UWB),
+    .vdt1_mv = LP_VDT1(LOOP_VDT_MV), .k_r = LP_K_R(LOOP_R_MOHM), .clarke2_duty = LOOP_CLARKE2_DUTY,
+};
 
 void loop_par_nominal(loop_par_t *p)
 {
-    p->r_mohm = LOOP_R_MOHM; p->l_uh = LOOP_L_UH; p->psi_uwb = LOOP_PSI_UWB; p->vdt_mv = LOOP_VDT_MV;
-    p->budget_ma = LOOP_ID_BUDGET_MA; p->vpd_q24 = LOOP_VPD_Q24;
-    p->gov_over_q8 = Q8(20); p->gov_width_q8 = Q8(10); p->up_q8 = 51; p->crank_up_q8 = 51; p->back_q12 = 82;
-    p->stop_q8 = Q8(30); p->hold_ms = 50; p->line_mv = 1500; p->floor_max_ma = 2000; p->fall_x10 = 8;
-    p->bus_line_mv = 57000; p->fast_q16 = 6881;
-    p->frame_q16 = LOOP_FRAME_Q16; p->clarke2_duty = LOOP_CLARKE2_DUTY;
-    loop_par_init(p);
+    *p = loop_par_nominal_k;
 }
 
 void loop_start(loop_t *s, const loop_par_t *p, int32_t e_q8, int32_t vbus_mv)

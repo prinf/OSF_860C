@@ -2,7 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """rail_latch_mut.py - the mutants of the rail latch (next base, D2): each is built as an image (tools/images.sh, in a copy
 of the tree without git) and rail_latch.py must FAIL on it. The unmutated copy runs first and must pass. A mutant whose
-text is not found once, or that does not build, fails by name.
+text is not found once, or that does not build, fails by name. A mutant whose built hex equals the control's is DEAD (its
+text is not compiled) and fails by name (the hub's ruling of 2026-12-12 15:27).
+A mutant may carry a fifth field, its DECLARED class (the hub's ruling of 2026-12-12 20:33):
+  'tool'             the file mutated is a tool (tools/...): the image is the control's by design, so the hex is not
+                     compared; the check must still FAIL. A tools/ file without the class, or the class on another, fails
+  'refused:SYMBOL'   the build must stop on the static check SYMBOL (its name in the build's log): caught by the build;
+                     a build that succeeds, or stops on anything else, fails by name
 
 usage: MTB_SHARED=... rail_latch_mut.py     (about 1.5 minutes a mutant; its copy stays under ~/.cache/osf-mutate)
 """
@@ -68,18 +74,26 @@ def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES):
 
     ctl = []
 
-    def run(label):
-        """'pass', 'fail' (the check's own verdict), 'no verdict' (it stopped), 'no image', or 'dead' (the mutant's
-        hex files equal the control's: the mutated text is not compiled into any image the check runs on)"""
+    def run(label, kind=''):
+        """'pass', 'fail' (the check's own verdict), 'no verdict' (it stopped), 'no image', 'refused' (kind
+        'refused:SYMBOL' and the build stopped on SYMBOL), or 'dead' (the mutant's hex files equal the control's: the mutated
+        text is not compiled into any image the check runs on; not asked for a 'tool' mutant)"""
         r = subprocess.run(['bash', os.path.join(d, 'tools/images.sh'), label, '--cache', '1', '--jobs', '1', '--specs', ' '.join('%s::1:1' % x for x in names)],
                            cwd=d, capture_output=True, text=True)
         e = [x for n in names for x in glob.glob(os.path.join(d, 'build/images/%s.keep/*-%s-m44.elf' % (label, n)))]
+        if kind.startswith('refused:'):
+            logs = ''.join(open(x, errors='replace').read() for x in glob.glob(os.path.join(d, 'build/images/%s.keep/*.log' % label)))
+            if len(e) == len(names):
+                return 'no verdict', 'it built: the static check %s did not refuse it' % kind[8:]
+            if kind[8:] not in logs:
+                return 'no image', 'the build stopped, but not on %s: %s' % (kind[8:], (r.stdout + r.stderr)[-200:])
+            return 'refused', 'the build stops on %s' % kind[8:]
         if len(e) != len(names):
             return 'no image', r.stdout[-300:] + r.stderr[-300:]
         hx = [open(x[:-4] + '.hex', 'rb').read() for x in e]
         if label == 'control':
             ctl[:] = hx
-        elif hx == ctl:
+        elif hx == ctl and kind != 'tool':
             return 'dead', 'the built hex equals the control\'s: the mutated text is not compiled'
         r = subprocess.run([sys.executable, '-I', os.path.join(d, check[0])] + e + check[1:],
                            capture_output=True, text=True)
@@ -94,7 +108,13 @@ def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES):
         return 1
     print('%s: CONTROL passes: the unmutated copy' % title, flush=True)
     killed, bad = 0, []
-    for name, fn, old, new in mutants:
+    for m in mutants:
+        name, fn, old, new = m[:4]
+        kind = m[4] if len(m) > 4 else ''
+        if (kind == 'tool') != fn.startswith('tools/') or not (kind in ('', 'tool') or kind.startswith('refused:')):
+            print('  %-32s CLASS %r on %s: a tool mutant is declared \'tool\', and only it' % (name, kind, fn), flush=True)
+            bad.append('%s (its class %r does not fit %s)' % (name, kind, fn))
+            continue
         path = os.path.join(d, fn)
         keep = open(path).read()
         src = mutate(keep, name, old, new)
@@ -102,10 +122,11 @@ def main(title='rail_latch_mut', mutants=MUTANTS, check=CHECK, names=NAMES):
             bad.append(name + ' (its text is not found once)')
             continue
         open(path, 'w').write(src)
-        verdict, text = run(name)
+        verdict, text = run(name, kind)
         open(path, 'w').write(keep)
-        print('  %-32s %s' % (name, 'killed: ' + text if verdict == 'fail' else verdict.upper() + ' ' + text), flush=True)
-        if verdict == 'fail':
+        print('  %-32s %s' % (name, ('killed%s: ' % (' (tool)' if kind == 'tool' else '')) + text if verdict == 'fail'
+                                 else 'killed by the build: ' + text if verdict == 'refused' else verdict.upper() + ' ' + text), flush=True)
+        if verdict in ('fail', 'refused'):
             killed += 1
         else:
             bad.append('%s (%s)' % (name, verdict))

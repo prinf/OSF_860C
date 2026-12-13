@@ -30,9 +30,6 @@ static uint8_t tqrec_ev;                    // M48: this ms's PAS events (TQREC_
 #endif
 #endif
 #endif
-#ifndef DIAG_FOC_ACTOR                 // (diag.h; the host harnesses in tools/ compile this file whole without it: the actor as
-#define DIAG_FOC_ACTOR  DIAG_FOC_ACT   //  DIAG_FOC_ACT says, as before L1 item 3)
-#endif
 #if DIAG_FOC_ACT
 static void foc_rec_tick(void);         // what takes the duty down, and (stand variant) the regulator's record: further down
 static void foc_rec_cut(uint8_t flags);
@@ -604,13 +601,7 @@ static inline int32_t clamp32(int32_t val, int32_t min, int32_t max)
 // ---------------------------------------------------
 #if DIAG_FOC_ACT
 #include "foc_act.h"
-#if DIAG_FOC_ACTOR
 foc_act_t foc_act;                      // RAM, address from the map: what the hub reads and writes
-#else
-// L1 (557): the regulator is out; its start rule's code is kept for R (foc_rel_gate) and the reply's R_ON, its frame is
-// the constant the regulator set at its first pass (foc_act.c), its state IDLE and its angle 0 for the trip log
-static uint8_t foc_start_code;          // FOC_ACT_START_*: NONE in the first second, then ARMED or RESTART
-#endif
 extern uint16_t ui16_motor_speed_erps;  // ebike_app.c
 extern uint16_t ui16_battery_voltage_filtered_x1000;
 extern uint8_t ui8_pedal_cadence_RPM_previous;  // ebike_app.c (M19g trip log: read only)
@@ -627,9 +618,7 @@ typedef char foc_act_rststat_check[(FOC_ACT_START_RSTSTAT_MASK == SCU_RESET_RSTS
 #include "foc_page.h"
 typedef char foc_page_ceil_check[((FOC_PAGE_CEIL_DUTY == FW_DUTY_TARGET) && (FOC_PAGE_CEIL_MARGIN == FW_ENABLE_CURRENT_MARGIN_ADC)) ? 1 : -1];
 #endif
-#if DIAG_FOC_ACTOR
 foc_poll_t foc_poll;                    // RAM, address from the map: one row per 200 Hz pass for the hub's fast poll (foc_act.h)
-#endif
 // ---- the regulator's record (foc_rec.h, M17 item 1; the cells and counters: stand variant only): observe only
 #include "foc_rec.h"
 #if DIAG_L2_REC
@@ -694,18 +683,11 @@ typedef char foc_rel_const_check[((FOC_REL_FRAME_ERPS == FOC_ACT_FRAME_ERPS) && 
 //   TRIPS (bits 3-5): phase-current trips since power-on, stopping at 7.
 uint32_t foc_tx_status(void)
 {
-#if DIAG_FOC_ACTOR
     uint32_t start = foc_act.start;
     uint32_t armed = (start == FOC_ACT_START_ARMED) || (start == FOC_ACT_START_HUB);
     uint32_t b;
     if (foc_act.latch || (start == FOC_ACT_START_RESTART)) b = 3u;
     else b = (armed && (foc_act.mode == FOC_ACT_MODE_ACT)) ? 1u : 0u;
-#else
-    // L1 (557): REG is 0, the contract's value for an image without the regulator; R_ON and TRIPS as before
-    uint32_t start = foc_start_code;
-    uint32_t armed = (start == FOC_ACT_START_ARMED);
-    uint32_t b = 0u;
-#endif
 #if FOC_REL_ON
     if (armed && !(foc_rel.flags & FOC_REL_F_SESSION_OFF) && (ui8_m_system_state == 0u)) b |= 4u;
 #endif
@@ -936,9 +918,7 @@ static void foc_rec_tick(void)
 #endif
     uint8_t now = foc_cut_acc;
     foc_cut_acc = 0;
-#if DIAG_FOC_ACTOR
-    foc_cut_pass |= now;                    // (the poll row's; L1: out with it)
-#endif
+    foc_cut_pass |= now;
     foc_cut_half |= now;
 #if DIAG_FOC_REC
     static uint8_t trips_seen = 0;
@@ -957,11 +937,7 @@ static void foc_rec_tick(void)
         trip_log_pack(trip_log_next(&trip_log), ui32_ms_counter, phase_trip.last[0], phase_trip.last[1],
                       (v > 0) ? ((uint32_t) v / LEAD_TRIM_VEL_PER_ERPS) : 0u,
                       ui8_controller_adc_battery_current_target, trip_target_before, ui16_adc_throttle, cut_before,
-#if DIAG_FOC_ACTOR
                       ui8_pedal_cadence_RPM_previous != 0u, foc_act.state, foc_act.delta_q8_8);
-#else
-                      ui8_pedal_cadence_RPM_previous != 0u, FOC_ACT_STATE_IDLE, 0);     // (L1: no regulator)
-#endif
     }
 #endif
     if ((ui32_ms_counter & 127u) == 0u) {
@@ -1052,7 +1028,7 @@ static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_
 
     uint8_t mode = lead_trim_mode;
     if (mode > LEAD_TRIM_MODE_MANUAL) mode = LEAD_TRIM_MODE_OFF;
-#if DIAG_FOC_ACTOR
+#if DIAG_FOC_ACT
     // the Id regulator (foc_act.h; stand and reg variants): while its angle is applied or on its way back to 0
     // the trim is treated as mode 1 - its correction goes to 0 at the slew and stays there. After a session latch
     // (reg images; M19a) it stays in mode 1 for the rest of the power-on: table + field weakening, no trim and so
@@ -1113,7 +1089,7 @@ static uint8_t lead_trim_prepare(int32_t *id, int32_t *iq, uint8_t fresh, int32_
         }
     }
     hall_errors_seen = hall_errors;
-#if DIAG_FOC_ACTOR
+#if DIAG_FOC_ACT
     // the Id regulator (foc_act.h) has the trim in mode 1: the trim's hold-off starts when it is released
     if ((why != LEAD_TRIM_WHY_OK) || foc_act.hold_trim) {
 #else
@@ -1153,8 +1129,12 @@ void update_lead_angle(void)
 {
     tick_5ms++;
 #if DIAG_LOOP && LOOP_CALLS
-    loop_tick_ms();         // L1: the loop's rules every ms, a frame's ms included (they act on nothing; loop_hook.c)
-    if (loop_isr.due) loop_pass();      // L1: the shadow's pass on ISR1's last stored set (the hub's ruling (A), 14:06)
+    // L1: the loop's rules every ms, a frame's ms included (they act on nothing; loop_hook.c), then the shadow's pass on
+    // ISR1's last stored set (the hub's ruling (A), 14:06). After S and after the frame (the review of 557, L4): what
+    // protects and what is timed come first in the ms
+#define LOOP_MS()   do { loop_tick_ms(); if (loop_isr.due) loop_pass(); } while (0)
+#else
+#define LOOP_MS()   do { } while (0)
 #endif
 #if DIAG_BUILD && TQ_WAVE_REC
 #if DIAG_BUS_STOP
@@ -1163,6 +1143,7 @@ void update_lead_angle(void)
     // A frame's ms (tick_5ms 1) is never the 200 Hz pass's: it returns at once, as it did below
     if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) {
         rec_frame();
+        LOOP_MS();
         return;
     }
     diag_bus_stop_ms();
@@ -1170,13 +1151,17 @@ void update_lead_angle(void)
     if ((tick_5ms == 1) && (tqrec.on == REC_RING_FRAMES)) rec_frame();     // the recordings: a frame, never in the trigger's ms (below)
 #endif
 #endif
+    LOOP_MS();
+#undef LOOP_MS
     if (tick_5ms < 5)
         return; // update à 200 Hz
     tick_5ms = 0;
 #if DIAG_BUILD && TQ_WAVE_REC
     if (rec_trig.on == REC_TRIG_WAITS) rec_pass();    // the recordings: a waiting card's trigger (it reads; nothing here uses it)
 #if DIAG_REC_PWM
+#if !REC_ONLY_L3                                    // (557': recipe 6 is not in its catalogue; diag.h)
     if (tqrec.on == REC_RING_PWM) pw_pass();          // image 3: a PWM-RAW card's fire, after the trigger's pass (rec_pwm.h)
+#endif
 #endif
 #if DIAG_LOOP && LOOP_CALLS
     if (!rec_frame_loop_skip()) loop_publish();       // L1: loop_obs for the next ms's frame (loop_hook.h: when)
@@ -1261,7 +1246,7 @@ void update_lead_angle(void)
     }
     lead_trim_obs.hold = LEAD_TRIM_HOLD_NONE;
 #endif
-#if DIAG_FOC_ACTOR
+#if DIAG_FOC_ACT
     {   // the Id regulator (foc_act.h; stand and reg variants): one pass
         static uint32_t rails_seen = 0;
         uint32_t rails = DRIVE_RAILS();
@@ -1386,7 +1371,7 @@ void update_lead_angle(void)
     // Reset du correctif si vitesse trop basse
     if (pll_velocity_used < hall_low_speed_threshold) {
 #if DIAG_BUILD
-#if DIAG_FOC_ACTOR
+#if DIAG_FOC_ACT
         if ((lead_trim_obs.mode >= LEAD_TRIM_MODE_CORRECTED) || foc_act.hold_trim || foc_act.latch) {                             // (the regulator has the trim in mode 1, or
                                                 // latched it there (M19a): no jump either)
 #else
@@ -1587,7 +1572,7 @@ void update_lead_angle(void)
         } else if (duty >= FW_DUTY_TARGET
                 && (((uint16_t)ui8_adc_battery_current_filtered + FW_ENABLE_CURRENT_MARGIN_ADC)
                     <= (uint16_t)ui8_controller_adc_battery_current_target)
-#if DIAG_FOC_ACTOR
+#if DIAG_FOC_ACT
                 // the Id regulator gives its negative angle back first (foc_act.h): no growth until it is at 0
                 && !(foc_act.flags & FOC_ACT_F_GIVING)
 #endif
@@ -1642,18 +1627,8 @@ void update_lead_angle(void)
         rin.iq = lead_trim_obs.iq_corr;
         rin.target = ui8_controller_adc_battery_current_target;
         rin.reading = ui8_adc_battery_current_filtered;
-#if DIAG_FOC_ACTOR
         rin.frame = foc_act.frame_x16;
-        uint32_t start = foc_act.start;
-#else
-        {   // L1 (557): the regulator's start rule alone (foc_act.c), decided once, a second after the start
-            static uint8_t start_passes = 0;
-            if (foc_start_code == FOC_ACT_START_NONE) foc_start_code = (uint8_t) foc_act_start_rule(&start_passes, diag_reset_reason);
-        }
-        rin.frame = FOC_ACT_FRAME_START;
-        uint32_t start = foc_start_code;
-#endif
-        rin.mode = (uint8_t) foc_rel_gate(&foc_rel, start, ui8_motor_enabled, ui8_brake_state, ui8_controller_adc_battery_current_target,
+        rin.mode = (uint8_t) foc_rel_gate(&foc_rel, foc_act.start, ui8_motor_enabled, ui8_brake_state, ui8_controller_adc_battery_current_target,
                                         phase_trip.state == PHASE_TRIP_READY, fault_phase_current_peak, fault_idc_fast, ui8_m_system_state);
         foc_rel_step(&foc_rel, &rin);
 #if TQ_LIM_ON
@@ -1668,7 +1643,7 @@ void update_lead_angle(void)
     // value every cycle, so intermediate sums could be commutated with.
     int32_t i32_lead_total_q8_8 = (int32_t)ui16_lead_base_total_q8_8
         + lead_corr_q8_8 + fw_lead_offset_q8_8;
-#if DIAG_FOC_ACTOR
+#if DIAG_FOC_ACT
     i32_lead_total_q8_8 += foc_act.delta_q8_8;      // the Id regulator (foc_act.h): -12 ... +10 deg at most (reg images: +-9 deg)
 #endif
 #if FOC_REL_ON

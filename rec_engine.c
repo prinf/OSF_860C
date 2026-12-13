@@ -21,7 +21,13 @@
 #else
 #define TQREC_CODE __attribute__((section(".tqrec_code")))
 #endif
+#if REC_ONLY_L3                                 // 557' (the count's #3): recipe 6's side out leaves the code pages room
+#define REC_WARM TQREC_CODE __attribute__((noinline))
+#define REC_COLD TQREC_CODE
+#else
 #define REC_WARM __attribute__((noinline))      // in the main flash: the code pages have no room for it
+#define REC_COLD
+#endif
 #define REC_DELETE_BYTES 5u
 
 rec_t rec_card;
@@ -50,7 +56,8 @@ TQREC_CODE static uint32_t rec_frames(uint32_t ds, uint32_t tick) { return ds * 
 
 // the card is a PWM-RAW one (rec_pwm.h): its windows are the PWM ring's, R->trig the windows taken, R->end 1 once the
 // trigger is armed again for the second
-static uint32_t rec_pwm(void) { return R->row.recipe->source == REC_SRC_PWMRING; }
+// (557', REC_ONLY_L3: recipe 6 is not in the catalogue, so never; the constant lets the compiler leave its side out)
+static uint32_t rec_pwm(void) { return !REC_ONLY_L3 && (R->row.recipe->source == REC_SRC_PWMRING); }
 
 // the window an ARM's parameters ask for, in bytes (the contract's sizing: whole frames, rounded down); 0: not valid.
 // w: the recipe's row, all there is to know of it
@@ -321,7 +328,7 @@ TQREC_CODE uint8_t rec_poll(uint32_t now_ms, uint8_t still, uint8_t saving)
 
 static int16_t rec_room(void) { return (int16_t) (rec_ready() ? (int32_t) rec_free() : -1); }
 
-void rec_page6(int16_t v[10], uint32_t now_ms, uint8_t saving)
+REC_COLD void rec_page6(int16_t v[10], uint32_t now_ms, uint8_t saving)
 {
     uint32_t s = R->state, t = now_ms - R->t0, ready = rec_ready(), of = 0, at = 4u;
     v[0] = REC_LEVEL;

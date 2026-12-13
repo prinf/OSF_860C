@@ -77,7 +77,7 @@ def run(path):
     for line in ('  peak_all = %d %d %d' % tuple(want), '  peak_rail_count = %d' % RAIL):
         if line not in text.split('\n'):
             bad.append('decode.py: no line "%s"' % line)
-    if 'peak-hold: NOT IN THIS BUILD (557' not in text or 'peak_ringed' in text.replace('peak_ringed, peak_updated', ''):
+    if not any('peak-hold: NOT IN THIS BUILD (%d' % i in text for i in decode.LOOP_IDS) or 'peak_ringed' in text.replace('peak_ringed, peak_updated', ''):
         bad.append('decode.py does not name the peak-hold as out of this build (or prints its fields)')
     return bad
 

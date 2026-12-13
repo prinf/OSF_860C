@@ -1116,6 +1116,11 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
     diag_isr_store(I1, I2, I3); // diagnostics capture: store or not, nothing else
     #if !DIAG_LOOP
     diag_isr_peak(I1, I2, I3);  // phase-current peak-hold and counters: observe only, nothing acts on them
+    #elif DIAG_RAIL_LATCH
+    // the loop image (561; the review of 557, M1): the peak-hold is out, its rail latch is not. The same test as in
+    // diag_isr_peak, which the regulator and the trim read through rail_n. A quiet sample is at no rail
+    // (rail_quiet_test.c), so testing every sample counts exactly what the peak-hold's test counts
+    if ((DIAG_AT_RAIL(I1) || DIAG_AT_RAIL(I2) || DIAG_AT_RAIL(I3)) && ui8_motor_enabled) rail_n++;
     #endif
     diag_isr_latch(I1, I2, I3); // FOC shadow: one sample per millisecond for the 1 kHz consumer, observe only
     #if DIAG_L2_REC
@@ -1256,29 +1261,6 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
         phase_trip_above(i32_Iu, i32_Iv, i32_Iw, i_avg);    // ordinary flash code, as motor_disable_pwm()
     }
     #endif
-    #if DIAG_LOOP
-    // L1 (the hub's ruling of 2026-12-12 11:08): the peak-hold is out; the ride record keeps the three channels' largest
-    // since the first second (peak_all), as the trip's own squares (the save takes the root): a compare and a store a channel
-    if (i32_Iu2 > motor_isr.m_peak2[0]) motor_isr.m_peak2[0] = i32_Iu2;
-    if (i32_Iv2 > motor_isr.m_peak2[1]) motor_isr.m_peak2[1] = i32_Iv2;
-    if (i32_Iw2 > motor_isr.m_peak2[2]) motor_isr.m_peak2[2] = i32_Iw2;
-    // L1, the loop's shadow (loop_hook.h), after the trip: every 16th cycle, once SysTick has taken the last set (due 0),
-    // the readings with the mean NOT off (rebuilt exactly: post + i_avg) and what ISR0 left for them (the angle, the lead,
-    // the duty step), for SysTick's pass. The sum check runs there, on this set (the hub's ruling of 14:27: ISR1 keeps
-    // its margin in the shadow; in an acting image it belongs here, beside the trip)
-    #if LOOP_CALLS
-    {
-        loop_isr_t *LI = &loop_isr;
-        uint8_t lc = (uint8_t) (LI->cnt + 1u);
-        LI->cnt = lc;
-        if (((lc & 15u) == 0u) && !LI->due) {
-            LI->iu = (int16_t) (i32_Iu + i_avg); LI->iv = (int16_t) (i32_Iv + i_avg); LI->iw = (int16_t) (i32_Iw + i_avg);
-            LI->ang = ui16_angle_for_id_prev_q8_8; LI->lead = ui16_lead_total_q8_8; LI->duty = diag_isr0_duty;
-            LI->due = 1u;
-        }
-    }
-    #endif
-    #endif
 
     // RMS IIR phase (assembleur-like)
     // M11: each filter is read once into a local, stepped and stored once (the variables are
@@ -1302,6 +1284,30 @@ __RAM_FUNC void CCU80_1_IRQHandler(){ // called when ccu8 Slice 3 reaches 1300 c
         motor_disable_pwm();
         ui8_motor_enabled = 0;
     }
+    #endif
+    #if DIAG_LOOP
+    // L1 (the hub's ruling of 2026-12-12 11:08): the peak-hold is out; the ride record keeps the three channels' largest
+    // since the first second (peak_all), as the trip's own squares (the save takes the root): a compare and a store a channel
+    if (i32_Iu2 > motor_isr.m_peak2[0]) motor_isr.m_peak2[0] = i32_Iu2;
+    if (i32_Iv2 > motor_isr.m_peak2[1]) motor_isr.m_peak2[1] = i32_Iv2;
+    if (i32_Iw2 > motor_isr.m_peak2[2]) motor_isr.m_peak2[2] = i32_Iw2;
+    // L1, the loop's shadow (loop_hook.h), after the trip and the overcurrent stop (the review of 557, L5: protections
+    // first): every 16th cycle, once SysTick has taken the last set (due 0),
+    // the readings with the mean NOT off (rebuilt exactly: post + i_avg) and what ISR0 left for them (the angle, the lead,
+    // the duty step), for SysTick's pass. The sum check runs there, on this set (the hub's ruling of 14:27: ISR1 keeps
+    // its margin in the shadow; in an acting image it belongs here, beside the trip)
+    #if LOOP_CALLS
+    {
+        loop_isr_t *LI = &loop_isr;
+        uint8_t lc = (uint8_t) (LI->cnt + 1u);
+        LI->cnt = lc;
+        if (((lc & 15u) == 0u) && !LI->due) {
+            LI->iu = (int16_t) (i32_Iu + i_avg); LI->iv = (int16_t) (i32_Iv + i_avg); LI->iw = (int16_t) (i32_Iw + i_avg);
+            LI->ang = ui16_angle_for_id_prev_q8_8; LI->lead = ui16_lead_total_q8_8; LI->duty = diag_isr0_duty;
+            LI->due = 1u;
+        }
+    }
+    #endif
     #endif
 
 // calculate clack transform 

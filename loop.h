@@ -72,7 +72,8 @@ typedef struct {
 } loop_t;
 
 void loop_par_init(loop_par_t *p);                       // the derived fields; the rest set by the caller
-void loop_par_nominal(loop_par_t *p);                    // loop_motor.h's motor and the rules' numbers, then init
+void loop_par_nominal(loop_par_t *p);                    // loop_motor.h's motor and the rules' numbers, derived fields too
+extern const loop_par_t loop_par_nominal_k;              // (what loop_par_nominal copies; loop_rules_test: = loop_par_init's)
 void loop_start(loop_t *s, const loop_par_t *p, int32_t e_q8, int32_t vbus_mv);   // at each enable
 void loop_turn_push(loop_turn_t *t, int32_t erps_q8);    // a hall reading
 int32_t loop_turn_mean(const loop_turn_t *t, int32_t fallback_q8);

@@ -19,6 +19,19 @@ static double urand(void) { g_rng = g_rng * 6364136223846793005ULL + 14426950408
 int main(void)
 {
     int worst_fail = 0; double wid = 0, wk = 0, wiq = 0, wcap = 0, wfl = 0, wfs = 0, wref = 0, wg = 0, wv = 0; long nstate = 0, nms = 0;
+    {   // the image's constants (loop_par_nominal_k, folded by the compiler) against loop_par_init on their own base fields;
+        // the derived fields wiped first. CONTROL: the base's L one uH more must change a derived field
+        loop_par_t q = loop_par_nominal_k, c;
+        q.k_fstep = q.k_vm = q.cap_den_uwb = q.cap_bus_q8 = q.k_ts = q.k_lag = q.k_wl = q.k_wpsi = q.vdt1_mv = q.k_r = -1;
+        loop_par_init(&q);
+        c = loop_par_nominal_k; c.l_uh++; loop_par_init(&c); c.l_uh--;
+        int same = !memcmp(&q, &loop_par_nominal_k, sizeof q), ctl_same = !memcmp(&c, &loop_par_nominal_k, sizeof c);
+        printf("loop_rules_test: the image's loop_par_nominal_k %s loop_par_init's (k_fstep %d, k_vm %d, cap_den %d, cap_bus %d, "
+               "k_ts %d, k_lag %d, k_wl %d, k_wpsi %d, vdt1 %d, k_r %d); CONTROL (L + 1 uH): %s\n", same ? "equals" : "DIFFERS FROM  <- FAIL:",
+               q.k_fstep, q.k_vm, q.cap_den_uwb, q.cap_bus_q8, q.k_ts, q.k_lag, q.k_wl, q.k_wpsi, q.vdt1_mv, q.k_r,
+               ctl_same ? "equal  <- FAIL: the check cannot see a derived field" : "differs, as it must");
+        if (!same || ctl_same) worst_fail = 1;
+    }
     for (int ctl = 1; ctl >= 0; ctl--) {
         g_control = ctl;
         int fails = 0;

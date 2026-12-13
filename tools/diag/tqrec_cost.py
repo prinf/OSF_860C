@@ -20,6 +20,10 @@ with the brake in it) and PENDING; the sampled cards (every pass200 recipe of th
 ring going round its end: in no ms both the trigger's pass and a frame; and pedalling BACKWARD past the stop timeout
 (the dearest ms: the stop twice in a ms the ring wraps in). Every card is begun by the image's own
 rec_window and rec_begin from its 16 ARM bytes.
+An image whose recorder level holds ONLY its own recipes (rec_catalogue.ONLY: 561, level 3, recipe 8 alone): the sampled
+cards of its level, the trigger's forms on its own recipe (Loop's ARM: 100 ms, 25 s), and every lower live recipe's ARM
+REFUSED by its rec_window (the ARMs that the lower level's images accept in the strokes, frames and PWM-RAW scenarios);
+the strokes card and PWM-RAW are not run there.
 Then the trigger's pass ALONE (rec_pass): every arming x hold x width and sign x comparison an ARM accepts, in each
 state a pass can find it in; the dearest of them in the whole SysTick.
 
@@ -39,6 +43,11 @@ state a pass can find it in; the dearest of them in the whole SysTick.
       [--math-by f,g*]  MATH-block writes made in, or called from, the functions named (g*: a prefix) are left out of the
                         comparison and counted; every other write, MATH's too, is compared (L1: the loop's, loop_*, in
                         557; the Id regulator's, foc_act_step and its corridor, lead_trim_corridor, in excess373)
+      [--lower ELF]     an image holding its level alone (561): the lower level's image, on which every ARM refused
+                        must be accepted (the control)
+      [--loop-due]      an image with the loop's store (loop_isr): its due flag set before every ms, as ISR1 sets it on the
+                        bike (every 16th PWM cycle, about 1.2 a ms), so that every ms runs the loop's pass (the review of
+                        557, L1: the per-ms figures without the pass)
 """
 import json
 import os
@@ -94,7 +103,8 @@ REC_RING_FRAMES = 2         # rec_ring.h: enum { REC_RING_OFF, REC_RING_STROKES,
 def arm(I, field, O, **p):
     """a card begun as an accepted ARM begins it: the image's own rec_window and rec_begin on the 16 bytes.
     Returns [(what, whether it was so)]"""
-    b = [1, 0, 0xFF, 0xFF, p.get('recipe', 1), p.get('period', 0), p.get('pre', 0), p.get('length', 250), p.get('sig', 0),
+    dr, dp = (8, 20) if O.get('only') else (1, 0)      # the default ARM: the strokes card; Loop's on an ONLY image
+    b = [1, 0, 0xFF, 0xFF, p.get('recipe', dr), p.get('period', dp), p.get('pre', 0), p.get('length', 250), p.get('sig', 0),
          p.get('mode', 0), p.get('level', 0) & 255, p.get('level', 0) >> 8, p.get('hold', 0), p.get('arm_t', 0), 0, 0]
     e, card = I.emu, I.addr('rec_card')
     field('rec_trig.on', 1, 0)
@@ -200,6 +210,8 @@ class Pair:
         tick0 = self.B.emu.rd(self.B.addr('tick_5ms'), 2)
         for k, I in enumerate((self.A, self.B)):
             on0 = I.emu.rd(I.addr('tqrec') + self.O['tqrec.on'], 1) if self.rf[k] is not None else 0
+            if self.O.get('loop_due') and I.has('loop_isr'):
+                I.w('loop_isr', 11, 1, 1)                    # loop_isr.due (loop_hook.h: offset 11), as ISR1's store
             I.emu.trace = []
             I.p.log = []
             f0 = I.emu.flash_instr
@@ -315,22 +327,51 @@ def image_level(I):
     return I.emu.rd(v, 2)
 
 
-def sampled(level):
+def sampled(level, only=False):
     """{recipe: frame bytes} of the sampled recipes (source pass200) of the tree's catalogue (tools/diag/rec_catalogue.json)
     that an image of this recorder level has: 2 and 4 in catalogue 2; 5 (15 B) and 7 (14 B) from catalogue 3; 8 (30 B,
     level 3: the loop image only) from catalogue 4"""
     import rec_catalogue
     c = json.load(open(os.path.join(REPO, 'tools', 'diag', 'rec_catalogue.json')))
     return {r['id']: r['frame_bytes'] for r in c['recipes'] if r['source'] == 'pass200' and not r['retired']
-            and rec_catalogue.LEVEL_OF[r['since']] <= level}
+            and (rec_catalogue.LEVEL_OF[r['since']] == level if only else rec_catalogue.LEVEL_OF[r['since']] <= level)}
+
+
+# one ARM each of the lower levels' live recipes, as their images accept it in this tool's scenarios (strokes: the default;
+# the sampled cards: frames(); PWM-RAW: pwm())
+LOWER_ARMS = {1: dict(recipe=1, period=0, length=250), 6: dict(recipe=6, period=0, pre=0, length=10, sig=1, mode=1, level=200)}
+for _r in (2, 4, 5, 7):
+    LOWER_ARMS[_r] = dict(recipe=_r, period=1, pre=5, length=20, sig=13, mode=3, level=0x1234, hold=255)
+
+
+def refused(a, b, O):
+    """an ONLY image (561): every lower live recipe's ARM refused by its rec_window"""
+    import rec_catalogue
+    P = Pair(a, b, O)
+    lv = image_level(P.B)
+    c = json.load(open(os.path.join(REPO, 'tools', 'diag', 'rec_catalogue.json')))
+    lower = sorted(r['id'] for r in c['recipes'] if not r['retired'] and rec_catalogue.LEVEL_OF[r['since']] < lv)
+    P.met.append(('the lower live recipes %s each have an ARM here' % lower, lower and set(lower) <= set(LOWER_ARMS)))
+    for r in lower:
+        took = arm(P.B, P.field, O, **LOWER_ARMS[r])[0][1]
+        P.met.append(('recipe %d\'s ARM refused by this image (level %d alone)' % (r, lv), not took))
+    # the CONTROL: the same ARMs ACCEPTED by the lower level's image (--lower), each on a fresh image (else a refusal
+    # here could be the ARM's own fault, not the level's)
+    P.met.append(('the control image (--lower) given', bool(O.get('lower'))))
+    for r in (lower if O.get('lower') else ()):
+        L = Pair(O['lower'], O['lower'], O)
+        took = arm(L.B, L.field, O, **LOWER_ARMS[r])[0][1]
+        P.met.append(('CONTROL: recipe %d\'s ARM accepted by %s' % (r, os.path.basename(O['lower'])), took))
+    P.refused = lower
+    return P
 
 
 def frames(a, b, O):
     """the sampled cards: the trigger's passes and the frames, never in one ms"""
     P = Pair(a, b, O)
     lv = image_level(P.B)
-    rs = sampled(lv)
-    P.met.append(('the sampled recipes of level %d: %s' % (lv, sorted(rs)), lv >= 2 and {2, 4} <= set(rs)))
+    rs = sampled(lv, O.get('only'))
+    P.met.append(('the sampled recipes of level %d: %s' % (lv, sorted(rs)), (rs == {8: 30}) if O.get('only') else (lv >= 2 and {2, 4} <= set(rs))))
     for recipe, fb in sorted(rs.items()):
         # a hold that runs (255 passes: the pass counts in every one of them) while the frames are sampled; then the trigger.
         # The window (pre 0.5 s + length) must fit the ring: 2 s for frames up to 13 B, 0.8 s for recipe 8's 30 B (L1)
@@ -486,6 +527,10 @@ def main(argv):
                 bound = None if v == 'none' else int(v)
             elif k == '--own':
                 extra['own'] = [x for x in rest.pop(0).split(',') if x]
+            elif k == '--loop-due':
+                extra['loop_due'] = True
+            elif k == '--lower':
+                extra['lower'] = rest.pop(0)
             elif k == '--allow':
                 row, n = rest.pop(0).rsplit('=', 1)
                 extra.setdefault('allow', {})[row] = int(n)
@@ -503,11 +548,14 @@ def main(argv):
         return 2
     O = offsets()
     O.update(extra)
+    import rec_catalogue
+    O['only'] = image_level(ic.Img(argv[2])) in rec_catalogue.ONLY
     from concurrent.futures import ProcessPoolExecutor
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
     import runbudget
     with ProcessPoolExecutor(runbudget.jobs(2)) as ex:
-        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in (strokes, frames, passes, pwm)]]
+        fns = (refused, frames, passes) if O['only'] else (strokes, frames, passes, pwm)
+        got = [f.result() for f in [ex.submit(fn, argv[1], argv[2], O) for fn in fns]]
     print('tqrec_cost: A %s' % os.path.basename(argv[1]))
     print('            B %s' % os.path.basename(argv[2]))
     print('  SysTick_Handler, cycles a ms                     n   A mean  A max   B mean  B max   B-A min  B-A max')
@@ -542,11 +590,13 @@ def main(argv):
         for n, o in P.diff_at.items():
             at.setdefault(n, set()).update(o)
     print('  RAM variables in both that ever differed after a ms: %s' % (', '.join('%s (%d; bytes %s)' % (x[0], x[1], sorted(at.get(x[0], ()))[:8]) for x in sorted(rbad.items())) or 'none'))
-    pw = [P for P in got if hasattr(P, 'pw')][0]
+    pw = ([P for P in got if hasattr(P, 'pw')] or [None])[0]
+    if O['only']:
+        print('  recipes refused by this image (it holds level %d alone): %s' % (image_level(got[1].B), got[0].refused))
     sw = [max((P.st_ws[k] for P in got), key=lambda x: x[0]) for k in (0, 1)]
     print('  SysTick\'s dearest pass with %d wait states a flash instruction (an upper bound): A %d cycles = %.0f us (%s), B %d = %.0f us (%s)'
           % (WS, sw[0][0], sw[0][0] / 32.0, sw[0][1], sw[1][0], sw[1][0] / 32.0, sw[1][1]))
-    if pw.pw[0]:
+    if pw and pw.pw[0]:
         print('  recipe 6: ISR0 with the ring running, B - A: at most %d cycles = %.2f us a PWM cycle (ms %d; the writer in RAM, as ISR0)' % (pw.pw[0], pw.pw[0] / 32.0, pw.pw[1]))
         print('            the same with the ring off (PENDING): at most %d cycles' % pw.pw_off[0])
         print('            ISR1, B - A: at most %d cycles (%s)' % (pw.isr1[0], 'the ring on' if pw.isr1[1] else 'the ring off'))
@@ -571,11 +621,11 @@ def main(argv):
     F.met.append(('rec_frame only with a frames card', not any(st)))
     if extra.get('dump'):
         with open(extra['dump'], 'w') as f:
-            json.dump({n: P.dump for n, P in zip(('strokes', 'frames', 'passes', 'pwm'), got)}, f)
+            json.dump({n: P.dump for n, P in zip(('refused' if O['only'] else 'strokes', 'frames', 'passes', 'pwm'), got)}, f)
     no = [w for P in got for w, was in P.met if not was]
     met = not no
     for w in no: print('FAIL: not so: ' + w)
-    if pw.pw[0] > IRQ0_BOUND:
+    if pw and pw.pw[0] > IRQ0_BOUND:
         print('FAIL: recipe 6 adds %d cycles to an ISR0, bound %d (+4.5 us)' % (pw.pw[0], IRQ0_BOUND))
     allow = extra.get('allow', {})
     for kind, n in sorted(allow.items()):
@@ -585,7 +635,7 @@ def main(argv):
         print('  every other row: B - A at most %d cycles (%s); bound %s' % (rest_worst[0], rest_worst[1], bound))
         worst = rest_worst
     allow_ok = all(kind in allowed and allowed[kind] <= n for kind, n in allow.items())
-    ok = met and allow_ok and (bound is None or worst[0] <= bound) and not wbad and not rbad and pw.pw[0] <= IRQ0_BOUND
+    ok = met and allow_ok and (bound is None or worst[0] <= bound) and not wbad and not rbad and (not pw or pw.pw[0] <= IRQ0_BOUND)
     print('tqrec_cost: %s' % (('OK - B adds at most %d cycles to a ms (%s) and changes nothing else%s'
                                % (worst[0], 'bound %d' % bound if bound is not None else 'not bounded',
                                   ' but what is named as its own' if extra else '')) if ok else 'FAIL'))

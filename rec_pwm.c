@@ -92,6 +92,12 @@ void pw_pass(void)
     L->iq_prev = (int16_t) iq;
 }
 
+#if !defined(DIAG_HOST) && !defined(REC_ONLY_L3)
+#error "rec_pwm.c: REC_ONLY_L3 is not defined (diag.h)"
+#endif
+#if defined(DIAG_HOST) || !REC_ONLY_L3
+// (561, the critic of 2026-12-13: in the loop image, which holds recipe 8 alone, nothing calls these; the code pages
+// keep them whether called or not, so they are left out there, as diag.h says. pw_stop stays: the card's end calls it)
 TQREC_CODE void pw_start(void)
 {
     pw_on = 0;
@@ -106,11 +112,14 @@ TQREC_CODE void pw_start(void)
     tqrec.on = REC_RING_PWM;                        // (a page operation now marks a hole: the block's `lost`)
     pw_on = 1u;
 }
+#endif
 
 TQREC_CODE void pw_stop(void)
 {
     pw_on = 0;
 }
+
+#if defined(DIAG_HOST) || !REC_ONLY_L3
 
 // records a ... b - 1 of a ring reversed
 TQREC_CODE static void pw_rev(uint32_t *q, uint32_t a, uint32_t b)
@@ -152,3 +161,4 @@ TQREC_CODE void pw_rearm(const uint8_t *arm)
     PW->fired = 0;
     rec_trig_set(arm);
 }
+#endif
